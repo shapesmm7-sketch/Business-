@@ -1,0 +1,967 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ChevronLeft,
+  Plus,
+  Search,
+  Edit3,
+  Trash2,
+  Receipt as ReceiptIcon,
+  FileText,
+  Phone,
+  Calendar,
+  X,
+  Check,
+  AlertCircle,
+} from 'lucide-react';
+import { BusinessProfile, SectorRecord } from '../types';
+import { StorageService } from '../services/storage';
+import { getBusinessTypeConfig, SectorTabSpec } from '../utils/businessTypeConfig';
+import { CategoryPhotoIcon } from './CategoryPhotoIcon';
+import { SetDefaultPageButton } from './SetDefaultPageButton';
+import { t, formatNumber } from '../utils/i18n';
+import { AdMobNativeAd } from './AdMobNativeAd';
+import { ADMOB_UNITS } from '../services/admobService';
+
+interface BusinessSectorWorkspaceScreenProps {
+  business: BusinessProfile;
+  initialSectionKey?: string;
+  onNavigateHome: () => void;
+  onCreateReceiptWithItem?: (item: {
+    name: string;
+    unitPrice: number;
+    quantity: number;
+    customerName?: string;
+    customerPhone?: string;
+  }) => void;
+  onCreateInvoiceWithItem?: (item: {
+    name: string;
+    unitPrice: number;
+    quantity: number;
+    customerName?: string;
+    customerPhone?: string;
+  }) => void;
+}
+
+export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScreenProps> = ({
+  business,
+  initialSectionKey,
+  onNavigateHome,
+  onCreateReceiptWithItem,
+  onCreateInvoiceWithItem,
+}) => {
+  const lang = business?.language;
+  const currency = business?.currency || 'UGX';
+  const typeConfig = useMemo(() => getBusinessTypeConfig(business.businessType), [business.businessType]);
+  const tabs = typeConfig.workspaceTabs;
+
+  const [activeTabKey, setActiveTabKey] = useState<string>(() => {
+    if (initialSectionKey && tabs.some((tb) => tb.key === initialSectionKey)) {
+      return initialSectionKey;
+    }
+    return tabs[0]?.key || 'tasks';
+  });
+
+  useEffect(() => {
+    if (initialSectionKey && tabs.some((tb) => tb.key === initialSectionKey)) {
+      setActiveTabKey(initialSectionKey);
+    } else if (!tabs.some((tb) => tb.key === activeTabKey)) {
+      setActiveTabKey(tabs[0]?.key || 'tasks');
+    }
+  }, [initialSectionKey, tabs, activeTabKey]);
+
+  const activeSpec: SectorTabSpec = useMemo(
+    () => tabs.find((tb) => tb.key === activeTabKey) || tabs[0],
+    [tabs, activeTabKey]
+  );
+
+  const [records, setRecords] = useState<SectorRecord[]>(() =>
+    StorageService.getSectorRecords(typeConfig.id)
+  );
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+
+  // Form modal state
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingRecord, setEditingRecord] = useState<SectorRecord | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<SectorRecord | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const [formTitle, setFormTitle] = useState('');
+  const [formSubtitle, setFormSubtitle] = useState('');
+  const [formCode, setFormCode] = useState('');
+  const [formCategory, setFormCategory] = useState('');
+  const [formPartyName, setFormPartyName] = useState('');
+  const [formPartyPhone, setFormPartyPhone] = useState('');
+  const [formAmount, setFormAmount] = useState('');
+  const [formAmountPaid, setFormAmountPaid] = useState('');
+  const [formQuantity, setFormQuantity] = useState('');
+  const [formUnit, setFormUnit] = useState('');
+  const [formDate, setFormDate] = useState('');
+  const [formDueDate, setFormDueDate] = useState('');
+  const [formStatus, setFormStatus] = useState('');
+  const [formNotes, setFormNotes] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), 2800);
+  };
+
+  useEffect(() => {
+    const syncRecords = () => {
+      setRecords(StorageService.getSectorRecords(typeConfig.id));
+    };
+    syncRecords();
+    window.addEventListener('brivu_data_refreshed', syncRecords);
+    window.addEventListener('storage', syncRecords);
+    return () => {
+      window.removeEventListener('brivu_data_refreshed', syncRecords);
+      window.removeEventListener('storage', syncRecords);
+    };
+  }, [typeConfig.id]);
+
+  const tabRecords = useMemo(
+    () => records.filter((r) => r.sectionKey === activeSpec.key),
+    [records, activeSpec.key]
+  );
+
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return tabRecords.filter((rec) => {
+      if (statusFilter !== 'ALL' && (rec.status || '') !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        rec.title.toLowerCase().includes(q) ||
+        (rec.subtitle || '').toLowerCase().includes(q) ||
+        (rec.codeOrRef || '').toLowerCase().includes(q) ||
+        (rec.partyName || '').toLowerCase().includes(q) ||
+        (rec.category || '').toLowerCase().includes(q) ||
+        (rec.notes || '').toLowerCase().includes(q)
+      );
+    });
+  }, [tabRecords, searchQuery, statusFilter]);
+
+  const summaryStats = useMemo(() => {
+    const totalCount = tabRecords.length;
+    const totalAmount = tabRecords.reduce((acc, r) => acc + (Number(r.amount) || 0), 0);
+    const totalPaid = tabRecords.reduce((acc, r) => acc + (Number(r.amountPaid) || 0), 0);
+    const balance = Math.max(0, totalAmount - totalPaid);
+    return { totalCount, totalAmount, totalPaid, balance };
+  }, [tabRecords]);
+
+  const openCreateModal = () => {
+    const today = new Date().toISOString().split('T')[0];
+    setEditingRecord(null);
+    setFormTitle('');
+    setFormSubtitle('');
+    setFormCode('');
+    setFormCategory(activeSpec.categoryOptions?.[0] || '');
+    setFormPartyName('');
+    setFormPartyPhone('');
+    setFormAmount('');
+    setFormAmountPaid('');
+    setFormQuantity('');
+    setFormUnit(activeSpec.unitPlaceholder || '');
+    setFormDate(today);
+    setFormDueDate('');
+    setFormStatus(activeSpec.statusOptions[0] || 'Active');
+    setFormNotes('');
+    setFormError(null);
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (rec: SectorRecord) => {
+    setEditingRecord(rec);
+    setFormTitle(rec.title || '');
+    setFormSubtitle(rec.subtitle || '');
+    setFormCode(rec.codeOrRef || '');
+    setFormCategory(rec.category || activeSpec.categoryOptions?.[0] || '');
+    setFormPartyName(rec.partyName || '');
+    setFormPartyPhone(rec.partyPhone || '');
+    setFormAmount(rec.amount !== undefined ? String(rec.amount) : '');
+    setFormAmountPaid(rec.amountPaid !== undefined ? String(rec.amountPaid) : '');
+    setFormQuantity(rec.quantity !== undefined ? String(rec.quantity) : '');
+    setFormUnit(rec.unit || '');
+    setFormDate(rec.date || '');
+    setFormDueDate(rec.dueOrExpiryDate || '');
+    setFormStatus(rec.status || activeSpec.statusOptions[0] || 'Active');
+    setFormNotes(rec.notes || '');
+    setFormError(null);
+    setIsModalOpen(true);
+  };
+
+  const handleSaveRecord = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formTitle.trim()) {
+      setFormError(`Please enter ${activeSpec.titleLabel.toLowerCase()}.`);
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const nextRecord: SectorRecord = {
+      id: editingRecord?.id || `sec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      businessType: typeConfig.id,
+      sectionKey: activeSpec.key,
+      title: formTitle.trim(),
+      subtitle: formSubtitle.trim() || undefined,
+      codeOrRef: formCode.trim() || undefined,
+      category: formCategory.trim() || undefined,
+      partyName: formPartyName.trim() || undefined,
+      partyPhone: formPartyPhone.trim() || undefined,
+      amount: formAmount !== '' ? Math.max(0, Number(formAmount) || 0) : undefined,
+      amountPaid: formAmountPaid !== '' ? Math.max(0, Number(formAmountPaid) || 0) : undefined,
+      quantity: formQuantity !== '' ? Math.max(0, Number(formQuantity) || 0) : undefined,
+      unit: formUnit.trim() || undefined,
+      date: formDate || undefined,
+      dueOrExpiryDate: formDueDate || undefined,
+      status: formStatus || activeSpec.statusOptions[0],
+      notes: formNotes.trim() || undefined,
+      createdAt: editingRecord?.createdAt || now,
+      updatedAt: now,
+    };
+
+    StorageService.saveSectorRecord(nextRecord);
+    setRecords(StorageService.getSectorRecords(typeConfig.id));
+    setIsModalOpen(false);
+    showToast(`${activeSpec.singularLabel} ${editingRecord ? 'updated' : 'added'}`);
+  };
+
+  const handleConfirmDelete = () => {
+    if (!pendingDelete) return;
+    StorageService.deleteSectorRecord(pendingDelete.id);
+    setRecords(StorageService.getSectorRecords(typeConfig.id));
+    setPendingDelete(null);
+    showToast(`${activeSpec.singularLabel} removed`);
+  };
+
+  const handleBillAction = (rec: SectorRecord, mode: 'receipt' | 'invoice') => {
+    const qty = rec.quantity && rec.quantity > 0 ? rec.quantity : 1;
+    const rawAmount = Number(rec.amount) || 0;
+    const unitPrice = qty > 1 && rawAmount > 0 ? Math.round((rawAmount / qty) * 100) / 100 : rawAmount;
+    const itemName = rec.subtitle ? `${rec.title} (${rec.subtitle})` : rec.title;
+    const payload = {
+      name: itemName,
+      unitPrice,
+      quantity: qty,
+      customerName: rec.partyName,
+      customerPhone: rec.partyPhone,
+    };
+    if (mode === 'receipt' && onCreateReceiptWithItem) {
+      onCreateReceiptWithItem(payload);
+    } else if (mode === 'invoice' && onCreateInvoiceWithItem) {
+      onCreateInvoiceWithItem(payload);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F7F9F7] dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-36 sm:pb-40 flex flex-col transition-colors">
+      {/* Toast Notification */}
+      {toastMsg &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[99999] px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-bold shadow-xl border border-emerald-500/40 flex items-center gap-2">
+            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{toastMsg}</span>
+          </div>,
+          document.body
+        )}
+
+      {/* STICKY HEADER BAR */}
+      <div className="sticky top-0 z-30 bg-[#F7F9F7]/95 dark:bg-slate-950/95 backdrop-blur-md pt-3 pb-3 px-4 border-b border-slate-200/60 dark:border-slate-800/70">
+        <div className="max-w-xl mx-auto flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              id="btn-sector-workspace-back"
+              type="button"
+              onClick={onNavigateHome}
+              className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs text-slate-800 dark:text-slate-100 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-95 transition shrink-0 cursor-pointer"
+              title={t('home', lang)}
+              aria-label={t('home', lang)}
+            >
+              <ChevronLeft className="w-5 h-5 stroke-[2.2]" />
+            </button>
+
+            <CategoryPhotoIcon
+              kind={typeConfig.workspaceIconKind}
+              className="w-10 h-10 rounded-xl shrink-0"
+              alt={typeConfig.workspaceTitle}
+            />
+
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-none truncate">
+                {typeConfig.workspaceTitle}
+              </h1>
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 truncate">
+                {typeConfig.workspaceSubtitle}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <SetDefaultPageButton
+              variant="light"
+              compact
+              config={{
+                screen: 'sector-workspace',
+                label: typeConfig.workspaceTitle,
+              }}
+            />
+            <button
+              id="btn-sector-workspace-home"
+              type="button"
+              onClick={onNavigateHome}
+              className="h-9 px-4 rounded-full bg-[#EAF6EC] dark:bg-emerald-950/80 hover:bg-[#DCF0DF] dark:hover:bg-emerald-900/80 text-[#0E6A33] dark:text-emerald-300 text-xs sm:text-sm font-extrabold transition active:scale-95 cursor-pointer"
+            >
+              {t('home', lang)}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* MAIN CONTENT */}
+      <div className="max-w-xl mx-auto w-full px-4 pt-4 space-y-4 animate-fadeIn">
+        {/* Sector Sub-Tabs (when sector has 2+ tools, e.g. Students & Fees / Classes & Notices) */}
+        {tabs.length > 1 && (
+          <div className="p-1 bg-slate-200/70 dark:bg-slate-800/80 rounded-xl flex items-center gap-1 border border-slate-200/80 dark:border-slate-700/80">
+            {tabs.map((tb) => {
+              const active = tb.key === activeSpec.key;
+              return (
+                <button
+                  key={tb.key}
+                  type="button"
+                  onClick={() => {
+                    setActiveTabKey(tb.key);
+                    setStatusFilter('ALL');
+                  }}
+                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-extrabold transition whitespace-nowrap cursor-pointer min-h-[40px] ${
+                    active
+                      ? 'bg-white dark:bg-slate-900 text-[#0E6A33] dark:text-emerald-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {tb.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Top Summary Strip + Primary Add Action */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                {typeConfig.label} · {activeSpec.label}
+              </div>
+              <div className="text-xl font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
+                {summaryStats.totalCount} {summaryStats.totalCount === 1 ? activeSpec.singularLabel : `${activeSpec.singularLabel}s`}
+              </div>
+            </div>
+
+            <button
+              id="btn-sector-add-record"
+              type="button"
+              onClick={openCreateModal}
+              className="px-4 py-2.5 min-h-[44px] rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs active:scale-95 transition cursor-pointer shrink-0"
+            >
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+              <span>Add {activeSpec.singularLabel}</span>
+            </button>
+          </div>
+
+          {(summaryStats.totalAmount > 0 || summaryStats.totalPaid > 0) && (
+            <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+              <div>
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">Total Value</div>
+                <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                  {currency} {formatNumber(summaryStats.totalAmount, lang)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">Paid</div>
+                <div className="text-xs sm:text-sm font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+                  {currency} {formatNumber(summaryStats.totalPaid, lang)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">Balance</div>
+                <div className="text-xs sm:text-sm font-extrabold text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
+                  {currency} {formatNumber(summaryStats.balance, lang)}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Search & Status Filters */}
+        {tabRecords.length > 0 && (
+          <div className="space-y-2.5">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={`Search ${activeSpec.label.toLowerCase()}...`}
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {['ALL', ...activeSpec.statusOptions].map((st) => {
+                const isActive = statusFilter === st;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                      isActive
+                        ? 'bg-[#0E6A33] text-white shadow-2xs'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 hover:border-emerald-300'
+                    }`}
+                  >
+                    {st === 'ALL' ? 'All' : st}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Records List or Empty State */}
+        {filteredRecords.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 border border-dashed border-slate-200 dark:border-slate-800 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-[#EAF6EC] dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-400 flex items-center justify-center mx-auto">
+              <CategoryPhotoIcon
+                kind={typeConfig.workspaceIconKind}
+                className="w-10 h-10"
+                alt={activeSpec.label}
+              />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                {tabRecords.length === 0 ? activeSpec.emptyTitle : 'No Matching Records'}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
+                {tabRecords.length === 0
+                  ? activeSpec.emptyDescription
+                  : 'Try clearing your search or status filter.'}
+              </p>
+            </div>
+            {tabRecords.length === 0 && (
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="px-4 py-2.5 min-h-[44px] rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-bold text-xs shadow-xs active:scale-95 transition inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add First {activeSpec.singularLabel}</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {filteredRecords.map((rec) => {
+              const amount = Number(rec.amount) || 0;
+              const paid = Number(rec.amountPaid) || 0;
+              const balance = Math.max(0, amount - paid);
+              const isAlertStatus =
+                rec.status === 'Expired' ||
+                rec.status === 'Expiring Soon' ||
+                rec.status === 'Low Stock' ||
+                rec.status === 'Out of Stock' ||
+                rec.status === 'Cancelled';
+
+              return (
+                <div
+                  key={rec.id}
+                  className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
+                          {rec.title}
+                        </h3>
+                        {rec.codeOrRef && (
+                          <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400">
+                            · {rec.codeOrRef}
+                          </span>
+                        )}
+                      </div>
+
+                      {rec.subtitle && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                          {rec.subtitle}
+                        </p>
+                      )}
+
+                      <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        {rec.status && (
+                          <span
+                            className={`font-bold ${
+                              isAlertStatus
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-[#0E6A33] dark:text-emerald-400'
+                            }`}
+                          >
+                            {rec.status}
+                          </span>
+                        )}
+                        {rec.category && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{rec.category}</span>
+                          </>
+                        )}
+                        {rec.partyName && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              {rec.partyName}
+                            </span>
+                          </>
+                        )}
+                        {rec.quantity !== undefined && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums font-semibold">
+                              {rec.quantity} {rec.unit || 'units'}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {amount > 0 && (
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
+                          {currency} {formatNumber(amount, lang)}
+                        </div>
+                        {activeSpec.amountPaidLabel && (
+                          <div className="text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400">
+                            {balance > 0
+                              ? `Bal: ${currency} ${formatNumber(balance, lang)}`
+                              : 'Settled'}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {(rec.date || rec.dueOrExpiryDate || rec.partyPhone || rec.notes) && (
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-500 dark:text-slate-400 space-y-1">
+                      <div className="flex items-center flex-wrap gap-x-4 gap-y-1">
+                        {rec.date && (
+                          <span className="inline-flex items-center gap-1 tabular-nums">
+                            <Calendar className="w-3 h-3 text-slate-400" />
+                            <span>{activeSpec.dateLabel || 'Date'}: {rec.date}</span>
+                          </span>
+                        )}
+                        {rec.dueOrExpiryDate && (
+                          <span className="inline-flex items-center gap-1 tabular-nums">
+                            <Calendar className="w-3 h-3 text-amber-500" />
+                            <span>{activeSpec.dueDateLabel || 'Due / Expiry'}: {rec.dueOrExpiryDate}</span>
+                          </span>
+                        )}
+                        {rec.partyPhone && (
+                          <a
+                            href={`tel:${rec.partyPhone}`}
+                            className="inline-flex items-center gap-1 font-semibold text-[#0E6A33] dark:text-emerald-400 hover:underline"
+                          >
+                            <Phone className="w-3 h-3" />
+                            <span>{rec.partyPhone}</span>
+                          </a>
+                        )}
+                      </div>
+                      {rec.notes && (
+                        <p className="text-slate-600 dark:text-slate-300 leading-snug">
+                          {rec.notes}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Row Actions */}
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {activeSpec.allowBilling && onCreateReceiptWithItem && (
+                        <button
+                          type="button"
+                          onClick={() => handleBillAction(rec, 'receipt')}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#EAF6EC] dark:bg-emerald-950/70 text-[#0E6A33] dark:text-emerald-300 text-[11px] font-bold hover:bg-[#DCF0DF] flex items-center gap-1 transition cursor-pointer"
+                        >
+                          <ReceiptIcon className="w-3 h-3" />
+                          <span>Receipt</span>
+                        </button>
+                      )}
+                      {activeSpec.allowBilling && onCreateInvoiceWithItem && (
+                        <button
+                          type="button"
+                          onClick={() => handleBillAction(rec, 'invoice')}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center gap-1 transition cursor-pointer"
+                        >
+                          <FileText className="w-3 h-3" />
+                          <span>Invoice</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(rec)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center gap-1 transition cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingDelete(rec)}
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 text-[11px] font-bold hover:bg-rose-100 flex items-center gap-1 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="pt-2">
+          <AdMobNativeAd
+            context="home"
+            variant="bottom"
+            unitId={ADMOB_UNITS.NATIVE_ADVANCED}
+          />
+        </div>
+      </div>
+
+      {/* ADD / EDIT MODAL */}
+      {isModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto">
+            <form
+              onSubmit={handleSaveRecord}
+              className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden my-auto"
+            >
+              <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                    {editingRecord ? `Edit ${activeSpec.singularLabel}` : `Add ${activeSpec.singularLabel}`}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {typeConfig.label} · {activeSpec.label}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 text-xs">
+                {formError && (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{formError}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    {activeSpec.titleLabel} *
+                  </label>
+                  <input
+                    type="text"
+                    value={formTitle}
+                    onChange={(e) => {
+                      setFormTitle(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                    placeholder={activeSpec.titlePlaceholder}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                    autoFocus
+                  />
+                </div>
+
+                {activeSpec.subtitleLabel && (
+                  <div>
+                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      {activeSpec.subtitleLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={formSubtitle}
+                      onChange={(e) => setFormSubtitle(e.target.value)}
+                      placeholder={activeSpec.subtitlePlaceholder || ''}
+                      className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {activeSpec.codeLabel && (
+                    <div>
+                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        {activeSpec.codeLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={formCode}
+                        onChange={(e) => setFormCode(e.target.value)}
+                        placeholder={activeSpec.codePlaceholder || ''}
+                        className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Status
+                    </label>
+                    <select
+                      value={formStatus}
+                      onChange={(e) => setFormStatus(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                    >
+                      {activeSpec.statusOptions.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {activeSpec.categoryLabel && activeSpec.categoryOptions && (
+                  <div>
+                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      {activeSpec.categoryLabel}
+                    </label>
+                    <select
+                      value={formCategory}
+                      onChange={(e) => setFormCategory(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                    >
+                      {activeSpec.categoryOptions.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {(activeSpec.partyLabel || activeSpec.phoneLabel) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {activeSpec.partyLabel && (
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          {activeSpec.partyLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={formPartyName}
+                          onChange={(e) => setFormPartyName(e.target.value)}
+                          placeholder={activeSpec.partyPlaceholder || ''}
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    )}
+                    {activeSpec.phoneLabel && (
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          {activeSpec.phoneLabel}
+                        </label>
+                        <input
+                          type="tel"
+                          value={formPartyPhone}
+                          onChange={(e) => setFormPartyPhone(e.target.value)}
+                          placeholder="e.g. +256 700 123456"
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(activeSpec.amountLabel || activeSpec.amountPaidLabel || activeSpec.quantityLabel) && (
+                  <div className="grid grid-cols-2 gap-3">
+                    {activeSpec.quantityLabel && (
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          {activeSpec.quantityLabel}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={formQuantity}
+                          onChange={(e) => setFormQuantity(e.target.value)}
+                          placeholder="0"
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white tabular-nums focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    )}
+                    {activeSpec.unitLabel && (
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          {activeSpec.unitLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={formUnit}
+                          onChange={(e) => setFormUnit(e.target.value)}
+                          placeholder={activeSpec.unitPlaceholder || 'Units'}
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    )}
+                    {activeSpec.amountLabel && (
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          {activeSpec.amountLabel} ({currency})
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={formAmount}
+                          onChange={(e) => setFormAmount(e.target.value)}
+                          placeholder="0"
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white tabular-nums focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    )}
+                    {activeSpec.amountPaidLabel && (
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          {activeSpec.amountPaidLabel} ({currency})
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={formAmountPaid}
+                          onChange={(e) => setFormAmountPaid(e.target.value)}
+                          placeholder="0"
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white tabular-nums focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(activeSpec.dateLabel || activeSpec.dueDateLabel) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {activeSpec.dateLabel && (
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          {activeSpec.dateLabel}
+                        </label>
+                        <input
+                          type="date"
+                          value={formDate}
+                          onChange={(e) => setFormDate(e.target.value)}
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    )}
+                    {activeSpec.dueDateLabel && (
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          {activeSpec.dueDateLabel}
+                        </label>
+                        <input
+                          type="date"
+                          value={formDueDate}
+                          onChange={(e) => setFormDueDate(e.target.value)}
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Notes
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={formNotes}
+                    onChange={(e) => setFormNotes(e.target.value)}
+                    placeholder={activeSpec.notesPlaceholder || 'Additional details...'}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white resize-none focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold shadow-xs cursor-pointer"
+                >
+                  {editingRecord ? 'Save Changes' : `Save ${activeSpec.singularLabel}`}
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
+
+      {/* DELETE CONFIRM MODAL */}
+      {pendingDelete &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-5 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Delete {activeSpec.singularLabel}?
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Remove "{pendingDelete.title}" permanently?
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingDelete(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDelete}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+};

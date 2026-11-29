@@ -161,7 +161,7 @@ export const HotelMenuScreen: React.FC<HotelMenuScreenProps> = ({
                   Rooms QR Code
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                  Showcase your hotel rooms, nightly rates, amenities &amp; photos via one scannable QR code
+                  Host room photos and prices for hotels, restaurants, bars, lodges, apartments, or Airbnb and generate a QR code or online link for guests
                 </p>
                 <div className="text-[11px] font-semibold text-[#0E6A33] dark:text-emerald-400 mt-1 tabular-nums">
                   {roomsCount > 0

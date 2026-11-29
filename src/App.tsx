@@ -13,7 +13,9 @@ import { SettingsScreen } from './components/SettingsScreen';
 import { InventoryScreen } from './components/InventoryScreen';
 import { QRCodeHostingScreen } from './components/QRCodeHostingScreen';
 import { HotelMenuScreen } from './components/HotelMenuScreen';
+import { BusinessSectorWorkspaceScreen } from './components/BusinessSectorWorkspaceScreen';
 import { QRCustomerViewScreen } from './components/QRCustomerViewScreen';
+import { getBusinessTypeConfig } from './utils/businessTypeConfig';
 import { ReceiptsInvoicesScreen } from './components/ReceiptsInvoicesScreen';
 import { UpgradeScreen } from './components/UpgradeScreen';
 import { AppLockScreen } from './components/AppLockScreen';
@@ -237,6 +239,7 @@ export function App() {
       : null
   );
   const [qrReturnToHotelMenu, setQrReturnToHotelMenu] = useState<boolean>(false);
+  const [sectorSectionKey, setSectorSectionKey] = useState<string | undefined>(undefined);
 
   const [isCustomerDataResolving, setIsCustomerDataResolving] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -1380,6 +1383,7 @@ export function App() {
             'profile',
             'inventory',
             'hotel-menu',
+            'sector-workspace',
             'qr-hosting',
             'upgrade',
             'app-lock-setup',
@@ -1488,6 +1492,15 @@ export function App() {
     setQrReturnToHotelMenu(activeScreen === 'hotel-menu');
     setQrInitialCategory(category);
     setActiveScreen('qr-hosting');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleNavigateToSectorWorkspace = (sectionKey?: string) => {
+    if (activeScreen !== 'sector-workspace' && activeScreen !== 'upgrade') {
+      setPreviousScreen(activeScreen);
+    }
+    setSectorSectionKey(sectionKey);
+    setActiveScreen('sector-workspace');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1670,8 +1683,8 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[#F7F9F7] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200">
-      {/* Header - shown on all screens except Inventory, Hotel & menu, QR Customer View, and Google Drive Sync */}
-      {activeScreen !== 'inventory' && activeScreen !== 'hotel-menu' && activeScreen !== 'qr-customer-view' && activeScreen !== 'google-drive-sync' && (
+      {/* Header - shown on all screens except Inventory, Hotel & menu, Sector Workspace, QR Customer View, and Google Drive Sync */}
+      {activeScreen !== 'inventory' && activeScreen !== 'hotel-menu' && activeScreen !== 'sector-workspace' && activeScreen !== 'qr-customer-view' && activeScreen !== 'google-drive-sync' && (
         <Header
           business={business}
           darkMode={settings.darkMode}
@@ -1693,7 +1706,7 @@ export function App() {
       )}
 
       {/* Main Screen Content */}
-      <main className={`flex-1 w-full ${activeScreen === 'inventory' || activeScreen === 'hotel-menu' || activeScreen === 'qr-customer-view' || activeScreen === 'google-drive-sync' ? 'max-w-none p-0' : 'max-w-2xl mx-auto px-4 pt-4 sm:pt-5'}`}>
+      <main className={`flex-1 w-full ${activeScreen === 'inventory' || activeScreen === 'hotel-menu' || activeScreen === 'sector-workspace' || activeScreen === 'qr-customer-view' || activeScreen === 'google-drive-sync' ? 'max-w-none p-0' : 'max-w-2xl mx-auto px-4 pt-4 sm:pt-5'}`}>
         {activeScreen === 'home' && (
           <HomeScreen
             business={business}
@@ -1702,6 +1715,7 @@ export function App() {
             onNavigate={handleNavigate}
             onNavigateToInventory={handleNavigateToInventory}
             onNavigateToQrCategory={handleNavigateToQrCategory}
+            onNavigateToSectorWorkspace={handleNavigateToSectorWorkspace}
             onSelectReceipt={handleOpenReceipt}
             onShareReceipt={handleShareReceipt}
             onOpenCustomerView={(page) => {
@@ -2071,11 +2085,78 @@ export function App() {
           />
         )}
 
-        {activeScreen === 'hotel-menu' && (
-          <HotelMenuScreen
+        {activeScreen === 'hotel-menu' &&
+          (getBusinessTypeConfig(business.businessType).showHotelMenu ? (
+            <HotelMenuScreen
+              business={business}
+              onNavigateHome={() => handleNavigate('home')}
+              onOpenQrCategory={handleNavigateToQrCategory}
+            />
+          ) : (
+            <HomeScreen
+              business={business}
+              stats={stats}
+              activeTemplate={settings.defaultTemplate}
+              onNavigate={handleNavigate}
+              onNavigateToInventory={handleNavigateToInventory}
+              onNavigateToQrCategory={handleNavigateToQrCategory}
+              onNavigateToSectorWorkspace={handleNavigateToSectorWorkspace}
+              onSelectReceipt={handleOpenReceipt}
+              onShareReceipt={handleShareReceipt}
+              onOpenCustomerView={(page) => {
+                setActiveCustomerPage(page);
+                setIsCustomerViewMode(false);
+                setActiveScreen('qr-customer-view');
+              }}
+              onOpenQrScanner={() => setIsQrScannerOpen(true)}
+            />
+          ))}
+
+        {activeScreen === 'sector-workspace' && (
+          <BusinessSectorWorkspaceScreen
             business={business}
+            initialSectionKey={sectorSectionKey}
             onNavigateHome={() => handleNavigate('home')}
-            onOpenQrCategory={handleNavigateToQrCategory}
+            onCreateReceiptWithItem={(item) => {
+              const draftReceipt: Partial<Receipt> = {
+                customerName: item.customerName,
+                customerPhone: item.customerPhone,
+                items: [
+                  {
+                    id: `item-${Date.now()}`,
+                    name: item.name,
+                    quantity: item.quantity,
+                    unitPrice: item.unitPrice,
+                    subtotal: item.unitPrice * item.quantity,
+                  },
+                ],
+                subtotal: item.unitPrice * item.quantity,
+                total: item.unitPrice * item.quantity,
+              };
+              setDuplicateSeed(draftReceipt as Receipt);
+              setReceiptTab('create');
+              setActiveScreen('create-receipt');
+            }}
+            onCreateInvoiceWithItem={(item) => {
+              const draftInvoice: Partial<Receipt> = {
+                customerName: item.customerName,
+                customerPhone: item.customerPhone,
+                items: [
+                  {
+                    id: `item-${Date.now()}`,
+                    name: item.name,
+                    quantity: item.quantity,
+                    unitPrice: item.unitPrice,
+                    subtotal: item.unitPrice * item.quantity,
+                  },
+                ],
+                subtotal: item.unitPrice * item.quantity,
+                total: item.unitPrice * item.quantity,
+              };
+              setDuplicateSeed(draftInvoice as Receipt);
+              setInvoiceTab('create');
+              setActiveScreen('create-invoice');
+            }}
           />
         )}
 
@@ -2193,6 +2274,7 @@ export function App() {
           'settings',
           'qr-hosting',
           'hotel-menu',
+          'sector-workspace',
           'qr-customer-view',
           'upgrade',
           'app-lock-setup',
@@ -2205,6 +2287,8 @@ export function App() {
             activeTemplate={settings.defaultTemplate}
             onNavigate={handleNavigate}
             onNavigateToInventory={handleNavigateToInventory}
+            onNavigateToQrCategory={handleNavigateToQrCategory}
+            onNavigateToSectorWorkspace={handleNavigateToSectorWorkspace}
             onSelectReceipt={handleOpenReceipt}
             onShareReceipt={handleShareReceipt}
             onOpenCustomerView={(page) => {

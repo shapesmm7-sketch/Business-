@@ -14,10 +14,23 @@ import {
   Filter,
   Scan,
 } from 'lucide-react';
-import { InventoryProduct, ProductCategory } from '../types';
+import { InventoryProduct, ProductCategory, ProductUnitConfig } from '../types';
 import { StorageService } from '../services/storage';
 import { formatCurrency } from '../utils/currencies';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { useUsbBarcodeScanner } from '../hooks/useUsbBarcodeScanner';
+import {
+  findProductAndUnitByBarcode,
+  formatInventoryStockLabel,
+  formatQtyNumber,
+  getDefaultSellingUnit,
+  getProductBaseUnit,
+  getSellableUnits,
+  getUnitSellingPrice,
+  isMultiUnitProduct,
+  roundStockQty,
+  toBaseUnits,
+} from '../utils/unitConversion';
 
 export interface SelectedStockItem {
   name: string;
@@ -25,6 +38,10 @@ export interface SelectedStockItem {
   quantity: number;
   inventoryProductId?: string;
   itemId?: string;
+  unitId?: string;
+  unitName?: string;
+  conversionToBase?: number;
+  baseUnitsDeducted?: number;
 }
 
 interface StockProductPickerModalProps {
@@ -47,8 +64,14 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedQuantities, setSelectedQuantities] = useState<Record<string, number>>({});
+  const [selectedUnits, setSelectedUnits] = useState<Record<string, string>>({});
   const [stockFilter, setStockFilter] = useState<'all' | 'inStock' | 'lowStock'>('all');
   const [isScannerOpen, setIsScannerOpen] = useState<boolean>(false);
+
+  const settings = useMemo(() => {
+    if (!isOpen) return StorageService.getSettings();
+    return StorageService.getSettings();
+  }, [isOpen]);
 
   const products: InventoryProduct[] = useMemo(() => {
     if (!isOpen) return [];
@@ -79,43 +102,87 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
         return false;
       }
 
-      // Search query
+      // Search query (includes barcode and unit barcodes)
       if (!q) return true;
       const nameMatch = p.name.toLowerCase().includes(q);
       const itemIdMatch = p.itemId ? p.itemId.toLowerCase().includes(q) : false;
+      const barcodeMatch = p.barcode ? p.barcode.toLowerCase().includes(q) : false;
+      const unitBarcodeMatch = (p.unitConfigs || []).some(
+        (u) => (u.barcode && u.barcode.toLowerCase().includes(q)) || u.unitName.toLowerCase().includes(q)
+      );
       const catName = p.categoryId ? categoryMap.get(p.categoryId)?.name.toLowerCase() : '';
       const catMatch = catName ? catName.includes(q) : false;
       const sizesMatch = p.sizes ? p.sizes.some((s) => s.toLowerCase().includes(q)) : false;
 
-      return nameMatch || itemIdMatch || catMatch || sizesMatch;
+      return nameMatch || itemIdMatch || barcodeMatch || unitBarcodeMatch || catMatch || sizesMatch;
     });
   }, [products, searchQuery, selectedCategory, stockFilter, categoryMap]);
 
+  const resolveActiveUnit = (product: InventoryProduct, overrideUnit?: ProductUnitConfig): ProductUnitConfig => {
+    if (overrideUnit) return overrideUnit;
+    const sellable = getSellableUnits(product);
+    const chosenId = selectedUnits[product.id];
+    return sellable.find((u) => u.id === chosenId) || getDefaultSellingUnit(product);
+  };
+
+  const buildSelectedItem = (
+    product: InventoryProduct,
+    qtyInput: number,
+    overrideUnit?: ProductUnitConfig
+  ): SelectedStockItem => {
+    const unit = resolveActiveUnit(product, overrideUnit);
+    const conversion = unit.conversionToBase > 0 ? unit.conversionToBase : 1;
+    const unitPrice = getUnitSellingPrice(product, unit);
+    const baseUnitsDeducted = toBaseUnits(qtyInput, conversion);
+    return {
+      name: product.name,
+      unitPrice,
+      quantity: roundStockQty(qtyInput),
+      inventoryProductId: product.id,
+      itemId: product.itemId,
+      unitId: unit.id,
+      unitName: unit.unitName,
+      conversionToBase: conversion,
+      baseUnitsDeducted,
+    };
+  };
+
+  const handleSingleSelect = (product: InventoryProduct, overrideUnit?: ProductUnitConfig) => {
+    const qty = selectedQuantities[product.id] || 1;
+    onSelectProduct(buildSelectedItem(product, qty, overrideUnit));
+    onClose();
+  };
+
+  useUsbBarcodeScanner({
+    enabled: isOpen && !isScannerOpen,
+    onScan: (code) => {
+      const { product, matchedUnit } = findProductAndUnitByBarcode(products, code);
+      if (product) {
+        handleSingleSelect(product, matchedUnit);
+      } else {
+        setSearchQuery(code);
+      }
+    },
+  });
+
   if (!isOpen) return null;
 
-  const handleQtyChange = (productId: string, delta: number, maxQty?: number) => {
+  const handleQtyChange = (productId: string, delta: number) => {
     setSelectedQuantities((prev) => {
       const current = prev[productId] || 1;
-      const next = Math.max(1, current + delta);
+      const next = Math.max(0.25, roundStockQty(current + delta));
       return { ...prev, [productId]: next };
     });
   };
 
-  const handleSingleSelect = (product: InventoryProduct) => {
-    const qty = selectedQuantities[product.id] || 1;
-    onSelectProduct({
-      name: product.name,
-      unitPrice: product.sellingPrice || 0,
-      quantity: qty,
-      inventoryProductId: product.id,
-      itemId: product.itemId,
-    });
-    onClose();
+  const handleDirectQtyInput = (productId: string, raw: string) => {
+    const parsed = parseFloat(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setSelectedQuantities((prev) => ({ ...prev, [productId]: 1 }));
+      return;
+    }
+    setSelectedQuantities((prev) => ({ ...prev, [productId]: roundStockQty(parsed) }));
   };
-
-  const selectedCount = Object.keys(selectedQuantities).filter(
-    (id) => selectedQuantities[id] > 0
-  ).length;
 
   const handleAddSelectedMultiple = () => {
     if (!onSelectMultipleProducts) return;
@@ -126,13 +193,7 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
       if (qty > 0) {
         const product = products.find((p) => p.id === productId);
         if (product) {
-          itemsToAdd.push({
-            name: product.name,
-            unitPrice: product.sellingPrice || 0,
-            quantity: qty,
-            inventoryProductId: product.id,
-            itemId: product.itemId,
-          });
+          itemsToAdd.push(buildSelectedItem(product, qty));
         }
       }
     });
@@ -168,7 +229,7 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Select products from inventory to add to this {documentType}
+                Select product &amp; selling unit to add to this {documentType}
               </p>
             </div>
           </div>
@@ -195,7 +256,7 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search product name, item code (#001), size..."
+                placeholder="Search name, code (#001), unit or barcode..."
                 className="w-full pl-9 pr-8 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
                 autoFocus
               />
@@ -300,125 +361,180 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
           ) : (
             filteredProducts.map((product) => {
               const qty = selectedQuantities[product.id] || 1;
+              const sellableUnits = getSellableUnits(product);
+              const activeUnit = resolveActiveUnit(product);
+              const unitPrice = getUnitSellingPrice(product, activeUnit);
+              const baseUnit = getProductBaseUnit(product);
+              const baseDeducted = toBaseUnits(qty, activeUnit.conversionToBase);
               const isOutOfStock = product.quantity <= 0;
               const isLowStock = product.quantity > 0 && product.quantity < 5;
               const category = product.categoryId ? categoryMap.get(product.categoryId) : undefined;
+              const multiUnit = isMultiUnitProduct(product) && sellableUnits.length > 1;
 
               return (
                 <div
                   key={product.id}
                   id={`stock-picker-item-${product.id}`}
-                  className="pt-2 first:pt-0 flex items-center justify-between gap-3 p-2.5 sm:p-3 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/50 transition border border-transparent hover:border-slate-200 dark:hover:border-slate-700/60"
+                  className="pt-2 first:pt-0 flex flex-col gap-2 p-2.5 sm:p-3 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/50 transition border border-transparent hover:border-slate-200 dark:hover:border-slate-700/60"
                 >
-                  {/* Left: Image / Avatar + Details */}
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    {/* Thumbnail or fallback icon */}
-                    <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700/80 overflow-hidden flex items-center justify-center shrink-0 shadow-2xs">
-                      {product.image ? (
-                        <img
-                          src={product.image}
-                          alt={product.name}
-                          className="w-full h-full object-cover"
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        <Package className="w-5 h-5 text-slate-400 dark:text-slate-500" />
-                      )}
-                    </div>
-
-                    {/* Information */}
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {product.itemId && (
-                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                            #{product.itemId}
-                          </span>
-                        )}
-                        <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                          {product.name}
-                        </h3>
-                        {category && (
-                          <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-medium">
-                            {category.name}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Stock indicator and sizes */}
-                      <div className="flex items-center gap-2 text-[11px]">
-                        <span
-                          className={`font-semibold flex items-center gap-1 ${
-                            isOutOfStock
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : isLowStock
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
-                          }`}
-                        >
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full ${
-                              isOutOfStock
-                                ? 'bg-rose-500'
-                                : isLowStock
-                                ? 'bg-amber-500'
-                                : 'bg-emerald-500'
-                            }`}
+                  <div className="flex items-center justify-between gap-3">
+                    {/* Left: Image / Avatar + Details */}
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {/* Thumbnail or fallback icon */}
+                      <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700/80 overflow-hidden flex items-center justify-center shrink-0 shadow-2xs">
+                        {product.image ? (
+                          <img
+                            src={product.image}
+                            alt={product.name}
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
                           />
-                          {isOutOfStock
-                            ? 'Out of stock'
-                            : `${product.quantity} in stock`}
-                        </span>
-
-                        {product.sizes && product.sizes.length > 0 && (
-                          <span className="text-slate-400 text-[10px] truncate">
-                            Sizes: {product.sizes.join(', ')}
-                          </span>
+                        ) : (
+                          <Package className="w-5 h-5 text-slate-400 dark:text-slate-500" />
                         )}
                       </div>
 
-                      {/* Price */}
-                      <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white font-mono">
-                        {formatCurrency(product.sellingPrice || 0, currency)}
+                      {/* Information */}
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {product.itemId && (
+                            <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                              #{product.itemId}
+                            </span>
+                          )}
+                          <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                            {product.name}
+                          </h3>
+                          {category && (
+                            <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-medium">
+                              {category.name}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Stock indicator and sizes */}
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span
+                            className={`font-semibold flex items-center gap-1 ${
+                              isOutOfStock
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : isLowStock
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                isOutOfStock
+                                  ? 'bg-rose-500'
+                                  : isLowStock
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-500'
+                              }`}
+                            />
+                            {isOutOfStock
+                              ? 'Out of stock'
+                              : formatInventoryStockLabel(product, settings.stockDisplayMode)}
+                          </span>
+
+                          {product.sizes && product.sizes.length > 0 && (
+                            <span className="text-slate-400 text-[10px] truncate">
+                              Sizes: {product.sizes.join(', ')}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Price */}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white font-mono">
+                            {formatCurrency(unitPrice, currency)}
+                            <span className="text-[10px] font-sans font-semibold text-slate-500 dark:text-slate-400 ml-1">
+                              / {activeUnit.unitName}
+                            </span>
+                          </span>
+                          {activeUnit.conversionToBase > 1 && (
+                            <span className="text-[10px] font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 px-1.5 py-0.5 rounded-md">
+                              Deducts {formatQtyNumber(baseDeducted)} {baseUnit}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  {/* Right: Quantity Stepper & Add Button */}
-                  <div className="flex items-center gap-2 shrink-0">
-                    {/* Stepper */}
-                    <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5 border border-slate-200 dark:border-slate-700">
+                    {/* Right: Quantity Stepper & Add Button */}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {/* Stepper */}
+                      <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5 border border-slate-200 dark:border-slate-700">
+                        <button
+                          type="button"
+                          onClick={() => handleQtyChange(product.id, -1)}
+                          className="w-6 h-6 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 rounded-md transition text-xs font-bold"
+                          title="Decrease quantity"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="any"
+                          value={qty}
+                          onChange={(e) => handleDirectQtyInput(product.id, e.target.value)}
+                          className="w-11 text-center text-xs font-bold bg-transparent text-slate-900 dark:text-white focus:outline-none"
+                          aria-label="Quantity"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleQtyChange(product.id, 1)}
+                          className="w-6 h-6 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 rounded-md transition text-xs font-bold"
+                          title="Increase quantity"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      {/* Single Add Button */}
                       <button
+                        id={`btn-select-product-${product.id}`}
                         type="button"
-                        onClick={() => handleQtyChange(product.id, -1)}
-                        className="w-6 h-6 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 rounded-md transition text-xs font-bold"
-                        title="Decrease quantity"
+                        onClick={() => handleSingleSelect(product)}
+                        className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs shadow-xs transition active:scale-95 flex items-center gap-1"
                       >
-                        <Minus className="w-3 h-3" />
-                      </button>
-                      <span className="w-6 text-center text-xs font-bold text-slate-900 dark:text-white">
-                        {qty}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleQtyChange(product.id, 1)}
-                        className="w-6 h-6 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 rounded-md transition text-xs font-bold"
-                        title="Increase quantity"
-                      >
-                        <Plus className="w-3 h-3" />
+                        <span>Add</span>
+                        <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
-
-                    {/* Single Add Button */}
-                    <button
-                      id={`btn-select-product-${product.id}`}
-                      type="button"
-                      onClick={() => handleSingleSelect(product)}
-                      className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs shadow-xs transition active:scale-95 flex items-center gap-1"
-                    >
-                      <span>Add</span>
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
                   </div>
+
+                  {/* Selling Unit Selector Row (when product has multiple units) */}
+                  {multiUnit && (
+                    <div className="flex flex-wrap items-center gap-1.5 pl-14">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-0.5">
+                        Unit:
+                      </span>
+                      {sellableUnits.map((u) => {
+                        const isSelected = activeUnit.id === u.id;
+                        return (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() =>
+                              setSelectedUnits((prev) => ({ ...prev, [product.id]: u.id }))
+                            }
+                            className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border transition ${
+                              isSelected
+                                ? 'bg-sky-600 text-white border-sky-600 shadow-2xs'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-sky-400'
+                            }`}
+                          >
+                            {u.unitName}
+                            {u.conversionToBase > 1 ? ` (${formatQtyNumber(u.conversionToBase)} ${baseUnit})` : ''}
+                            {' · '}
+                            {formatCurrency(getUnitSellingPrice(product, u), currency)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               );
             })
@@ -435,9 +551,20 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
             Cancel
           </button>
 
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            Selected product will be added directly into line items
-          </div>
+          {onSelectMultipleProducts && Object.keys(selectedQuantities).length > 1 ? (
+            <button
+              type="button"
+              onClick={handleAddSelectedMultiple}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs transition flex items-center gap-1.5"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Add All Adjusted ({Object.keys(selectedQuantities).length})</span>
+            </button>
+          ) : (
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Selected product &amp; unit will be added directly into line items
+            </div>
+          )}
         </div>
       </div>
 
@@ -446,9 +573,9 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
         isOpen={isScannerOpen}
         currency={currency}
         onClose={() => setIsScannerOpen(false)}
-        onScanResult={({ scannedCode, matchedProduct }) => {
+        onScanResult={({ scannedCode, matchedProduct, matchedUnit }) => {
           if (matchedProduct) {
-            handleSingleSelect(matchedProduct);
+            handleSingleSelect(matchedProduct, matchedUnit);
           } else if (scannedCode) {
             setSearchQuery(scannedCode);
           }

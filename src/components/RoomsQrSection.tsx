@@ -598,7 +598,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-emerald-100/90 font-medium mt-0.5 leading-snug">
-                Add up to {MAX_ROOMS} rooms with photos, price per night, occupancy & amenities. Guests view online and book straight to your WhatsApp.
+                Host photos and prices for your hotel, restaurant, bar, lodge, apartment, or Airbnb rooms and generate a scannable QR code or online link so guests can view them anytime.
               </p>
             </div>
           </div>
@@ -1081,8 +1081,8 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
           </div>
           <div className="space-y-1">
             <h3 className="text-sm font-bold text-slate-800 dark:text-white">No Rooms Added Yet</h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-              Add your hotel, lodge, or apartment rooms with photos, nightly prices, occupancy & amenities so guests can view and book via WhatsApp.
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
+              Host your room photos and prices for hotels, restaurants, bars, lodges, apartments, or Airbnb and generate a scannable QR code or online link so guests can view them easily.
             </p>
           </div>
           <button
@@ -1110,7 +1110,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                   <div>
                     <h3 className="text-base font-black">{editingRoom ? 'Edit Room' : 'Add Room'}</h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Room photos open online with direct WhatsApp booking
+                      Host room photos &amp; prices viewable via QR code or online link
                     </p>
                   </div>
                 </div>

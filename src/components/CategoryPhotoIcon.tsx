@@ -16,6 +16,13 @@ import {
   Utensils,
   Globe,
   MessageCircle,
+  GraduationCap,
+  Pill,
+  Truck,
+  Factory,
+  Wrench,
+  Package,
+  Store,
 } from 'lucide-react';
 
 import {
@@ -48,7 +55,16 @@ export type CategoryPhotoKind =
   | 'receipts-invoices'
   | 'qr-host'
   | 'websites'
-  | 'socials';
+  | 'socials'
+  | 'sector-school'
+  | 'sector-wholesale'
+  | 'sector-retail'
+  | 'sector-supermarket'
+  | 'sector-pharmacy'
+  | 'sector-manufacturing'
+  | 'sector-services'
+  | 'sector-transport'
+  | 'sector-others';
 
 interface CategoryPhotoIconProps {
   kind: CategoryPhotoKind;
@@ -107,6 +123,23 @@ const FallbackLucide: React.FC<{ kind: CategoryPhotoKind }> = ({ kind }) => {
       return <Globe className={cls} />;
     case 'socials':
       return <MessageCircle className={cls} />;
+    case 'sector-school':
+      return <GraduationCap className={cls} />;
+    case 'sector-wholesale':
+      return <Package className={cls} />;
+    case 'sector-retail':
+    case 'sector-supermarket':
+      return <Store className={cls} />;
+    case 'sector-pharmacy':
+      return <Pill className={cls} />;
+    case 'sector-manufacturing':
+      return <Factory className={cls} />;
+    case 'sector-services':
+      return <Wrench className={cls} />;
+    case 'sector-transport':
+      return <Truck className={cls} />;
+    case 'sector-others':
+      return <Briefcase className={cls} />;
   }
 };
 
@@ -463,6 +496,130 @@ const renderDimensionalObjectSvg = (kind: CategoryPhotoKind): React.ReactElement
               fill="#FFFFFF"
             />
           </g>
+        </svg>
+      );
+
+    case 'sector-school':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <defs>
+            <linearGradient id="cphiCapTop" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#1E293B" />
+              <stop offset="100%" stopColor="#0F172A" />
+            </linearGradient>
+            <linearGradient id="cphiBook" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#16A34A" />
+              <stop offset="100%" stopColor="#0B592B" />
+            </linearGradient>
+          </defs>
+          <rect x="17" y="42" width="46" height="22" rx="4" fill="url(#cphiBook)" />
+          <rect x="21" y="46" width="38" height="14" rx="2" fill="#FFFFFF" />
+          <line x1="40" y1="46" x2="40" y2="60" stroke="#CBD5E1" strokeWidth="1.5" />
+          <path d="M40 14L68 27L40 40L12 27L40 14Z" fill="url(#cphiCapTop)" />
+          <path d="M23 32V42C23 45 30.6 48 40 48C49.4 48 57 45 57 42V32L40 40L23 32Z" fill="#334155" />
+          <path d="M62 30V45" stroke="#F59E0B" strokeWidth="2.5" strokeLinecap="round" />
+          <circle cx="62" cy="46.5" r="3" fill="#F59E0B" />
+        </svg>
+      );
+
+    case 'sector-pharmacy':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <rect x="16" y="16" width="48" height="48" rx="12" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.4" />
+          <rect x="34" y="24" width="12" height="32" rx="3" fill="#0E6A33" />
+          <rect x="24" y="34" width="32" height="12" rx="3" fill="#0E6A33" />
+          <g transform="rotate(-35 55 55)">
+            <rect x="44" y="48" width="22" height="11" rx="5.5" fill="#EF4444" stroke="#FFFFFF" strokeWidth="1.5" />
+            <path d="M55 48H60.5C63.5 48 66 50.5 66 53.5C66 56.5 63.5 59 60.5 59H55V48Z" fill="#FFFFFF" />
+          </g>
+        </svg>
+      );
+
+    case 'sector-transport':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <rect x="10" y="23" width="38" height="28" rx="4" fill="#0E6A33" />
+          <rect x="15" y="28" width="28" height="6" rx="2" fill="#A7F3D0" fillOpacity="0.85" />
+          <path d="M48 31H61C63.8 31 66.2 32.8 67.2 35.4L70 43V51H48V31Z" fill="#1E293B" />
+          <path d="M51 35H60.5L64 42H51V35Z" fill="#E2E8F0" />
+          <rect x="10" y="51" width="60" height="4" rx="2" fill="#475569" />
+          <circle cx="24" cy="57" r="7" fill="#0F172A" stroke="#CBD5E1" strokeWidth="2" />
+          <circle cx="24" cy="57" r="2.6" fill="#E2E8F0" />
+          <circle cx="57" cy="57" r="7" fill="#0F172A" stroke="#CBD5E1" strokeWidth="2" />
+          <circle cx="57" cy="57" r="2.6" fill="#E2E8F0" />
+        </svg>
+      );
+
+    case 'sector-manufacturing':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <rect x="12" y="34" width="56" height="32" rx="4" fill="#1E293B" />
+          <path d="M12 34L27 24V34L42 24V34L57 24V34H12Z" fill="#0E6A33" />
+          <rect x="57" y="14" width="9" height="20" rx="2" fill="#475569" />
+          <rect x="18" y="42" width="10" height="8" rx="1.5" fill="#FDE68A" />
+          <rect x="34" y="42" width="10" height="8" rx="1.5" fill="#FDE68A" />
+          <rect x="50" y="42" width="10" height="8" rx="1.5" fill="#FDE68A" />
+          <rect x="33" y="54" width="14" height="12" rx="2" fill="#10B981" />
+        </svg>
+      );
+
+    case 'sector-services':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <rect x="14" y="18" width="52" height="46" rx="8" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.2" />
+          <rect x="14" y="18" width="52" height="12" rx="6" fill="#0E6A33" />
+          <rect x="25" y="12" width="4" height="10" rx="2" fill="#334155" />
+          <rect x="51" y="12" width="4" height="10" rx="2" fill="#334155" />
+          <circle cx="40" cy="46" r="12" fill="#EAF6EC" stroke="#0E6A33" strokeWidth="2" />
+          <path d="M35 46L38.5 49.5L46 42" fill="none" stroke="#0E6A33" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+
+    case 'sector-wholesale':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <rect x="12" y="56" width="56" height="6" rx="2" fill="#B45309" />
+          <rect x="15" y="34" width="23" height="22" rx="3" fill="#D97706" stroke="#92400E" strokeWidth="1" />
+          <rect x="42" y="34" width="23" height="22" rx="3" fill="#F59E0B" stroke="#92400E" strokeWidth="1" />
+          <rect x="28" y="14" width="24" height="20" rx="3" fill="#0E6A33" stroke="#064E23" strokeWidth="1" />
+          <rect x="36" y="14" width="8" height="6" fill="#A7F3D0" />
+          <rect x="23" y="34" width="7" height="5" fill="#FDE68A" />
+          <rect x="50" y="34" width="7" height="5" fill="#FEF3C7" />
+        </svg>
+      );
+
+    case 'sector-supermarket':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <rect x="14" y="16" width="52" height="48" rx="6" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.2" />
+          <rect x="18" y="32" width="44" height="3" rx="1.5" fill="#475569" />
+          <rect x="18" y="50" width="44" height="3" rx="1.5" fill="#475569" />
+          <rect x="21" y="21" width="9" height="11" rx="2" fill="#0E6A33" />
+          <rect x="33" y="23" width="11" height="9" rx="2" fill="#F59E0B" />
+          <rect x="47" y="20" width="10" height="12" rx="2" fill="#EF4444" />
+          <rect x="22" y="39" width="12" height="11" rx="2" fill="#2563EB" />
+          <rect x="37" y="40" width="10" height="10" rx="2" fill="#10B981" />
+          <rect x="50" y="38" width="9" height="12" rx="2" fill="#F97316" />
+        </svg>
+      );
+
+    case 'sector-retail':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <path d="M29 26V21C29 15.5 33.9 11 40 11C46.1 11 51 15.5 51 21V26" fill="none" stroke="#0E6A33" strokeWidth="4" strokeLinecap="round" />
+          <path d="M18 26H62L66 64C66.3 66.2 64.6 68 62.4 68H17.6C15.4 68 13.7 66.2 14 64L18 26Z" fill="#0E6A33" />
+          <circle cx="40" cy="47" r="11" fill="#FFFFFF" />
+          <path d="M35 47L38.5 50.5L45.5 43.5" fill="none" stroke="#0E6A33" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+
+    case 'sector-others':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <rect x="14" y="24" width="52" height="40" rx="7" fill="#0E6A33" />
+          <path d="M30 24V19C30 16.8 31.8 15 34 15H46C48.2 15 50 16.8 50 19V24" fill="none" stroke="#0B592B" strokeWidth="4" />
+          <rect x="14" y="38" width="52" height="5" fill="#08421F" />
+          <rect x="35" y="36" width="10" height="10" rx="2.5" fill="#FDE68A" />
         </svg>
       );
 

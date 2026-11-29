@@ -65,6 +65,7 @@ import { QrDeleteConfirmModal } from './QrDeleteConfirmModal';
 import { FlyerQrPosterModal } from './FlyerQrPosterModal';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { CategoryPhotoIcon } from './CategoryPhotoIcon';
+import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
 
 interface QRCodeHostingScreenProps {
   business: BusinessProfile;
@@ -187,12 +188,23 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   onOpenCustomerView,
   onOpenQrScanner,
 }) => {
+  const typeConfig = getBusinessTypeConfig(business?.businessType);
+  const sanitizeQrCategory = (cat: QrCategoryId | null | undefined): QrCategoryId | null => {
+    if (!cat) return null;
+    if (!typeConfig.showHotelMenu && (cat === 'rooms' || cat === 'menu')) {
+      return null;
+    }
+    return cat;
+  };
+
   // Main Category Selector: 'business' | 'websites' | 'socials' | 'events' | 'rooms' | 'menu' | 'wifi' | 'contacts' | 'location' | null
-  const [qrCategory, setQrCategory] = useState<QrCategoryId | null>(initialCategory);
+  const [qrCategory, setQrCategory] = useState<QrCategoryId | null>(() =>
+    sanitizeQrCategory(initialCategory)
+  );
 
   useEffect(() => {
-    setQrCategory(initialCategory ?? null);
-  }, [initialCategory]);
+    setQrCategory(sanitizeQrCategory(initialCategory));
+  }, [initialCategory, typeConfig.showHotelMenu]);
   const [roomsCount, setRoomsCount] = useState<number>(() => StorageService.getRoomsQrItems().length);
 
   const [pages, setPages] = useState<QRCodeHostedPage[]>(() => StorageService.getHostedQRPages());
@@ -2236,7 +2248,9 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   Website
                 </div>
                 <p className="text-[11px] sm:text-xs text-slate-300/90 font-normal mt-1 leading-snug">
-                  Create items or add photos &amp; files to launch a live website via link or QR code
+                  {business?.businessType
+                    ? typeConfig.qrWebsiteDesc
+                    : 'Create items or add photos & files to launch a live website via link or QR code'}
                 </p>
               </div>
             </button>
@@ -2259,14 +2273,20 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   {t('host_events', business?.language)}
                 </div>
                 <p className="text-[11px] sm:text-xs text-slate-600 dark:text-emerald-100/80 font-normal mt-1 leading-snug">
-                  {t('host_events_desc', business?.language)}
+                  {business?.businessType
+                    ? typeConfig.qrEventsDesc
+                    : t('host_events_desc', business?.language)}
                 </p>
               </div>
             </button>
           </div>
 
           {/* SMALL COMPACT BUTTONS MATCHING HOME STOCK & SALES CARDS */}
-          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 sm:gap-3 pt-0.5">
+          <div
+            className={`grid gap-2.5 sm:gap-3 pt-0.5 ${
+              typeConfig.showHotelMenu ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-2'
+            }`}
+          >
             <button
               id="btn-main-qr-websites"
               type="button"
@@ -2299,37 +2319,41 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               </span>
             </button>
 
-            <button
-              id="btn-text-qr-rooms"
-              type="button"
-              onClick={() => setQrCategory('rooms')}
-              className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-            >
-              <CategoryPhotoIcon
-                kind="hotel-rooms"
-                className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                alt="Rooms"
-              />
-              <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                Rooms{roomsCount > 0 ? ` (${roomsCount})` : ''}
-              </span>
-            </button>
+            {typeConfig.showHotelMenu && (
+              <>
+                <button
+                  id="btn-text-qr-rooms"
+                  type="button"
+                  onClick={() => setQrCategory('rooms')}
+                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <CategoryPhotoIcon
+                    kind="hotel-rooms"
+                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                    alt="Rooms"
+                  />
+                  <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
+                    Rooms{roomsCount > 0 ? ` (${roomsCount})` : ''}
+                  </span>
+                </button>
 
-            <button
-              id="btn-text-qr-menu"
-              type="button"
-              onClick={() => setQrCategory('menu')}
-              className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-            >
-              <CategoryPhotoIcon
-                kind="menu-photos"
-                className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                alt="Menu"
-              />
-              <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                Menu{(activePage?.menuImages?.length || 0) > 0 ? ` (${activePage.menuImages!.length})` : ''}
-              </span>
-            </button>
+                <button
+                  id="btn-text-qr-menu"
+                  type="button"
+                  onClick={() => setQrCategory('menu')}
+                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <CategoryPhotoIcon
+                    kind="menu-photos"
+                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                    alt="Menu"
+                  />
+                  <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
+                    Menu{(activePage?.menuImages?.length || 0) > 0 ? ` (${activePage.menuImages!.length})` : ''}
+                  </span>
+                </button>
+              </>
+            )}
           </div>
 
           {/* BOTTOM TEXT-ICON LINKS: WIFI, EMAIL & CONTACTS, LOCATION */}

@@ -1053,6 +1053,15 @@ export const GoogleDriveService = {
               if (Array.isArray(data.inventoryDebts)) {
                 consolidatedBackup.inventoryDebts = mergeSimpleById(consolidatedBackup.inventoryDebts, data.inventoryDebts);
               }
+              if (Array.isArray(data.suppliers)) {
+                consolidatedBackup.suppliers = mergeSimpleById(consolidatedBackup.suppliers, data.suppliers);
+              }
+              if (Array.isArray(data.stockPurchases)) {
+                consolidatedBackup.stockPurchases = mergeSimpleById(consolidatedBackup.stockPurchases, data.stockPurchases);
+              }
+              if (Array.isArray(data.stockMovements)) {
+                consolidatedBackup.stockMovements = mergeSimpleById(consolidatedBackup.stockMovements, data.stockMovements);
+              }
               if (Array.isArray(data.shoppingListItems)) {
                 consolidatedBackup.shoppingListItems = mergeSimpleById(consolidatedBackup.shoppingListItems, data.shoppingListItems);
               }

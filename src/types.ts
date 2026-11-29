@@ -62,6 +62,11 @@ export interface ReceiptItem {
   quantity: number;
   unitPrice: number;
   subtotal: number;
+  inventoryProductId?: string;
+  unitId?: string;
+  unitName?: string;
+  conversionToBase?: number;
+  baseUnitsDeducted?: number;
 }
 
 export type TemplateFontFamily = 'helvetica' | 'times' | 'courier' | 'playfair' | 'geist';
@@ -89,8 +94,43 @@ export interface TemplateCustomization {
 
 export type CustomTemplateMap = Record<string, TemplateCustomization>;
 
+export type BusinessTypeId =
+  | 'hotels-restaurant'
+  | 'school'
+  | 'wholesale'
+  | 'retail'
+  | 'supermarkets'
+  | 'pharmacy-drug-shop'
+  | 'manufacturing-industrial'
+  | 'services'
+  | 'transport-logistics'
+  | 'others';
+
+export interface SectorRecord {
+  id: string;
+  businessType: BusinessTypeId;
+  sectionKey: string; // e.g., 'students', 'fees', 'batches', 'prescriptions', 'trips', 'fleet', 'production', 'materials', 'bookings', 'bulk_orders', 'shelf_items', 'preorders', 'tasks'
+  title: string;
+  subtitle?: string;
+  codeOrRef?: string;
+  category?: string;
+  partyName?: string; // Student/Parent/Patient/Driver/Client/Supplier
+  partyPhone?: string;
+  amount?: number;
+  amountPaid?: number;
+  quantity?: number;
+  unit?: string;
+  date?: string; // YYYY-MM-DD or scheduled date
+  dueOrExpiryDate?: string; // YYYY-MM-DD (expiry date, due date, return date)
+  status?: string; // e.g. 'Active', 'Paid', 'Pending', 'Completed', 'In Transit', 'Expiring Soon'
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BusinessProfile {
   name: string;
+  businessType?: BusinessTypeId;
   country?: string;
   countryCode?: string; // ISO 2-letter country code e.g. 'UG', 'KE', 'NG', 'US'
   dialCode?: string; // Dialing code e.g. '+256', '+254', '+234', '+1'
@@ -153,6 +193,13 @@ export interface Receipt {
   accentColor?: string; // Optional receipt-specific override accent color
   customTheme?: TemplateCustomization; // Optional full template customization override
   businessSnapshot: BusinessProfile;
+  appliedStockDeductions?: {
+    productId: string;
+    productName: string;
+    unitName?: string;
+    unitQuantity?: number;
+    baseUnitsDeducted: number;
+  }[];
 }
 
 export interface ThermalPrinterDevice {
@@ -183,6 +230,25 @@ export interface AppSettings {
   darkMode: boolean;
   hapticsEnabled: boolean;
   defaultPrinter?: ThermalPrinterDevice;
+  allowNegativeInventory?: boolean;
+  stockDisplayMode?: StockDisplayMode;
+}
+
+export type StockDisplayMode = 'breakdown' | 'base' | 'both';
+
+export interface ProductUnitConfig {
+  id: string;
+  unitName: string;
+  conversionToBase: number; // Must be > 0. Base unit = 1
+  parentUnitId?: string; // Optional hierarchy parent (e.g. Carton -> Packet)
+  parentUnitQty?: number; // Optional qty of parent unit per 1 of this unit
+  purchasePrice?: number; // Purchase cost per 1 of this unit
+  sellingPrice: number; // Selling price per 1 of this unit
+  barcode?: string; // Distinct barcode for this packaging unit
+  isBase?: boolean;
+  isPurchaseDefault?: boolean;
+  isSellingDefault?: boolean;
+  isSellable?: boolean;
 }
 
 export interface InventoryProduct {
@@ -194,11 +260,18 @@ export interface InventoryProduct {
   image?: string;
   sizes?: string[];
   color?: string;
-  quantity: number;
+  quantity: number; // Always stored canonically in base units
   stockQuantity?: number; // Synonym/alias for quantity
-  unit?: string;
-  costPrice: number;
-  sellingPrice: number;
+  unit?: string; // Canonical/base unit label
+  baseUnit?: string; // Explicit smallest tracking unit name (e.g. 'matchbox', 'tablet', 'kg')
+  purchaseUnit?: string; // Default purchase unit name (e.g. 'box', 'carton', 'sack')
+  purchaseConversion?: number; // Number of base units in 1 purchase unit
+  purchaseUnitCost?: number; // Purchase price per 1 purchase unit
+  multiUnitEnabled?: boolean;
+  unitConfigs?: ProductUnitConfig[];
+  allowNegativeStock?: boolean;
+  costPrice: number; // Canonical cost per base unit
+  sellingPrice: number; // Canonical selling price per base unit
   taxPercent: number;
   categoryId?: string; // product category referencing ProductCategory
   category?: string; // Legacy or direct category name alias
@@ -211,18 +284,86 @@ export interface InventorySale {
   productId?: string;
   itemId?: string;
   productName: string;
-  quantity: number;
+  quantity: number; // Quantity sold in chosen unitName
+  unitId?: string;
+  unitName?: string; // e.g., 'Box', 'Matchbox', 'Carton'
+  conversionToBase?: number; // Base units per 1 selling unit
+  baseUnitsDeducted?: number; // Exact base units deducted (quantity * conversionToBase)
+  costPerBaseUnit?: number;
   size?: string;
   color?: string;
-  costPrice: number;
-  sellingPrice: number;
+  costPrice: number; // Cost per chosen selling unit
+  sellingPrice: number; // Selling price per chosen selling unit
   totalPrice: number;
   profit: number;
   customerName?: string;
   categoryId?: string; // product category referencing ProductCategory
   date: string; // YYYY-MM-DD
   createdAt: string;
-  remainingStock?: number; // Stock balance remaining right after this sale
+  remainingStock?: number; // Stock balance remaining (in base units) right after this sale
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface StockPurchase {
+  id: string;
+  productId: string;
+  productName: string;
+  supplierId?: string;
+  supplierName?: string;
+  unitId?: string;
+  unitName: string;
+  quantityInUnit: number;
+  conversionToBase: number;
+  baseUnitsAdded: number;
+  unitCost: number;
+  totalCost: number;
+  date: string; // YYYY-MM-DD
+  notes?: string;
+  createdAt: string;
+}
+
+export type StockMovementType =
+  | 'initial'
+  | 'purchase'
+  | 'sale'
+  | 'receipt_sale'
+  | 'return'
+  | 'damage'
+  | 'loss'
+  | 'adjustment'
+  | 'sale_edit'
+  | 'sale_delete'
+  | 'receipt_edit'
+  | 'receipt_delete';
+
+export interface StockMovement {
+  id: string;
+  productId: string;
+  productName: string;
+  type: StockMovementType;
+  unitName: string;
+  unitQuantity: number;
+  conversionToBase: number;
+  baseDelta: number; // Positive for stock in, negative for stock out
+  stockBeforeBase: number;
+  stockAfterBase: number;
+  unitCostPerBase?: number;
+  totalValue?: number;
+  partyName?: string;
+  referenceId?: string;
+  reason?: string;
+  date: string; // YYYY-MM-DD
+  createdAt: string;
 }
 
 export interface InventoryExpense {
@@ -415,6 +556,9 @@ export interface AppBackupData {
   inventorySales?: InventorySale[];
   inventoryExpenses?: InventoryExpense[];
   inventoryDebts?: InventoryDebt[];
+  suppliers?: Supplier[];
+  stockPurchases?: StockPurchase[];
+  stockMovements?: StockMovement[];
   shoppingListItems?: ShoppingListItem[];
   shoppingCategories?: ShoppingCategory[];
   productCategories?: ProductCategory[];
@@ -432,6 +576,7 @@ export interface AppBackupData {
   eventsQrItems?: EventQrItem[];
   deletedEventIds?: string[];
   roomsQrItems?: RoomQrItem[];
+  sectorRecords?: SectorRecord[];
 }
 
 export type SocialPlatform =
@@ -649,6 +794,7 @@ export type ActiveScreen =
   | 'settings'
   | 'qr-hosting'
   | 'hotel-menu'
+  | 'sector-workspace'
   | 'qr-customer-view'
   | 'upgrade'
   | 'app-lock-setup'

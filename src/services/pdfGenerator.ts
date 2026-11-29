@@ -1507,7 +1507,7 @@ export const PdfGenerator = {
       doc.text(itemName, margin + 4, y + 6);
 
       doc.setTextColor(sc.bodySubRgb[0], sc.bodySubRgb[1], sc.bodySubRgb[2]);
-      doc.text(String(item.quantity), margin + 105, y + 6, { align: 'center' });
+      doc.text(`${item.quantity}${item.unitName ? ` ${item.unitName}` : ''}`, margin + 105, y + 6, { align: 'center' });
       doc.text(formatCurrency(item.unitPrice, currency), margin + 140, y + 6, { align: 'right' });
 
       doc.setFont('helvetica', 'bold');
@@ -1791,7 +1791,7 @@ export const PdfGenerator = {
     doc.setTextColor(sc.bodyRgb[0], sc.bodyRgb[1], sc.bodyRgb[2]);
     receipt.items.forEach((item) => {
       doc.text(item.name, margin, y);
-      doc.text(String(item.quantity), margin + 110, y, { align: 'center' });
+      doc.text(`${item.quantity}${item.unitName ? ` ${item.unitName}` : ''}`, margin + 110, y, { align: 'center' });
       doc.text(formatCurrency(item.unitPrice, currency), margin + 140, y, { align: 'right' });
       doc.text(formatCurrency(item.subtotal, currency), pageWidth - margin, y, { align: 'right' });
       y += 7;
@@ -2052,7 +2052,7 @@ export const PdfGenerator = {
 
     receipt.items.forEach((item) => {
       doc.text(item.name, margin, y);
-      doc.text(String(item.quantity), margin + 110, y, { align: 'center' });
+      doc.text(`${item.quantity}${item.unitName ? ` ${item.unitName}` : ''}`, margin + 110, y, { align: 'center' });
       doc.text(formatCurrency(item.subtotal, currency), pageWidth - margin, y, { align: 'right' });
       y += 7;
     });
@@ -2334,7 +2334,7 @@ export const PdfGenerator = {
       }
       doc.setTextColor(sc.bodyRgb[0], sc.bodyRgb[1], sc.bodyRgb[2]);
       doc.text(item.name, margin + 3, y + 5.5);
-      doc.text(String(item.quantity), margin + 105, y + 5.5, { align: 'center' });
+      doc.text(`${item.quantity}${item.unitName ? ` ${item.unitName}` : ''}`, margin + 105, y + 5.5, { align: 'center' });
       doc.text(formatCurrency(item.unitPrice, currency), margin + 140, y + 5.5, { align: 'right' });
       doc.text(formatCurrency(item.subtotal, currency), pageWidth - margin - 3, y + 5.5, { align: 'right' });
       y += 8;
@@ -2544,7 +2544,7 @@ export const PdfGenerator = {
     receipt.items.forEach((item) => {
       const shortName = item.name.length > 18 ? item.name.substring(0, 18) + '..' : item.name;
       doc.text(shortName, margin, y);
-      doc.text(String(item.quantity), margin + 38, y, { align: 'center' });
+      doc.text(`${item.quantity}${item.unitName ? ` ${item.unitName}` : ''}`, margin + 38, y, { align: 'center' });
       doc.text(formatCurrency(item.subtotal, currency), rollWidth - margin, y, { align: 'right' });
       y += 4;
     });

@@ -38,6 +38,7 @@ import { getLanguageByCode } from '../data/languages';
 import { t } from '../utils/i18n';
 import { StorageService } from '../services/storage';
 import { PushNotificationService } from '../services/pushNotificationService';
+import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
 
 interface HeaderProps {
   business: BusinessProfile;
@@ -317,7 +318,7 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </div>
               <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-tight mt-0.5 truncate max-w-[140px] sm:max-w-[220px]">
-                Business Manager
+                {getBusinessTypeConfig(business.businessType).headerSubtitle}
               </div>
             </div>
           </button>

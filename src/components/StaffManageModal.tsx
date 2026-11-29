@@ -4285,7 +4285,9 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
         documentType="receipt"
         onClose={() => setIsStockPickerOpen(false)}
         onSelectProduct={(item: SelectedStockItem) => {
-          const qtyPrefix = item.quantity > 1 ? `${item.quantity}x ` : '';
+          const qtyPrefix = item.quantity > 1 || item.unitName
+            ? `${item.quantity}${item.unitName ? ` ${item.unitName}` : 'x'} `
+            : '';
           setSaleItem(`${qtyPrefix}${item.name}`);
           const calculatedTotal = item.unitPrice * (item.quantity || 1);
           if (calculatedTotal > 0) {
@@ -4300,13 +4302,15 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
         isOpen={isBarcodeScannerOpen}
         currency={currency}
         onClose={() => setIsBarcodeScannerOpen(false)}
-        onScanResult={({ scannedCode, matchedProduct }) => {
+        onScanResult={({ scannedCode, matchedProduct, matchedUnit }) => {
           if (matchedProduct) {
-            setSaleItem(matchedProduct.name);
-            if ((matchedProduct.sellingPrice || 0) > 0) {
-              setSaleAmount(String(matchedProduct.sellingPrice));
+            const unitLabel = matchedUnit ? ` (${matchedUnit.unitName})` : '';
+            const price = matchedUnit?.sellingPrice ?? matchedProduct.sellingPrice ?? 0;
+            setSaleItem(`${matchedProduct.name}${unitLabel}`);
+            if (price > 0) {
+              setSaleAmount(String(price));
             }
-            showToast(`Selected "${matchedProduct.name}" from scanned barcode`);
+            showToast(`Selected "${matchedProduct.name}"${unitLabel} from scanned barcode`);
           } else if (scannedCode) {
             setSaleItem(`Barcode Item #${scannedCode}`);
             showToast(`Added scanned barcode #${scannedCode}`);

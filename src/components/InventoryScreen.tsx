@@ -68,8 +68,34 @@ import {
   Wallet,
   ChevronLeft,
   BarChart2,
+  History,
+  Truck,
+  ArrowRightLeft,
+  SlidersHorizontal,
 } from 'lucide-react';
-import { BusinessProfile, InventoryProduct, InventorySale, InventoryExpense, InventoryDebt, InventoryTab, ShoppingListItem, ShoppingCategory, ProductCategory, Customer, BusinessAgent, BusinessWorker, StaffSaleRecord, AgentLedgerRecord } from '../types';
+import {
+  BusinessProfile,
+  InventoryProduct,
+  InventorySale,
+  InventoryExpense,
+  InventoryDebt,
+  InventoryTab,
+  ShoppingListItem,
+  ShoppingCategory,
+  ProductCategory,
+  Customer,
+  BusinessAgent,
+  BusinessWorker,
+  StaffSaleRecord,
+  AgentLedgerRecord,
+  ProductUnitConfig,
+  Supplier,
+  StockPurchase,
+  StockMovement,
+  StockDisplayMode,
+  AppSettings,
+  SectorRecord,
+} from '../types';
 import { StorageService } from '../services/storage';
 import { AdMobService, ADMOB_UNITS } from '../services/admobService';
 import { AdMobNativeAd } from './AdMobNativeAd';
@@ -81,6 +107,29 @@ import { PhoneInputField } from './PhoneInputField';
 import { jsPDF } from 'jspdf';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { CategoryPhotoIcon, CategoryPhotoKind } from './CategoryPhotoIcon';
+import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
+import {
+  MULTI_UNIT_PRESETS,
+  findProductAndUnitByBarcode,
+  formatBaseStock,
+  formatInventoryStockLabel,
+  formatQtyNumber,
+  formatStockBreakdown,
+  getCostPerBaseUnit,
+  getDefaultSellingUnit,
+  getProductBaseUnit,
+  getProductStockValuation,
+  getSellableUnits,
+  getUnitCost,
+  getUnitSellingPrice,
+  isMultiUnitProduct,
+  normalizeProductUnits,
+  roundCurrency,
+  roundStockQty,
+  toBaseUnits,
+  validateUnitConfigs,
+} from '../utils/unitConversion';
+import { useUsbBarcodeScanner } from '../hooks/useUsbBarcodeScanner';
 
 interface InventoryScreenProps {
   business: BusinessProfile;
@@ -138,39 +187,44 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setLocalEntryOrigin(entryOrigin);
   }, [initialTab, initialCategory, entryOrigin, resetTick]);
 
+  const typeConfig = getBusinessTypeConfig(business?.businessType);
+  const isSchoolMode = business?.businessType === 'school';
+
   const getSectionMeta = (
     tab: InventoryTab
   ): { title: string; subtitle: string; photoKind: CategoryPhotoKind } => {
     const lang = business?.language;
+    const invLabels = typeConfig.inventoryLabels;
+    const hasCustomType = Boolean(business?.businessType);
     switch (tab) {
       case 'stock':
         return {
-          title: t('stock', lang) || 'Stock',
-          subtitle: 'Manage products & stock levels',
+          title: hasCustomType ? invLabels.stockTitle : (t('stock', lang) || invLabels.stockTitle),
+          subtitle: invLabels.stockSub,
           photoKind: 'stock',
         };
       case 'sales':
         return {
-          title: t('sales_record', lang) || 'Sales',
-          subtitle: 'Record & track daily sales',
+          title: hasCustomType ? invLabels.salesTitle : (t('sales_record', lang) || invLabels.salesTitle),
+          subtitle: invLabels.salesSub,
           photoKind: 'sales',
         };
       case 'shoppingList':
         return {
-          title: t('shopping_list', lang) || 'Shopping List',
-          subtitle: 'Items to buy & budget',
+          title: hasCustomType ? invLabels.shoppingTitle : 'List',
+          subtitle: invLabels.shoppingSub,
           photoKind: 'shopping-list',
         };
       case 'expense':
         return {
-          title: t('expenses', lang) || 'Expenses',
-          subtitle: 'Track business spending',
+          title: hasCustomType ? invLabels.expensesTitle : (t('expenses', lang) || invLabels.expensesTitle),
+          subtitle: invLabels.expensesSub,
           photoKind: 'expenses',
         };
       case 'debts':
         return {
-          title: t('debtors', lang) || 'Debts',
-          subtitle: 'Customer credits & demands',
+          title: hasCustomType ? invLabels.debtsTitle : (t('debtors', lang) || invLabels.debtsTitle),
+          subtitle: invLabels.debtsSub,
           photoKind: 'debts',
         };
       case 'report':
@@ -181,8 +235,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         };
       case 'customers':
         return {
-          title: t('clients', lang) || 'Clients',
-          subtitle: 'Customer contacts & addresses',
+          title: hasCustomType ? invLabels.clientsTitle : (t('clients', lang) || invLabels.clientsTitle),
+          subtitle: invLabels.clientsSub,
           photoKind: 'clients',
         };
       case 'agents':
@@ -193,8 +247,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         };
       case 'workers':
         return {
-          title: t('staff', lang) || 'Staff',
-          subtitle: 'Team members & records',
+          title: hasCustomType ? invLabels.staffTitle : (t('staff', lang) || invLabels.staffTitle),
+          subtitle: invLabels.staffSub,
           photoKind: 'staff',
         };
       default:
@@ -215,6 +269,29 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [expenses, setExpenses] = useState<InventoryExpense[]>(() => StorageService.getInventoryExpenses());
   const [debts, setDebts] = useState<InventoryDebt[]>(() => StorageService.getInventoryDebts());
   const [stats, setStats] = useState(() => StorageService.getInventoryStats());
+  const [suppliers, setSuppliers] = useState<Supplier[]>(() => StorageService.getSuppliers());
+  const [stockPurchases, setStockPurchases] = useState<StockPurchase[]>(() => StorageService.getStockPurchases());
+  const [stockMovements, setStockMovements] = useState<StockMovement[]>(() => StorageService.getStockMovements());
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => StorageService.getSettings());
+  const [schoolStudentRecords, setSchoolStudentRecords] = useState<SectorRecord[]>(() =>
+    StorageService.getSectorRecords('school').filter((r) => r.sectionKey === 'students')
+  );
+
+  const stockDisplayMode: StockDisplayMode = appSettings.stockDisplayMode || 'both';
+  const allowNegativeInventory = Boolean(appSettings.allowNegativeInventory);
+
+  const handleChangeStockDisplayMode = (mode: StockDisplayMode) => {
+    const next = { ...StorageService.getSettings(), stockDisplayMode: mode };
+    StorageService.saveSettings(next);
+    setAppSettings(next);
+  };
+
+  const handleToggleNegativeInventory = () => {
+    const next = { ...StorageService.getSettings(), allowNegativeInventory: !allowNegativeInventory };
+    StorageService.saveSettings(next);
+    setAppSettings(next);
+    showToast(next.allowNegativeInventory ? 'Negative stock sales enabled' : 'Negative stock protection enabled');
+  };
 
   useEffect(() => {
     const handleSync = () => {
@@ -225,6 +302,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       setExpenses(StorageService.getInventoryExpenses());
       setDebts(StorageService.getInventoryDebts());
       setStats(StorageService.getInventoryStats());
+      setSuppliers(StorageService.getSuppliers());
+      setStockPurchases(StorageService.getStockPurchases());
+      setStockMovements(StorageService.getStockMovements());
+      setAppSettings(StorageService.getSettings());
+      setSchoolStudentRecords(
+        StorageService.getSectorRecords('school').filter((r) => r.sectionKey === 'students')
+      );
       setCustomers(StorageService.getCustomers());
       setAgents(StorageService.getAgents());
       setWorkers(StorageService.getWorkers());
@@ -237,11 +321,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     window.addEventListener('brivu_auth_changed', handleSync);
     window.addEventListener('storage_updated', handleSync);
     window.addEventListener('brivu_data_restored', handleSync);
+    window.addEventListener('brivu_data_refreshed', handleSync);
+    window.addEventListener('brivu_inventory_changed', handleSync);
     window.addEventListener('storage', handleSync);
     return () => {
       window.removeEventListener('brivu_auth_changed', handleSync);
       window.removeEventListener('storage_updated', handleSync);
       window.removeEventListener('brivu_data_restored', handleSync);
+      window.removeEventListener('brivu_data_refreshed', handleSync);
+      window.removeEventListener('brivu_inventory_changed', handleSync);
       window.removeEventListener('storage', handleSync);
     };
   }, []);
@@ -282,24 +370,56 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [editSaleQuantity, setEditSaleQuantity] = useState<number>(1);
   const [editSalePrice, setEditSalePrice] = useState<number>(0);
   const [editSaleCustomer, setEditSaleCustomer] = useState<string>('');
+  const [editSaleUnitId, setEditSaleUnitId] = useState<string>('');
 
   const handleStartEditSale = (sale: InventorySale) => {
     setEditingSale(sale);
     setEditSaleQuantity(sale.quantity);
     setEditSalePrice(sale.sellingPrice);
     setEditSaleCustomer(sale.customerName || '');
+    setEditSaleUnitId(sale.unitId || '');
   };
 
   const handleSaveEditSale = () => {
     if (!editingSale) return;
-    StorageService.updateInventorySale(editingSale.id, {
-      quantity: editSaleQuantity,
+    const validQty = roundStockQty(editSaleQuantity);
+    if (!Number.isFinite(validQty) || validQty <= 0) {
+      showToast('Quantity must be greater than 0');
+      return;
+    }
+
+    const linkedProd = editingSale.productId
+      ? products.find((p) => p.id === editingSale.productId)
+      : undefined;
+    let unitUpdate: Partial<InventorySale> = {};
+    if (linkedProd) {
+      const units = getSellableUnits(linkedProd);
+      const chosen = units.find((u) => u.id === editSaleUnitId) || units.find((u) => u.unitName === editingSale.unitName) || getDefaultSellingUnit(linkedProd);
+      if (chosen) {
+        const costPerBase = getCostPerBaseUnit(linkedProd);
+        unitUpdate = {
+          unitId: chosen.id,
+          unitName: chosen.unitName,
+          conversionToBase: chosen.conversionToBase,
+          baseUnitsDeducted: toBaseUnits(validQty, chosen.conversionToBase),
+          costPerBaseUnit: costPerBase,
+        };
+      }
+    }
+
+    const ok = StorageService.updateInventorySale(editingSale.id, {
+      quantity: validQty,
       sellingPrice: editSalePrice,
       customerName: editSaleCustomer,
+      ...unitUpdate,
     });
-    setSales(StorageService.getInventorySales());
+    if (!ok) {
+      showToast('Insufficient stock for the updated quantity/unit!');
+      return;
+    }
+    refreshData();
     setEditingSale(null);
-    setToastMessage('Sale updated successfully');
+    showToast('Sale updated successfully');
   };
 
   // Logged-in account state (for showing header Cloud Sync button)
@@ -479,6 +599,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setCustomers(StorageService.getCustomers());
     setAgents(StorageService.getAgents());
     setWorkers(StorageService.getWorkers());
+    setSuppliers(StorageService.getSuppliers());
+    setStockPurchases(StorageService.getStockPurchases());
+    setStockMovements(StorageService.getStockMovements());
+    setSchoolStudentRecords(
+      StorageService.getSectorRecords('school').filter((r) => r.sectionKey === 'students')
+    );
+    setAppSettings(StorageService.getSettings());
     setStats(StorageService.getInventoryStats());
   };
 
@@ -826,6 +953,76 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [brokenImageKeys, setBrokenImageKeys] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Multi-Unit Inventory & Unit Conversion states (Add/Edit Product Form)
+  const [baseUnit, setBaseUnit] = useState<string>('pcs');
+  const [multiUnitEnabled, setMultiUnitEnabled] = useState<boolean>(false);
+  const [showUnitsSection, setShowUnitsSection] = useState<boolean>(false);
+  const [purchaseUnit, setPurchaseUnit] = useState<string>('');
+  const [purchaseConversion, setPurchaseConversion] = useState<string>('1');
+  const [purchaseUnitCost, setPurchaseUnitCost] = useState<string>('');
+  const [initialPurchaseQty, setInitialPurchaseQty] = useState<string>('');
+  const [unitConfigs, setUnitConfigs] = useState<ProductUnitConfig[]>([]);
+  const [allowProductNegativeStock, setAllowProductNegativeStock] = useState<boolean>(false);
+  const [unitBarcodeScanTargetId, setUnitBarcodeScanTargetId] = useState<string | null>(null);
+
+  const resetUnitFormState = () => {
+    setBaseUnit('pcs');
+    setMultiUnitEnabled(false);
+    setShowUnitsSection(false);
+    setPurchaseUnit('');
+    setPurchaseConversion('1');
+    setPurchaseUnitCost('');
+    setInitialPurchaseQty('');
+    setUnitConfigs([]);
+    setAllowProductNegativeStock(false);
+    setUnitBarcodeScanTargetId(null);
+  };
+
+  const applyMultiUnitPreset = (presetId: string) => {
+    const preset = MULTI_UNIT_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    const baseSelling = parseFloat(sellingPrice) || 0;
+    const baseCost = parseFloat(costPrice) || 0;
+    setBaseUnit(preset.baseUnit);
+    setMultiUnitEnabled(true);
+    setShowUnitsSection(true);
+    setPurchaseUnit(preset.purchaseUnit);
+    setPurchaseConversion(String(preset.purchaseConversion));
+    if (baseCost > 0) {
+      setPurchaseUnitCost(String(roundCurrency(baseCost * preset.purchaseConversion)));
+    }
+    setUnitConfigs(
+      preset.extraUnits.map((u, idx) => ({
+        id: `unit-${Date.now()}-${idx}-${u.unitName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        unitName: u.unitName,
+        conversionToBase: u.conversionToBase,
+        sellingPrice: baseSelling > 0 ? roundCurrency(baseSelling * u.conversionToBase) : 0,
+        purchasePrice:
+          u.unitName.toLowerCase() === preset.purchaseUnit.toLowerCase() && baseCost > 0
+            ? roundCurrency(baseCost * u.conversionToBase)
+            : undefined,
+        isBase: false,
+        isPurchaseDefault: u.unitName.toLowerCase() === preset.purchaseUnit.toLowerCase(),
+        isSellable: u.isSellable !== false,
+      }))
+    );
+    showToast(`Applied "${preset.label}" template`);
+  };
+
+  const handleAddCustomSellingUnit = () => {
+    const baseSelling = parseFloat(sellingPrice) || 0;
+    const newRow: ProductUnitConfig = {
+      id: `unit-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      unitName: '',
+      conversionToBase: 10,
+      sellingPrice: baseSelling > 0 ? roundCurrency(baseSelling * 10) : 0,
+      isBase: false,
+      isSellable: true,
+    };
+    setUnitConfigs((prev) => [...prev, newRow]);
+    setMultiUnitEnabled(true);
+  };
+
   const autoGenerateItemId = () => {
     const nextId = StorageService.getNextInventoryItemId();
     setItemId(nextId);
@@ -911,9 +1108,92 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       return;
     }
 
-    const cost = parseFloat(costPrice) || 0;
-    const selling = parseFloat(sellingPrice) || 0;
-    const tax = parseFloat(taxPercent) || 0;
+    const trimmedBaseUnit = baseUnit.trim() || 'pcs';
+    const cost = Math.max(0, parseFloat(costPrice) || 0);
+    const selling = Math.max(0, parseFloat(sellingPrice) || 0);
+    const tax = Math.max(0, parseFloat(taxPercent) || 0);
+    const purchConvNum = parseFloat(purchaseConversion) || 1;
+    const purchCostNum = parseFloat(purchaseUnitCost) || 0;
+    const trimmedPurchaseUnit = purchaseUnit.trim() || trimmedBaseUnit;
+
+    let finalUnitConfigs: ProductUnitConfig[] | undefined = undefined;
+    let derivedCostPerBase = cost;
+
+    if (multiUnitEnabled || unitConfigs.length > 0 || trimmedPurchaseUnit.toLowerCase() !== trimmedBaseUnit.toLowerCase() || purchConvNum > 1) {
+      if (purchConvNum <= 0 || !Number.isFinite(purchConvNum)) {
+        showToast('Purchase unit conversion quantity must be greater than 0.');
+        return;
+      }
+      if (purchCostNum > 0 && purchConvNum > 0) {
+        derivedCostPerBase = roundCurrency(purchCostNum / purchConvNum);
+      }
+
+      const assembled: ProductUnitConfig[] = [
+        {
+          id: 'unit-base',
+          unitName: trimmedBaseUnit,
+          conversionToBase: 1,
+          purchasePrice: derivedCostPerBase,
+          sellingPrice: selling,
+          barcode: targetItemId,
+          isBase: true,
+          isSellable: true,
+        },
+      ];
+
+      for (const uc of unitConfigs) {
+        if (!uc.unitName.trim() && unitConfigs.length === 1 && !multiUnitEnabled) continue;
+        assembled.push({
+          ...uc,
+          unitName: uc.unitName.trim(),
+          conversionToBase: Number(uc.conversionToBase),
+          sellingPrice: Math.max(0, Number(uc.sellingPrice) || 0),
+          purchasePrice: uc.purchasePrice !== undefined ? Math.max(0, Number(uc.purchasePrice) || 0) : undefined,
+          barcode: uc.barcode?.trim() || undefined,
+          isBase: false,
+          isSellable: uc.isSellable !== false,
+        });
+      }
+
+      if (
+        trimmedPurchaseUnit.toLowerCase() !== trimmedBaseUnit.toLowerCase() &&
+        !assembled.some((u) => u.unitName.toLowerCase() === trimmedPurchaseUnit.toLowerCase())
+      ) {
+        assembled.push({
+          id: `unit-purch-${Date.now()}`,
+          unitName: trimmedPurchaseUnit,
+          conversionToBase: roundStockQty(purchConvNum),
+          purchasePrice: purchCostNum > 0 ? purchCostNum : roundCurrency(derivedCostPerBase * purchConvNum),
+          sellingPrice: selling > 0 ? roundCurrency(selling * purchConvNum) : 0,
+          isBase: false,
+          isPurchaseDefault: true,
+          isSellable: true,
+        });
+      }
+
+      const validation = validateUnitConfigs(trimmedBaseUnit, assembled);
+      if (!validation.valid) {
+        showToast(validation.error || 'Please check your unit configuration.');
+        return;
+      }
+
+      // Check barcode collisions against other products
+      for (const u of assembled) {
+        if (!u.barcode) continue;
+        const matched = findProductAndUnitByBarcode(
+          products.filter((p) => p.id !== editingProductId),
+          u.barcode
+        );
+        if (matched) {
+          showToast(`Barcode "${u.barcode}" on unit "${u.unitName}" is already used by "${matched.product.name}".`);
+          return;
+        }
+      }
+
+      finalUnitConfigs = assembled;
+    }
+
+    const canonicalQty = roundStockQty(allowProductNegativeStock || allowNegativeInventory ? quantity : Math.max(0, quantity));
 
     const product: InventoryProduct = {
       id: editingProductId || `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -924,8 +1204,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       image,
       sizes: selectedSizes.length > 0 ? selectedSizes : undefined,
       color: productColor.trim() || undefined,
-      quantity: Math.max(0, quantity),
-      costPrice: cost,
+      quantity: canonicalQty,
+      unit: trimmedBaseUnit,
+      baseUnit: trimmedBaseUnit,
+      purchaseUnit: trimmedPurchaseUnit,
+      purchaseConversion: purchConvNum > 0 ? roundStockQty(purchConvNum) : 1,
+      purchaseUnitCost: purchCostNum > 0 ? purchCostNum : roundCurrency(derivedCostPerBase * (purchConvNum > 0 ? purchConvNum : 1)),
+      unitConfigs: finalUnitConfigs,
+      multiUnitEnabled: Boolean(finalUnitConfigs && finalUnitConfigs.length > 1),
+      allowNegativeStock: allowProductNegativeStock || undefined,
+      costPrice: derivedCostPerBase,
       sellingPrice: selling,
       taxPercent: tax,
       categoryId: productCategoryId || undefined,
@@ -957,6 +1245,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setCostPrice('0.0');
     setSellingPrice('0.0');
     setTaxPercent('0');
+    resetUnitFormState();
     setItemId(StorageService.getNextInventoryItemId());
     setShowAddProductInline(false);
     setShowInlineCategoryInput(false);
@@ -996,6 +1285,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const startEditProduct = (prod: InventoryProduct) => {
+    const norm = normalizeProductUnits(prod);
     setEditingProductId(prod.id);
     setItemId(prod.itemId);
     setName(prod.name);
@@ -1005,10 +1295,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSelectedSizes(prod.sizes || []);
     setShowSizes((prod.sizes && prod.sizes.length > 0) || false);
     setProductColor(prod.color || '');
-    setQuantity(prod.quantity);
-    setCostPrice(String(prod.costPrice));
-    setSellingPrice(String(prod.sellingPrice));
+    setQuantity(roundStockQty(prod.quantity));
+    setCostPrice(String(norm.costPerBaseUnit));
+    setSellingPrice(String(norm.baseSellingPrice));
     setTaxPercent(String(prod.taxPercent || 0));
+
+    setBaseUnit(norm.baseUnit);
+    setMultiUnitEnabled(norm.multiUnitEnabled);
+    setShowUnitsSection(norm.multiUnitEnabled);
+    setPurchaseUnit(norm.purchaseUnit !== norm.baseUnit ? norm.purchaseUnit : '');
+    setPurchaseConversion(String(norm.purchaseConversion));
+    setPurchaseUnitCost(norm.purchaseUnitCost > 0 && norm.purchaseConversion > 1 ? String(norm.purchaseUnitCost) : '');
+    setInitialPurchaseQty('');
+    setUnitConfigs(norm.unitConfigs.filter((u) => !u.isBase));
+    setAllowProductNegativeStock(Boolean(prod.allowNegativeStock));
+
     setShowAddProductInline(true);
     setCurrentCategory('products');
     setActiveTab('stock');
@@ -1020,6 +1321,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   /* -------------------------------------------------------------------------- */
   const [saleDate, setSaleDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [selectedProductForSale, setSelectedProductForSale] = useState<InventoryProduct | null>(null);
+  const [saleUnitId, setSaleUnitId] = useState<string>('');
   const [saleItemId, setSaleItemId] = useState<string>('');
   const [saleSearchQuery, setSaleSearchQuery] = useState<string>('');
   const [saleSelectedSize, setSaleSelectedSize] = useState<string>('');
@@ -1188,53 +1490,63 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     showToast(`Category "${created.name}" created and selected!`);
   };
 
+  const activeSaleUnit = useMemo(() => {
+    if (!selectedProductForSale) return undefined;
+    const units = getSellableUnits(selectedProductForSale);
+    return units.find((u) => u.id === saleUnitId) || getDefaultSellingUnit(selectedProductForSale);
+  }, [selectedProductForSale, saleUnitId]);
+
   // Handle product selection in sale form
-  const handleSelectProductForSale = (prod: InventoryProduct) => {
+  const handleSelectProductForSale = (prod: InventoryProduct, preferredUnit?: ProductUnitConfig) => {
+    const unit = preferredUnit || getDefaultSellingUnit(prod);
     setSelectedProductForSale(prod);
-    setSaleItemId(prod.itemId);
+    setSaleUnitId(unit.id);
+    setSaleItemId(unit.barcode || prod.itemId);
     setSaleSearchQuery(prod.name);
     setSaleSelectedSize('');
     if (prod.categoryId) {
       setSaleCategoryId(prod.categoryId);
     }
-    const qty = saleQuantity || 1;
-    setSaleSoldPrice(String(prod.sellingPrice * qty));
+    const qty = saleQuantity > 0 ? saleQuantity : 1;
+    const unitPrice = getUnitSellingPrice(prod, unit);
+    setSaleSoldPrice(String(roundCurrency(unitPrice * qty)));
     setShowSaleForm(true);
   };
 
-  // Handle direct Product ID input
+  // Handle selling unit selection change in sale form
+  const handleSaleUnitChange = (newUnitId: string) => {
+    setSaleUnitId(newUnitId);
+    if (!selectedProductForSale) return;
+    const units = getSellableUnits(selectedProductForSale);
+    const unit = units.find((u) => u.id === newUnitId) || getDefaultSellingUnit(selectedProductForSale);
+    const qty = saleQuantity > 0 ? saleQuantity : 1;
+    setSaleSoldPrice(String(roundCurrency(getUnitSellingPrice(selectedProductForSale, unit) * qty)));
+  };
+
+  // Handle direct Product ID or unit barcode input
   const handleSaleItemIdChange = (val: string) => {
     setSaleItemId(val);
     const trimmed = val.trim();
     if (!trimmed) {
       if (selectedProductForSale) {
         setSelectedProductForSale(null);
+        setSaleUnitId('');
       }
       return;
     }
-    const match = products.find(
-      (p) =>
-        p.itemId.toLowerCase() === trimmed.toLowerCase() ||
-        (p.barcode && p.barcode.toLowerCase() === trimmed.toLowerCase())
-    );
-    if (match) {
-      setSelectedProductForSale(match);
-      setSaleSearchQuery(match.name);
-      setSaleSelectedSize('');
-      if (match.categoryId) {
-        setSaleCategoryId(match.categoryId);
-      }
-      const qty = saleQuantity || 1;
-      setSaleSoldPrice(String(match.sellingPrice * qty));
+    const found = findProductAndUnitByBarcode(products, trimmed);
+    if (found) {
+      handleSelectProductForSale(found.product, found.matchedUnit);
     }
   };
 
-  // Recalculate sold total when quantity changes
+  // Recalculate sold total when quantity changes (supports decimals like 2.5 kg)
   const handleSaleQuantityChange = (newQty: number) => {
-    const validQty = Math.max(1, newQty);
+    const validQty = Number.isFinite(newQty) && newQty > 0 ? roundStockQty(newQty) : 1;
     setSaleQuantity(validQty);
     if (selectedProductForSale) {
-      setSaleSoldPrice(String(selectedProductForSale.sellingPrice * validQty));
+      const unitPrice = getUnitSellingPrice(selectedProductForSale, activeSaleUnit);
+      setSaleSoldPrice(String(roundCurrency(unitPrice * validQty)));
     }
   };
 
@@ -1245,15 +1557,32 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       showToast('Please select a product or enter a sale description');
       return;
     }
+    if (!Number.isFinite(saleQuantity) || saleQuantity <= 0) {
+      showToast('Sale quantity must be greater than 0.');
+      return;
+    }
+
+    const conv = activeSaleUnit?.conversionToBase && activeSaleUnit.conversionToBase > 0 ? activeSaleUnit.conversionToBase : 1;
+    const unitName = activeSaleUnit?.unitName || (selectedProductForSale ? getProductBaseUnit(selectedProductForSale) : undefined);
+    const baseUnitsDeducted = toBaseUnits(saleQuantity, conv);
+
+    if (selectedProductForSale) {
+      const avail = StorageService.validateSaleStockAvailability(selectedProductForSale.id, saleQuantity, conv);
+      if (!avail.ok) {
+        showToast(avail.error || 'Insufficient stock!');
+        return;
+      }
+    }
 
     const sizeNote = saleSelectedSize ? ` (Size: ${saleSelectedSize})` : '';
     const baseProdName = selectedProductForSale?.name || saleSearchQuery.trim() || 'General Sale';
     const prodName = `${baseProdName}${sizeNote}`;
-    const cost = (selectedProductForSale?.costPrice || 0) * saleQuantity;
-    const profit = totalSold - cost;
+    const costPerBaseUnit = selectedProductForSale ? getCostPerBaseUnit(selectedProductForSale) : 0;
+    const totalCost = roundCurrency(costPerBaseUnit * baseUnitsDeducted);
+    const profit = roundCurrency(totalSold - totalCost);
 
     const remainingStockAfterSale = selectedProductForSale
-      ? Math.max(0, selectedProductForSale.quantity - saleQuantity)
+      ? roundStockQty(selectedProductForSale.quantity - baseUnitsDeducted)
       : undefined;
 
     StorageService.recordInventorySale({
@@ -1261,11 +1590,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       itemId: saleItemId.trim() || selectedProductForSale?.itemId,
       productName: prodName,
       quantity: saleQuantity,
+      unitId: activeSaleUnit?.id,
+      unitName,
+      conversionToBase: conv,
+      baseUnitsDeducted,
+      costPerBaseUnit,
       size: saleSelectedSize.trim() || undefined,
       color: saleSelectedColor.trim() || undefined,
-      costPrice: selectedProductForSale?.costPrice || 0,
-      sellingPrice: totalSold / saleQuantity,
-      totalPrice: totalSold,
+      costPrice: roundCurrency(costPerBaseUnit * conv),
+      sellingPrice: roundCurrency(totalSold / saleQuantity),
+      totalPrice: roundCurrency(totalSold),
       profit,
       customerName: customerName.trim() || undefined,
       categoryId: saleCategoryId || selectedProductForSale?.categoryId || undefined,
@@ -1275,16 +1609,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
     refreshData();
     if (selectedProductForSale) {
+      const remLabel = formatInventoryStockLabel(selectedProductForSale, stockDisplayMode, remainingStockAfterSale);
       showToast(
-        `Sale recorded & saved to Cloud Storage! ${saleQuantity} ${selectedProductForSale.name} sold • ${remainingStockAfterSale} left in stock.`
+        `Sale recorded! ${formatQtyNumber(saleQuantity)} ${unitName || 'unit'} sold • Remaining: ${remLabel}`
       );
     } else {
-      showToast('Sale recorded & saved to Cloud Storage!');
+      showToast('Sale recorded & saved!');
     }
     AdMobService.showInterstitial('sale_recorded');
 
     // Reset sale form
     setSelectedProductForSale(null);
+    setSaleUnitId('');
     setSaleItemId('');
     setSaleSearchQuery('');
     setSaleSelectedSize('');
@@ -1377,6 +1713,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [debtSize, setDebtSize] = useState<string>('');
   const [debtColor, setDebtColor] = useState<string>('');
   const [debtAmount, setDebtAmount] = useState<string>('');
+  const [debtPaidAmount, setDebtPaidAmount] = useState<string>('');
+  const [payingStudentFeeRecord, setPayingStudentFeeRecord] = useState<SectorRecord | null>(null);
+  const [studentFeePayInput, setStudentFeePayInput] = useState<string>('');
+  const [editingStudentFeeRecord, setEditingStudentFeeRecord] = useState<SectorRecord | null>(null);
+  const [editStudentFeeName, setEditStudentFeeName] = useState<string>('');
+  const [editStudentFeeClass, setEditStudentFeeClass] = useState<string>('');
+  const [editStudentFeeTotal, setEditStudentFeeTotal] = useState<string>('');
+  const [editStudentFeePaid, setEditStudentFeePaid] = useState<string>('');
   const [debtDescription, setDebtDescription] = useState<string>('');
   const [debtCategoryId, setDebtCategoryId] = useState<string>('');
   const [showDebtCategoryInput, setShowDebtCategoryInput] = useState<boolean>(false);
@@ -1396,6 +1740,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [expandedDebts, setExpandedDebts] = useState<Record<string, boolean>>({});
   const [debtStockPickerOpen, setDebtStockPickerOpen] = useState<boolean>(false);
   const [debtStockSearchQuery, setDebtStockSearchQuery] = useState<string>('');
+  const [studentPickerOpen, setStudentPickerOpen] = useState<boolean>(false);
 
   const timeFilteredDebts = useMemo(() => {
     const now = new Date();
@@ -1459,14 +1804,157 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     });
   }, [timeFilteredDebts, debtStatusFilter, debtSearchQuery]);
 
+  const schoolStudentFeeRecords = useMemo(() => {
+    if (!isSchoolMode) return [];
+    return schoolStudentRecords.filter(
+      (r) => (Number(r.amount) || 0) > 0 || (Number(r.amountPaid) || 0) > 0
+    );
+  }, [isSchoolMode, schoolStudentRecords]);
+
+  const schoolFeeTotals = useMemo(() => {
+    const directBilled = timeFilteredDebts.reduce((sum, d) => sum + d.amount, 0);
+    const ledgerBilled = schoolStudentFeeRecords.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+    const ledgerPaid = schoolStudentFeeRecords.reduce((sum, r) => sum + (Number(r.amountPaid) || 0), 0);
+    const ledgerBalance = schoolStudentFeeRecords.reduce(
+      (sum, r) => sum + Math.max(0, (Number(r.amount) || 0) - (Number(r.amountPaid) || 0)),
+      0
+    );
+    return {
+      totalFees: directBilled + ledgerBilled,
+      paidFees: totalRecoveredDebts + ledgerPaid,
+      balanceFees: totalOutstandingDebts + ledgerBalance,
+    };
+  }, [timeFilteredDebts, schoolStudentFeeRecords, totalRecoveredDebts, totalOutstandingDebts]);
+
+  const timeFilteredSchoolStudents = useMemo(() => {
+    if (!isSchoolMode) return [];
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonth = String(now.getMonth() + 1).padStart(2, '0');
+    const curDay = String(now.getDate()).padStart(2, '0');
+    const todayStr = `${curYear}-${curMonth}-${curDay}`;
+
+    const dayOfWeek = now.getDay();
+    const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+    const monday = new Date(now);
+    monday.setDate(now.getDate() - diffToMonday);
+    const mondayStr = monday.toISOString().split('T')[0];
+
+    const sunday = new Date(monday);
+    sunday.setDate(monday.getDate() + 6);
+    const sundayStr = sunday.toISOString().split('T')[0];
+
+    const thisMonthStr = `${curYear}-${curMonth}`;
+    const thisYearStr = `${curYear}`;
+
+    return schoolStudentRecords.filter((r) => {
+      if ((Number(r.amount) || 0) <= 0 && (Number(r.amountPaid) || 0) <= 0) return false;
+      const dateStr = (r.date && r.date.length >= 10) ? r.date.substring(0, 10) : (r.createdAt ? r.createdAt.substring(0, 10) : '');
+      if (!dateStr) return debtTimeFilter === 'all';
+      if (debtTimeFilter === 'today') return dateStr === todayStr;
+      if (debtTimeFilter === 'week') return dateStr >= mondayStr && dateStr <= sundayStr;
+      if (debtTimeFilter === 'month') return dateStr.startsWith(thisMonthStr);
+      if (debtTimeFilter === 'year') return dateStr.startsWith(thisYearStr);
+      if (debtTimeFilter === 'custom') return dateStr === debtCustomFilterDate;
+      return true;
+    });
+  }, [isSchoolMode, schoolStudentRecords, debtTimeFilter, debtCustomFilterDate]);
+
+  const totalFeeRecordsCount = timeFilteredDebts.length + timeFilteredSchoolStudents.length;
+
+  const unpaidFeeRecordsCount = useMemo(() => {
+    const directUnpaid = timeFilteredDebts.filter((d) => d.status !== 'paid').length;
+    const schoolUnpaid = timeFilteredSchoolStudents.filter((r) => {
+      const tot = Number(r.amount) || 0;
+      const paid = Number(r.amountPaid) || 0;
+      return Math.max(0, tot - paid) > 0;
+    }).length;
+    return directUnpaid + schoolUnpaid;
+  }, [timeFilteredDebts, timeFilteredSchoolStudents]);
+
+  const paidFeeRecordsCount = totalFeeRecordsCount - unpaidFeeRecordsCount;
+
+  const filteredSchoolStudents = useMemo(() => {
+    return timeFilteredSchoolStudents.filter((r) => {
+      const tot = Number(r.amount) || 0;
+      const paid = Number(r.amountPaid) || 0;
+      const bal = Math.max(0, tot - paid);
+      const isSettled = tot > 0 && bal <= 0;
+      if (debtStatusFilter === 'unpaid' && isSettled) return false;
+      if (debtStatusFilter === 'paid' && !isSettled) return false;
+      if (debtSearchQuery.trim()) {
+        const q = debtSearchQuery.toLowerCase();
+        const matchName = (r.title || '').toLowerCase().includes(q);
+        const matchSubtitle = (r.subtitle || '').toLowerCase().includes(q);
+        if (!matchName && !matchSubtitle) return false;
+      }
+      return true;
+    });
+  }, [timeFilteredSchoolStudents, debtStatusFilter, debtSearchQuery]);
+
+  const handleSaveStudentFeePayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payingStudentFeeRecord) return;
+    const payVal = parseFloat(studentFeePayInput);
+    if (isNaN(payVal) || payVal <= 0) {
+      showToast('Please enter a valid payment amount');
+      return;
+    }
+    const totalFee = Number(payingStudentFeeRecord.amount) || 0;
+    const prevPaid = Number(payingStudentFeeRecord.amountPaid) || 0;
+    const nextPaid = prevPaid + payVal;
+    const nextStatus =
+      totalFee > 0 && nextPaid >= totalFee
+        ? 'Paid Full'
+        : nextPaid > 0
+        ? 'Partial Fee'
+        : payingStudentFeeRecord.status || 'Pending';
+
+    StorageService.saveSectorRecord({
+      ...payingStudentFeeRecord,
+      amountPaid: nextPaid,
+      status: nextStatus,
+      updatedAt: new Date().toISOString(),
+    });
+    setPayingStudentFeeRecord(null);
+    setStudentFeePayInput('');
+    refreshData();
+    showToast(`Recorded fee payment for ${payingStudentFeeRecord.title}`);
+  };
+
+  const handleSaveEditedStudentFee = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStudentFeeRecord) return;
+    const tot = parseFloat(editStudentFeeTotal);
+    if (isNaN(tot) || tot < 0) {
+      showToast('Please enter a valid total fee amount');
+      return;
+    }
+    const paid = parseFloat(editStudentFeePaid);
+    const paidVal = !isNaN(paid) && paid >= 0 ? Math.min(tot, paid) : 0;
+
+    const updated: SectorRecord = {
+      ...editingStudentFeeRecord,
+      title: editStudentFeeName.trim() || editingStudentFeeRecord.title,
+      subtitle: editStudentFeeClass.trim() || undefined,
+      amount: tot,
+      amountPaid: paidVal,
+      updatedAt: new Date().toISOString(),
+    };
+    StorageService.saveSectorRecord(updated);
+    showToast(`Fee record for ${updated.title} updated successfully!`);
+    setEditingStudentFeeRecord(null);
+    refreshData();
+  };
+
   const handleSaveDebt = (e: React.FormEvent) => {
     e.preventDefault();
     if (!debtCustomerName.trim()) {
-      showToast('Please enter customer name');
+      showToast(isSchoolMode ? 'Please enter student name' : 'Please enter customer name');
       return;
     }
     if (!debtProductTaken.trim()) {
-      showToast('Please specify the product taken');
+      showToast(isSchoolMode ? 'Please specify the fee type or term' : 'Please specify the product taken');
       return;
     }
     const amount = parseFloat(debtAmount);
@@ -1474,8 +1962,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       showToast('Please enter a valid amount');
       return;
     }
+    const rawPaid = parseFloat(debtPaidAmount);
+    const paidVal = !isNaN(rawPaid) && rawPaid > 0 ? Math.min(amount, rawPaid) : 0;
+    const resolvedStatus: 'unpaid' | 'partial' | 'paid' =
+      paidVal >= amount ? 'paid' : paidVal > 0 ? 'partial' : 'unpaid';
 
     if (editingDebtId) {
+      const existingDebt = debts.find((d) => d.id === editingDebtId);
+      const useExplicitPaid = debtPaidAmount.trim() !== '';
+      const nextPaid = useExplicitPaid ? paidVal : (existingDebt?.paidAmount || 0);
+      const nextStatus: 'unpaid' | 'partial' | 'paid' =
+        nextPaid >= amount ? 'paid' : nextPaid > 0 ? 'partial' : 'unpaid';
       StorageService.updateInventoryDebt(editingDebtId, {
         customerName: debtCustomerName.trim(),
         phone: debtPhone.trim(),
@@ -1484,12 +1981,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         size: debtSize.trim() || undefined,
         color: debtColor.trim() || undefined,
         amount,
+        paidAmount: nextPaid,
+        status: nextStatus,
         description: debtDescription.trim() || undefined,
         categoryId: debtCategoryId || undefined,
         date: debtDate,
         dueDate: debtDueDate || undefined,
       });
-      showToast(`Debt record for ${debtCustomerName} updated & saved to Cloud Storage!`);
+      showToast(
+        isSchoolMode
+          ? `Fee record for ${debtCustomerName} updated!`
+          : `Debt record for ${debtCustomerName} updated & saved to Cloud Storage!`
+      );
       setEditingDebtId(null);
       setShowDebtForm(false);
     } else {
@@ -1505,10 +2008,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         categoryId: debtCategoryId || undefined,
         date: debtDate,
         dueDate: debtDueDate || undefined,
-        status: 'unpaid',
-        paidAmount: 0,
+        status: resolvedStatus,
+        paidAmount: paidVal,
+        settledAt: resolvedStatus === 'paid' ? new Date().toISOString() : undefined,
+        payments: paidVal > 0 ? [{ amount: paidVal, date: new Date().toISOString() }] : [],
       });
-      showToast(`Debt for ${debtCustomerName} recorded & saved to Cloud Storage!`);
+      showToast(
+        isSchoolMode
+          ? `Fee record for ${debtCustomerName} saved!`
+          : `Debt for ${debtCustomerName} recorded & saved to Cloud Storage!`
+      );
       setShowDebtForm(false);
     }
     AdMobService.showInterstitial('debt_recorded');
@@ -1521,6 +2030,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setDebtSize('');
     setDebtColor('');
     setDebtAmount('');
+    setDebtPaidAmount('');
     setDebtDescription('');
     setDebtCategoryId('');
     setShowDebtCategoryInput(false);
@@ -1540,6 +2050,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setDebtSize(debt.size || '');
     setDebtColor(debt.color || '');
     setDebtAmount(String(debt.amount));
+    setDebtPaidAmount(debt.paidAmount !== undefined ? String(debt.paidAmount) : '');
     setDebtDescription(debt.description || '');
     setDebtCategoryId(debt.categoryId || '');
     setShowDebtCategoryInput(false);
@@ -1559,6 +2070,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setDebtSize('');
     setDebtColor('');
     setDebtAmount('');
+    setDebtPaidAmount('');
     setDebtDescription('');
     setDebtCategoryId('');
     setShowDebtCategoryInput(false);
@@ -1700,14 +2212,134 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   /* -------------------------------------------------------------------------- */
-  /* TAB 3: STOCK STATE                                                         */
+  /* TAB 3: STOCK STATE & MULTI-UNIT MODALS                                     */
   /* -------------------------------------------------------------------------- */
   const [stockSearch, setStockSearch] = useState<string>('');
   const [stockFilter, setStockFilter] = useState<'all' | 'in-stock' | 'low' | 'out'>('all');
   const [restockModalProduct, setRestockModalProduct] = useState<InventoryProduct | null>(null);
-  const [restockQtyInput, setRestockQtyInput] = useState<number>(5);
+  const [restockQtyInput, setRestockQtyInput] = useState<number>(1);
+  const [restockUnitId, setRestockUnitId] = useState<string>('');
+  const [restockSupplierId, setRestockSupplierId] = useState<string>('');
+  const [restockUnitCost, setRestockUnitCost] = useState<string>('');
+  const [restockNotes, setRestockNotes] = useState<string>('');
+  const [showQuickSupplierAdd, setShowQuickSupplierAdd] = useState<boolean>(false);
+  const [quickSupName, setQuickSupName] = useState<string>('');
+  const [quickSupPhone, setQuickSupPhone] = useState<string>('');
+
   const [sellModalProduct, setSellModalProduct] = useState<InventoryProduct | null>(null);
   const [sellQtyInput, setSellQtyInput] = useState<number>(1);
+  const [sellUnitId, setSellUnitId] = useState<string>('');
+  const [sellTotalPriceInput, setSellTotalPriceInput] = useState<string>('');
+
+  // Adjust / Return / Damaged / Loss Modal
+  const [adjustModalProduct, setAdjustModalProduct] = useState<InventoryProduct | null>(null);
+  const [adjustType, setAdjustType] = useState<'return' | 'damage' | 'loss' | 'adjustment'>('return');
+  const [adjustDirection, setAdjustDirection] = useState<'add' | 'deduct' | 'set'>('add');
+  const [adjustUnitId, setAdjustUnitId] = useState<string>('');
+  const [adjustQty, setAdjustQty] = useState<string>('1');
+  const [adjustReason, setAdjustReason] = useState<string>('');
+  const [adjustPartyName, setAdjustPartyName] = useState<string>('');
+
+  // Stock Movements / Purchases / Suppliers Hub Modal
+  const [showHistoryHubModal, setShowHistoryHubModal] = useState<boolean>(false);
+  const [historyHubTab, setHistoryHubTab] = useState<'movements' | 'purchases' | 'suppliers'>('movements');
+  const [historySearch, setHistorySearch] = useState<string>('');
+  const [newSupplierName, setNewSupplierName] = useState<string>('');
+  const [newSupplierPhone, setNewSupplierPhone] = useState<string>('');
+  const [newSupplierAddress, setNewSupplierAddress] = useState<string>('');
+  const [newSupplierNotes, setNewSupplierNotes] = useState<string>('');
+
+  const openRestockModal = (prod: InventoryProduct, preferredUnit?: ProductUnitConfig) => {
+    const norm = normalizeProductUnits(prod);
+    const defaultPurchUnit =
+      preferredUnit ||
+      norm.unitConfigs.find((u) => u.isPurchaseDefault) ||
+      norm.unitConfigs.find((u) => u.unitName.toLowerCase() === norm.purchaseUnit.toLowerCase()) ||
+      norm.unitConfigs[0];
+    setRestockModalProduct(prod);
+    setRestockUnitId(defaultPurchUnit.id);
+    setRestockQtyInput(1);
+    setRestockUnitCost(String(getUnitCost(prod, defaultPurchUnit)));
+    setRestockSupplierId('');
+    setRestockNotes('');
+    setShowQuickSupplierAdd(false);
+  };
+
+  const openSellModal = (prod: InventoryProduct, preferredUnit?: ProductUnitConfig) => {
+    const unit = preferredUnit || getDefaultSellingUnit(prod);
+    setSellModalProduct(prod);
+    setSellUnitId(unit.id);
+    setSellQtyInput(1);
+    setSellTotalPriceInput(String(getUnitSellingPrice(prod, unit)));
+  };
+
+  const openAdjustModal = (prod: InventoryProduct) => {
+    const unit = getDefaultSellingUnit(prod);
+    setAdjustModalProduct(prod);
+    setAdjustType('return');
+    setAdjustDirection('add');
+    setAdjustUnitId(unit.id);
+    setAdjustQty('1');
+    setAdjustReason('');
+    setAdjustPartyName('');
+  };
+
+  // Desktop USB/Bluetooth HID Barcode Scanner integration for Stock & Sales tabs
+  useUsbBarcodeScanner({
+    enabled:
+      currentCategory === 'products' &&
+      (activeTab === 'stock' || activeTab === 'sales') &&
+      !isAddProductBarcodeScannerOpen &&
+      !isSaleBarcodeScannerOpen &&
+      !isDebtBarcodeScannerOpen &&
+      !restockModalProduct &&
+      !sellModalProduct &&
+      !adjustModalProduct &&
+      !editingSale &&
+      !showHistoryHubModal,
+    onScan: (code) => {
+      const found = findProductAndUnitByBarcode(products, code);
+      if (activeTab === 'sales') {
+        if (found) {
+          handleSelectProductForSale(found.product, found.matchedUnit);
+          showToast(`Scanned "${found.product.name}" (${found.matchedUnit.unitName})`);
+        } else {
+          setSelectedProductForSale(null);
+          setSaleItemId(code);
+          setSaleSearchQuery((prev) => (prev.trim() ? prev : `Barcode #${code}`));
+          setShowSaleForm(true);
+          showToast(`Scanned unknown barcode #${code}`);
+        }
+      } else if (activeTab === 'stock') {
+        if (showAddProductInline) {
+          if (unitBarcodeScanTargetId) {
+            setUnitConfigs((prev) =>
+              prev.map((u) => (u.id === unitBarcodeScanTargetId ? { ...u, barcode: code } : u))
+            );
+            setUnitBarcodeScanTargetId(null);
+            showToast(`Unit barcode ${code} filled!`);
+          } else {
+            setItemId(code);
+            showToast(`Barcode ${code} filled into Item ID`);
+          }
+        } else if (found) {
+          if (found.product.quantity > 0 || allowNegativeInventory || found.product.allowNegativeStock) {
+            openSellModal(found.product, found.matchedUnit);
+            showToast(`Quick Sell: ${found.product.name} (${found.matchedUnit.unitName})`);
+          } else {
+            openRestockModal(found.product, found.matchedUnit);
+            showToast(`Out of stock: Restocking ${found.product.name}`);
+          }
+        } else {
+          setEditingProductId(null);
+          resetUnitFormState();
+          setShowAddProductInline(true);
+          setItemId(code);
+          showToast(`New barcode ${code} ready to add`);
+        }
+      }
+    },
+  });
 
   const stockAnalytics = useMemo(() => {
     let totalItems = 0;
@@ -1715,30 +2347,42 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     let totalRetailValue = 0;
 
     products.forEach((p) => {
-      totalItems += p.quantity;
-      totalCostValue += p.costPrice * p.quantity;
-      totalRetailValue += p.sellingPrice * p.quantity;
+      const val = getProductStockValuation(p);
+      totalItems = roundStockQty(totalItems + val.baseQty);
+      totalCostValue = roundCurrency(totalCostValue + val.totalCostValue);
+      totalRetailValue = roundCurrency(totalRetailValue + val.totalRetailValue);
     });
 
     return {
       totalItems,
       totalCostValue,
       totalRetailValue,
-      potentialProfit: totalRetailValue - totalCostValue,
+      potentialProfit: roundCurrency(totalRetailValue - totalCostValue),
     };
   }, [products]);
 
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
+      const q = stockSearch.trim().toLowerCase();
+      const matchUnitBarcode =
+        Array.isArray(p.unitConfigs) &&
+        p.unitConfigs.some(
+          (u) =>
+            (u.barcode && u.barcode.toLowerCase().includes(q)) ||
+            u.unitName.toLowerCase().includes(q)
+        );
       const matchSearch =
-        p.name.toLowerCase().includes(stockSearch.toLowerCase()) ||
-        p.itemId.toLowerCase().includes(stockSearch.toLowerCase());
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.itemId.toLowerCase().includes(q) ||
+        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+        matchUnitBarcode;
       if (!matchSearch) return false;
 
       // Filter by stock level status
       if (stockFilter === 'in-stock' && p.quantity <= 0) return false;
       if (stockFilter === 'low' && (p.quantity <= 0 || p.quantity >= 5)) return false;
-      if (stockFilter === 'out' && p.quantity !== 0) return false;
+      if (stockFilter === 'out' && p.quantity > 0) return false;
 
       // Filter by productCategoryFilter
       if (productCategoryFilter !== 'all') {
@@ -1751,36 +2395,112 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   }, [products, stockSearch, stockFilter, productCategoryFilter]);
 
   const handleConfirmRestock = () => {
-    if (restockModalProduct && restockQtyInput > 0) {
-      StorageService.adjustInventoryProductStock(restockModalProduct.id, restockQtyInput);
-      refreshData();
-      showToast(`Added +${restockQtyInput} units to ${restockModalProduct.name}!`);
-      setRestockModalProduct(null);
+    if (!restockModalProduct || restockQtyInput <= 0) return;
+    const norm = normalizeProductUnits(restockModalProduct);
+    const chosenUnit = norm.unitConfigs.find((u) => u.id === restockUnitId) || norm.unitConfigs[0];
+    const supplier = suppliers.find((s) => s.id === restockSupplierId);
+    const unitCostVal = Math.max(0, parseFloat(restockUnitCost) || getUnitCost(restockModalProduct, chosenUnit));
+
+    const res = StorageService.recordStockPurchase({
+      productId: restockModalProduct.id,
+      supplierId: supplier?.id,
+      supplierName: supplier?.name,
+      unitId: chosenUnit.id,
+      unitName: chosenUnit.unitName,
+      quantityInUnit: roundStockQty(restockQtyInput),
+      conversionToBase: chosenUnit.conversionToBase,
+      unitCost: unitCostVal,
+      notes: restockNotes.trim() || undefined,
+      updateProductPurchaseCost: unitCostVal > 0,
+    });
+
+    if (!res.success) {
+      showToast(res.error || 'Could not record purchase.');
+      return;
     }
+
+    refreshData();
+    const addedBase = toBaseUnits(restockQtyInput, chosenUnit.conversionToBase);
+    showToast(
+      `Received +${formatQtyNumber(restockQtyInput)} ${chosenUnit.unitName} (${formatQtyNumber(addedBase)} ${norm.baseUnit}) for ${restockModalProduct.name}!`
+    );
+    setRestockModalProduct(null);
   };
 
   const handleConfirmSell = () => {
-    if (sellModalProduct && sellQtyInput > 0) {
-      if (sellModalProduct.quantity < sellQtyInput) {
-        showToast('Not enough items in stock!');
-        return;
-      }
-      const profit = (sellModalProduct.sellingPrice - sellModalProduct.costPrice) * sellQtyInput;
-      StorageService.recordInventorySale({
-        productId: sellModalProduct.id,
-        itemId: sellModalProduct.itemId,
-        productName: sellModalProduct.name,
-        quantity: sellQtyInput,
-        costPrice: sellModalProduct.costPrice,
-        sellingPrice: sellModalProduct.sellingPrice,
-        totalPrice: sellModalProduct.sellingPrice * sellQtyInput,
-        profit,
-        date: new Date().toISOString().split('T')[0],
-      });
-      refreshData();
-      showToast(`${sellQtyInput} unit(s) of ${sellModalProduct.name} sold!`);
-      setSellModalProduct(null);
+    if (!sellModalProduct || sellQtyInput <= 0) return;
+    const units = getSellableUnits(sellModalProduct);
+    const chosenUnit = units.find((u) => u.id === sellUnitId) || getDefaultSellingUnit(sellModalProduct);
+    const avail = StorageService.validateSaleStockAvailability(
+      sellModalProduct.id,
+      sellQtyInput,
+      chosenUnit.conversionToBase
+    );
+    if (!avail.ok) {
+      showToast(avail.error || 'Not enough items in stock!');
+      return;
     }
+
+    const totalPrice = parseFloat(sellTotalPriceInput);
+    const effectiveTotal =
+      Number.isFinite(totalPrice) && totalPrice >= 0
+        ? roundCurrency(totalPrice)
+        : roundCurrency(getUnitSellingPrice(sellModalProduct, chosenUnit) * sellQtyInput);
+    const costPerBaseUnit = getCostPerBaseUnit(sellModalProduct);
+    const baseUnitsDeducted = toBaseUnits(sellQtyInput, chosenUnit.conversionToBase);
+    const profit = roundCurrency(effectiveTotal - baseUnitsDeducted * costPerBaseUnit);
+
+    StorageService.recordInventorySale({
+      productId: sellModalProduct.id,
+      itemId: chosenUnit.barcode || sellModalProduct.itemId,
+      productName: sellModalProduct.name,
+      quantity: roundStockQty(sellQtyInput),
+      unitId: chosenUnit.id,
+      unitName: chosenUnit.unitName,
+      conversionToBase: chosenUnit.conversionToBase,
+      baseUnitsDeducted,
+      costPerBaseUnit,
+      costPrice: roundCurrency(costPerBaseUnit * chosenUnit.conversionToBase),
+      sellingPrice: roundCurrency(effectiveTotal / sellQtyInput),
+      totalPrice: effectiveTotal,
+      profit,
+      date: new Date().toISOString().split('T')[0],
+    });
+    refreshData();
+    showToast(`${formatQtyNumber(sellQtyInput)} ${chosenUnit.unitName} of ${sellModalProduct.name} sold!`);
+    setSellModalProduct(null);
+  };
+
+  const handleConfirmAdjustStock = () => {
+    if (!adjustModalProduct) return;
+    const qtyNum = parseFloat(adjustQty);
+    if (!Number.isFinite(qtyNum) || (adjustDirection !== 'set' && qtyNum <= 0) || (adjustDirection === 'set' && qtyNum < 0)) {
+      showToast('Enter a valid quantity.');
+      return;
+    }
+    const norm = normalizeProductUnits(adjustModalProduct);
+    const chosenUnit = norm.unitConfigs.find((u) => u.id === adjustUnitId) || norm.unitConfigs[0];
+
+    const res = StorageService.recordStockAdjustment({
+      productId: adjustModalProduct.id,
+      type: adjustType,
+      direction: adjustType === 'return' ? 'add' : adjustType === 'damage' || adjustType === 'loss' ? 'deduct' : adjustDirection,
+      unitName: chosenUnit.unitName,
+      unitQuantity: roundStockQty(qtyNum),
+      conversionToBase: chosenUnit.conversionToBase,
+      reason: adjustReason.trim() || undefined,
+      partyName: adjustPartyName.trim() || undefined,
+    });
+
+    if (!res.success) {
+      showToast(res.error || 'Could not update stock.');
+      return;
+    }
+    refreshData();
+    showToast(
+      `Stock updated for ${adjustModalProduct.name}: ${formatInventoryStockLabel(adjustModalProduct, stockDisplayMode, res.stockAfterBase)}`
+    );
+    setAdjustModalProduct(null);
   };
 
   const handleDeleteProduct = (id: string, prodName: string) => {
@@ -2444,7 +3164,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   }, [filteredSalesList]);
 
   const totalItemsSoldForPeriod = useMemo(() => {
-    return filteredSalesList.reduce((sum, s) => sum + (s.quantity || 1), 0);
+    return roundStockQty(filteredSalesList.reduce((sum, s) => sum + (s.quantity ?? 1), 0));
   }, [filteredSalesList]);
 
   const getReportPeriodTitle = () => {
@@ -2946,14 +3666,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         rows = periodSales.map(s => [
           (s.date || s.createdAt || '').substring(0, 10),
           s.productName,
-          String(s.quantity),
+          `${formatQtyNumber(s.quantity)}${s.unitName ? ` ${s.unitName}` : ''}`,
           `${currency} ${s.totalPrice.toLocaleString()}`,
           `${currency} ${s.profit.toLocaleString()}`,
         ]);
       } else if (section === 'stock') {
         reportTitle = 'STOCK INVENTORY REPORT';
         summaryCards = [
-          { label: 'TOTAL UNITS', value: `${stockAnalytics.totalItems}` },
+          { label: 'TOTAL BASE UNITS', value: `${formatQtyNumber(stockAnalytics.totalItems)}` },
           { label: 'COST ASSET VALUE', value: `${currency} ${stockAnalytics.totalCostValue.toLocaleString()}` },
           { label: 'RETAIL VALUE', value: `${currency} ${stockAnalytics.totalRetailValue.toLocaleString()}`, color: '#059669' },
         ];
@@ -2966,12 +3686,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         ];
         rows = products.map(p => {
           const cat = productCategories.find(c => c.id === p.categoryId)?.name || 'General';
+          const val = getProductStockValuation(p);
           return [
             p.name,
             cat,
-            String(p.quantity),
-            `${p.costPrice.toLocaleString()} / ${p.sellingPrice.toLocaleString()}`,
-            `${currency} ${(p.quantity * p.sellingPrice).toLocaleString()}`,
+            formatStockBreakdown(p),
+            `${val.costPerBaseUnit.toLocaleString()} / ${val.baseSellingPrice.toLocaleString()}`,
+            `${currency} ${val.totalRetailValue.toLocaleString()}`,
           ];
         });
       } else if (section === 'expense') {
@@ -3868,7 +4589,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
             doc.text(dateStr, margin, y);
             doc.text(prodName, margin + 25, y);
-            doc.text(String(s.quantity), margin + 85, y);
+            doc.text(`${formatQtyNumber(s.quantity)}${s.unitName ? ` ${s.unitName.slice(0, 5)}` : ''}`, margin + 85, y);
             doc.text(`${s.totalPrice.toLocaleString()}`, margin + 102, y);
             doc.text(`${s.profit.toLocaleString()}`, margin + 130, y);
             doc.text(client, margin + 155, y);
@@ -3916,7 +4637,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         y += 6;
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(9);
-        doc.text(`Total Product Types (SKUs): ${products.length}  |  Total Units in Stock: ${stockAnalytics.totalItems}`, margin, y);
+        doc.text(`Total Product Types (SKUs): ${products.length}  |  Total Base Units in Stock: ${formatQtyNumber(stockAnalytics.totalItems)}`, margin, y);
         y += 5;
         doc.text(`Total Cost Value: ${currency} ${stockAnalytics.totalCostValue.toLocaleString()}`, margin, y);
         y += 5;
@@ -3941,8 +4662,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         doc.text('PRODUCT', margin + 15, y);
         doc.text('CATEGORY', margin + 68, y);
         doc.text('QTY', margin + 104, y);
-        doc.text('COST', margin + 120, y);
-        doc.text('SELL', margin + 143, y);
+        doc.text('COST', margin + 125, y);
+        doc.text('SELL', margin + 146, y);
         doc.text('VALUE', margin + 165, y);
 
         y += 2;
@@ -3964,8 +4685,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               doc.text('PRODUCT', margin + 15, y);
               doc.text('CATEGORY', margin + 68, y);
               doc.text('QTY', margin + 104, y);
-              doc.text('COST', margin + 120, y);
-              doc.text('SELL', margin + 143, y);
+              doc.text('COST', margin + 125, y);
+              doc.text('SELL', margin + 146, y);
               doc.text('VALUE', margin + 165, y);
               y += 2;
               doc.line(margin, y, pageWidth - margin, y);
@@ -3975,15 +4696,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             const idStr = p.itemId ? `#${p.itemId}` : '-';
             const prodName = p.name.length > 25 ? p.name.substring(0, 23) + '..' : p.name;
             const cat = productCategories.find((c) => c.id === p.categoryId)?.name || 'General';
-            const catName = cat.length > 18 ? cat.substring(0, 16) + '..' : cat;
+            const catName = cat.length > 16 ? cat.substring(0, 14) + '..' : cat;
+            const val = getProductStockValuation(p);
+            const qtyLabel = `${formatQtyNumber(p.quantity)} ${getProductBaseUnit(p)}`.slice(0, 11);
 
             doc.text(idStr, margin, y);
             doc.text(prodName, margin + 15, y);
             doc.text(catName, margin + 68, y);
-            doc.text(String(p.quantity), margin + 104, y);
-            doc.text(`${p.costPrice.toLocaleString()}`, margin + 120, y);
-            doc.text(`${p.sellingPrice.toLocaleString()}`, margin + 143, y);
-            doc.text(`${(p.quantity * p.sellingPrice).toLocaleString()}`, margin + 165, y);
+            doc.text(qtyLabel, margin + 104, y);
+            doc.text(`${val.costPerBaseUnit.toLocaleString()}`, margin + 125, y);
+            doc.text(`${val.baseSellingPrice.toLocaleString()}`, margin + 146, y);
+            doc.text(`${val.totalRetailValue.toLocaleString()}`, margin + 165, y);
             y += 4;
           });
         }
@@ -4861,41 +5584,62 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             />
           </div>
 
-          {/* QUANTITY */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                TOTAL QUANTITY IN STOCK
-              </label>
-              {selectedSizes.length > 0 && (
-                <span className="text-[10px] text-sky-600 dark:text-sky-400 font-bold">
-                  Across {selectedSizes.length} {selectedSizes.length === 1 ? 'size' : 'sizes'}
-                </span>
-              )}
+          {/* QUANTITY & BASE UNIT */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2 space-y-1">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                  TOTAL STOCK ({(baseUnit || 'pcs').toUpperCase()})
+                </label>
+                {selectedSizes.length > 0 && (
+                  <span className="text-[10px] text-sky-600 dark:text-sky-400 font-bold">
+                    Across {selectedSizes.length} {selectedSizes.length === 1 ? 'size' : 'sizes'}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => Math.max(allowProductNegativeStock || allowNegativeInventory ? -999999 : 0, roundStockQty(q - 1)))}
+                  className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 flex items-center justify-center font-bold text-lg active:scale-95 transition"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <input
+                  id="input-product-quantity"
+                  type="number"
+                  step="any"
+                  min={allowProductNegativeStock || allowNegativeInventory ? undefined : '0'}
+                  value={quantity}
+                  onChange={(e) => {
+                    const parsed = parseFloat(e.target.value);
+                    const safeVal = Number.isFinite(parsed) ? roundStockQty(parsed) : 0;
+                    setQuantity(allowProductNegativeStock || allowNegativeInventory ? safeVal : Math.max(0, safeVal));
+                  }}
+                  className="flex-1 text-center px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-base focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => roundStockQty(q + 1))}
+                  className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 flex items-center justify-center font-bold text-lg active:scale-95 transition"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setQuantity((q) => Math.max(0, q - 1))}
-                className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 flex items-center justify-center font-bold text-lg active:scale-95 transition"
-              >
-                <Minus className="w-4 h-4" />
-              </button>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                BASE UNIT
+              </label>
               <input
-                id="input-product-quantity"
-                type="number"
-                min="0"
-                value={quantity}
-                onChange={(e) => setQuantity(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                className="flex-1 text-center px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-base focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                id="input-product-base-unit"
+                type="text"
+                value={baseUnit}
+                onChange={(e) => setBaseUnit(e.target.value)}
+                placeholder="pcs, tablet, kg"
+                className="w-full px-3.5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none"
               />
-              <button
-                type="button"
-                onClick={() => setQuantity((q) => q + 1)}
-                className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 flex items-center justify-center font-bold text-lg active:scale-95 transition"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
             </div>
           </div>
 
@@ -4903,7 +5647,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                COST PRICE
+                COST / {baseUnit.trim() || 'UNIT'}
               </label>
               <div className="relative flex items-center">
                 <input
@@ -4923,7 +5667,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
             <div className="space-y-1">
               <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                SELLING PRICE
+                SELL / {baseUnit.trim() || 'UNIT'}
               </label>
               <div className="relative flex items-center">
                 <input
@@ -4940,6 +5684,391 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </span>
               </div>
             </div>
+          </div>
+
+          {/* UNITS & CONVERSION (Multi-Unit Inventory Setup) */}
+          <div className="pt-1">
+            {!showUnitsSection ? (
+              <button
+                type="button"
+                id="btn-toggle-units-conversion"
+                onClick={() => {
+                  setShowUnitsSection(true);
+                  setMultiUnitEnabled(true);
+                }}
+                className="w-full p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 border border-emerald-200/80 dark:border-emerald-800/70 flex items-center justify-between text-left transition"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <ArrowRightLeft className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200 block">
+                      Units & Conversion
+                    </span>
+                    <span className="text-[11px] text-emerald-700/80 dark:text-emerald-400/80 block truncate">
+                      {multiUnitEnabled && (unitConfigs.length > 0 || purchaseUnit)
+                        ? `Base: ${baseUnit || 'pcs'} • ${purchaseUnit ? `Purchase: ${purchaseUnit} (${purchaseConversion} ${baseUnit || 'pcs'})` : `${unitConfigs.length} selling units`}`
+                        : 'Optional: Buy in Boxes/Crates/Sacks & sell in smaller units'}
+                    </span>
+                  </div>
+                </div>
+                <span className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 shrink-0 ml-2">
+                  Configure →
+                </span>
+              </button>
+            ) : (
+              <div className="space-y-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-emerald-200 dark:border-emerald-800/60 animate-fadeIn">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <ArrowRightLeft className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                      Units & Conversion
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {multiUnitEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMultiUnitEnabled(false);
+                          setPurchaseUnit('');
+                          setPurchaseConversion('1');
+                          setPurchaseUnitCost('');
+                          setInitialPurchaseQty('');
+                          setUnitConfigs([]);
+                          setShowUnitsSection(false);
+                        }}
+                        className="px-2 py-1 rounded-lg text-[10px] font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      >
+                        Single Unit Only
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowUnitsSection(false)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Industry Templates */}
+                <div className="space-y-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                    Quick Industry Presets
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {MULTI_UNIT_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyMultiUnitPreset(preset.id)}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-400 text-[10.5px] font-bold text-slate-700 dark:text-slate-200 transition"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Purchase Unit Configuration */}
+                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 block">
+                    Purchase Unit & Conversion
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
+                        Purchase Unit
+                      </label>
+                      <input
+                        type="text"
+                        value={purchaseUnit}
+                        onChange={(e) => setPurchaseUnit(e.target.value)}
+                        placeholder="e.g. Box, Crate, Sack"
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
+                        1 {purchaseUnit.trim() || 'Unit'} = ? {baseUnit.trim() || 'pcs'}
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0.0001"
+                        value={purchaseConversion}
+                        onChange={(e) => {
+                          const valStr = e.target.value;
+                          setPurchaseConversion(valStr);
+                          const conv = parseFloat(valStr);
+                          const pCost = parseFloat(purchaseUnitCost);
+                          const pQty = parseFloat(initialPurchaseQty);
+                          if (Number.isFinite(conv) && conv > 0) {
+                            if (Number.isFinite(pCost) && pCost > 0) {
+                              setCostPrice(String(roundCurrency(pCost / conv)));
+                            }
+                            if (!editingProductId && Number.isFinite(pQty) && pQty >= 0) {
+                              setQuantity(toBaseUnits(pQty, conv));
+                            }
+                          }
+                        }}
+                        placeholder="e.g. 50"
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
+                        Cost per {purchaseUnit.trim() || 'Purchase Unit'} ({currency})
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={purchaseUnitCost}
+                        onChange={(e) => {
+                          const valStr = e.target.value;
+                          setPurchaseUnitCost(valStr);
+                          const pCost = parseFloat(valStr);
+                          const conv = parseFloat(purchaseConversion) || 1;
+                          if (Number.isFinite(pCost) && pCost >= 0 && conv > 0) {
+                            setCostPrice(String(roundCurrency(pCost / conv)));
+                          }
+                        }}
+                        placeholder="e.g. 4000"
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                      />
+                    </div>
+                    {!editingProductId && (
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
+                          Purchase Qty ({purchaseUnit.trim() || 'Units'})
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={initialPurchaseQty}
+                          onChange={(e) => {
+                            const valStr = e.target.value;
+                            setInitialPurchaseQty(valStr);
+                            const pQty = parseFloat(valStr);
+                            const conv = parseFloat(purchaseConversion) || 1;
+                            if (Number.isFinite(pQty) && pQty >= 0 && conv > 0) {
+                              setQuantity(toBaseUnits(pQty, conv));
+                            }
+                          }}
+                          placeholder="e.g. 2"
+                          className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Additional Selling Units */}
+                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400">
+                      Selling Units & Barcodes
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAddCustomSellingUnit}
+                      className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-[11px] font-extrabold flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add Unit</span>
+                    </button>
+                  </div>
+
+                  {/* Base unit summary row */}
+                  <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 text-[11px]">
+                    <span className="font-bold text-slate-700 dark:text-slate-200">
+                      1. Base: <span className="text-emerald-600 dark:text-emerald-400">{baseUnit.trim() || 'pcs'}</span> (= 1)
+                    </span>
+                    <span className="font-mono font-bold text-slate-600 dark:text-slate-300">
+                      Sell: {currency} {(parseFloat(sellingPrice) || 0).toLocaleString()}
+                    </span>
+                  </div>
+
+                  {unitConfigs.map((uc, idx) => (
+                    <div
+                      key={uc.id}
+                      className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase">
+                          Unit #{idx + 2}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setUnitConfigs((prev) => prev.filter((item) => item.id !== uc.id))}
+                          className="text-rose-500 hover:text-rose-600 p-0.5"
+                          title="Remove unit"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div>
+                          <label className="text-[9.5px] font-bold text-slate-400 block">Unit Name</label>
+                          <input
+                            type="text"
+                            value={uc.unitName}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setUnitConfigs((prev) =>
+                                prev.map((item) => (item.id === uc.id ? { ...item, unitName: val } : item))
+                              );
+                            }}
+                            placeholder="Box / Strip"
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[9.5px] font-bold text-slate-400 block">
+                            = {baseUnit.trim() || 'base'}
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.0001"
+                            value={uc.conversionToBase}
+                            onChange={(e) => {
+                              const conv = parseFloat(e.target.value) || 0;
+                              setUnitConfigs((prev) =>
+                                prev.map((item) => (item.id === uc.id ? { ...item, conversionToBase: conv } : item))
+                              );
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[9.5px] font-bold text-slate-400 block">
+                            Sell ({currency})
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={uc.sellingPrice}
+                            onChange={(e) => {
+                              const sp = parseFloat(e.target.value) || 0;
+                              setUnitConfigs((prev) =>
+                                prev.map((item) => (item.id === uc.id ? { ...item, sellingPrice: sp } : item))
+                              );
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={uc.barcode || ''}
+                          onChange={(e) => {
+                            const bc = e.target.value;
+                            setUnitConfigs((prev) =>
+                              prev.map((item) => (item.id === uc.id ? { ...item, barcode: bc } : item))
+                            );
+                          }}
+                          placeholder={`Optional barcode for ${uc.unitName || 'unit'}`}
+                          className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUnitBarcodeScanTargetId(uc.id);
+                            setIsAddProductBarcodeScannerOpen(true);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                        >
+                          <Scan className="w-3.5 h-3.5" />
+                          <span>Scan</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Live Multi-Unit Summary & Allow Negative Stock */}
+                {(() => {
+                  const baseName = baseUnit.trim() || 'pcs';
+                  const costBase = parseFloat(costPrice) || 0;
+                  const sellBase = parseFloat(sellingPrice) || 0;
+                  const draftProd: InventoryProduct = {
+                    id: 'draft',
+                    itemId: itemId || '0',
+                    name: name || 'Product',
+                    quantity,
+                    unit: baseName,
+                    baseUnit: baseName,
+                    purchaseUnit: purchaseUnit.trim() || baseName,
+                    purchaseConversion: parseFloat(purchaseConversion) || 1,
+                    unitConfigs: [
+                      {
+                        id: 'unit-base',
+                        unitName: baseName,
+                        conversionToBase: 1,
+                        sellingPrice: sellBase,
+                        purchasePrice: costBase,
+                        isBase: true,
+                        isSellable: true,
+                      },
+                      ...unitConfigs.filter((u) => u.unitName.trim() && u.conversionToBase > 0),
+                    ],
+                    multiUnitEnabled: true,
+                    costPrice: costBase,
+                    sellingPrice: sellBase,
+                    taxPercent: 0,
+                    createdAt: '',
+                    updatedAt: '',
+                  };
+                  const totalCostPreview = roundCurrency(quantity * costBase);
+                  const totalRetailPreview = roundCurrency(quantity * sellBase);
+                  return (
+                    <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 text-[11px] space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-slate-600 dark:text-slate-300 font-semibold">Live Stock View:</span>
+                        <span className="font-extrabold text-emerald-700 dark:text-emerald-300">
+                          {formatInventoryStockLabel(draftProd, 'both')}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Cost / {baseName}:</span>
+                        <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                          {currency} {costBase.toLocaleString()} (Stock Cost: {currency} {totalCostPreview.toLocaleString()})
+                        </span>
+                      </div>
+                      {sellBase > 0 && (
+                        <div className="flex justify-between">
+                          <span className="text-slate-500">Potential Sales Value:</span>
+                          <span className="font-mono font-bold text-sky-600 dark:text-sky-400">
+                            {currency} {totalRetailPreview.toLocaleString()}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer pt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={allowProductNegativeStock}
+                    onChange={(e) => setAllowProductNegativeStock(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>Allow negative stock sales for this item</span>
+                </label>
+              </div>
+            )}
           </div>
 
           {/* TAX PERCENT */}
@@ -5166,10 +6295,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <CategoryPhotoIcon
                     kind="stock"
                     className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt={t('stock', business?.language) || 'Stock'}
+                    alt={typeConfig.inventoryLabels.stockTitle}
                   />
-                  <span className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                    {t('stock', business?.language) || 'Stock'}
+                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                    {business?.businessType ? typeConfig.inventoryLabels.stockTitle : (t('stock', business?.language) || 'Stock')}
                   </span>
                 </button>
 
@@ -5188,8 +6317,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
                     alt="Sales"
                   />
-                  <span className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                    Sales
+                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                    {business?.businessType ? typeConfig.inventoryLabels.salesTitle : 'Sales'}
                   </span>
                 </button>
 
@@ -5208,8 +6337,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
                     alt="List"
                   />
-                  <span className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                    List
+                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                    {business?.businessType ? typeConfig.inventoryLabels.shoppingTitle : 'List'}
                   </span>
                 </button>
               </div>
@@ -5236,8 +6365,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
                     alt={t('expenses', business?.language) || 'Expenses'}
                   />
-                  <span className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                    {t('expenses', business?.language) || 'Expenses'}
+                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                    {business?.businessType ? typeConfig.inventoryLabels.expensesTitle : (t('expenses', business?.language) || 'Expenses')}
                   </span>
                 </button>
 
@@ -5254,10 +6383,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <CategoryPhotoIcon
                     kind="debts"
                     className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt={t('debtors', business?.language) || 'Debts'}
+                    alt={typeConfig.inventoryLabels.debtsTitle}
                   />
-                  <span className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                    {t('debtors', business?.language) || 'Debts'}
+                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                    {business?.businessType ? typeConfig.inventoryLabels.debtsTitle : (t('debtors', business?.language) || 'Debts')}
                   </span>
                 </button>
 
@@ -5276,7 +6405,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
                     alt="Report"
                   />
-                  <span className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
+                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
                     Report
                   </span>
                 </button>
@@ -5302,10 +6431,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <CategoryPhotoIcon
                     kind="clients"
                     className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt={t('clients', business?.language) || 'Clients'}
+                    alt={typeConfig.inventoryLabels.clientsTitle}
                   />
-                  <span className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                    {t('clients', business?.language) || 'Clients'}
+                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                    {business?.businessType ? typeConfig.inventoryLabels.clientsTitle : (t('clients', business?.language) || 'Clients')}
                   </span>
                 </button>
 
@@ -5324,7 +6453,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
                     alt="Agent"
                   />
-                  <span className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
+                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
                     Agent
                   </span>
                 </button>
@@ -5342,10 +6471,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <CategoryPhotoIcon
                     kind="staff"
                     className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt={t('staff', business?.language) || 'Staff'}
+                    alt={typeConfig.inventoryLabels.staffTitle}
                   />
-                  <span className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                    {t('staff', business?.language) || 'Staff'}
+                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                    {business?.businessType ? typeConfig.inventoryLabels.staffTitle : 'Staff'}
                   </span>
                 </button>
               </div>
@@ -5526,31 +6655,32 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               onClick={() => handleSelectProductForSale(prod)}
                               className="w-full px-3 py-2.5 text-left text-xs hover:bg-sky-50 dark:hover:bg-slate-700 flex items-center justify-between transition"
                             >
-                              <div>
-                                <span className="font-bold text-slate-800 dark:text-slate-200">
-                                  #{prod.itemId} {prod.name}
+                                <div>
+                                  <span className="font-bold text-slate-800 dark:text-slate-200">
+                                    #{prod.itemId} {prod.name}
+                                  </span>
+                                  <span className="text-[11px] text-slate-400 block">
+                                    Stock: {formatInventoryStockLabel(prod, stockDisplayMode)}
+                                  </span>
+                                </div>
+                                <span className="font-bold text-sky-600 dark:text-sky-400 font-mono">
+                                  {currency} {prod.sellingPrice.toLocaleString()} / {getProductBaseUnit(prod)}
                                 </span>
-                                <span className="text-[11px] text-slate-400 block">
-                                  Stock: {prod.quantity} units
-                                </span>
-                              </div>
-                              <span className="font-bold text-sky-600 dark:text-sky-400 font-mono">
-                                {currency} {prod.sellingPrice.toLocaleString()}
-                              </span>
-                            </button>
-                          ))}
-                      </div>
-                    )}
+                              </button>
+                            ))}
+                        </div>
+                      )}
 
                     {selectedProductForSale && (
                       <div className="flex items-center justify-between text-[11px] text-slate-500 px-1 pt-0.5">
                         <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                          Selected: #{selectedProductForSale.itemId} ({selectedProductForSale.quantity} available in stock)
+                          Selected: #{selectedProductForSale.itemId} ({formatInventoryStockLabel(selectedProductForSale, stockDisplayMode)})
                         </span>
                         <button
                           type="button"
                           onClick={() => {
                             setSelectedProductForSale(null);
+                            setSaleUnitId('');
                             setSaleItemId('');
                             setSaleSearchQuery('');
                             setSaleSelectedSize('');
@@ -5651,18 +6781,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   {prod.name}
                                 </span>
                               </div>
-                              <div className="text-right">
-                                <span className="font-bold text-sky-600 dark:text-sky-400 font-mono block">
-                                  {currency} {prod.sellingPrice.toLocaleString()}
-                                </span>
-                                <span className="text-[10px] text-slate-400">
-                                  Stock: {prod.quantity}
-                                </span>
-                              </div>
-                            </button>
-                          ))}
-                      </div>
-                    )}
+                                <div className="text-right">
+                                  <span className="font-bold text-sky-600 dark:text-sky-400 font-mono block">
+                                    {currency} {prod.sellingPrice.toLocaleString()} / {getProductBaseUnit(prod)}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">
+                                    {formatInventoryStockLabel(prod, stockDisplayMode)}
+                                  </span>
+                                </div>
+                              </button>
+                            ))}
+                        </div>
+                      )}
                   </div>
 
                   {/* Size & Color section for Sales */}
@@ -5809,207 +6939,254 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     )}
                   </div>
 
-                  {/* Quantity Sold & Stock Balance Tracker */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                        Quantity Sold
-                      </label>
-                      {selectedProductForSale && (
-                        <span
-                          className={`text-[11px] font-extrabold ${
-                            selectedProductForSale.quantity - saleQuantity < 0
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : selectedProductForSale.quantity - saleQuantity === 0
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
-                          }`}
-                        >
-                          {selectedProductForSale.quantity} in stock •{' '}
-                          {selectedProductForSale.quantity - saleQuantity >= 0
-                            ? `${selectedProductForSale.quantity - saleQuantity} balance left`
-                            : `${Math.abs(selectedProductForSale.quantity - saleQuantity)} over stock!`}
-                        </span>
-                      )}
-                    </div>
+                  {/* Quantity Sold, Selling Unit Selector & Stock Balance Tracker */}
+                  {(() => {
+                    const sellableUnits = selectedProductForSale ? getSellableUnits(selectedProductForSale) : [];
+                    const saleConv = activeSaleUnit?.conversionToBase && activeSaleUnit.conversionToBase > 0 ? activeSaleUnit.conversionToBase : 1;
+                    const saleUnitName = activeSaleUnit?.unitName || (selectedProductForSale ? getProductBaseUnit(selectedProductForSale) : 'unit');
+                    const deductedBase = toBaseUnits(saleQuantity, saleConv);
+                    const unitSellingPrice = selectedProductForSale ? getUnitSellingPrice(selectedProductForSale, activeSaleUnit) : 0;
+                    const costPerBase = selectedProductForSale ? getCostPerBaseUnit(selectedProductForSale) : 0;
+                    const expectedTotal = roundCurrency(unitSellingPrice * saleQuantity);
+                    const projectedBalance = selectedProductForSale
+                      ? roundStockQty(selectedProductForSale.quantity - deductedBase)
+                      : 0;
+                    const estimatedProfit = roundCurrency((parseFloat(saleSoldPrice) || expectedTotal) - costPerBase * deductedBase);
 
-                    {/* Stepper Buttons and Input */}
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleSaleQuantityChange(saleQuantity - 1)}
-                        disabled={saleQuantity <= 1}
-                        className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center font-bold text-lg active:scale-95 transition disabled:opacity-30 disabled:pointer-events-none"
-                        title="Decrease quantity by 1"
-                      >
-                        <Minus className="w-5 h-5" />
-                      </button>
-
-                      <div className="flex-1 relative">
-                        <input
-                          id="input-sale-quantity"
-                          type="number"
-                          min="1"
-                          value={saleQuantity}
-                          onChange={(e) => handleSaleQuantityChange(parseInt(e.target.value, 10) || 1)}
-                          placeholder="1"
-                          className="w-full text-center px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-extrabold text-base focus:ring-2 focus:ring-sky-500 focus:outline-none"
-                        />
-                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
-                          {saleQuantity === 1 ? 'unit' : 'units'}
-                        </span>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => handleSaleQuantityChange(saleQuantity + 1)}
-                        className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center font-bold text-lg active:scale-95 transition"
-                        title="Increase quantity by 1"
-                      >
-                        <Plus className="w-5 h-5" />
-                      </button>
-                    </div>
-
-                    {/* Stock Balance & Calculation Breakdown Card */}
-                    {selectedProductForSale && (
-                      <div className="p-3 rounded-2xl bg-gradient-to-br from-sky-50/70 to-slate-50 dark:from-slate-800/80 dark:to-slate-800/40 border border-sky-100 dark:border-slate-700 space-y-2 mt-2">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-extrabold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px]">
-                            Stock Balance & Breakdown
-                          </span>
-                          {selectedProductForSale.quantity - saleQuantity >= 0 ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
-                              <CheckCircle2 className="w-3 h-3" />
-                              {selectedProductForSale.quantity - saleQuantity === 0
-                                ? 'All Stock Sold'
-                                : 'Stock Available'}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
-                              <AlertTriangle className="w-3 h-3" />
-                              Exceeds Stock
-                            </span>
-                          )}
-                        </div>
-
-                        {/* 3 Step Visual: In Stock -> Selling -> Remaining Balance */}
-                        <div className="grid grid-cols-3 gap-2 text-center">
-                          <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                            <span className="text-[10px] uppercase font-bold text-slate-400 block">
-                              In Stock
-                            </span>
-                            <span className="text-sm font-extrabold text-slate-800 dark:text-white">
-                              {selectedProductForSale.quantity}
-                            </span>
+                    return (
+                      <>
+                        {selectedProductForSale && sellableUnits.length > 1 && (
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                              Selling Unit
+                            </label>
+                            <div className="flex flex-wrap gap-1.5">
+                              {sellableUnits.map((u) => {
+                                const isActive = activeSaleUnit?.id === u.id;
+                                return (
+                                  <button
+                                    key={u.id}
+                                    type="button"
+                                    onClick={() => handleSaleUnitChange(u.id)}
+                                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition flex items-center gap-1.5 ${
+                                      isActive
+                                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                                    }`}
+                                  >
+                                    <span>{u.unitName}</span>
+                                    {u.conversionToBase > 1 && (
+                                      <span className={`text-[10px] ${isActive ? 'text-emerald-100' : 'text-slate-400'}`}>
+                                        (={formatQtyNumber(u.conversionToBase)} {getProductBaseUnit(selectedProductForSale)})
+                                      </span>
+                                    )}
+                                    <span className={`font-mono text-[10px] ${isActive ? 'text-white' : 'text-sky-600 dark:text-sky-400'}`}>
+                                      • {currency} {u.sellingPrice.toLocaleString()}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
-                          <div className="p-2 rounded-xl bg-sky-500/10 border border-sky-200 dark:border-sky-800 shadow-2xs">
-                            <span className="text-[10px] uppercase font-bold text-sky-700 dark:text-sky-300 block">
-                              Selling Now
-                            </span>
-                            <span className="text-sm font-extrabold text-sky-600 dark:text-sky-400">
-                              -{saleQuantity}
-                            </span>
-                          </div>
-                          <div
-                            className={`p-2 rounded-xl border shadow-2xs ${
-                              selectedProductForSale.quantity - saleQuantity < 0
-                                ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800'
-                                : selectedProductForSale.quantity - saleQuantity === 0
-                                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800'
-                                : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
-                            }`}
-                          >
-                            <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block">
-                              Balance Left
-                            </span>
-                            <span
-                              className={`text-sm font-extrabold ${
-                                selectedProductForSale.quantity - saleQuantity < 0
-                                  ? 'text-rose-600 dark:text-rose-400'
-                                  : selectedProductForSale.quantity - saleQuantity === 0
-                                  ? 'text-amber-600 dark:text-amber-400'
-                                  : 'text-emerald-600 dark:text-emerald-400'
-                              }`}
-                            >
-                              {selectedProductForSale.quantity - saleQuantity}
-                            </span>
-                          </div>
-                        </div>
+                        )}
 
-                        {/* Pricing and Profit Breakdown */}
-                        <div className="pt-1 text-[11px] text-slate-600 dark:text-slate-300 space-y-1 border-t border-slate-200/60 dark:border-slate-700/60">
-                          <div className="flex justify-between items-center">
-                            <span className="text-slate-500">Unit Selling Price:</span>
-                            <span className="font-bold font-mono text-slate-800 dark:text-slate-200">
-                              {currency} {selectedProductForSale.sellingPrice.toLocaleString()}
-                            </span>
-                          </div>
-                          <div className="flex justify-between items-center">
-                            <span className="text-slate-500">Total Calculation:</span>
-                            <span className="font-bold text-sky-600 dark:text-sky-400">
-                              {saleQuantity} × {currency} {selectedProductForSale.sellingPrice.toLocaleString()} = {currency}{' '}
-                              {(selectedProductForSale.sellingPrice * saleQuantity).toLocaleString()}
-                            </span>
-                          </div>
-                          {selectedProductForSale.costPrice > 0 && (
-                            <div className="flex justify-between items-center">
-                              <span className="text-slate-500">Estimated Profit:</span>
-                              <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                                +{currency}{' '}
-                                {(
-                                  (selectedProductForSale.sellingPrice - selectedProductForSale.costPrice) *
-                                  saleQuantity
-                                ).toLocaleString()}
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                              Quantity Sold
+                            </label>
+                            {selectedProductForSale && (
+                              <span
+                                className={`text-[11px] font-extrabold text-right ${
+                                  projectedBalance < 0
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : projectedBalance === 0
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {projectedBalance >= 0
+                                  ? `Left: ${formatInventoryStockLabel(selectedProductForSale, stockDisplayMode, projectedBalance)}`
+                                  : `${formatQtyNumber(Math.abs(projectedBalance))} ${getProductBaseUnit(selectedProductForSale)} over stock!`}
                               </span>
+                            )}
+                          </div>
+
+                          {/* Stepper Buttons and Input */}
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleSaleQuantityChange(Math.max(0.01, roundStockQty(saleQuantity - 1)))}
+                              disabled={saleQuantity <= 0.01}
+                              className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center font-bold text-lg active:scale-95 transition disabled:opacity-30 disabled:pointer-events-none"
+                              title="Decrease quantity"
+                            >
+                              <Minus className="w-5 h-5" />
+                            </button>
+
+                            <div className="flex-1 relative">
+                              <input
+                                id="input-sale-quantity"
+                                type="number"
+                                step="any"
+                                min="0.01"
+                                value={saleQuantity}
+                                onChange={(e) => handleSaleQuantityChange(parseFloat(e.target.value))}
+                                placeholder="1"
+                                className="w-full text-center px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-extrabold text-base focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                              />
+                              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
+                                {saleUnitName}
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleSaleQuantityChange(roundStockQty(saleQuantity + 1))}
+                              className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center font-bold text-lg active:scale-95 transition"
+                              title="Increase quantity by 1"
+                            >
+                              <Plus className="w-5 h-5" />
+                            </button>
+                          </div>
+
+                          {/* Stock Balance & Calculation Breakdown Card */}
+                          {selectedProductForSale && (
+                            <div className="p-3 rounded-2xl bg-gradient-to-br from-sky-50/70 to-slate-50 dark:from-slate-800/80 dark:to-slate-800/40 border border-sky-100 dark:border-slate-700 space-y-2 mt-2">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-extrabold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px]">
+                                  Stock Balance & Conversion
+                                </span>
+                                {projectedBalance >= 0 ? (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    {projectedBalance === 0 ? 'All Stock Sold' : 'Stock Available'}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
+                                    <AlertTriangle className="w-3 h-3" />
+                                    Exceeds Stock
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* 3 Step Visual: In Stock -> Selling -> Remaining Balance */}
+                              <div className="grid grid-cols-3 gap-2 text-center">
+                                <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xs">
+                                  <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                                    In Stock
+                                  </span>
+                                  <span className="text-xs font-extrabold text-slate-800 dark:text-white leading-tight block mt-0.5">
+                                    {formatQtyNumber(selectedProductForSale.quantity)} {getProductBaseUnit(selectedProductForSale)}
+                                  </span>
+                                </div>
+                                <div className="p-2 rounded-xl bg-sky-500/10 border border-sky-200 dark:border-sky-800 shadow-2xs">
+                                  <span className="text-[10px] uppercase font-bold text-sky-700 dark:text-sky-300 block">
+                                    Selling Now
+                                  </span>
+                                  <span className="text-xs font-extrabold text-sky-600 dark:text-sky-400 leading-tight block mt-0.5">
+                                    -{formatQtyNumber(deductedBase)} {getProductBaseUnit(selectedProductForSale)}
+                                  </span>
+                                </div>
+                                <div
+                                  className={`p-2 rounded-xl border shadow-2xs ${
+                                    projectedBalance < 0
+                                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800'
+                                      : projectedBalance === 0
+                                      ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800'
+                                      : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
+                                  }`}
+                                >
+                                  <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block">
+                                    Balance Left
+                                  </span>
+                                  <span
+                                    className={`text-xs font-extrabold leading-tight block mt-0.5 ${
+                                      projectedBalance < 0
+                                        ? 'text-rose-600 dark:text-rose-400'
+                                        : projectedBalance === 0
+                                        ? 'text-amber-600 dark:text-amber-400'
+                                        : 'text-emerald-600 dark:text-emerald-400'
+                                    }`}
+                                  >
+                                    {formatInventoryStockLabel(selectedProductForSale, 'breakdown', projectedBalance)}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Pricing and Profit Breakdown */}
+                              <div className="pt-1 text-[11px] text-slate-600 dark:text-slate-300 space-y-1 border-t border-slate-200/60 dark:border-slate-700/60">
+                                <div className="flex justify-between items-center">
+                                  <span className="text-slate-500">Price / {saleUnitName}:</span>
+                                  <span className="font-bold font-mono text-slate-800 dark:text-slate-200">
+                                    {currency} {unitSellingPrice.toLocaleString()}
+                                  </span>
+                                </div>
+                                <div className="flex justify-between items-center">
+                                  <span className="text-slate-500">Total Calculation:</span>
+                                  <span className="font-bold text-sky-600 dark:text-sky-400">
+                                    {formatQtyNumber(saleQuantity)} × {currency} {unitSellingPrice.toLocaleString()} = {currency}{' '}
+                                    {expectedTotal.toLocaleString()}
+                                  </span>
+                                </div>
+                                {costPerBase > 0 && (
+                                  <div className="flex justify-between items-center">
+                                    <span className="text-slate-500">Estimated Profit:</span>
+                                    <span className={`font-bold ${estimatedProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>
+                                      {estimatedProfit >= 0 ? '+' : ''}{currency} {estimatedProfit.toLocaleString()}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           )}
                         </div>
-                      </div>
-                    )}
-                  </div>
 
-                  {/* Sold at (Total Price) */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                        Sold At (Total Price)
-                      </label>
-                      {selectedProductForSale && parseFloat(saleSoldPrice) !== selectedProductForSale.sellingPrice * saleQuantity && (
-                        <button
-                          type="button"
-                          onClick={() => setSaleSoldPrice(String(selectedProductForSale.sellingPrice * saleQuantity))}
-                          className="text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:underline"
-                        >
-                          ↺ Reset to {currency} {(selectedProductForSale.sellingPrice * saleQuantity).toLocaleString()}
-                        </button>
-                      )}
-                    </div>
-                    <div className="relative flex items-center">
-                      <input
-                        id="input-sale-total-price"
-                        type="number"
-                        step="any"
-                        min="0"
-                        value={saleSoldPrice}
-                        onChange={(e) => setSaleSoldPrice(e.target.value)}
-                        placeholder="Sold at (Total Price)"
-                        className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none pr-14"
-                        required
-                      />
-                      <span className="absolute right-3 text-xs font-bold text-slate-400 pointer-events-none">
-                        {currency}
-                      </span>
-                    </div>
-                    {saleQuantity > 1 && parseFloat(saleSoldPrice) > 0 && (
-                      <div className="text-[11px] text-slate-400 px-1">
-                        Effective rate:{' '}
-                        <span className="font-bold text-slate-700 dark:text-slate-300">
-                          {currency} {((parseFloat(saleSoldPrice) || 0) / saleQuantity).toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                        </span>{' '}
-                        per unit
-                      </div>
-                    )}
-                  </div>
+                        {/* Sold at (Total Price) */}
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                              Sold At (Total Price)
+                            </label>
+                            {selectedProductForSale && Math.abs((parseFloat(saleSoldPrice) || 0) - expectedTotal) > 0.01 && (
+                              <button
+                                type="button"
+                                onClick={() => setSaleSoldPrice(String(expectedTotal))}
+                                className="text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:underline"
+                              >
+                                ↺ Reset to {currency} {expectedTotal.toLocaleString()}
+                              </button>
+                            )}
+                          </div>
+                          <div className="relative flex items-center">
+                            <input
+                              id="input-sale-total-price"
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={saleSoldPrice}
+                              onChange={(e) => setSaleSoldPrice(e.target.value)}
+                              placeholder="Sold at (Total Price)"
+                              className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none pr-14"
+                              required
+                            />
+                            <span className="absolute right-3 text-xs font-bold text-slate-400 pointer-events-none">
+                              {currency}
+                            </span>
+                          </div>
+                          {saleQuantity > 0 && parseFloat(saleSoldPrice) > 0 && (
+                            <div className="text-[11px] text-slate-400 px-1">
+                              Effective rate:{' '}
+                              <span className="font-bold text-slate-700 dark:text-slate-300">
+                                {currency} {((parseFloat(saleSoldPrice) || 0) / saleQuantity).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                              </span>{' '}
+                              per {saleUnitName}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
 
                   {/* + Add customer name */}
                   <div className="pt-0.5">
@@ -6098,7 +7275,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   Items Sold
                 </span>
                 <span className="text-xs sm:text-sm font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
-                  {totalItemsSoldForPeriod} {totalItemsSoldForPeriod === 1 ? 'unit' : 'units'}
+                  {formatQtyNumber(totalItemsSoldForPeriod)} {totalItemsSoldForPeriod === 1 ? 'unit' : 'units'}
                 </span>
               </div>
             </div>
@@ -6215,7 +7392,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               </span>
                             ) : (
                               <span className="px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 font-extrabold text-[10px]">
-                                Qty: {sale.quantity} sold
+                                Qty: {formatQtyNumber(sale.quantity)} {sale.unitName || 'sold'}
+                                {(sale.conversionToBase || 1) > 1 && sale.baseUnitsDeducted ? ` (−${formatQtyNumber(sale.baseUnitsDeducted)} base)` : ''}
                               </span>
                             )}
                             {sale.size && (
@@ -6228,16 +7406,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 Color: {sale.color}
                               </span>
                             )}
-                            {sale.remainingStock !== undefined && (
-                              <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold text-[10px]">
-                                Balance left: {sale.remainingStock}
-                              </span>
-                            )}
+                            {sale.remainingStock !== undefined && (() => {
+                              const linkedP = sale.productId ? products.find((p) => p.id === sale.productId) : undefined;
+                              const remText = linkedP
+                                ? formatInventoryStockLabel(linkedP, stockDisplayMode, sale.remainingStock)
+                                : formatQtyNumber(sale.remainingStock);
+                              return (
+                                <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold text-[10px]">
+                                  Balance left: {remText}
+                                </span>
+                              );
+                            })()}
                           </div>
                           <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
                             {sale.customerName && <span>Client: <strong className="text-slate-600 dark:text-slate-300">{sale.customerName}</strong></span>}
                             {sale.customerName && sale.quantity > 1 && <span>•</span>}
-                            {sale.quantity > 1 && <span>({currency} {sale.sellingPrice.toLocaleString()} each)</span>}
+                            {sale.quantity > 0 && <span>({currency} {sale.sellingPrice.toLocaleString()} / {sale.unitName || 'unit'})</span>}
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 sm:gap-2">
@@ -6328,11 +7512,60 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 <div className="grid grid-cols-2 gap-2 mb-2">
                   <div className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-sky-100 dark:border-slate-800 shadow-sm flex flex-col justify-center">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">{t('items_available', business?.language)}</span>
-                    <span className="text-lg font-black text-slate-800 dark:text-white">{stockAnalytics.totalItems}</span>
+                    <span className="text-lg font-black text-slate-800 dark:text-white">{formatQtyNumber(stockAnalytics.totalItems)}</span>
+                    <span className="text-[10px] text-slate-400 font-medium">Base units across {products.length} items</span>
                   </div>
                   <div className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-sky-100 dark:border-slate-800 shadow-sm flex flex-col justify-center">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">{t('total_stock_cost', business?.language)}</span>
                     <span className="text-lg font-black text-sky-600 dark:text-sky-400">{currency} {stockAnalytics.totalCostValue.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</span>
+                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">Retail: {currency} {stockAnalytics.totalRetailValue.toLocaleString()}</span>
+                  </div>
+                </div>
+
+                {/* Multi-Unit Stock Display, History & Negative Stock Controls */}
+                <div className="flex flex-wrap items-center justify-between gap-1.5 bg-white dark:bg-slate-900 rounded-xl px-2.5 py-2 shadow-xs border border-slate-200/80 dark:border-slate-800">
+                  <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
+                    {([
+                      { id: 'breakdown', label: 'Units' },
+                      { id: 'base', label: 'Base' },
+                      { id: 'both', label: 'Both' },
+                    ] as const).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => handleChangeStockDisplayMode(m.id)}
+                        className={`px-2 py-1 rounded-md text-[10px] font-extrabold transition ${
+                          stockDisplayMode === m.id
+                            ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowHistoryHubModal(true)}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10.5px] font-extrabold flex items-center gap-1 transition"
+                    >
+                      <History className="w-3 h-3" />
+                      <span>History & Suppliers ({stockMovements.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleNegativeInventory}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition ${
+                        allowNegativeInventory
+                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                      }`}
+                      title="Toggle whether products can be sold below 0 stock"
+                    >
+                      {allowNegativeInventory ? 'Neg Stock: ON' : 'Neg Stock: OFF'}
+                    </button>
                   </div>
                 </div>
 
@@ -6721,295 +7954,331 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 </div>
                               )}
 
-                              {/* Bottom-Left: Stock Status Indicator */}
-                              <div className="absolute bottom-2 left-2 z-10">
-                                <span
-                                  className={`text-[9.5px] font-extrabold px-2 py-0.5 rounded-full shadow-xs backdrop-blur-xs flex items-center gap-1 ${
-                                    isOutOfStock
-                                      ? 'bg-rose-500/90 text-white'
-                                      : isLowStock
-                                      ? 'bg-amber-500/90 text-white'
-                                      : 'bg-emerald-600/90 text-white'
-                                  }`}
-                                >
-                                  <span className="text-[8px]">
-                                    {isOutOfStock ? '🔴' : isLowStock ? '🟠' : '🟢'}
-                                  </span>
-                                  <span>
-                                    {isOutOfStock ? 'Out of Stock' : `${prod.quantity} In Stock`}
-                                  </span>
-                                </span>
-                              </div>
-                            </div>
-
-                            {/* Card Content */}
-                            <div className="p-2.5 flex-1 flex flex-col justify-between space-y-2">
-                              <div>
-                                <div className="flex items-center gap-1 text-[9px] text-slate-400 font-mono font-bold mb-0.5">
-                                  <span>#{prod.itemId}</span>
-                                </div>
-                                <h4 className="font-extrabold text-xs sm:text-[13px] text-slate-900 dark:text-white line-clamp-2 leading-tight">
-                                  {prod.name}
-                                </h4>
-
-                                {/* Size & Color tags */}
-                                <div className="flex items-center gap-1 flex-wrap mt-1">
-                                  {prod.sizes && prod.sizes.length > 0 && (
-                                    <span className="text-[9px] px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 truncate max-w-[80px]">
-                                      {prod.sizes.join(', ')}
+                                {/* Bottom-Left: Stock Status Indicator */}
+                                <div className="absolute bottom-2 left-2 right-2 z-10">
+                                  <span
+                                    className={`text-[9.5px] font-extrabold px-2 py-0.5 rounded-full shadow-xs backdrop-blur-xs inline-flex items-center gap-1 max-w-full ${
+                                      prod.quantity <= 0
+                                        ? 'bg-rose-500/90 text-white'
+                                        : isLowStock
+                                        ? 'bg-amber-500/90 text-white'
+                                        : 'bg-emerald-600/90 text-white'
+                                    }`}
+                                  >
+                                    <span className="text-[8px] shrink-0">
+                                      {prod.quantity <= 0 ? '🔴' : isLowStock ? '🟠' : '🟢'}
                                     </span>
-                                  )}
-                                  {prod.color && (
-                                    <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 font-bold truncate max-w-[70px]">
-                                      {prod.color}
+                                    <span className="truncate">
+                                      {prod.quantity === 0
+                                        ? 'Out of Stock'
+                                        : formatInventoryStockLabel(prod, stockDisplayMode)}
                                     </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              {/* Price Section */}
-                              <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80">
-                                <div className="font-mono font-black text-xs sm:text-sm text-sky-600 dark:text-sky-400">
-                                  {currency} {prod.sellingPrice.toLocaleString()}
-                                </div>
-                                <div className="flex items-center justify-between text-[9px] text-slate-400">
-                                  <span>Cost: {prod.costPrice.toLocaleString()}</span>
-                                  <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                                    +{(prod.sellingPrice - prod.costPrice).toLocaleString()}
                                   </span>
                                 </div>
                               </div>
 
-                              {/* Action Row */}
-                              <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1">
-                                <div className="flex items-center gap-1 flex-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setRestockModalProduct(prod);
-                                      setRestockQtyInput(5);
-                                    }}
-                                    className="flex-1 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 font-bold text-[10px] flex items-center justify-center gap-0.5"
-                                    title="Restock Product"
-                                  >
-                                    <Plus className="w-2.5 h-2.5" />
-                                    <span>Stock</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSellModalProduct(prod);
-                                      setSellQtyInput(1);
-                                    }}
-                                    disabled={prod.quantity <= 0}
-                                    className="flex-1 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] flex items-center justify-center gap-0.5 disabled:opacity-40"
-                                    title="Record Sale"
-                                  >
-                                    <Tag className="w-2.5 h-2.5" />
-                                    <span>Sell</span>
-                                  </button>
-                                </div>
-
-                                <div className="flex items-center gap-0.5 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => startEditProduct(prod)}
-                                    className="p-1 text-slate-400 hover:text-sky-600 transition rounded"
-                                    title="Edit Product"
-                                  >
-                                    <Edit3 className="w-3 h-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteProduct(prod.id, prod.name)}
-                                    className="p-1 text-slate-400 hover:text-rose-500 transition rounded"
-                                    title="Delete Product"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-
-                          {(index + 1) % 6 === 0 && (
-                            <div key={`inline-admob-grid-${prod.id}`} className="col-span-2 py-1">
-                              <AdMobNativeAd
-                                context="inventory"
-                                variant="in-feed"
-                                unitId={ADMOB_UNITS.NATIVE_ADVANCED}
-                              />
-                            </div>
-                          )}
-                        </React.Fragment>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  /* ========================================================== */
-                  /* LIST VIEW (Existing detailed compact layout)               */
-                  /* ========================================================== */
-                  <div className="space-y-1.5">
-                    {filteredProducts.map((prod, index) => {
-                      const isOutOfStock = prod.quantity === 0;
-                      const isLowStock = prod.quantity > 0 && prod.quantity < 5;
-                      const catObj = productCategories.find((c) => c.id === prod.categoryId);
-
-                      return (
-                        <React.Fragment key={prod.id}>
-                          <div
-                            className="bg-white dark:bg-slate-900 rounded-xl px-2.5 py-2 shadow-xs border border-sky-100 dark:border-slate-800 transition hover:border-sky-300"
-                          >
-                          {/* Top Row: Thumbnail + Item info + Stock Badge */}
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0 flex-1">
-                              {prod.image && !brokenImageKeys[`${prod.id}::${prod.image}`] ? (
-                                <img
-                                  src={prod.image}
-                                  alt={prod.name}
-                                  onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))}
-                                  className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                                />
-                              ) : (
-                                <div className="w-10 h-10 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-sky-600 dark:text-sky-400 font-mono font-extrabold text-[11px] shrink-0">
-                                  #{prod.itemId}
-                                </div>
-                              )}
-
-                              <div className="min-w-0 flex-1">
-                                {/* Row 1: #ID + Product Name + Size tags */}
-                                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                                  <span className="text-[9px] px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-mono font-bold shrink-0">
-                                    #{prod.itemId}
-                                  </span>
-                                  {catObj && (
-                                    <span
-                                      className="text-[9px] font-black px-1.5 py-0.2 rounded text-white shrink-0"
-                                      style={{ backgroundColor: catObj.color || '#64748b' }}
-                                    >
-                                      {catObj.name}
-                                    </span>
-                                  )}
-                                  <h4 className="font-bold text-xs text-slate-900 dark:text-white truncate">
+                              {/* Card Content */}
+                              <div className="p-2.5 flex-1 flex flex-col justify-between space-y-2">
+                                <div>
+                                  <div className="flex items-center gap-1 text-[9px] text-slate-400 font-mono font-bold mb-0.5">
+                                    <span>#{prod.itemId}</span>
+                                    {isMultiUnitProduct(prod) && (
+                                      <span className="px-1 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-sans">
+                                        Multi-Unit
+                                      </span>
+                                    )}
+                                  </div>
+                                  <h4 className="font-extrabold text-xs sm:text-[13px] text-slate-900 dark:text-white line-clamp-2 leading-tight">
                                     {prod.name}
                                   </h4>
-                                  {prod.sizes && prod.sizes.length > 0 && (
-                                    <span className="text-[9px] text-slate-400 font-medium shrink-0 truncate max-w-[65px]">
-                                      ({prod.sizes.join(',')})
-                                    </span>
-                                  )}
-                                  {prod.color && (
-                                    <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 font-extrabold shrink-0">
-                                      Color: {prod.color}
-                                    </span>
-                                  )}
+
+                                  {/* Size & Color tags */}
+                                  <div className="flex items-center gap-1 flex-wrap mt-1">
+                                    {prod.sizes && prod.sizes.length > 0 && (
+                                      <span className="text-[9px] px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 truncate max-w-[80px]">
+                                        {prod.sizes.join(', ')}
+                                      </span>
+                                    )}
+                                    {prod.color && (
+                                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 font-bold truncate max-w-[70px]">
+                                        {prod.color}
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
 
-                                {/* Row 2: Price details in one compact line */}
-                                <div className="flex items-center gap-2 text-[10.5px] mt-0.5 flex-wrap">
-                                  <span className="font-extrabold text-sky-600 dark:text-sky-400 font-mono">
-                                    {currency} {prod.sellingPrice.toLocaleString()}
-                                  </span>
-                                  <span className="text-slate-400 text-[9.5px]">
-                                    Cost: {prod.costPrice.toLocaleString()}
-                                  </span>
-                                  <span className="font-semibold text-emerald-600 dark:text-emerald-400 text-[9.5px]">
-                                    +{(prod.sellingPrice - prod.costPrice).toLocaleString()}
-                                  </span>
+                                {/* Price Section */}
+                                <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80">
+                                  <div className="font-mono font-black text-xs sm:text-sm text-sky-600 dark:text-sky-400 truncate">
+                                    {currency} {prod.sellingPrice.toLocaleString()} <span className="text-[9px] font-sans text-slate-400">/ {getProductBaseUnit(prod)}</span>
+                                  </div>
+                                  {isMultiUnitProduct(prod) && (
+                                    <div className="text-[9px] text-emerald-700 dark:text-emerald-400 font-semibold truncate">
+                                      {getSellableUnits(prod)
+                                        .filter((u) => !u.isBase)
+                                        .slice(0, 2)
+                                        .map((u) => `${u.unitName}: ${u.sellingPrice.toLocaleString()}`)
+                                        .join(' • ')}
+                                    </div>
+                                  )}
+                                  <div className="flex items-center justify-between text-[9px] text-slate-400">
+                                    <span>Cost: {getCostPerBaseUnit(prod).toLocaleString()}</span>
+                                    <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                                      +{(prod.sellingPrice - getCostPerBaseUnit(prod)).toLocaleString()}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {/* Action Row */}
+                                <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1">
+                                  <div className="flex items-center gap-1 flex-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => openRestockModal(prod)}
+                                      className="flex-1 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 font-bold text-[10px] flex items-center justify-center gap-0.5"
+                                      title="Receive / Purchase Stock"
+                                    >
+                                      <Plus className="w-2.5 h-2.5" />
+                                      <span>Stock</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openSellModal(prod)}
+                                      disabled={prod.quantity <= 0 && !allowNegativeInventory && !prod.allowNegativeStock}
+                                      className="flex-1 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] flex items-center justify-center gap-0.5 disabled:opacity-40"
+                                      title="Record Sale"
+                                    >
+                                      <Tag className="w-2.5 h-2.5" />
+                                      <span>Sell</span>
+                                    </button>
+                                  </div>
+
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => openAdjustModal(prod)}
+                                      className="p-1 text-slate-400 hover:text-amber-600 transition rounded"
+                                      title="Return, Damage or Adjust Stock"
+                                    >
+                                      <SlidersHorizontal className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditProduct(prod)}
+                                      className="p-1 text-slate-400 hover:text-sky-600 transition rounded"
+                                      title="Edit Product"
+                                    >
+                                      <Edit3 className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteProduct(prod.id, prod.name)}
+                                      className="p-1 text-slate-400 hover:text-rose-500 transition rounded"
+                                      title="Delete Product"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
                             </div>
 
-                            {/* Stock Status Badge */}
-                            <div className="shrink-0 flex flex-col items-end gap-1">
-                              <span
-                                className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
-                                  isOutOfStock
-                                    ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
-                                    : isLowStock
-                                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                                    : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                                }`}
-                              >
-                                <span className="text-[8px]">
-                                  {isOutOfStock ? '🔴' : isLowStock ? '🟠' : '🟢'}
+                            {(index + 1) % 6 === 0 && (
+                              <div key={`inline-admob-grid-${prod.id}`} className="col-span-2 py-1">
+                                <AdMobNativeAd
+                                  context="inventory"
+                                  variant="in-feed"
+                                  unitId={ADMOB_UNITS.NATIVE_ADVANCED}
+                                />
+                              </div>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    /* ========================================================== */
+                    /* LIST VIEW (Existing detailed compact layout)               */
+                    /* ========================================================== */
+                    <div className="space-y-1.5">
+                      {filteredProducts.map((prod, index) => {
+                        const isOutOfStock = prod.quantity === 0;
+                        const isLowStock = prod.quantity > 0 && prod.quantity < 5;
+                        const catObj = productCategories.find((c) => c.id === prod.categoryId);
+
+                        return (
+                          <React.Fragment key={prod.id}>
+                            <div
+                              className="bg-white dark:bg-slate-900 rounded-xl px-2.5 py-2 shadow-xs border border-sky-100 dark:border-slate-800 transition hover:border-sky-300"
+                            >
+                            {/* Top Row: Thumbnail + Item info + Stock Badge */}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                {prod.image && !brokenImageKeys[`${prod.id}::${prod.image}`] ? (
+                                  <img
+                                    src={prod.image}
+                                    alt={prod.name}
+                                    onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))}
+                                    className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-10 h-10 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-sky-600 dark:text-sky-400 font-mono font-extrabold text-[11px] shrink-0">
+                                    #{prod.itemId}
+                                  </div>
+                                )}
+
+                                <div className="min-w-0 flex-1">
+                                  {/* Row 1: #ID + Product Name + Size tags */}
+                                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                                    <span className="text-[9px] px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-mono font-bold shrink-0">
+                                      #{prod.itemId}
+                                    </span>
+                                    {catObj && (
+                                      <span
+                                        className="text-[9px] font-black px-1.5 py-0.2 rounded text-white shrink-0"
+                                        style={{ backgroundColor: catObj.color || '#64748b' }}
+                                      >
+                                        {catObj.name}
+                                      </span>
+                                    )}
+                                    <h4 className="font-bold text-xs text-slate-900 dark:text-white truncate">
+                                      {prod.name}
+                                    </h4>
+                                    {isMultiUnitProduct(prod) && (
+                                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-extrabold shrink-0">
+                                        Multi-Unit
+                                      </span>
+                                    )}
+                                    {prod.sizes && prod.sizes.length > 0 && (
+                                      <span className="text-[9px] text-slate-400 font-medium shrink-0 truncate max-w-[65px]">
+                                        ({prod.sizes.join(',')})
+                                      </span>
+                                    )}
+                                    {prod.color && (
+                                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 font-extrabold shrink-0">
+                                        Color: {prod.color}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {/* Row 2: Price details in one compact line */}
+                                  <div className="flex items-center gap-2 text-[10.5px] mt-0.5 flex-wrap">
+                                    <span className="font-extrabold text-sky-600 dark:text-sky-400 font-mono">
+                                      {currency} {prod.sellingPrice.toLocaleString()} / {getProductBaseUnit(prod)}
+                                    </span>
+                                    <span className="text-slate-400 text-[9.5px]">
+                                      Cost: {getCostPerBaseUnit(prod).toLocaleString()}
+                                    </span>
+                                    <span className="font-semibold text-emerald-600 dark:text-emerald-400 text-[9.5px]">
+                                      +{(prod.sellingPrice - getCostPerBaseUnit(prod)).toLocaleString()}
+                                    </span>
+                                    {isMultiUnitProduct(prod) && (
+                                      <span className="text-[9.5px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                                        ({getSellableUnits(prod)
+                                          .filter((u) => !u.isBase)
+                                          .slice(0, 2)
+                                          .map((u) => `${u.unitName}: ${u.sellingPrice.toLocaleString()}`)
+                                          .join(' • ')})
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Stock Status Badge */}
+                              <div className="shrink-0 flex flex-col items-end gap-1 max-w-[44%]">
+                                <span
+                                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full inline-flex items-center gap-1 text-right ${
+                                    prod.quantity <= 0
+                                      ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                                      : isLowStock
+                                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                                      : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  <span className="text-[8px] shrink-0">
+                                    {prod.quantity <= 0 ? '🔴' : isLowStock ? '🟠' : '🟢'}
+                                  </span>
+                                  <span>{prod.quantity === 0 ? 'Out' : formatInventoryStockLabel(prod, stockDisplayMode)}</span>
                                 </span>
-                                <span>{isOutOfStock ? 'Out' : `${prod.quantity} in stock`}</span>
-                              </span>
+                              </div>
                             </div>
-                          </div>
 
-                          {/* Bottom Row: Quick Actions Bar */}
-                          <div className="flex items-center justify-between pt-1.5 mt-1.5 border-t border-slate-100 dark:border-slate-800/80">
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRestockModalProduct(prod);
-                                  setRestockQtyInput(5);
-                                }}
-                                className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 font-bold transition flex items-center gap-1 text-[10px]"
-                              >
-                                <Plus className="w-2.5 h-2.5" />
-                                <span>Restock</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSellModalProduct(prod);
-                                  setSellQtyInput(1);
-                                }}
-                                disabled={prod.quantity <= 0}
-                                className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-bold transition flex items-center gap-1 text-[10px] disabled:opacity-40"
-                              >
-                                <Tag className="w-2.5 h-2.5" />
-                                <span>Sell</span>
-                              </button>
-
-                              {/* Create Receipt or Invoice with this item */}
-                              {onCreateReceiptWithItem && (
+                            {/* Bottom Row: Quick Actions Bar */}
+                            <div className="flex items-center justify-between pt-1.5 mt-1.5 border-t border-slate-100 dark:border-slate-800/80">
+                              <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => onCreateReceiptWithItem({ name: prod.name, unitPrice: prod.sellingPrice, quantity: 1 })}
-                                  className="p-1 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                                  title="Create receipt with this product"
+                                  onClick={() => openRestockModal(prod)}
+                                  className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 font-bold transition flex items-center gap-1 text-[10px]"
                                 >
-                                  <ReceiptIcon className="w-3 h-3" />
+                                  <Plus className="w-2.5 h-2.5" />
+                                  <span>Restock</span>
                                 </button>
-                              )}
 
-                              {onCreateInvoiceWithItem && (
                                 <button
                                   type="button"
-                                  onClick={() => onCreateInvoiceWithItem({ name: prod.name, unitPrice: prod.sellingPrice, quantity: 1 })}
-                                  className="p-1 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                                  title="Create invoice with this product"
+                                  onClick={() => openSellModal(prod)}
+                                  disabled={prod.quantity <= 0 && !allowNegativeInventory && !prod.allowNegativeStock}
+                                  className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-bold transition flex items-center gap-1 text-[10px] disabled:opacity-40"
                                 >
-                                  <FileText className="w-3 h-3" />
+                                  <Tag className="w-2.5 h-2.5" />
+                                  <span>Sell</span>
                                 </button>
-                              )}
-                            </div>
 
-                            <div className="flex items-center gap-0.5">
-                              <button
-                                type="button"
-                                onClick={() => startEditProduct(prod)}
-                                className="p-1 text-slate-400 hover:text-sky-600 transition rounded"
-                                title="Edit product"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteProduct(prod.id, prod.name)}
-                                className="p-1 text-slate-400 hover:text-rose-500 transition rounded"
-                                title="Delete product"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openAdjustModal(prod)}
+                                  className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 font-bold transition flex items-center gap-1 text-[10px]"
+                                  title="Return, Damage or Adjust Stock"
+                                >
+                                  <SlidersHorizontal className="w-2.5 h-2.5" />
+                                  <span>Adjust</span>
+                                </button>
+
+                                {/* Create Receipt or Invoice with this item */}
+                                {onCreateReceiptWithItem && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onCreateReceiptWithItem({ name: prod.name, unitPrice: prod.sellingPrice, quantity: 1 })}
+                                    className="p-1 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
+                                    title="Create receipt with this product"
+                                  >
+                                    <ReceiptIcon className="w-3 h-3" />
+                                  </button>
+                                )}
+
+                                {onCreateInvoiceWithItem && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onCreateInvoiceWithItem({ name: prod.name, unitPrice: prod.sellingPrice, quantity: 1 })}
+                                    className="p-1 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
+                                    title="Create invoice with this product"
+                                  >
+                                    <FileText className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => startEditProduct(prod)}
+                                  className="p-1 text-slate-400 hover:text-sky-600 transition rounded"
+                                  title="Edit product"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteProduct(prod.id, prod.name)}
+                                  className="p-1 text-slate-400 hover:text-rose-500 transition rounded"
+                                  title="Delete product"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
                             </div>
-                          </div>
                         </div>
                         {(index + 1) % 6 === 0 && (
                           <div key={`inline-admob-prod-${prod.id}`} className="py-1">
@@ -7361,7 +8630,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </>
               ) : (
                 <>
-                  <Plus className="w-4 h-4 text-white" /> {t('add_debt', business?.language)}
+                  <Plus className="w-4 h-4 text-white" /> {isSchoolMode ? 'Add Student Fee' : t('add_debt', business?.language)}
                 </>
               )}
             </button>
@@ -7376,10 +8645,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                     <div>
                       <h3 className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white">
-                        {editingDebtId ? t('edit', business?.language) : t('add_debt', business?.language)}
+                        {editingDebtId
+                          ? (isSchoolMode ? 'Edit Student Fee' : t('edit', business?.language))
+                          : (isSchoolMode ? 'Add Student Fee' : t('add_debt', business?.language))}
                       </h3>
                       <p className="text-[10px] text-slate-400">
-                        {t('record_debt_sub', business?.language)}
+                        {isSchoolMode
+                          ? 'Record total fee, paid fees & balance for a student'
+                          : t('record_debt_sub', business?.language)}
                       </p>
                     </div>
                   </div>
@@ -7395,11 +8668,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                 <form onSubmit={handleSaveDebt} className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {/* 1. Debtor / Customer Name */}
+                    {/* 1. Debtor / Student Name */}
                     <div>
-                      <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
-                        {t('customer_name', business?.language)} *
-                      </label>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          {isSchoolMode ? 'Student Name' : t('customer_name', business?.language)} *
+                        </label>
+                        {isSchoolMode && (
+                          <button
+                            type="button"
+                            onClick={() => setStudentPickerOpen(true)}
+                            className="text-[10px] font-bold text-[#0E6A33] dark:text-emerald-400 hover:underline flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-lg border border-emerald-200 dark:border-emerald-800"
+                          >
+                            <Users className="w-3 h-3" /> Pick Student
+                          </button>
+                        )}
+                      </div>
                       <div className="relative">
                         <User className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                         <input
@@ -7407,7 +8691,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           required
                           value={debtCustomerName}
                           onChange={(e) => setDebtCustomerName(e.target.value)}
-                          placeholder="e.g. John Mukasa"
+                          placeholder={isSchoolMode ? 'e.g. Sarah Nakato' : 'e.g. John Mukasa'}
                           className="w-full pl-8 pr-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500"
                         />
                       </div>
@@ -7417,7 +8701,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     <div>
                       <PhoneInputField
                         id="input-debt-phone"
-                        label={<span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Phone Number</span>}
+                        label={
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            {isSchoolMode ? 'Parent / Guardian Phone' : 'Phone Number'}
+                          </span>
+                        }
                         value={debtPhone}
                         onChange={(val) => setDebtPhone(val)}
                         placeholder="700 123 456"
@@ -7426,40 +8714,42 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                   </div>
 
-                  {/* 3. Product Taken */}
+                  {/* 3. Product Taken / Fee Type */}
                   <div>
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                       <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        Product Taken *
+                        {isSchoolMode ? 'Fee Type / Term' : 'Product Taken'} *
                       </label>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          id="btn-scan-barcode-debt"
-                          type="button"
-                          onClick={() => setIsDebtBarcodeScannerOpen(true)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10px] font-bold transition active:scale-95 shadow-2xs"
-                          title="Scan product barcode with camera"
-                        >
-                          <Scan className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                          <span>{t('scan_item', business?.language) || 'Scan Barcode'}</span>
-                        </button>
-                        <button
-                          id="btn-debt-pick-stock"
-                          type="button"
-                          onClick={() => {
-                            if (products.length === 0) {
-                              showToast('No products in stock yet. Please add products in the Stock tab first.');
-                            } else {
-                              setDebtStockSearchQuery('');
-                              setDebtStockPickerOpen(true);
-                            }
-                          }}
-                          className="text-[10px] font-bold text-sky-600 hover:text-sky-700 dark:text-sky-400 dark:hover:text-sky-300 flex items-center gap-1 transition py-0.5 px-2 rounded-lg bg-sky-50 dark:bg-slate-800 border border-sky-100 dark:border-slate-700 hover:bg-sky-100"
-                        >
-                          <Package className="w-3 h-3" />
-                          <span>Pick from stock</span>
-                        </button>
-                      </div>
+                      {!isSchoolMode && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            id="btn-scan-barcode-debt"
+                            type="button"
+                            onClick={() => setIsDebtBarcodeScannerOpen(true)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10px] font-bold transition active:scale-95 shadow-2xs"
+                            title="Scan product barcode with camera"
+                          >
+                            <Scan className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                            <span>{t('scan_item', business?.language) || 'Scan Barcode'}</span>
+                          </button>
+                          <button
+                            id="btn-debt-pick-stock"
+                            type="button"
+                            onClick={() => {
+                              if (products.length === 0) {
+                                showToast('No products in stock yet. Please add products in the Stock tab first.');
+                              } else {
+                                setDebtStockSearchQuery('');
+                                setDebtStockPickerOpen(true);
+                              }
+                            }}
+                            className="text-[10px] font-bold text-sky-600 hover:text-sky-700 dark:text-sky-400 dark:hover:text-sky-300 flex items-center gap-1 transition py-0.5 px-2 rounded-lg bg-sky-50 dark:bg-slate-800 border border-sky-100 dark:border-slate-700 hover:bg-sky-100"
+                          >
+                            <Package className="w-3 h-3" />
+                            <span>Pick from stock</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                     <div className="relative">
                       <Package className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -7468,53 +8758,61 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         required
                         value={debtProductTaken}
                         onChange={(e) => setDebtProductTaken(e.target.value)}
-                        placeholder="Type product name, scan barcode or pick from stock"
-                        className="w-full pl-8 pr-28 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500"
+                        placeholder={
+                          isSchoolMode
+                            ? 'e.g. Term 2 Tuition, Uniform, Exam Fees'
+                            : 'Type product name, scan barcode or pick from stock'
+                        }
+                        className={`w-full pl-8 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500 ${
+                          isSchoolMode ? 'pr-2.5' : 'pr-28'
+                        }`}
                       />
-                      <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setIsDebtBarcodeScannerOpen(true)}
-                          className="p-1 rounded-md text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition"
-                          title="Scan Barcode"
-                        >
-                          <Scan className="w-3.5 h-3.5" />
-                        </button>
-                        {products.length > 0 ? (
-                          <select
-                            aria-label="Quick pick product from stock"
-                            value=""
-                            onChange={(e) => {
-                              const found = products.find((p) => p.id === e.target.value);
-                              if (found) {
-                                setDebtProductTaken(found.name);
-                                setDebtAmount(String(found.sellingPrice || ''));
-                                if (found.categoryId) {
-                                  setDebtCategoryId(found.categoryId);
-                                }
-                              }
-                            }}
-                            className="text-[10px] font-bold py-1 px-1.5 rounded-md bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-slate-600 cursor-pointer focus:outline-none"
-                          >
-                            <option value="">Stock ▾</option>
-                            {products.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} (#{p.itemId}) - {currency} {p.sellingPrice}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
+                      {!isSchoolMode && (
+                        <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => {
-                              showToast('No products in stock yet. Please add products in the Stock tab first.');
-                            }}
-                            className="text-[10px] font-bold py-0.5 px-1.5 rounded-md bg-slate-200/60 dark:bg-slate-700 text-slate-500 dark:text-slate-400 border border-slate-300 dark:border-slate-600"
+                            onClick={() => setIsDebtBarcodeScannerOpen(true)}
+                            className="p-1 rounded-md text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition"
+                            title="Scan Barcode"
                           >
-                            Stock ▾
+                            <Scan className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                      </div>
+                          {products.length > 0 ? (
+                            <select
+                              aria-label="Quick pick product from stock"
+                              value=""
+                              onChange={(e) => {
+                                const found = products.find((p) => p.id === e.target.value);
+                                if (found) {
+                                  setDebtProductTaken(found.name);
+                                  setDebtAmount(String(found.sellingPrice || ''));
+                                  if (found.categoryId) {
+                                    setDebtCategoryId(found.categoryId);
+                                  }
+                                }
+                              }}
+                              className="text-[10px] font-bold py-1 px-1.5 rounded-md bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-slate-600 cursor-pointer focus:outline-none"
+                            >
+                              <option value="">Stock ▾</option>
+                              {products.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} (#{p.itemId}) - {currency} {p.sellingPrice}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                showToast('No products in stock yet. Please add products in the Stock tab first.');
+                              }}
+                              className="text-[10px] font-bold py-0.5 px-1.5 rounded-md bg-slate-200/60 dark:bg-slate-700 text-slate-500 dark:text-slate-400 border border-slate-300 dark:border-slate-600"
+                            >
+                              Stock ▾
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -7593,11 +8891,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    {/* 4. Amount Demanded */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {/* 4. Total Amount / Total Fee */}
                     <div>
                       <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
-                        Amount ({currency}) *
+                        {isSchoolMode ? `Total Fee (${currency}) *` : `Amount (${currency}) *`}
                       </label>
                       <input
                         type="number"
@@ -7611,10 +8909,39 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       />
                     </div>
 
+                    {/* Paid Amount (Paid Fees) */}
+                    <div>
+                      <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
+                        {isSchoolMode ? `Paid Fees (${currency})` : `Amount Paid (${currency})`}
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={debtPaidAmount}
+                        onChange={(e) => setDebtPaidAmount(e.target.value)}
+                        placeholder="0.00"
+                        className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold focus:outline-none focus:ring-1.5 focus:ring-sky-500"
+                      />
+                    </div>
+                  </div>
+
+                  {(parseFloat(debtAmount) > 0) && (
+                    <div className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between text-[11px]">
+                      <span className="font-bold text-slate-500 dark:text-slate-400">
+                        {isSchoolMode ? 'Fee Balance:' : 'Remaining Balance:'}
+                      </span>
+                      <span className="font-mono font-extrabold text-amber-600 dark:text-amber-400">
+                        {currency} {Math.max(0, (parseFloat(debtAmount) || 0) - (parseFloat(debtPaidAmount) || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {/* 5. Date Taken */}
                     <div>
                       <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
-                        Date Taken
+                        {isSchoolMode ? 'Fee Date' : 'Date Taken'}
                       </label>
                       <input
                         type="date"
@@ -7638,46 +8965,48 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                   </div>
 
-                  {/* Quantity, Size, and Color inputs for Debts */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <div>
-                      <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
-                        Quantity Taken
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        value={debtQuantity || ''}
-                        onChange={(e) => setDebtQuantity(parseInt(e.target.value, 10) || 1)}
-                        placeholder="e.g. 1"
-                        className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500"
-                      />
+                  {/* Quantity, Size, and Color inputs for Debts (Non-School mode only) */}
+                  {!isSchoolMode && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
+                          Quantity Taken
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={debtQuantity || ''}
+                          onChange={(e) => setDebtQuantity(parseInt(e.target.value, 10) || 1)}
+                          placeholder="e.g. 1"
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
+                          Size (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={debtSize}
+                          onChange={(e) => setDebtSize(e.target.value)}
+                          placeholder="e.g. XL, 42, Medium"
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
+                          Color (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={debtColor}
+                          onChange={(e) => setDebtColor(e.target.value)}
+                          placeholder="e.g. Red, Blue, Black"
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
-                        Size (Optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={debtSize}
-                        onChange={(e) => setDebtSize(e.target.value)}
-                        placeholder="e.g. XL, 42, Medium"
-                        className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
-                        Color (Optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={debtColor}
-                        onChange={(e) => setDebtColor(e.target.value)}
-                        placeholder="e.g. Red, Blue, Black"
-                        className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500"
-                      />
-                    </div>
-                  </div>
+                  )}
 
                   {/* 7. Description / Notes */}
                   <div>
@@ -7698,16 +9027,73 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     type="submit"
                     className="w-full py-2.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold text-xs uppercase tracking-wider shadow-md active:scale-[0.99] transition"
                   >
-                    {editingDebtId ? 'UPDATE DEBT RECORD' : 'SAVE DEBT / DEMAND'}
+                    {editingDebtId
+                      ? (isSchoolMode ? 'UPDATE FEE RECORD' : 'UPDATE DEBT RECORD')
+                      : (isSchoolMode ? 'SAVE FEE RECORD' : 'SAVE DEBT / DEMAND')}
                   </button>
                 </form>
               </div>
             )}
 
-            {/* Other sections shown only after debts have been added */}
-            {debts.length > 0 && (
+            {/* Other sections shown when fees/debts or student tuition records exist */}
+            {(debts.length > 0 || (isSchoolMode && schoolStudentFeeRecords.length > 0)) && (
               <>
-                {/* Timeframe Filter Buttons: Today | This Week | This Month | This Year | All Time */}
+                {/* 1. Dynamic Header with Specific Date, Export, Image Buttons (on top of days filter) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-800 dark:text-slate-100 px-1">
+                  <span className="font-extrabold text-sm">
+                    {debtTimeFilter === 'today' && (isSchoolMode ? "Today's Fees" : "Today's Debts")}
+                    {debtTimeFilter === 'week' && (isSchoolMode ? "This Week's Fees" : "This Week's Debts")}
+                    {debtTimeFilter === 'month' && (isSchoolMode ? "This Month's Fees" : "This Month's Debts")}
+                    {debtTimeFilter === 'year' && (isSchoolMode ? "This Year's Fees" : "This Year's Debts")}
+                    {debtTimeFilter === 'custom' && `${isSchoolMode ? 'Fees' : 'Debts'} for ${new Date(debtCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`}
+                    {debtTimeFilter === 'all' && (isSchoolMode ? 'Fee Records' : 'All Debts')} • {totalFeeRecordsCount} records
+                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <div className="relative">
+                      <input
+                        type="date"
+                        value={debtCustomFilterDate}
+                        onChange={(e) => {
+                          setDebtCustomFilterDate(e.target.value);
+                          setDebtTimeFilter('custom');
+                        }}
+                        className="opacity-0 absolute inset-0 w-full h-full cursor-pointer z-10"
+                        title="Filter by specific date"
+                      />
+                      <button
+                        type="button"
+                        className={`px-2.5 py-1 rounded-lg flex items-center gap-1 font-semibold transition border ${
+                          debtTimeFilter === 'custom'
+                            ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-xs'
+                            : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200/90 dark:border-slate-700 shadow-2xs'
+                        }`}
+                      >
+                        <Calendar className="w-3 h-3" />
+                        <span>{debtTimeFilter === 'custom' ? new Date(debtCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : 'Date'}</span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleExportReport('debts')}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 shadow-2xs flex items-center gap-1 font-semibold transition"
+                      title="Export Report (PDF)"
+                    >
+                      <Download className="w-3 h-3 text-[#0E6A33] dark:text-emerald-400" />
+                      <span>Export</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveReportPhoto('debts')}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 shadow-2xs flex items-center gap-1 font-semibold transition"
+                      title="Save Report as Image"
+                    >
+                      <Download className="w-3 h-3 text-[#0E6A33] dark:text-emerald-400" />
+                      <span>Image</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 2. Days Filter (Today | This Week | This Month | This Year | All Time) */}
                 <div className="bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex items-center gap-1 overflow-x-auto no-scrollbar">
                   {[
                     { id: 'today', label: 'Today' },
@@ -7735,162 +9121,238 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   })}
                 </div>
 
-            {/* Dashboard: Total Demanded & Total Paid in Debts */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-slate-200/80 dark:border-slate-800 flex items-center justify-around gap-2">
-              <div className="text-center flex-1">
-                <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
-                  Total Demanded
-                </span>
-                <span className="text-xs sm:text-sm font-extrabold font-mono text-rose-600 dark:text-rose-400">
-                  {currency} {totalOutstandingDebts.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                </span>
-              </div>
-
-              <div className="h-6 w-px bg-slate-200 dark:bg-slate-800" />
-
-              <div className="text-center flex-1">
-                <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
-                  Total Paid
-                </span>
-                <span className="text-xs sm:text-sm font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
-                  {currency} {totalRecoveredDebts.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                </span>
-              </div>
-            </div>
-
-
-
-            {/* Debts & Demands History List Section */}
-            <div className="space-y-2 pt-1">
-              {/* Dynamic Header with Specific Date Filter Button (as in Sales) */}
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-800 dark:text-slate-100 px-1">
-                <span className="font-extrabold text-sm">
-                  {debtTimeFilter === 'today' && "Today's Debts"}
-                  {debtTimeFilter === 'week' && "This Week's Debts"}
-                  {debtTimeFilter === 'month' && "This Month's Debts"}
-                  {debtTimeFilter === 'year' && "This Year's Debts"}
-                  {debtTimeFilter === 'custom' && `Debts for ${new Date(debtCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`}
-                  {debtTimeFilter === 'all' && 'All Debts'} • {timeFilteredDebts.length} records
-                </span>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <div className="relative">
-                    <input
-                      type="date"
-                      value={debtCustomFilterDate}
-                      onChange={(e) => {
-                        setDebtCustomFilterDate(e.target.value);
-                        setDebtTimeFilter('custom');
-                      }}
-                      className="opacity-0 absolute inset-0 w-full h-full cursor-pointer z-10"
-                      title="Filter by specific date"
-                    />
-                    <button
-                      type="button"
-                      className={`px-2.5 py-1 rounded-lg flex items-center gap-1 font-semibold transition border ${
-                        debtTimeFilter === 'custom'
-                          ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-xs'
-                          : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200/90 dark:border-slate-700 shadow-2xs'
-                      }`}
-                    >
-                      <Calendar className="w-3 h-3" />
-                      <span>{debtTimeFilter === 'custom' ? new Date(debtCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : 'Date'}</span>
-                    </button>
+                {/* 3. Dashboard Summary Cards */}
+                {isSchoolMode ? (
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-slate-200/80 dark:border-slate-800 grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800">
+                    <div className="text-center px-1.5">
+                      <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
+                        Total Fees
+                      </span>
+                      <span className="text-xs sm:text-sm font-extrabold font-mono text-slate-900 dark:text-white">
+                        {currency} {schoolFeeTotals.totalFees.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="text-center px-1.5">
+                      <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
+                        Paid Fees
+                      </span>
+                      <span className="text-xs sm:text-sm font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
+                        {currency} {schoolFeeTotals.paidFees.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="text-center px-1.5">
+                      <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
+                        Balance
+                      </span>
+                      <span className="text-xs sm:text-sm font-extrabold font-mono text-rose-600 dark:text-rose-400">
+                        {currency} {schoolFeeTotals.balanceFees.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleExportReport('debts')}
-                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 shadow-2xs flex items-center gap-1 font-semibold transition"
-                    title="Export Debts Report (PDF)"
-                  >
-                    <Download className="w-3 h-3 text-[#0E6A33] dark:text-emerald-400" />
-                    <span>Export</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSaveReportPhoto('debts')}
-                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 shadow-2xs flex items-center gap-1 font-semibold transition"
-                    title="Save Debts Report as Image"
-                  >
-                    <Download className="w-3 h-3 text-[#0E6A33] dark:text-emerald-400" />
-                    <span>Image</span>
-                  </button>
-                </div>
-              </div>
+                ) : (
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-slate-200/80 dark:border-slate-800 flex items-center justify-around gap-2">
+                    <div className="text-center flex-1">
+                      <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
+                        Total Demanded
+                      </span>
+                      <span className="text-xs sm:text-sm font-extrabold font-mono text-rose-600 dark:text-rose-400">
+                        {currency} {totalOutstandingDebts.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="h-6 w-px bg-slate-200 dark:bg-slate-800" />
+                    <div className="text-center flex-1">
+                      <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
+                        Total Paid
+                      </span>
+                      <span className="text-xs sm:text-sm font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
+                        {currency} {totalRecoveredDebts.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
-              {/* Filter Pills & Compact Search Bar */}
-              <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between">
-                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                {/* 4. Filter Pills (All | Balance Due | Paid Full) */}
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-1">
                   <button
                     type="button"
                     onClick={() => setDebtStatusFilter('all')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap ${
                       debtStatusFilter === 'all'
                         ? 'bg-sky-600 text-white shadow-xs'
                         : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 border border-slate-200 dark:border-slate-800'
                     }`}
                   >
-                    All ({timeFilteredDebts.length})
+                    All ({totalFeeRecordsCount})
                   </button>
                   <button
                     type="button"
                     onClick={() => setDebtStatusFilter('unpaid')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap ${
                       debtStatusFilter === 'unpaid'
                         ? 'bg-amber-500 text-white shadow-xs'
                         : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 border border-slate-200 dark:border-slate-800'
                     }`}
                   >
-                    Demanding ({unpaidDebtsCount})
+                    {isSchoolMode ? `Balance Due (${unpaidFeeRecordsCount})` : `Demanding (${unpaidFeeRecordsCount})`}
                   </button>
                   <button
                     type="button"
                     onClick={() => setDebtStatusFilter('paid')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap ${
                       debtStatusFilter === 'paid'
                         ? 'bg-emerald-600 text-white shadow-xs'
                         : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 border border-slate-200 dark:border-slate-800'
                     }`}
                   >
-                    Settled ({timeFilteredDebts.length - unpaidDebtsCount})
+                    {isSchoolMode ? `Paid Full (${paidFeeRecordsCount})` : `Settled (${paidFeeRecordsCount})`}
                   </button>
                 </div>
 
-                <div className="relative min-w-[150px]">
-                  <Search className="w-3 h-3 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                {/* Search Bar on top of students fee ledger */}
+                <div className="relative pt-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 mt-0.5" />
                   <input
                     type="text"
                     value={debtSearchQuery}
                     onChange={(e) => setDebtSearchQuery(e.target.value)}
-                    placeholder="Search debtor, item..."
-                    className="w-full pl-7 pr-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-[11px] focus:outline-none focus:ring-1 focus:ring-sky-500"
+                    placeholder={isSchoolMode ? 'Search student, fee...' : 'Search debtor name, phone, product...'}
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-1.5 focus:ring-sky-500 shadow-2xs"
                   />
                   {debtSearchQuery && (
                     <button
                       type="button"
                       onClick={() => setDebtSearchQuery('')}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs mt-0.5"
                     >
-                      <X className="w-3 h-3" />
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
-              </div>
 
-              {/* High-Density Compact Debt Cards: Fits 5+ records on screen before scrolling */}
-              {filteredDebts.length === 0 ? (
+                {/* 5. Students Fee Ledger */}
+                {isSchoolMode && filteredSchoolStudents.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="font-extrabold text-xs sm:text-sm text-slate-800 dark:text-slate-100">
+                        Students Fee Ledger ({filteredSchoolStudents.length})
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-400">
+                        Synced from Students
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {filteredSchoolStudents.map((stu) => {
+                        const feeTotal = Number(stu.amount) || 0;
+                        const feePaid = Number(stu.amountPaid) || 0;
+                        const feeBal = Math.max(0, feeTotal - feePaid);
+                        const isFeeSettled = feeTotal > 0 && feeBal <= 0;
+                        return (
+                          <div
+                            key={stu.id}
+                            className={`bg-white dark:bg-slate-900 rounded-xl px-3 py-2.5 shadow-xs border ${
+                              isFeeSettled
+                                ? 'border-emerald-200 dark:border-emerald-950/60 bg-emerald-50/20'
+                                : 'border-slate-200 dark:border-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
+                                    {stu.title}
+                                  </span>
+                                  {stu.subtitle && (
+                                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                      · {stu.subtitle}
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`text-[9px] font-black px-1.5 py-0.2 rounded shrink-0 ${
+                                      isFeeSettled
+                                        ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                                        : feePaid > 0
+                                        ? 'bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300'
+                                        : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {isFeeSettled ? 'PAID FULL' : feePaid > 0 ? 'PARTIAL' : 'BALANCE DUE'}
+                                  </span>
+                                </div>
+                              </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {feeBal > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPayingStudentFeeRecord(stu);
+                                    setStudentFeePayInput(String(feeBal));
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold shrink-0 cursor-pointer"
+                                >
+                                  + Pay
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingStudentFeeRecord(stu);
+                                  setEditStudentFeeName(stu.title);
+                                  setEditStudentFeeClass(stu.subtitle || '');
+                                  setEditStudentFeeTotal(String(stu.amount || ''));
+                                  setEditStudentFeePaid(String(stu.amountPaid || ''));
+                                }}
+                                className="p-1.5 text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                                title="Edit student fee record"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2 mt-2 bg-slate-50 dark:bg-slate-800/40 rounded-lg p-2 border border-slate-100 dark:border-slate-800">
+                              <div className="flex flex-col">
+                                <span className="text-[9px] font-bold text-slate-400 uppercase">Total Fee</span>
+                                <span className="text-[11px] sm:text-xs font-mono font-bold text-slate-700 dark:text-slate-300">
+                                  {currency} {feeTotal.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                              <div className="flex flex-col">
+                                <span className="text-[9px] font-bold text-slate-400 uppercase">Paid Fees</span>
+                                <span className="text-[11px] sm:text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                  {currency} {feePaid.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                              <div className="flex flex-col">
+                                <span className="text-[9px] font-bold text-slate-400 uppercase">Balance</span>
+                                <span className={`text-[11px] sm:text-xs font-mono font-bold ${isFeeSettled ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                  {currency} {feeBal.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 7. Fee Records list container */}
+                <div className="space-y-2 pt-1">
+
+              {/* High-Density Compact Debt / Fee Cards */}
+              {filteredDebts.length === 0 && (!isSchoolMode || schoolStudentFeeRecords.length === 0) ? (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 text-center text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-800 shadow-2xs">
                   <p className="text-xs font-medium">
                     {debtTimeFilter === 'all'
                       ? debtSearchQuery
-                        ? 'No debt records match your search.'
+                        ? (isSchoolMode ? 'No student fee records match your search.' : 'No debt records match your search.')
                         : debtStatusFilter === 'unpaid'
-                        ? 'No outstanding debts! All records are cleared.'
+                        ? (isSchoolMode ? 'No pending fee balances! All students are cleared.' : 'No outstanding debts! All records are cleared.')
                         : debtStatusFilter === 'paid'
-                        ? 'No settled debt records found.'
-                        : 'No debt records logged yet. Click "+ Add new debt" above to add people owing money.'
+                        ? (isSchoolMode ? 'No fully paid fee records found.' : 'No settled debt records found.')
+                        : (isSchoolMode ? 'No fee records added yet. Click "+ Add Student Fee" above to record fees, paid amounts & balances.' : 'No debt records logged yet. Click "+ Add new debt" above to add people owing money.')
                       : debtTimeFilter === 'custom'
-                      ? `No debt records found for ${new Date(debtCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}.`
-                      : `No debt records found for ${
+                      ? `No ${isSchoolMode ? 'fee' : 'debt'} records found for ${new Date(debtCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}.`
+                      : `No ${isSchoolMode ? 'fee' : 'debt'} records found for ${
                           debtTimeFilter === 'today'
                             ? 'today'
                             : debtTimeFilter === 'week'
@@ -7910,7 +9372,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </button>
                   )}
                 </div>
-              ) : (
+              ) : filteredDebts.length > 0 ? (
                 <div className="space-y-1.5">
                   {filteredDebts.map((debt, index) => {
                     const isPaid = debt.status === 'paid';
@@ -7930,7 +9392,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             : 'border-slate-200 dark:border-slate-800'
                         }`}
                       >
-                        {/* Line 1: Debtor Name + Status Badge + Amount */}
+                        {/* Line 1: Debtor / Student Name + Status Badge */}
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 min-w-0 flex-1">
                             <span className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
@@ -7951,45 +9413,68 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-0.5 text-[9px] font-black bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 px-1.5 py-0.2 rounded shrink-0">
-                                <Clock className="w-2.5 h-2.5" /> DEMANDING
+                                <Clock className="w-2.5 h-2.5" /> {isSchoolMode ? 'BALANCE DUE' : 'DEMANDING'}
                               </span>
                             )}
                           </div>
                         </div>
 
                         {/* Amounts Grid */}
-                        <div className={`grid gap-2 mt-2 bg-slate-50 dark:bg-slate-800/40 rounded-lg p-2 border border-slate-100 dark:border-slate-800 ${
-                          (!isPaid && (debt.paidAmount || 0) > 0) ? 'grid-cols-3' : isPaid ? 'grid-cols-2' : 'grid-cols-1'
-                        }`}>
-                          <div className="flex flex-col">
-                            <span className="text-[9px] font-bold text-slate-400 uppercase">
-                              {(!isPaid && (debt.paidAmount || 0) === 0) ? 'Demanding' : 'Total Demanded'}
-                            </span>
-                            <span className={`text-[11px] sm:text-xs font-mono font-bold ${(!isPaid && (debt.paidAmount || 0) === 0) ? 'text-rose-600 dark:text-rose-400' : 'text-slate-700 dark:text-slate-300'}`}>
-                              {currency} {debt.amount.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                            </span>
-                          </div>
-                          
-                          {(!isPaid && (debt.paidAmount || 0) > 0) && (
+                        {isSchoolMode ? (
+                          <div className="grid grid-cols-3 gap-2 mt-2 bg-slate-50 dark:bg-slate-800/40 rounded-lg p-2 border border-slate-100 dark:border-slate-800">
                             <div className="flex flex-col">
-                              <span className="text-[9px] font-bold text-slate-400 uppercase">Already Paid</span>
-                              <span className="text-[11px] sm:text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                                {currency} {(debt.paidAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                              <span className="text-[9px] font-bold text-slate-400 uppercase">Total Fee</span>
+                              <span className="text-[11px] sm:text-xs font-mono font-bold text-slate-700 dark:text-slate-300">
+                                {currency} {debt.amount.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                               </span>
                             </div>
-                          )}
-
-                          {(isPaid || (!isPaid && (debt.paidAmount || 0) > 0)) && (
+                            <div className="flex flex-col">
+                              <span className="text-[9px] font-bold text-slate-400 uppercase">Paid Fees</span>
+                              <span className="text-[11px] sm:text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                {currency} {(isPaid ? debt.amount : (debt.paidAmount || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                              </span>
+                            </div>
+                            <div className="flex flex-col">
+                              <span className="text-[9px] font-bold text-slate-400 uppercase">Balance</span>
+                              <span className={`text-[11px] sm:text-xs font-mono font-bold ${isPaid ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                {currency} {(isPaid ? 0 : Math.max(0, debt.amount - (debt.paidAmount || 0))).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className={`grid gap-2 mt-2 bg-slate-50 dark:bg-slate-800/40 rounded-lg p-2 border border-slate-100 dark:border-slate-800 ${
+                            (!isPaid && (debt.paidAmount || 0) > 0) ? 'grid-cols-3' : isPaid ? 'grid-cols-2' : 'grid-cols-1'
+                          }`}>
                             <div className="flex flex-col">
                               <span className="text-[9px] font-bold text-slate-400 uppercase">
-                                {isPaid ? 'Fully Paid' : 'Debt Balance'}
+                                {(!isPaid && (debt.paidAmount || 0) === 0) ? 'Demanding' : 'Total Demanded'}
                               </span>
-                              <span className={`text-[11px] sm:text-xs font-mono font-bold ${isPaid ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                                {currency} {isPaid ? debt.amount.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 }) : Math.max(0, debt.amount - (debt.paidAmount || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                              <span className={`text-[11px] sm:text-xs font-mono font-bold ${(!isPaid && (debt.paidAmount || 0) === 0) ? 'text-rose-600 dark:text-rose-400' : 'text-slate-700 dark:text-slate-300'}`}>
+                                {currency} {debt.amount.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                               </span>
                             </div>
-                          )}
-                        </div>
+                            
+                            {(!isPaid && (debt.paidAmount || 0) > 0) && (
+                              <div className="flex flex-col">
+                                <span className="text-[9px] font-bold text-slate-400 uppercase">Already Paid</span>
+                                <span className="text-[11px] sm:text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                  {currency} {(debt.paidAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                            )}
+
+                            {(isPaid || (!isPaid && (debt.paidAmount || 0) > 0)) && (
+                              <div className="flex flex-col">
+                                <span className="text-[9px] font-bold text-slate-400 uppercase">
+                                  {isPaid ? 'Fully Paid' : 'Debt Balance'}
+                                </span>
+                                <span className={`text-[11px] sm:text-xs font-mono font-bold ${isPaid ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                  {currency} {isPaid ? debt.amount.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 }) : Math.max(0, debt.amount - (debt.paidAmount || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         <button
                           type="button"
@@ -8183,7 +9668,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   );
                 })}
                 </div>
-              )}
+              ) : null}
             </div>
               </>
             )}
@@ -11235,13 +12720,237 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         )}
       </div>
 
-      {/* SETTLE DEBT MODAL */}
+      {/* STUDENT FEE PAYMENT MODAL (Synced to Students) */}
+      {payingStudentFeeRecord && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-sm animate-fadeIn">
+          <form
+            onSubmit={handleSaveStudentFeePayment}
+            className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 max-w-sm w-full space-y-4 shadow-2xl border border-emerald-100 dark:border-slate-800 animate-scaleUp"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="font-extrabold text-base text-slate-900 dark:text-white flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-emerald-500" /> Record Fee Payment
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPayingStudentFeeRecord(null)}
+                className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-700 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="bg-slate-50 dark:bg-slate-800/50 rounded-2xl p-3 border border-slate-100 dark:border-slate-800 space-y-1.5">
+              <div className="font-extrabold text-slate-900 dark:text-white text-sm">
+                {payingStudentFeeRecord.title}
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-slate-500">Total Fee</span>
+                <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                  {currency} {(Number(payingStudentFeeRecord.amount) || 0).toLocaleString()}
+                </span>
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-slate-500">Already Paid</span>
+                <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                  {currency} {(Number(payingStudentFeeRecord.amountPaid) || 0).toLocaleString()}
+                </span>
+              </div>
+              <div className="flex justify-between text-xs pt-1 border-t border-slate-200 dark:border-slate-700">
+                <span className="font-bold text-slate-600 dark:text-slate-300">Balance Due</span>
+                <span className="font-mono font-extrabold text-rose-600 dark:text-rose-400">
+                  {currency} {Math.max(0, (Number(payingStudentFeeRecord.amount) || 0) - (Number(payingStudentFeeRecord.amountPaid) || 0)).toLocaleString()}
+                </span>
+              </div>
+            </div>
+            <div>
+              <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1.5">
+                Amount Paying Now ({currency})
+              </label>
+              <input
+                type="number"
+                min="0.01"
+                step="any"
+                required
+                value={studentFeePayInput}
+                onChange={(e) => setStudentFeePayInput(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-mono font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm uppercase tracking-wider shadow-lg active:scale-[0.99] transition"
+            >
+              Save Payment
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* EDIT STUDENT FEE RECORD MODAL */}
+      {editingStudentFeeRecord && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-sm animate-fadeIn">
+          <form
+            onSubmit={handleSaveEditedStudentFee}
+            className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 max-w-sm w-full space-y-4 shadow-2xl border border-sky-100 dark:border-slate-800 animate-scaleUp"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="font-extrabold text-base text-slate-900 dark:text-white flex items-center gap-2">
+                <Edit3 className="w-5 h-5 text-sky-600" /> Edit Student Fee Record
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingStudentFeeRecord(null)}
+                className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-700 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">
+                  Student Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editStudentFeeName}
+                  onChange={(e) => setEditStudentFeeName(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">
+                  Class / Subtitle (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={editStudentFeeClass}
+                  onChange={(e) => setEditStudentFeeClass(e.target.value)}
+                  placeholder="e.g. P6 B"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">
+                  Total Fee ({currency})
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  required
+                  value={editStudentFeeTotal}
+                  onChange={(e) => setEditStudentFeeTotal(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">
+                  Paid Fees ({currency})
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  required
+                  value={editStudentFeePaid}
+                  onChange={(e) => setEditStudentFeePaid(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+              </div>
+            </div>
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingStudentFeeRecord(null)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-extrabold text-xs uppercase tracking-wider hover:bg-slate-200 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold text-xs uppercase tracking-wider shadow-md transition"
+              >
+                Save Changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* STUDENT PICKER MODAL */}
+      {studentPickerOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 max-w-sm w-full space-y-4 shadow-2xl border border-sky-100 dark:border-slate-800 animate-scaleUp">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="font-extrabold text-base text-slate-900 dark:text-white flex items-center gap-2">
+                <Users className="w-5 h-5 text-[#0E6A33]" /> Pick Student from List
+              </h3>
+              <button
+                type="button"
+                onClick={() => setStudentPickerOpen(false)}
+                className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-700 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            
+            <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
+              {schoolStudentRecords.length === 0 ? (
+                <div className="py-6 text-center text-slate-400 text-xs">
+                  No students added yet. Please add students in the Students & Fees section first.
+                </div>
+              ) : (
+                schoolStudentRecords.map((stu) => (
+                  <button
+                    key={stu.id}
+                    type="button"
+                    onClick={() => {
+                      setDebtCustomerName(stu.title || '');
+                      if (stu.partyPhone) {
+                        setDebtPhone(stu.partyPhone);
+                      }
+                      setStudentPickerOpen(false);
+                      showToast(`Selected student: ${stu.title}`);
+                    }}
+                    className="w-full text-left px-3 py-2.5 rounded-xl bg-slate-50 hover:bg-emerald-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 border border-slate-100 dark:border-slate-800 transition flex items-center justify-between group"
+                  >
+                    <div>
+                      <div className="font-extrabold text-xs text-slate-900 dark:text-white group-hover:text-[#0E6A33] dark:group-hover:text-emerald-400">
+                        {stu.title}
+                      </div>
+                      {stu.subtitle && (
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {stu.subtitle}
+                        </div>
+                      )}
+                    </div>
+                    <span className="text-[10px] font-bold text-[#0E6A33] dark:text-emerald-400 opacity-0 group-hover:opacity-100 transition">
+                      Select →
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setStudentPickerOpen(false)}
+              className="w-full py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-extrabold text-xs uppercase tracking-wider hover:bg-slate-200 transition"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* SETTLE DEBT / FEE MODAL */}
       {settleDebtModalOpen && debtToSettle && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-sm animate-fadeIn">
           <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 max-w-sm w-full space-y-4 shadow-2xl border border-sky-100 dark:border-slate-800 animate-scaleUp">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="font-extrabold text-base text-slate-900 dark:text-white flex items-center gap-2">
-                <CheckCircle2 className="w-5 h-5 text-emerald-500" /> Settle Debt
+                <CheckCircle2 className="w-5 h-5 text-emerald-500" /> {isSchoolMode ? 'Record Fee Payment' : 'Settle Debt'}
               </h3>
               <button
                 onClick={() => setSettleDebtModalOpen(false)}
@@ -11252,25 +12961,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </div>
             
             <div className="bg-slate-50 dark:bg-slate-800/50 rounded-2xl p-3 border border-slate-100 dark:border-slate-800">
-              <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Debtor / Demanded</span>
+              <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">{isSchoolMode ? 'Student' : 'Debtor / Demanded'}</span>
               <span className="font-extrabold text-slate-900 dark:text-white text-sm">{debtToSettle.customerName}</span>
               
               {debtToSettle.paidAmount ? (
                 <>
                   <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-200 dark:border-slate-700">
-                    <span className="text-[10px] uppercase font-bold text-slate-400">Total Demanded</span>
+                    <span className="text-[10px] uppercase font-bold text-slate-400">{isSchoolMode ? 'Total Fee' : 'Total Demanded'}</span>
                     <span className="font-mono font-black text-slate-700 dark:text-slate-300 text-sm">
                       {currency} {debtToSettle.amount.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                     </span>
                   </div>
                   <div className="flex items-center justify-between mt-1 pt-1">
-                    <span className="text-[10px] uppercase font-bold text-slate-400">Already Paid</span>
+                    <span className="text-[10px] uppercase font-bold text-slate-400">{isSchoolMode ? 'Paid Fees' : 'Already Paid'}</span>
                     <span className="font-mono font-black text-emerald-600 dark:text-emerald-400 text-xs">
                       {currency} {debtToSettle.paidAmount.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                     </span>
                   </div>
                   <div className="flex items-center justify-between mt-1 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
-                    <span className="text-[10px] uppercase font-bold text-slate-500">Debt Balance</span>
+                    <span className="text-[10px] uppercase font-bold text-slate-500">{isSchoolMode ? 'Fee Balance' : 'Debt Balance'}</span>
                     <span className="font-mono font-black text-amber-600 dark:text-amber-400 text-sm">
                       {currency} {Math.max(0, debtToSettle.amount - debtToSettle.paidAmount).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                     </span>
@@ -11278,7 +12987,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </>
               ) : (
                 <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-200 dark:border-slate-700">
-                  <span className="text-[10px] uppercase font-bold text-slate-400">Demanding</span>
+                  <span className="text-[10px] uppercase font-bold text-slate-400">{isSchoolMode ? 'Fee Balance' : 'Demanding'}</span>
                   <span className="font-mono font-black text-rose-600 dark:text-rose-400 text-sm">
                     {currency} {debtToSettle.amount.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                   </span>
@@ -11348,74 +13057,240 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         </div>
       )}
 
-      {/* RESTOCK MODAL */}
-      {restockModalProduct && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full space-y-4 shadow-2xl border border-slate-200 dark:border-slate-800 animate-scaleUp">
-            <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
-                Restock Product
-              </h3>
-              <button
-                onClick={() => setRestockModalProduct(null)}
-                className="p-1 rounded-full text-slate-400 hover:text-slate-600"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="text-xs text-slate-600 dark:text-slate-300">
-              Add new incoming stock for <span className="font-bold">{restockModalProduct.name}</span>. Currently in stock: <span className="font-bold">{restockModalProduct.quantity} units</span>.
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                Units to Add
-              </label>
-              <div className="flex items-center gap-2">
+      {/* RESTOCK / PURCHASE STOCK MODAL */}
+      {restockModalProduct && (() => {
+        const norm = normalizeProductUnits(restockModalProduct);
+        const chosenUnit = norm.unitConfigs.find((u) => u.id === restockUnitId) || norm.unitConfigs[0];
+        const addedBase = toBaseUnits(restockQtyInput > 0 ? restockQtyInput : 0, chosenUnit.conversionToBase);
+        const newStockBase = roundStockQty(restockModalProduct.quantity + addedBase);
+        const unitCostNum = parseFloat(restockUnitCost) || 0;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-md w-full max-h-[90vh] overflow-y-auto space-y-4 shadow-2xl border border-slate-200 dark:border-slate-800 animate-scaleUp">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-sky-600 text-white flex items-center justify-center">
+                    <Truck className="w-4 h-4" />
+                  </div>
+                  <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
+                    Receive / Restock Stock
+                  </h3>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setRestockQtyInput((q) => Math.max(1, q - 1))}
-                  className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center"
+                  onClick={() => setRestockModalProduct(null)}
+                  className="p-1 rounded-full text-slate-400 hover:text-slate-600"
                 >
-                  <Minus className="w-4 h-4" />
+                  <X className="w-5 h-5" />
                 </button>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs space-y-1">
+                <div className="font-extrabold text-slate-900 dark:text-white">{restockModalProduct.name}</div>
+                <div className="text-slate-500 dark:text-slate-400">
+                  Current Stock: <span className="font-bold text-slate-800 dark:text-slate-200">{formatInventoryStockLabel(restockModalProduct, 'both')}</span>
+                </div>
+              </div>
+
+              {norm.unitConfigs.length > 1 && (
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Purchase Unit
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {norm.unitConfigs.map((u) => {
+                      const active = chosenUnit.id === u.id;
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => {
+                            setRestockUnitId(u.id);
+                            setRestockUnitCost(String(getUnitCost(restockModalProduct, u)));
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-extrabold border transition ${
+                            active
+                              ? 'bg-sky-600 text-white border-sky-600'
+                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {u.unitName} {u.conversionToBase > 1 ? `(×${formatQtyNumber(u.conversionToBase)})` : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Qty ({chosenUnit.unitName})
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setRestockQtyInput((q) => Math.max(0.01, roundStockQty(q - 1)))}
+                      className="w-9 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center shrink-0"
+                    >
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      value={restockQtyInput}
+                      onChange={(e) => setRestockQtyInput(Math.max(0.01, parseFloat(e.target.value) || 1))}
+                      className="w-full text-center py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setRestockQtyInput((q) => roundStockQty(q + 1))}
+                      className="w-9 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center shrink-0"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Cost / {chosenUnit.unitName} ({currency})
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={restockUnitCost}
+                    onChange={(e) => setRestockUnitCost(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Supplier (Optional)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickSupplierAdd((v) => !v)}
+                    className="text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:underline"
+                  >
+                    {showQuickSupplierAdd ? 'Cancel' : '+ Quick Add Supplier'}
+                  </button>
+                </div>
+                <select
+                  value={restockSupplierId}
+                  onChange={(e) => setRestockSupplierId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
+                >
+                  <option value="">Direct / Walk-in Restock</option>
+                  {suppliers.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} {s.phone ? `(${s.phone})` : ''}
+                    </option>
+                  ))}
+                </select>
+                {showQuickSupplierAdd && (
+                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex gap-2 mt-1.5">
+                    <input
+                      type="text"
+                      value={quickSupName}
+                      onChange={(e) => setQuickSupName(e.target.value)}
+                      placeholder="Supplier name *"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={quickSupPhone}
+                      onChange={(e) => setQuickSupPhone(e.target.value)}
+                      placeholder="Phone"
+                      className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!quickSupName.trim()) {
+                          showToast('Enter supplier name');
+                          return;
+                        }
+                        const created = StorageService.saveSupplier({
+                          name: quickSupName.trim(),
+                          phone: quickSupPhone.trim() || undefined,
+                        });
+                        refreshData();
+                        setRestockSupplierId(created.id);
+                        setQuickSupName('');
+                        setQuickSupPhone('');
+                        setShowQuickSupplierAdd(false);
+                        showToast(`Supplier "${created.name}" added!`);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold"
+                    >
+                      Save
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                  Notes (Optional)
+                </label>
                 <input
-                  type="number"
-                  min="1"
-                  value={restockQtyInput}
-                  onChange={(e) => setRestockQtyInput(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                  className="flex-1 text-center py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-base"
+                  type="text"
+                  value={restockNotes}
+                  onChange={(e) => setRestockNotes(e.target.value)}
+                  placeholder="Invoice #, batch or delivery note"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                 />
+              </div>
+
+              <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-800/50 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Adding:</span>
+                  <span className="font-extrabold text-sky-700 dark:text-sky-300">
+                    +{formatQtyNumber(restockQtyInput)} {chosenUnit.unitName} (+{formatQtyNumber(addedBase)} {norm.baseUnit})
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">New Total Stock:</span>
+                  <span className="font-extrabold text-emerald-700 dark:text-emerald-300">
+                    {formatInventoryStockLabel(restockModalProduct, 'both', newStockBase)}
+                  </span>
+                </div>
+                {unitCostNum > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Total Purchase Cost:</span>
+                    <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                      {currency} {roundCurrency(unitCostNum * restockQtyInput).toLocaleString()}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setRestockQtyInput((q) => q + 1)}
-                  className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center"
+                  onClick={() => setRestockModalProduct(null)}
+                  className="flex-1 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold text-xs text-slate-600 dark:text-slate-300"
                 >
-                  <Plus className="w-4 h-4" />
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmRestock}
+                  className="flex-1 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 font-bold text-xs text-white shadow-md shadow-sky-600/30"
+                >
+                  Confirm Purchase
                 </button>
               </div>
             </div>
-
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setRestockModalProduct(null)}
-                className="flex-1 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold text-xs text-slate-600 dark:text-slate-300"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmRestock}
-                className="flex-1 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 font-bold text-xs text-white shadow-md shadow-sky-600/30"
-              >
-                Confirm Restock
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal: Pick Product from Stock for Debt Record */}
       {debtStockPickerOpen && (
@@ -11568,76 +13443,576 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         </div>
       )}
 
-      {/* SELL MODAL */}
-      {sellModalProduct && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full space-y-4 shadow-2xl border border-slate-200 dark:border-slate-800 animate-scaleUp">
-            <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
-                Sell Product
-              </h3>
-              <button
-                onClick={() => setSellModalProduct(null)}
-                className="p-1 rounded-full text-slate-400 hover:text-slate-600"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            
-            <div className="p-3 bg-emerald-50 dark:bg-emerald-900/30 rounded-2xl border border-emerald-100 dark:border-emerald-800/50">
-              <div className="text-xs text-emerald-600 dark:text-emerald-400 font-bold uppercase tracking-wider mb-0.5">
-                {sellModalProduct.name}
-              </div>
-              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                In Stock: {sellModalProduct.quantity}
-              </div>
-            </div>
+      {/* QUICK SELL MODAL */}
+      {sellModalProduct && (() => {
+        const units = getSellableUnits(sellModalProduct);
+        const chosenUnit = units.find((u) => u.id === sellUnitId) || getDefaultSellingUnit(sellModalProduct);
+        const baseUnitName = getProductBaseUnit(sellModalProduct);
+        const deductedBase = toBaseUnits(sellQtyInput > 0 ? sellQtyInput : 0, chosenUnit.conversionToBase);
+        const remBase = roundStockQty(sellModalProduct.quantity - deductedBase);
+        const unitSellPrice = getUnitSellingPrice(sellModalProduct, chosenUnit);
+        const totalNum = parseFloat(sellTotalPriceInput);
+        const effectiveTotal = Number.isFinite(totalNum) && totalNum >= 0 ? totalNum : roundCurrency(unitSellPrice * sellQtyInput);
+        const costBase = getCostPerBaseUnit(sellModalProduct);
+        const estProfit = roundCurrency(effectiveTotal - deductedBase * costBase);
+        const allowNeg = Boolean(allowNegativeInventory || sellModalProduct.allowNegativeStock);
 
-            <div>
-              <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
-                Units Sold
-              </label>
-              <div className="flex items-center gap-2">
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-md w-full space-y-4 shadow-2xl border border-slate-200 dark:border-slate-800 animate-scaleUp">
+              <div className="flex items-center justify-between">
+                <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
+                  Sell Product
+                </h3>
                 <button
                   type="button"
-                  onClick={() => setSellQtyInput((q) => Math.max(1, q - 1))}
-                  className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center"
+                  onClick={() => setSellModalProduct(null)}
+                  className="p-1 rounded-full text-slate-400 hover:text-slate-600"
                 >
-                  <Minus className="w-4 h-4" />
+                  <X className="w-5 h-5" />
                 </button>
+              </div>
+
+              <div className="p-3 bg-emerald-50 dark:bg-emerald-900/30 rounded-2xl border border-emerald-100 dark:border-emerald-800/50 space-y-0.5">
+                <div className="text-xs text-emerald-700 dark:text-emerald-300 font-extrabold uppercase tracking-wider">
+                  {sellModalProduct.name}
+                </div>
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  In Stock: {formatInventoryStockLabel(sellModalProduct, 'both')}
+                </div>
+              </div>
+
+              {units.length > 1 && (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                    Selling Unit
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {units.map((u) => {
+                      const active = chosenUnit.id === u.id;
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => {
+                            setSellUnitId(u.id);
+                            setSellTotalPriceInput(String(roundCurrency(getUnitSellingPrice(sellModalProduct, u) * sellQtyInput)));
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-extrabold border transition ${
+                            active
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {u.unitName} • {currency} {u.sellingPrice.toLocaleString()}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
+                    Qty ({chosenUnit.unitName})
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextQ = Math.max(0.01, roundStockQty(sellQtyInput - 1));
+                        setSellQtyInput(nextQ);
+                        setSellTotalPriceInput(String(roundCurrency(unitSellPrice * nextQ)));
+                      }}
+                      className="w-9 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center shrink-0"
+                    >
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      value={sellQtyInput}
+                      onChange={(e) => {
+                        const val = Math.max(0.01, parseFloat(e.target.value) || 0.01);
+                        setSellQtyInput(val);
+                        setSellTotalPriceInput(String(roundCurrency(unitSellPrice * val)));
+                      }}
+                      className="w-full text-center py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextQ = roundStockQty(sellQtyInput + 1);
+                        setSellQtyInput(nextQ);
+                        setSellTotalPriceInput(String(roundCurrency(unitSellPrice * nextQ)));
+                      }}
+                      className="w-9 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center shrink-0"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
+                    Total Price ({currency})
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={sellTotalPriceInput}
+                    onChange={(e) => setSellTotalPriceInput(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Deducting:</span>
+                  <span className="font-bold text-sky-600 dark:text-sky-400">
+                    -{formatQtyNumber(deductedBase)} {baseUnitName}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Remaining Stock:</span>
+                  <span className={`font-extrabold ${remBase < 0 && !allowNeg ? 'text-rose-600' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                    {formatInventoryStockLabel(sellModalProduct, 'both', remBase)}
+                  </span>
+                </div>
+                {costBase > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Estimated Profit:</span>
+                    <span className={`font-bold ${estProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      {estProfit >= 0 ? '+' : ''}{currency} {estProfit.toLocaleString()}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSellModalProduct(null)}
+                  className="flex-1 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold text-xs text-slate-600 dark:text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmSell}
+                  disabled={!allowNeg && remBase < -1e-6}
+                  className="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-xs text-white shadow-md shadow-emerald-600/30 disabled:opacity-40"
+                >
+                  Confirm Sale
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* RETURN / DAMAGE / LOSS / MANUAL ADJUSTMENT MODAL */}
+      {adjustModalProduct && (() => {
+        const norm = normalizeProductUnits(adjustModalProduct);
+        const chosenUnit = norm.unitConfigs.find((u) => u.id === adjustUnitId) || norm.unitConfigs[0];
+        const qtyNum = parseFloat(adjustQty) || 0;
+        const deltaBase = toBaseUnits(qtyNum > 0 ? qtyNum : 0, chosenUnit.conversionToBase);
+        const effectiveDir = adjustType === 'return' ? 'add' : adjustType === 'damage' || adjustType === 'loss' ? 'deduct' : adjustDirection;
+        const previewAfter = effectiveDir === 'set'
+          ? roundStockQty(deltaBase)
+          : effectiveDir === 'add'
+            ? roundStockQty(adjustModalProduct.quantity + deltaBase)
+            : roundStockQty(adjustModalProduct.quantity - deltaBase);
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-md w-full space-y-4 shadow-2xl border border-slate-200 dark:border-slate-800 animate-scaleUp">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center">
+                    <SlidersHorizontal className="w-4 h-4" />
+                  </div>
+                  <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
+                    Adjust / Return Stock
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAdjustModalProduct(null)}
+                  className="p-1 rounded-full text-slate-400 hover:text-slate-600"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs">
+                <div className="font-extrabold text-slate-900 dark:text-white">{adjustModalProduct.name}</div>
+                <div className="text-slate-500 dark:text-slate-400 mt-0.5">
+                  Current Stock: <span className="font-bold text-slate-800 dark:text-slate-200">{formatInventoryStockLabel(adjustModalProduct, 'both')}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                {([
+                  { id: 'return', label: 'Return +' },
+                  { id: 'damage', label: 'Damage −' },
+                  { id: 'loss', label: 'Lost −' },
+                  { id: 'adjustment', label: 'Adjust' },
+                ] as const).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setAdjustType(tab.id)}
+                    className={`py-1.5 rounded-lg text-[11px] font-extrabold transition ${
+                      adjustType === tab.id
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {adjustType === 'adjustment' && (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    { id: 'add', label: 'Add (+)' },
+                    { id: 'deduct', label: 'Deduct (−)' },
+                    { id: 'set', label: 'Set Exact (=)' },
+                  ] as const).map((dir) => (
+                    <button
+                      key={dir.id}
+                      type="button"
+                      onClick={() => setAdjustDirection(dir.id)}
+                      className={`py-1.5 rounded-xl text-xs font-bold border transition ${
+                        adjustDirection === dir.id
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {dir.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Unit
+                  </label>
+                  <select
+                    value={chosenUnit.id}
+                    onChange={(e) => setAdjustUnitId(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                  >
+                    {norm.unitConfigs.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.unitName} {u.conversionToBase > 1 ? `(×${formatQtyNumber(u.conversionToBase)})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Quantity ({chosenUnit.unitName})
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min={effectiveDir === 'set' ? '0' : '0.01'}
+                    value={adjustQty}
+                    onChange={(e) => setAdjustQty(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
                 <input
-                  type="number"
-                  min="1"
-                  max={sellModalProduct.quantity}
-                  value={sellQtyInput}
-                  onChange={(e) => setSellQtyInput(Math.min(sellModalProduct.quantity, Math.max(1, parseInt(e.target.value, 10) || 1)))}
-                  className="flex-1 text-center py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-base"
+                  type="text"
+                  value={adjustPartyName}
+                  onChange={(e) => setAdjustPartyName(e.target.value)}
+                  placeholder={adjustType === 'return' ? 'Customer / Supplier' : 'Staff / Party (Optional)'}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                 />
+                <input
+                  type="text"
+                  value={adjustReason}
+                  onChange={(e) => setAdjustReason(e.target.value)}
+                  placeholder="Reason / Note"
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                />
+              </div>
+
+              <div className="p-3 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 text-xs flex justify-between items-center">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">After Update:</span>
+                <span className="font-extrabold text-amber-800 dark:text-amber-300">
+                  {formatInventoryStockLabel(adjustModalProduct, 'both', previewAfter)}
+                </span>
+              </div>
+
+              <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setSellQtyInput((q) => Math.min(sellModalProduct.quantity, q + 1))}
-                  className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center"
+                  onClick={() => setAdjustModalProduct(null)}
+                  className="flex-1 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold text-xs text-slate-600 dark:text-slate-300"
                 >
-                  <Plus className="w-4 h-4" />
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmAdjustStock}
+                  className="flex-1 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 font-bold text-xs text-white shadow-md"
+                >
+                  Apply Adjustment
                 </button>
               </div>
             </div>
+          </div>
+        );
+      })()}
 
-            <div className="flex gap-2 pt-2">
+      {/* STOCK MOVEMENTS, PURCHASES & SUPPLIERS HUB MODAL */}
+      {showHistoryHubModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full max-h-[88vh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-emerald-50/50 dark:bg-slate-800/60">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
+                  <History className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-sm text-slate-900 dark:text-white">
+                    Stock History, Purchases & Suppliers
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    All unit conversions, stock ledger movements & supplier directory
+                  </p>
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={() => setSellModalProduct(null)}
-                className="flex-1 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold text-xs text-slate-600 dark:text-slate-300"
+                onClick={() => setShowHistoryHubModal(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
               >
-                Cancel
+                <X className="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                onClick={handleConfirmSell}
-                className="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-xs text-white shadow-md shadow-emerald-600/30"
-              >
-                Confirm Sale
-              </button>
+            </div>
+
+            <div className="p-3 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
+              <div className="grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                {([
+                  { id: 'movements', label: `Movements (${stockMovements.length})` },
+                  { id: 'purchases', label: `Purchases (${stockPurchases.length})` },
+                  { id: 'suppliers', label: `Suppliers (${suppliers.length})` },
+                ] as const).map((tItem) => (
+                  <button
+                    key={tItem.id}
+                    type="button"
+                    onClick={() => setHistoryHubTab(tItem.id)}
+                    className={`py-1.5 rounded-lg text-[11px] font-extrabold transition ${
+                      historyHubTab === tItem.id
+                        ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {tItem.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder="Filter by product, supplier, reason or unit..."
+                  className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {historyHubTab === 'movements' && (() => {
+                const q = historySearch.trim().toLowerCase();
+                const list = stockMovements.filter(
+                  (m) =>
+                    !q ||
+                    m.productName.toLowerCase().includes(q) ||
+                    m.type.toLowerCase().includes(q) ||
+                    (m.reason || '').toLowerCase().includes(q) ||
+                    (m.partyName || '').toLowerCase().includes(q) ||
+                    m.unitName.toLowerCase().includes(q)
+                );
+                if (list.length === 0) {
+                  return <div className="py-10 text-center text-xs text-slate-400">No stock movements recorded yet.</div>;
+                }
+                return list.slice(0, 120).map((m) => (
+                  <div
+                    key={m.id}
+                    className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-slate-900 dark:text-white truncate">{m.productName}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase shrink-0 ${
+                          m.baseDelta >= 0
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                        }`}
+                      >
+                        {m.type.replace('_', ' ')} • {m.baseDelta >= 0 ? '+' : ''}{formatQtyNumber(m.baseDelta)} base
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>
+                        {formatQtyNumber(m.unitQuantity)} {m.unitName} • {m.reason || ''} {m.partyName ? `(${m.partyName})` : ''}
+                      </span>
+                      <span className="font-mono font-bold text-slate-700 dark:text-slate-300 shrink-0">
+                        {formatQtyNumber(m.stockBeforeBase)} → {formatQtyNumber(m.stockAfterBase)}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-400">{m.date}</div>
+                  </div>
+                ));
+              })()}
+
+              {historyHubTab === 'purchases' && (() => {
+                const q = historySearch.trim().toLowerCase();
+                const list = stockPurchases.filter(
+                  (p) =>
+                    !q ||
+                    p.productName.toLowerCase().includes(q) ||
+                    (p.supplierName || '').toLowerCase().includes(q) ||
+                    p.unitName.toLowerCase().includes(q)
+                );
+                if (list.length === 0) {
+                  return <div className="py-10 text-center text-xs text-slate-400">No stock purchases recorded yet.</div>;
+                }
+                return list.map((p) => (
+                  <div
+                    key={p.id}
+                    className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-slate-900 dark:text-white truncate">{p.productName}</span>
+                      <span className="font-mono font-extrabold text-sky-600 dark:text-sky-400">
+                        {currency} {p.totalCost.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                      <span>
+                        +{formatQtyNumber(p.quantityInUnit)} {p.unitName} (+{formatQtyNumber(p.baseUnitsAdded)} base)
+                      </span>
+                      <span>{p.supplierName || 'Direct Purchase'}</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {p.date} {p.notes ? `• ${p.notes}` : ''}
+                    </div>
+                  </div>
+                ));
+              })()}
+
+              {historyHubTab === 'suppliers' && (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
+                      Add New Supplier
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={newSupplierName}
+                        onChange={(e) => setNewSupplierName(e.target.value)}
+                        placeholder="Supplier Name *"
+                        className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={newSupplierPhone}
+                        onChange={(e) => setNewSupplierPhone(e.target.value)}
+                        placeholder="Phone"
+                        className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={newSupplierAddress}
+                        onChange={(e) => setNewSupplierAddress(e.target.value)}
+                        placeholder="Address / Location"
+                        className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={newSupplierNotes}
+                        onChange={(e) => setNewSupplierNotes(e.target.value)}
+                        placeholder="Products / Notes"
+                        className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newSupplierName.trim()) {
+                          showToast('Enter supplier name');
+                          return;
+                        }
+                        StorageService.saveSupplier({
+                          name: newSupplierName.trim(),
+                          phone: newSupplierPhone.trim() || undefined,
+                          address: newSupplierAddress.trim() || undefined,
+                          notes: newSupplierNotes.trim() || undefined,
+                        });
+                        setNewSupplierName('');
+                        setNewSupplierPhone('');
+                        setNewSupplierAddress('');
+                        setNewSupplierNotes('');
+                        refreshData();
+                        showToast('Supplier saved!');
+                      }}
+                      className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs"
+                    >
+                      + Save Supplier
+                    </button>
+                  </div>
+
+                  {suppliers
+                    .filter((s) => !historySearch.trim() || s.name.toLowerCase().includes(historySearch.toLowerCase()))
+                    .map((s) => (
+                      <div
+                        key={s.id}
+                        className="p-3 rounded-2xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs"
+                      >
+                        <div>
+                          <div className="font-extrabold text-slate-900 dark:text-white">{s.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {[s.phone, s.address, s.notes].filter(Boolean).join(' • ') || 'No contact details'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            StorageService.deleteSupplier(s.id);
+                            refreshData();
+                            showToast(`Removed supplier "${s.name}"`);
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-rose-500"
+                          title="Delete supplier"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -11648,20 +14023,48 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         isOpen={isAddProductBarcodeScannerOpen}
         currency={currency}
         stockMode={true}
-        instantScan={showAddProductInline && !editingProductId}
-        onClose={() => setIsAddProductBarcodeScannerOpen(false)}
-        onAddToStock={(product, qtyToAdd) => {
-          StorageService.adjustInventoryProductStock(product.id, qtyToAdd);
-          refreshData();
-          showToast(`Added +${qtyToAdd} units to "${product.name}" (Stock: ${product.quantity + qtyToAdd})`);
+        instantScan={Boolean(unitBarcodeScanTargetId) || (showAddProductInline && !editingProductId)}
+        onClose={() => {
+          setIsAddProductBarcodeScannerOpen(false);
+          setUnitBarcodeScanTargetId(null);
+        }}
+        onAddToStock={(product, qtyToAdd, matchedUnit) => {
+          const chosenUnit = matchedUnit || getDefaultSellingUnit(product);
+          const res = StorageService.recordStockPurchase({
+            productId: product.id,
+            unitId: chosenUnit.id,
+            unitName: chosenUnit.unitName,
+            quantityInUnit: qtyToAdd,
+            conversionToBase: chosenUnit.conversionToBase,
+            unitCost: getUnitCost(product, chosenUnit),
+            notes: 'Added via Barcode Scanner',
+          });
+          if (res.success) {
+            refreshData();
+            showToast(
+              `Added +${formatQtyNumber(qtyToAdd)} ${chosenUnit.unitName} to "${product.name}" (${formatInventoryStockLabel(product, stockDisplayMode, res.stockAfterBase)})`
+            );
+          } else {
+            showToast(res.error || 'Could not update stock');
+          }
         }}
         onScanResult={(result) => {
+          if (unitBarcodeScanTargetId) {
+            setUnitConfigs((prev) =>
+              prev.map((u) => (u.id === unitBarcodeScanTargetId ? { ...u, barcode: result.scannedCode } : u))
+            );
+            setUnitBarcodeScanTargetId(null);
+            showToast(`Barcode ${result.scannedCode} assigned to unit.`);
+            setIsAddProductBarcodeScannerOpen(false);
+            return;
+          }
           if (result.matchedProduct) {
             startEditProduct(result.matchedProduct);
             showToast(`Product "${result.matchedProduct.name}" loaded for editing.`);
           } else {
             if (!showAddProductInline) {
               setEditingProductId(null);
+              resetUnitFormState();
               setShowAddProductInline(true);
             }
             setItemId(result.scannedCode);
@@ -11676,12 +14079,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         isOpen={isSaleBarcodeScannerOpen}
         currency={currency}
         onClose={() => setIsSaleBarcodeScannerOpen(false)}
-        onScanResult={({ scannedCode, matchedProduct }) => {
+        onScanResult={({ scannedCode, matchedProduct, matchedUnit }) => {
           if (matchedProduct) {
-            handleSelectProductForSale(matchedProduct);
-            setToastMessage(`Selected "${matchedProduct.name}" (#${matchedProduct.itemId}) for sale`);
+            handleSelectProductForSale(matchedProduct, matchedUnit);
+            setToastMessage(
+              `Selected "${matchedProduct.name}" (${matchedUnit?.unitName || getProductBaseUnit(matchedProduct)}) for sale`
+            );
           } else if (scannedCode) {
             setSelectedProductForSale(null);
+            setSaleUnitId('');
             setSaleItemId(scannedCode);
             setSaleSearchQuery((prev) => (prev.trim() ? prev : `Barcode Item #${scannedCode}`));
             setShowSaleForm(true);
@@ -11748,94 +14154,125 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       )}
 
       {/* EDIT SALE MODAL */}
-      {editingSale && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-sm border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-scaleUp p-6">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-sky-600 text-white flex items-center justify-center">
-                  <Edit3 className="w-4 h-4" />
+      {editingSale && (() => {
+        const linkedProd = editingSale.productId ? products.find((p) => p.id === editingSale.productId) : undefined;
+        const sellableUnits = linkedProd ? getSellableUnits(linkedProd) : [];
+        return (
+          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-sm border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-scaleUp p-6">
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-sky-600 text-white flex items-center justify-center">
+                    <Edit3 className="w-4 h-4" />
+                  </div>
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">
+                    Edit Sale: {editingSale.productName}
+                  </h3>
                 </div>
-                <h3 className="text-base font-black text-slate-900 dark:text-white">
-                  Edit Sale: {editingSale.productName}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingSale(null)}
-                className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                  Quantity Sold
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  value={editSaleQuantity}
-                  onChange={(e) => setEditSaleQuantity(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm text-slate-800 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                  Selling Price ({currency})
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  value={editSalePrice}
-                  onChange={(e) => setEditSalePrice(Math.max(0, parseFloat(e.target.value) || 0))}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm text-slate-800 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                  Customer / Client Name
-                </label>
-                <input
-                  type="text"
-                  value={editSaleCustomer}
-                  onChange={(e) => setEditSaleCustomer(e.target.value)}
-                  placeholder="e.g. John Doe"
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-sm text-slate-800 dark:text-white"
-                />
-              </div>
-
-              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200">
-                <span>Updated Total:</span>
-                <span className="text-sky-600 dark:text-sky-400 font-mono text-sm">
-                  {currency} {(editSaleQuantity * editSalePrice).toLocaleString()}
-                </span>
-              </div>
-
-              <div className="flex gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setEditingSale(null)}
-                  className="flex-1 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold text-xs text-slate-600 dark:text-slate-300"
+                  className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 flex items-center justify-center"
                 >
-                  Cancel
+                  <X className="w-4 h-4" />
                 </button>
-                <button
-                  type="button"
-                  onClick={handleSaveEditSale}
-                  className="flex-1 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 font-bold text-xs text-white shadow-md"
-                >
-                  Save Changes
-                </button>
+              </div>
+
+              <div className="space-y-4">
+                {sellableUnits.length > 1 && linkedProd && (
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                      Selling Unit
+                    </label>
+                    <select
+                      value={editSaleUnitId || editingSale.unitId || sellableUnits[0]?.id}
+                      onChange={(e) => {
+                        const chosen = sellableUnits.find((u) => u.id === e.target.value);
+                        setEditSaleUnitId(e.target.value);
+                        if (chosen) {
+                          setEditSalePrice(getUnitSellingPrice(linkedProd, chosen));
+                        }
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-xs text-slate-800 dark:text-white"
+                    >
+                      {sellableUnits.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.unitName} ({currency} {u.sellingPrice.toLocaleString()})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                    Quantity Sold
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    value={editSaleQuantity}
+                    onChange={(e) => setEditSaleQuantity(Math.max(0.01, parseFloat(e.target.value) || 0.01))}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm text-slate-800 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                    Selling Price ({currency})
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={editSalePrice}
+                    onChange={(e) => setEditSalePrice(Math.max(0, parseFloat(e.target.value) || 0))}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm text-slate-800 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                    Customer / Client Name
+                  </label>
+                  <input
+                    type="text"
+                    value={editSaleCustomer}
+                    onChange={(e) => setEditSaleCustomer(e.target.value)}
+                    placeholder="e.g. John Doe"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-sm text-slate-800 dark:text-white"
+                  />
+                </div>
+
+                <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200">
+                  <span>Updated Total:</span>
+                  <span className="text-sky-600 dark:text-sky-400 font-mono text-sm">
+                    {currency} {roundCurrency(editSaleQuantity * editSalePrice).toLocaleString()}
+                  </span>
+                </div>
+
+                <div className="flex gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingSale(null)}
+                    className="flex-1 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold text-xs text-slate-600 dark:text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveEditSale}
+                    className="flex-1 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 font-bold text-xs text-white shadow-md"
+                  >
+                    Save Changes
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Bottom Native Advanced Ad when inside inventory category tabs */}
       {currentCategory !== null && (

@@ -33,8 +33,10 @@ import {
 } from 'lucide-react';
 import {
   BusinessProfile,
+  InventoryProduct,
   PaymentMethod,
   PaymentStatus,
+  ProductUnitConfig,
   Receipt,
   ReceiptItem,
   ReceiptTemplateId,
@@ -49,6 +51,18 @@ import { PhoneInputField } from './PhoneInputField';
 import { DownloadSuccessModal } from './DownloadSuccessModal';
 import { ClientPickerModal, ClientOption } from './ClientPickerModal';
 import { t, formatNumber } from '../utils/i18n';
+import { useUsbBarcodeScanner } from '../hooks/useUsbBarcodeScanner';
+import {
+  findProductAndUnitByBarcode,
+  formatQtyNumber,
+  getDefaultSellingUnit,
+  getProductBaseUnit,
+  getSellableUnits,
+  getUnitSellingPrice,
+  isMultiUnitProduct,
+  roundStockQty,
+  toBaseUnits,
+} from '../utils/unitConversion';
 
 interface CreateInvoiceScreenProps {
   business: BusinessProfile;
@@ -335,7 +349,35 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
         const q = typeof updated.quantity === 'number' ? updated.quantity : parseFloat(String(updated.quantity)) || 0;
         const p = typeof updated.unitPrice === 'number' ? updated.unitPrice : parseFloat(String(updated.unitPrice)) || 0;
         updated.subtotal = roundMoney(q * p);
+        if (updated.inventoryProductId) {
+          const conv = updated.conversionToBase && updated.conversionToBase > 0 ? updated.conversionToBase : 1;
+          updated.baseUnitsDeducted = toBaseUnits(q, conv);
+        }
         return updated;
+      })
+    );
+  };
+
+  const handleItemUnitChange = (itemId: string, nextUnitId: string) => {
+    const products = StorageService.getInventoryProducts();
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId || !item.inventoryProductId) return item;
+        const product = products.find((p) => p.id === item.inventoryProductId);
+        if (!product) return item;
+        const unit = getSellableUnits(product).find((u) => u.id === nextUnitId);
+        if (!unit) return item;
+        const nextPrice = getUnitSellingPrice(product, unit);
+        const qty = typeof item.quantity === 'number' ? item.quantity : parseFloat(String(item.quantity)) || 1;
+        return {
+          ...item,
+          unitId: unit.id,
+          unitName: unit.unitName,
+          conversionToBase: unit.conversionToBase,
+          unitPrice: nextPrice,
+          subtotal: roundMoney(qty * nextPrice),
+          baseUnitsDeducted: toBaseUnits(qty, unit.conversionToBase),
+        };
       })
     );
   };
@@ -352,9 +394,11 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
   };
 
   const handleSelectStockProduct = (selected: SelectedStockItem) => {
-    const qty = selected.quantity > 0 ? selected.quantity : 1;
+    const qty = selected.quantity > 0 ? roundStockQty(selected.quantity) : 1;
     const price = selected.unitPrice || 0;
     const sub = roundMoney(qty * price);
+    const conv = selected.conversionToBase && selected.conversionToBase > 0 ? selected.conversionToBase : 1;
+    const baseUnitsDeducted = selected.baseUnitsDeducted ?? toBaseUnits(qty, conv);
 
     setItems((prev) => {
       // If the current list only has one empty item, replace it
@@ -366,6 +410,11 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
             quantity: qty,
             unitPrice: price,
             subtotal: sub,
+            inventoryProductId: selected.inventoryProductId,
+            unitId: selected.unitId,
+            unitName: selected.unitName,
+            conversionToBase: conv,
+            baseUnitsDeducted,
           },
         ];
       }
@@ -378,10 +427,16 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
           quantity: qty,
           unitPrice: price,
           subtotal: sub,
+          inventoryProductId: selected.inventoryProductId,
+          unitId: selected.unitId,
+          unitName: selected.unitName,
+          conversionToBase: conv,
+          baseUnitsDeducted,
         },
       ];
     });
-    showToast(`Added "${selected.name}" from stock`);
+    const unitBadge = selected.unitName ? ` (${selected.unitName})` : '';
+    showToast(`Added "${selected.name}"${unitBadge} from stock`);
   };
 
   const handleSelectMultipleStockProducts = (selectedList: SelectedStockItem[]) => {
@@ -393,14 +448,20 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
       );
 
       const newItems: ReceiptItem[] = selectedList.map((sel, idx) => {
-        const qty = sel.quantity > 0 ? sel.quantity : 1;
+        const qty = sel.quantity > 0 ? roundStockQty(sel.quantity) : 1;
         const price = sel.unitPrice || 0;
+        const conv = sel.conversionToBase && sel.conversionToBase > 0 ? sel.conversionToBase : 1;
         return {
           id: `item-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
           name: sel.name,
           quantity: qty,
           unitPrice: price,
           subtotal: roundMoney(qty * price),
+          inventoryProductId: sel.inventoryProductId,
+          unitId: sel.unitId,
+          unitName: sel.unitName,
+          conversionToBase: conv,
+          baseUnitsDeducted: sel.baseUnitsDeducted ?? toBaseUnits(qty, conv),
         };
       });
 
@@ -412,17 +473,25 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
   const handleScanBarcodeResult = ({
     scannedCode,
     matchedProduct,
+    matchedUnit,
   }: {
     scannedCode: string;
-    matchedProduct?: import('../types').InventoryProduct;
+    matchedProduct?: InventoryProduct;
+    matchedUnit?: ProductUnitConfig;
   }) => {
     if (matchedProduct) {
+      const unit = matchedUnit || getDefaultSellingUnit(matchedProduct);
+      const unitPrice = getUnitSellingPrice(matchedProduct, unit);
       handleSelectStockProduct({
         name: matchedProduct.name,
-        unitPrice: matchedProduct.sellingPrice || 0,
+        unitPrice,
         quantity: 1,
         inventoryProductId: matchedProduct.id,
         itemId: matchedProduct.itemId,
+        unitId: unit.id,
+        unitName: unit.unitName,
+        conversionToBase: unit.conversionToBase,
+        baseUnitsDeducted: unit.conversionToBase,
       });
     } else if (scannedCode) {
       setItems((prev) => {
@@ -448,6 +517,19 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
     }
   };
 
+  useUsbBarcodeScanner({
+    enabled: !isStockPickerOpen && !isBarcodeScannerOpen && !isClientPickerOpen,
+    onScan: (code) => {
+      const products = StorageService.getInventoryProducts();
+      const { product, matchedUnit } = findProductAndUnitByBarcode(products, code);
+      handleScanBarcodeResult({
+        scannedCode: code,
+        matchedProduct: product,
+        matchedUnit,
+      });
+    },
+  });
+
   const handleRemoveItem = (id: string) => {
     if (items.length <= 1) {
       setItems([{ id: '1', name: '', quantity: 1, unitPrice: 0, subtotal: 0 }]);
@@ -471,13 +553,24 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
       .filter((item) => item.name.trim() !== '' || Number(item.unitPrice) > 0)
       .map((item, idx) => {
         const qty = typeof item.quantity === 'number' ? item.quantity : parseFloat(String(item.quantity)) || 1;
+        const effectiveQty = qty > 0 ? roundStockQty(qty) : 1;
         const price = typeof item.unitPrice === 'number' ? item.unitPrice : parseFloat(String(item.unitPrice)) || 0;
+        const conv = item.conversionToBase && item.conversionToBase > 0 ? item.conversionToBase : 1;
         return {
           id: item.id || `${isQuotation ? 'qtn' : 'inv'}-item-${Date.now()}-${idx}`,
           name: item.name.trim() || `Item #${idx + 1}`,
-          quantity: qty > 0 ? qty : 1,
+          quantity: effectiveQty,
           unitPrice: price,
-          subtotal: roundMoney(qty * price),
+          subtotal: roundMoney(effectiveQty * price),
+          ...(item.inventoryProductId
+            ? {
+                inventoryProductId: item.inventoryProductId,
+                unitId: item.unitId,
+                unitName: item.unitName,
+                conversionToBase: conv,
+                baseUnitsDeducted: toBaseUnits(effectiveQty, conv),
+              }
+            : {}),
         };
       });
 
@@ -521,7 +614,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
       shippingFee: shippingAmount > 0 ? shippingAmount : undefined,
       total: roundMoney(grandTotal),
       amountPaid: roundMoney(effectivePaid),
-      balance: effectiveBalance, // negative = balance due
+      balance: effectiveBalance, // negative = balance remaining to pay
       paymentStatus,
       paymentMethod: editingInvoice?.paymentMethod,
       notes: notes.trim() || undefined,
@@ -529,14 +622,28 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
       template: editingInvoice?.template || defaultTemplate || 'modern',
       accentColor: editingInvoice?.accentColor,
       customTheme: editingInvoice?.customTheme,
+      appliedStockDeductions: editingInvoice?.appliedStockDeductions,
       businessSnapshot: StorageService.getProfile() || business,
     };
 
     return invoice;
   };
 
-  const handleSaveOnly = async () => {
+  const validateAndBuildInvoice = (): Receipt | null => {
     const invoice = buildInvoiceData();
+    if (!invoice) return null;
+    const stockCheck = StorageService.validateReceiptStock(invoice);
+    if (!stockCheck.ok) {
+      const msg = stockCheck.errors[0] || 'Insufficient stock available.';
+      setErrorMessage(msg);
+      showToast(msg);
+      return null;
+    }
+    return invoice;
+  };
+
+  const handleSaveOnly = async () => {
+    const invoice = validateAndBuildInvoice();
     if (!invoice) return;
 
     setIsProcessing(true);
@@ -559,7 +666,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
   };
 
   const handleSaveAndPreview = async () => {
-    const invoice = buildInvoiceData();
+    const invoice = validateAndBuildInvoice();
     if (!invoice) return;
 
     setIsProcessing(true);
@@ -578,7 +685,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
   };
 
   const handleQuickDownload = async () => {
-    const invoice = buildInvoiceData();
+    const invoice = validateAndBuildInvoice();
     if (!invoice) return;
 
     setIsProcessing(true);
@@ -609,7 +716,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
   };
 
   const handleQuickSavePhoto = async () => {
-    const invoice = buildInvoiceData();
+    const invoice = validateAndBuildInvoice();
     if (!invoice) return;
 
     setIsProcessing(true);
@@ -641,7 +748,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
   };
 
   const handleQuickShare = async () => {
-    const invoice = buildInvoiceData();
+    const invoice = validateAndBuildInvoice();
     if (!invoice) return;
 
     setIsProcessing(true);
@@ -926,15 +1033,32 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
         </div>
 
         <div className="space-y-3">
-          {items.map((item, index) => (
+          {items.map((item, index) => {
+            const linkedProduct = item.inventoryProductId
+              ? StorageService.getInventoryProducts().find((p) => p.id === item.inventoryProductId)
+              : undefined;
+            const sellableUnits = linkedProduct ? getSellableUnits(linkedProduct) : [];
+            const showUnitSelector = Boolean(linkedProduct && isMultiUnitProduct(linkedProduct) && sellableUnits.length > 1);
+
+            return (
             <div
               key={item.id}
               className="p-3 sm:p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5"
             >
               <div className="flex items-center justify-between pb-1 border-b border-slate-200/60 dark:border-slate-700/60">
-                <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold text-[11px]">
-                  {t('item_no', business?.language)} #{formatNumber(index + 1, business?.language)}
-                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold text-[11px]">
+                    {t('item_no', business?.language)} #{formatNumber(index + 1, business?.language)}
+                  </span>
+                  {item.unitName && (
+                    <span className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-bold text-[10px]">
+                      {item.unitName}
+                      {linkedProduct && !isQuotation && (item.conversionToBase || 1) > 1
+                        ? ` (-${formatQtyNumber(item.baseUnitsDeducted ?? toBaseUnits(item.quantity, item.conversionToBase || 1))} ${getProductBaseUnit(linkedProduct)})`
+                        : ''}
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => handleRemoveItem(item.id)}
@@ -959,6 +1083,24 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
                   placeholder="Enter item name..."
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden placeholder:font-normal placeholder:text-slate-400"
                 />
+                {showUnitSelector && linkedProduct && (
+                  <div className="pt-1.5 flex items-center gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Unit:
+                    </span>
+                    <select
+                      value={item.unitId || sellableUnits[0]?.id || ''}
+                      onChange={(e) => handleItemUnitChange(item.id, e.target.value)}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
+                    >
+                      {sellableUnits.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.unitName} ({formatCurrency(getUnitSellingPrice(linkedProduct, u), currency)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-12 gap-2 items-end">
@@ -1035,7 +1177,8 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
 
           {/* Action Button: Add Item */}
           <button

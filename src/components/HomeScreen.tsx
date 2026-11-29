@@ -9,6 +9,7 @@ import { t } from '../utils/i18n';
 import { AdMobNativeAd } from './AdMobNativeAd';
 import { ADMOB_UNITS } from '../services/admobService';
 import { CategoryPhotoIcon, CategoryPhotoKind } from './CategoryPhotoIcon';
+import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
 
 interface HomeScreenProps {
   business: BusinessProfile;
@@ -29,6 +30,7 @@ interface HomeScreenProps {
     explicitCategory?: 'products' | 'money' | 'people' | null
   ) => void;
   onNavigateToQrCategory?: (category: QrCategoryId) => void;
+  onNavigateToSectorWorkspace?: (sectionKey?: string) => void;
   onSelectReceipt: (receipt: Receipt) => void;
   onShareReceipt: (receipt: Receipt) => void;
   onOpenCustomerView?: (page: any) => void;
@@ -40,9 +42,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onNavigate,
   onNavigateToInventory,
   onNavigateToQrCategory,
+  onNavigateToSectorWorkspace,
   onOpenQrScanner,
 }) => {
   const lang = business?.language;
+  const typeConfig = getBusinessTypeConfig(business?.businessType);
 
   const openQrCategory = (category: QrCategoryId) => {
     if (onNavigateToQrCategory) {
@@ -57,83 +61,37 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     label: string;
     iconKind: CategoryPhotoKind;
     onClick: () => void;
-  }> = [
-    {
-      id: 'btn-home-shortcut-stock',
-      label: t('stock', lang) || 'Stock',
-      iconKind: 'stock',
-      onClick: () =>
-        onNavigateToInventory
-          ? onNavigateToInventory('stock', false, 'products')
-          : onNavigate('inventory'),
-    },
-    {
-      id: 'btn-home-shortcut-sales',
-      label: 'Sales',
-      iconKind: 'sales',
-      onClick: () =>
-        onNavigateToInventory
-          ? onNavigateToInventory('sales', false, 'products')
-          : onNavigate('inventory'),
-    },
-    {
-      id: 'btn-home-shortcut-clients',
-      label: 'Clients',
-      iconKind: 'clients',
-      onClick: () =>
-        onNavigateToInventory
-          ? onNavigateToInventory('customers', false, 'people')
-          : onNavigate('inventory'),
-    },
-    {
-      id: 'btn-home-shortcut-shopping',
-      label: 'Shopping list',
-      iconKind: 'shopping-list',
-      onClick: () =>
-        onNavigateToInventory
-          ? onNavigateToInventory('shoppingList', false, 'products')
-          : onNavigate('inventory'),
-    },
-    {
-      id: 'btn-home-shortcut-events',
-      label: t('events', lang) || 'Events',
-      iconKind: 'events',
-      onClick: () => openQrCategory('events'),
-    },
-    {
-      id: 'btn-home-shortcut-hotel-menu',
-      label: 'Hotel & menu',
-      iconKind: 'hotel-menu',
-      onClick: () => onNavigate('hotel-menu'),
-    },
-    {
-      id: 'btn-home-shortcut-staff',
-      label: 'Staff',
-      iconKind: 'staff',
-      onClick: () =>
-        onNavigateToInventory
-          ? onNavigateToInventory('workers', false, 'people')
-          : onNavigate('inventory'),
-    },
-    {
-      id: 'btn-home-shortcut-expenses',
-      label: 'Expenses',
-      iconKind: 'expenses',
-      onClick: () =>
-        onNavigateToInventory
-          ? onNavigateToInventory('expense', false, 'money')
-          : onNavigate('inventory'),
-    },
-    {
-      id: 'btn-home-shortcut-debts',
-      label: 'Debts',
-      iconKind: 'debts',
-      onClick: () =>
-        onNavigateToInventory
-          ? onNavigateToInventory('debts', false, 'money')
-          : onNavigate('inventory'),
-    },
-  ];
+  }> = typeConfig.homeShortcuts.map((spec) => {
+    let label = spec.label;
+    if (!business?.businessType) {
+      if (spec.id === 'btn-home-shortcut-stock') label = t('stock', lang) || 'Stock';
+      if (spec.id === 'btn-home-shortcut-events') label = t('events', lang) || 'Events';
+    }
+    return {
+      id: spec.id,
+      label,
+      iconKind: spec.iconKind,
+      onClick: () => {
+        if (spec.target.type === 'inventory') {
+          if (onNavigateToInventory) {
+            onNavigateToInventory(spec.target.tab, false, spec.target.category);
+          } else {
+            onNavigate('inventory');
+          }
+        } else if (spec.target.type === 'qr') {
+          openQrCategory(spec.target.category);
+        } else if (spec.target.screen === 'sector-workspace') {
+          if (onNavigateToSectorWorkspace) {
+            onNavigateToSectorWorkspace(spec.target.sectionKey);
+          } else {
+            onNavigate('sector-workspace');
+          }
+        } else {
+          onNavigate(spec.target.screen);
+        }
+      },
+    };
+  });
 
   return (
     <div className="space-y-4 pt-1 pb-36 sm:pb-40 animate-fadeIn max-w-2xl mx-auto">
@@ -155,7 +113,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               Host QR code
             </div>
             <p className="text-xs sm:text-[13px] text-emerald-50/90 font-normal leading-snug truncate mt-0.5">
-              Photos, menu &amp; business links
+              {typeConfig.qrBannerSubtitle}
             </p>
           </div>
         </div>
@@ -213,7 +171,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 {t('inventory', lang)}
               </div>
               <p className="text-[11px] sm:text-xs text-slate-600 dark:text-emerald-100/80 font-normal mt-1 leading-snug">
-                Track stock
+                {typeConfig.inventoryLabels.stockTitle} &amp; records
               </p>
             </div>
           </button>

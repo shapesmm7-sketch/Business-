@@ -174,7 +174,7 @@ export interface ReceiptRenderData {
   paymentTerms?: string;
   paymentMethod: string;
   paymentStatus: 'paid' | 'partial' | 'unpaid';
-  items: { id: string; name: string; quantity: number; unitPrice: number; subtotal: number }[];
+  items: { id: string; name: string; quantity: number; unitPrice: number; subtotal: number; unitName?: string }[];
   subtotal: number;
   discountAmount?: number;
   total: number;
@@ -589,7 +589,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
             {items.map((item) => (
               <div key={item.id} className="flex justify-between items-center py-0.5" style={bodyTextStyle}>
                 <span className="font-medium">{item.name}</span>
-                <span className={bodyTextStyle ? 'text-[11px] opacity-85' : 'text-slate-500 text-[11px]'}>{item.quantity} × {formatCurrency(item.unitPrice, currency)}</span>
+                <span className={bodyTextStyle ? 'text-[11px] opacity-85' : 'text-slate-500 text-[11px]'}>{item.quantity}{item.unitName ? ` ${item.unitName}` : ''} × {formatCurrency(item.unitPrice, currency)}</span>
                 <span className="font-bold">{formatCurrency(item.subtotal, currency)}</span>
               </div>
             ))}
@@ -688,7 +688,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
             <div key={item.id} className="flex justify-between items-baseline">
               <div>
                 <span className={bodyTextStyle ? 'font-medium' : 'text-slate-800 dark:text-slate-200 font-medium'}>{item.name}</span>
-                <span className={bodyTextStyle ? 'ml-2 text-[11px] opacity-80' : 'text-slate-400 ml-2 text-[11px]'}>× {item.quantity}</span>
+                <span className={bodyTextStyle ? 'ml-2 text-[11px] opacity-80' : 'text-slate-400 ml-2 text-[11px]'}>× {item.quantity}{item.unitName ? ` ${item.unitName}` : ''}</span>
               </div>
               <span className={bodyTextStyle ? 'font-semibold font-mono' : 'font-semibold text-slate-900 dark:text-white font-mono'}>
                 {formatCurrency(item.subtotal, currency)}
@@ -799,7 +799,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
           </div>
           {items.map((item) => (
             <div key={item.id} className="flex justify-between" style={bodyTextStyle}>
-              <span>{item.name} × {item.quantity}</span>
+              <span>{item.name} × {item.quantity}{item.unitName ? ` ${item.unitName}` : ''}</span>
               <span className="font-medium font-mono">{formatCurrency(item.subtotal, currency)}</span>
             </div>
           ))}
@@ -888,7 +888,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
         <div className="space-y-1.5 py-2 text-[11px]" style={bodyTextStyle}>
           {items.map((item) => (
             <div key={item.id} className="flex justify-between">
-              <span>{item.quantity}X {item.name.toUpperCase()}</span>
+              <span>{item.quantity}{item.unitName ? ` ${item.unitName.toUpperCase()}` : 'X'} {item.name.toUpperCase()}</span>
               <span className="font-bold">{formatCurrency(item.subtotal, currency)}</span>
             </div>
           ))}
@@ -1014,7 +1014,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
                 }`}
                 style={isCustomReceiptText ? bodyTextStyle : undefined}
               >
-                <span>{item.quantity} × {item.name}</span>
+                <span>{item.quantity}{item.unitName ? ` ${item.unitName}` : ''} × {item.name}</span>
                 <span className="font-mono font-bold text-amber-200" style={isCustomReceiptText ? bodyTextStyle : undefined}>
                   {formatCurrency(item.subtotal, currency)}
                 </span>
@@ -1107,8 +1107,8 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
                 className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/60 dark:border-slate-700/60 text-xs"
               >
                 <div className="flex items-center gap-2">
-                  <span className="w-5 h-5 rounded-full font-bold text-[10px] flex items-center justify-center shrink-0" style={accentBadgeStyle}>
-                    {item.quantity}
+                  <span className="min-w-[20px] h-5 px-1.5 rounded-full font-bold text-[10px] flex items-center justify-center shrink-0" style={accentBadgeStyle}>
+                    {item.quantity}{item.unitName ? ` ${item.unitName}` : ''}
                   </span>
                   <span className="font-medium text-slate-800 dark:text-slate-200" style={isCustomReceiptText ? bodyTextStyle : undefined}>{item.name}</span>
                 </div>
@@ -1204,7 +1204,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
               >
                 <div>
                   <span className="font-bold">{item.name}</span>
-                  <span className={isDarkPaper ? 'text-rose-300 font-bold ml-2' : 'text-rose-600 font-bold ml-2'}>[{item.quantity} UNIT]</span>
+                  <span className={isDarkPaper ? 'text-rose-300 font-bold ml-2' : 'text-rose-600 font-bold ml-2'}>[{item.quantity} {item.unitName ? item.unitName.toUpperCase() : 'UNIT'}]</span>
                 </div>
                 <span className="font-mono font-black">{formatCurrency(item.subtotal, currency)}</span>
               </div>
@@ -1298,7 +1298,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
               <div>
                 <span className="font-sans font-bold text-white block text-xs" style={isCustomReceiptText ? bodyTextStyle : undefined}>{item.name}</span>
                 <span className="text-[9px] text-slate-400">
-                  Qty: {item.quantity} • Price: {formatCurrency(item.unitPrice, currency)}
+                  Qty: {item.quantity}{item.unitName ? ` ${item.unitName}` : ''} • Price: {formatCurrency(item.unitPrice, currency)}
                 </span>
               </div>
               <span className="font-mono font-bold text-cyan-300" style={isCustomReceiptText ? bodyTextStyle : undefined}>
@@ -1375,7 +1375,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
             {items.map((item) => (
               <div key={item.id} className="flex justify-between items-baseline">
                 <span className={bodyTextStyle ? 'font-medium' : 'font-medium text-stone-800 dark:text-stone-200'}>
-                  {item.quantity}× {item.name}
+                  {item.quantity}{item.unitName ? ` ${item.unitName}` : ''}× {item.name}
                 </span>
                 <span className="flex-1 mx-2 border-b border-dotted border-stone-400/60 dark:border-stone-600" style={paperDividerColor ? { borderColor: paperDividerColor } : undefined} />
                 <span className={bodyTextStyle ? 'font-mono font-bold' : 'font-mono font-bold text-stone-900 dark:text-white'}>
@@ -1483,7 +1483,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
               >
                 <div>
                   <span className={bodyTextStyle ? 'font-semibold' : 'font-semibold text-slate-800 dark:text-slate-200'}>{item.name}</span>
-                  <span className={bodyTextStyle ? 'ml-2 text-[11px] opacity-80' : 'text-slate-400 ml-2 text-[11px]'}>× {item.quantity}</span>
+                  <span className={bodyTextStyle ? 'ml-2 text-[11px] opacity-80' : 'text-slate-400 ml-2 text-[11px]'}>× {item.quantity}{item.unitName ? ` ${item.unitName}` : ''}</span>
                 </div>
                 <span className={bodyTextStyle ? 'font-mono font-bold' : 'font-mono font-bold text-cyan-800 dark:text-cyan-300'}>
                   {formatCurrency(item.subtotal, currency)}
@@ -1561,7 +1561,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
           {items.map((item) => (
             <div key={item.id} className="flex justify-between items-baseline font-mono text-xs" style={bodyTextStyle}>
               <span className="font-sans font-bold w-1/2 truncate">{item.name}</span>
-              <span className="text-center w-1/4 font-bold">{item.quantity}</span>
+              <span className="text-center w-1/4 font-bold">{item.quantity}{item.unitName ? ` ${item.unitName}` : ''}</span>
               <span className="text-right w-1/4 font-bold">
                 {formatCurrency(item.subtotal, currency)}
               </span>
@@ -1652,7 +1652,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
             <div key={item.id} className="flex justify-between items-baseline">
               <div>
                 <span className={bodyTextStyle ? 'font-medium' : 'font-medium text-slate-900 dark:text-slate-100'}>{item.name}</span>
-                <span className={bodyTextStyle ? 'text-[11px] font-sans opacity-80 ml-2' : 'text-[11px] font-sans text-slate-400 ml-2'}>× {item.quantity}</span>
+                <span className={bodyTextStyle ? 'text-[11px] font-sans opacity-80 ml-2' : 'text-[11px] font-sans text-slate-400 ml-2'}>× {item.quantity}{item.unitName ? ` ${item.unitName}` : ''}</span>
               </div>
               <span className={bodyTextStyle ? 'font-mono font-bold' : 'font-mono font-bold text-rose-900 dark:text-rose-300'}>
                 {formatCurrency(item.subtotal, currency)}
@@ -1738,7 +1738,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
               <div key={item.id} className="flex justify-between items-center p-2.5 rounded-2xl bg-white dark:bg-slate-800/80 shadow-xs border border-slate-100 dark:border-slate-700 text-xs">
                 <div>
                   <span className="font-semibold text-slate-800 dark:text-slate-200" style={isCustomReceiptText ? bodyTextStyle : undefined}>{item.name}</span>
-                  <span className="text-slate-400 text-[11px] ml-2">Qty {item.quantity}</span>
+                  <span className="text-slate-400 text-[11px] ml-2">Qty {item.quantity}{item.unitName ? ` ${item.unitName}` : ''}</span>
                 </div>
                 <span className="font-bold text-sky-700 dark:text-sky-300 font-mono" style={isCustomReceiptText ? bodyTextStyle : undefined}>
                   {formatCurrency(item.subtotal, currency)}
@@ -1824,7 +1824,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
           {items.map((item) => (
             <div key={item.id} className="flex justify-between" style={bodyTextStyle}>
               <span className="w-1/2 truncate font-bold">{item.name}</span>
-              <span className="w-1/4 text-center">{item.quantity}</span>
+              <span className="w-1/4 text-center">{item.quantity}{item.unitName ? ` ${item.unitName}` : ''}</span>
               <span className="w-1/4 text-right font-bold">{formatCurrency(item.subtotal, currency)}</span>
             </div>
           ))}
@@ -1973,7 +1973,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
             >
               <span className="col-span-5 font-medium break-words">{item.name}</span>
               <span className={bodyTextStyle ? 'col-span-2 text-center opacity-85' : 'col-span-2 text-center text-slate-600 dark:text-slate-300'}>
-                {item.quantity}
+                {item.quantity}{item.unitName ? ` ${item.unitName}` : ''}
               </span>
               <span className={bodyTextStyle ? 'col-span-2 text-right opacity-85 font-mono text-[11px]' : 'col-span-2 text-right text-slate-600 dark:text-slate-300 font-mono text-[11px]'}>
                 {formatCurrency(item.unitPrice, currency)}

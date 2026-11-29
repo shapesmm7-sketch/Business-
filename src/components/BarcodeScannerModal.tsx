@@ -14,11 +14,26 @@ import {
   RefreshCw,
   Flashlight,
 } from 'lucide-react';
-import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
-import { InventoryProduct } from '../types';
+import { Html5Qrcode } from 'html5-qrcode';
+import { InventoryProduct, ProductUnitConfig } from '../types';
 import { StorageService } from '../services/storage';
 import { formatCurrency } from '../utils/currencies';
 import { detectTorchAvailability, setScannerTorch } from '../utils/torchService';
+import { useUsbBarcodeScanner } from '../hooks/useUsbBarcodeScanner';
+import {
+  findProductAndUnitByBarcode,
+  formatInventoryStockLabel,
+  formatQtyNumber,
+  getCostPerBaseUnit,
+  getDefaultSellingUnit,
+  getProductBaseUnit,
+  getUnitSellingPrice,
+  isMultiUnitProduct,
+  normalizeProductUnits,
+  roundCurrency,
+  roundStockQty,
+  toBaseUnits,
+} from '../utils/unitConversion';
 
 interface BarcodeScannerModalProps {
   isOpen: boolean;
@@ -27,10 +42,11 @@ interface BarcodeScannerModalProps {
   onScanResult: (productOrCode: {
     scannedCode: string;
     matchedProduct?: InventoryProduct;
+    matchedUnit?: ProductUnitConfig;
   }) => void;
   instantScan?: boolean;
   stockMode?: boolean;
-  onAddToStock?: (product: InventoryProduct, qtyToAdd: number) => void;
+  onAddToStock?: (product: InventoryProduct, qtyToAdd: number, unit?: ProductUnitConfig) => void;
 }
 
 export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
@@ -46,6 +62,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [scannedCode, setScannedCode] = useState<string>('');
   const [matchedProduct, setMatchedProduct] = useState<InventoryProduct | null>(null);
+  const [selectedUnitId, setSelectedUnitId] = useState<string>('');
   const [addStockQty, setAddStockQty] = useState<number>(1);
   const [manualCode, setManualCode] = useState<string>('');
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
@@ -97,37 +114,43 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     setScannedCode(cleanCode);
     playBeep();
 
-    // Look up in inventory by itemId, barcode, id, or name
+    // Look up in inventory across product barcodes, unit-specific barcodes, itemId, id, or name
     const products = StorageService.getInventoryProducts();
-    const target = cleanCode.toLowerCase();
-    const match = products.find((p) => {
-      const pCode = (p.itemId || '').toLowerCase();
-      const pBarcode = (p.barcode || '').toLowerCase();
-      return (
-        pCode === target ||
-        (pBarcode && pBarcode === target) ||
-        p.id.toLowerCase() === target ||
-        p.name.toLowerCase() === target
-      );
-    });
+    const { product: match, matchedUnit } = findProductAndUnitByBarcode(products, cleanCode);
+
+    const resolvedUnit = match
+      ? matchedUnit ||
+        (stockMode
+          ? normalizeProductUnits(match).unitConfigs.find((u) => u.isPurchaseDefault) || getDefaultSellingUnit(match)
+          : getDefaultSellingUnit(match))
+      : undefined;
 
     if (stockMode && !match && instantScan) {
-      onScanResult({ scannedCode: cleanCode, matchedProduct: undefined });
+      onScanResult({ scannedCode: cleanCode, matchedProduct: undefined, matchedUnit: undefined });
       return;
     }
 
     if (instantScan && !stockMode) {
-      onScanResult({ scannedCode: cleanCode, matchedProduct: match || undefined });
+      onScanResult({ scannedCode: cleanCode, matchedProduct: match || undefined, matchedUnit: resolvedUnit });
       return;
     }
 
     if (match) {
       setMatchedProduct(match);
+      setSelectedUnitId(resolvedUnit?.id || '');
       setAddStockQty(1);
     } else {
       setMatchedProduct(null);
+      setSelectedUnitId('');
     }
   };
+
+  useUsbBarcodeScanner({
+    enabled: isOpen && !scannedCode,
+    onScan: (code) => {
+      processBarcodeResult(code);
+    },
+  });
 
   const handleBarcodeFound = (code: string) => {
     if (!code || hasScannedRef.current) return;
@@ -257,6 +280,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     if (isOpen) {
       setScannedCode('');
       setMatchedProduct(null);
+      setSelectedUnitId('');
       setAddStockQty(1);
       setManualCode('');
       setCameraError(null);
@@ -274,6 +298,23 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const settings = StorageService.getSettings();
+  const matchedUnits = matchedProduct ? normalizeProductUnits(matchedProduct).unitConfigs : [];
+  const activeUnit: ProductUnitConfig | undefined = matchedProduct
+    ? matchedUnits.find((u) => u.id === selectedUnitId) ||
+      (stockMode
+        ? matchedUnits.find((u) => u.isPurchaseDefault) || getDefaultSellingUnit(matchedProduct)
+        : getDefaultSellingUnit(matchedProduct))
+    : undefined;
+  const activeUnitPrice =
+    matchedProduct && activeUnit
+      ? getUnitSellingPrice(matchedProduct, activeUnit)
+      : matchedProduct?.sellingPrice || 0;
+  const baseUnitLabel = matchedProduct ? getProductBaseUnit(matchedProduct) : 'pcs';
+  const baseQtyToAdd = activeUnit
+    ? toBaseUnits(addStockQty, activeUnit.conversionToBase)
+    : roundStockQty(addStockQty);
 
   const toggleTorch = async () => {
     const nextState = !isTorchOn;
@@ -300,6 +341,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     onScanResult({
       scannedCode,
       matchedProduct: matchedProduct || undefined,
+      matchedUnit: activeUnit,
     });
     stopScanner();
     onClose();
@@ -308,7 +350,20 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const handleConfirmAddToStock = () => {
     if (!matchedProduct || addStockQty <= 0) return;
     if (onAddToStock) {
-      onAddToStock(matchedProduct, addStockQty);
+      onAddToStock(matchedProduct, addStockQty, activeUnit);
+    } else if (activeUnit) {
+      const unitCost =
+        activeUnit.purchasePrice ??
+        roundCurrency(getCostPerBaseUnit(matchedProduct) * activeUnit.conversionToBase);
+      StorageService.recordStockPurchase({
+        productId: matchedProduct.id,
+        unitId: activeUnit.id,
+        unitName: activeUnit.unitName,
+        conversionToBase: activeUnit.conversionToBase,
+        quantityInUnit: addStockQty,
+        unitCost,
+        notes: `Scanned barcode #${scannedCode}`,
+      });
     } else {
       StorageService.adjustInventoryProductStock(matchedProduct.id, addStockQty);
     }
@@ -339,7 +394,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 Barcode / QR Scanner
               </h2>
               <p className="text-xs text-slate-400">
-                Point camera at barcode to auto-fill inventory item
+                Camera, USB scanner, or manual code for any product unit
               </p>
             </div>
           </div>
@@ -477,6 +532,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                   onClick={() => {
                     setScannedCode('');
                     setMatchedProduct(null);
+                    setSelectedUnitId('');
                     hasScannedRef.current = false;
                     if (scannerRef.current) {
                       try {
@@ -516,26 +572,54 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                         <div className="text-xs font-extrabold text-white truncate">
                           {matchedProduct.name}
                         </div>
-                        <div className="flex items-center gap-2 mt-0.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-xs">
                           <span className="font-mono font-bold text-emerald-400">
-                            {formatCurrency(matchedProduct.sellingPrice || 0, currency)}
+                            {formatCurrency(activeUnitPrice, currency)} / {activeUnit?.unitName || baseUnitLabel}
                           </span>
                           <span className="text-slate-500">•</span>
                           <span className="font-bold text-sky-300">
-                            {matchedProduct.quantity} in stock
+                            {formatInventoryStockLabel(matchedProduct, settings.stockDisplayMode)}
                           </span>
                         </div>
                       </div>
                     </div>
 
+                    {isMultiUnitProduct(matchedProduct) && matchedUnits.length > 1 && (
+                      <div className="space-y-1">
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Restocking Unit
+                        </label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {matchedUnits.map((u) => {
+                            const selected = activeUnit?.id === u.id;
+                            return (
+                              <button
+                                key={u.id}
+                                type="button"
+                                onClick={() => setSelectedUnitId(u.id)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                                  selected
+                                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                                }`}
+                              >
+                                {u.unitName}
+                                {u.conversionToBase > 1 ? ` (${formatQtyNumber(u.conversionToBase)} ${baseUnitLabel})` : ''}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="space-y-1.5">
                       <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Add Quantity to Stock
+                        Add Quantity ({activeUnit?.unitName || baseUnitLabel})
                       </label>
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => setAddStockQty((q) => Math.max(1, q - 1))}
+                          onClick={() => setAddStockQty((q) => Math.max(0.25, roundStockQty(q - 1)))}
                           className="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold flex items-center justify-center cursor-pointer"
                           aria-label="Decrease quantity"
                         >
@@ -544,14 +628,18 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                         <input
                           id="input-add-stock-qty"
                           type="number"
-                          min={1}
+                          min={0.01}
+                          step="any"
                           value={addStockQty}
-                          onChange={(e) => setAddStockQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value);
+                            setAddStockQty(Number.isFinite(val) && val > 0 ? val : 1);
+                          }}
                           className="w-20 text-center h-10 rounded-xl bg-slate-800 border border-slate-700 font-mono font-extrabold text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                         <button
                           type="button"
-                          onClick={() => setAddStockQty((q) => q + 1)}
+                          onClick={() => setAddStockQty((q) => roundStockQty(q + 1))}
                           className="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold flex items-center justify-center cursor-pointer"
                           aria-label="Increase quantity"
                         >
@@ -564,16 +652,18 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                           className="flex-1 h-10 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs shadow-md transition active:scale-95 flex items-center justify-center gap-1 cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
-                          <span>Add +{addStockQty} Stock</span>
+                          <span>
+                            Add +{formatQtyNumber(addStockQty)} {activeUnit?.unitName || baseUnitLabel}
+                          </span>
                         </button>
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between pt-1 border-t border-slate-800">
                       <span className="text-[11px] text-slate-400">
-                        New stock will be{' '}
+                        +{formatQtyNumber(baseQtyToAdd)} {baseUnitLabel} → New stock{' '}
                         <span className="font-bold text-emerald-300">
-                          {matchedProduct.quantity + addStockQty} units
+                          {formatQtyNumber(roundStockQty((matchedProduct.quantity || 0) + baseQtyToAdd))} {baseUnitLabel}
                         </span>
                       </span>
                       <button
@@ -586,42 +676,64 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div className="p-3 rounded-xl bg-slate-900/90 border border-emerald-500/30 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
-                        {matchedProduct.image ? (
-                          <img
-                            src={matchedProduct.image}
-                            alt={matchedProduct.name}
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                        ) : (
-                          <Package className="w-5 h-5 text-emerald-400" />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-white truncate">
-                          {matchedProduct.name}
+                  <div className="p-3 rounded-xl bg-slate-900/90 border border-emerald-500/30 space-y-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                          {matchedProduct.image ? (
+                            <img
+                              src={matchedProduct.image}
+                              alt={matchedProduct.name}
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <Package className="w-5 h-5 text-emerald-400" />
+                          )}
                         </div>
-                        <div className="text-xs font-mono font-extrabold text-emerald-400">
-                          {formatCurrency(matchedProduct.sellingPrice || 0, currency)}
-                          <span className="text-[10px] text-slate-400 font-sans ml-1 font-normal">
-                            ({matchedProduct.quantity} in stock)
-                          </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">
+                            {matchedProduct.name}
+                          </div>
+                          <div className="text-xs font-mono font-extrabold text-emerald-400">
+                            {formatCurrency(activeUnitPrice, currency)} / {activeUnit?.unitName || baseUnitLabel}
+                            <span className="text-[10px] text-slate-400 font-sans ml-1.5 font-normal">
+                              ({formatInventoryStockLabel(matchedProduct, settings.stockDisplayMode)})
+                            </span>
+                          </div>
                         </div>
                       </div>
+
+                      <button
+                        id="btn-confirm-add-scanned-product"
+                        type="button"
+                        onClick={handleConfirmAdd}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs shadow-md transition active:scale-95 flex items-center gap-1 shrink-0"
+                      >
+                        <span>Add {activeUnit?.unitName || 'Item'}</span>
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
                     </div>
 
-                    <button
-                      id="btn-confirm-add-scanned-product"
-                      type="button"
-                      onClick={handleConfirmAdd}
-                      className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs shadow-md transition active:scale-95 flex items-center gap-1 shrink-0"
-                    >
-                      <span>Add Item</span>
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
+                    {isMultiUnitProduct(matchedProduct) && matchedUnits.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800">
+                        <span className="text-[10px] font-bold text-slate-400 mr-1">Unit:</span>
+                        {matchedUnits.map((u) => (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() => setSelectedUnitId(u.id)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer ${
+                              activeUnit?.id === u.id
+                                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                                : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                            }`}
+                          >
+                            {u.unitName} • {formatCurrency(getUnitSellingPrice(matchedProduct, u), currency)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )
               ) : (

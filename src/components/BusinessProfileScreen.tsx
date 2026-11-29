@@ -22,8 +22,19 @@ import {
   Search,
   X,
   AlertCircle,
+  Briefcase,
+  Building2,
+  GraduationCap,
+  Pill,
+  Truck,
+  Factory,
+  Wrench,
+  Package,
+  ShoppingBag,
+  UtensilsCrossed,
 } from 'lucide-react';
-import { BusinessProfile } from '../types';
+import { BusinessProfile, BusinessTypeId } from '../types';
+import { BUSINESS_TYPE_LIST, getBusinessTypeConfig } from '../utils/businessTypeConfig';
 import { SUPPORTED_CURRENCIES, getCurrencyFlag } from '../utils/currencies';
 import { StorageService } from '../services/storage';
 import { CloudflareService } from '../services/cloudflareService';
@@ -72,6 +83,38 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
 
   // Language modal state
   const [isLanguageModalOpen, setIsLanguageModalOpen] = useState(false);
+
+  // Business Type modal state
+  const [isBusinessTypeModalOpen, setIsBusinessTypeModalOpen] = useState(false);
+
+  const renderBusinessTypeIcon = (id: BusinessTypeId, isSelected = false) => {
+    const iconCls = `w-4 h-4 ${
+      isSelected ? 'text-white' : 'text-[#0E6A33] dark:text-emerald-400'
+    }`;
+    switch (id) {
+      case 'hotels-restaurant':
+        return <UtensilsCrossed className={iconCls} />;
+      case 'school':
+        return <GraduationCap className={iconCls} />;
+      case 'wholesale':
+        return <Package className={iconCls} />;
+      case 'retail':
+        return <ShoppingBag className={iconCls} />;
+      case 'supermarkets':
+        return <Store className={iconCls} />;
+      case 'pharmacy-drug-shop':
+        return <Pill className={iconCls} />;
+      case 'manufacturing-industrial':
+        return <Factory className={iconCls} />;
+      case 'services':
+        return <Wrench className={iconCls} />;
+      case 'transport-logistics':
+        return <Truck className={iconCls} />;
+      case 'others':
+      default:
+        return <Briefcase className={iconCls} />;
+    }
+  };
 
   const selectedCountryObj =
     COUNTRY_CODES.find(
@@ -736,6 +779,37 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
           )}
         </div>
 
+        {/* Business Type Selector (Opens list on click) */}
+        <div className="pt-2 border-t border-slate-100 dark:border-slate-700/60">
+          <button
+            id="btn-open-business-type-modal"
+            type="button"
+            onClick={() => setIsBusinessTypeModalOpen(true)}
+            className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 transition flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center shrink-0">
+                {profile.businessType ? (
+                  renderBusinessTypeIcon(profile.businessType, false)
+                ) : (
+                  <Building2 className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400" />
+                )}
+              </div>
+              <div className="text-left min-w-0">
+                <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                  Business Type
+                </div>
+                {profile.businessType && (
+                  <div className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-400 truncate">
+                    {getBusinessTypeConfig(profile.businessType).label}
+                  </div>
+                )}
+              </div>
+            </div>
+            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+          </button>
+        </div>
+
         {/* Business Name (Shown on regular profile screen, hidden during step 2 onboarding as it was set in step 1) */}
         {!isInitialOnboarding && (
           <div>
@@ -1174,6 +1248,98 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Business Type Picker Modal */}
+      {isBusinessTypeModalOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          onClick={() => setIsBusinessTypeModalOpen(false)}
+          className="fixed inset-0 z-[9990] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full max-h-[85vh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden"
+          >
+            {/* Modal Header */}
+            <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-400 flex items-center justify-center">
+                  <Building2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-extrabold text-slate-900 dark:text-white uppercase tracking-wider">
+                    Business Type
+                  </h3>
+                  <span className="text-[11px] text-slate-400 font-medium">
+                    Choose your business type to customize the app
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBusinessTypeModalOpen(false)}
+                className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Scrollable Business Type Options */}
+            <div className="p-3 flex-1 overflow-y-auto space-y-2">
+              {BUSINESS_TYPE_LIST.map((bt) => {
+                const isSelected = profile.businessType === bt.id;
+                return (
+                  <button
+                    key={bt.id}
+                    id={`btn-business-type-${bt.id}`}
+                    type="button"
+                    onClick={() => {
+                      handleChange('businessType', bt.id);
+                      setIsBusinessTypeModalOpen(false);
+                    }}
+                    className={`w-full text-left p-3 rounded-xl border transition flex items-center justify-between gap-2.5 min-h-[56px] cursor-pointer active:scale-[0.99] ${
+                      isSelected
+                        ? 'bg-[#EAF6EC] dark:bg-emerald-950/70 border-[#0E6A33] dark:border-emerald-500 shadow-2xs'
+                        : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/80 hover:border-emerald-400 dark:hover:border-emerald-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                          isSelected
+                            ? 'bg-[#0E6A33] text-white'
+                            : 'bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700'
+                        }`}
+                      >
+                        {renderBusinessTypeIcon(bt.id, isSelected)}
+                      </div>
+                      <div className="min-w-0">
+                        <div
+                          className={`text-xs font-extrabold truncate ${
+                            isSelected
+                              ? 'text-[#0B592B] dark:text-emerald-200'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {bt.label}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {bt.shortDesc}
+                        </div>
+                      </div>
+                    </div>
+                    {isSelected && (
+                      <div className="w-5 h-5 rounded-full bg-[#0E6A33] text-white flex items-center justify-center shrink-0">
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
 
       {/* Language Selector Modal */}

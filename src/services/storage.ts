@@ -33,10 +33,27 @@ import {
   ThermalPrinterDevice,
   BrivuUser,
   BrivuAuthSession,
+  BusinessTypeId,
+  SectorRecord,
+  Supplier,
+  StockPurchase,
+  StockMovement,
+  StockMovementType,
+  StockDisplayMode,
 } from '../types';
 import { PushNotificationService } from './pushNotificationService';
 import { CloudflareService } from './cloudflareService';
 import { QRHostingService } from './qrHostingService';
+import {
+  formatInventoryStockLabel,
+  getCostPerBaseUnit,
+  getProductBaseUnit,
+  getProductStockValuation,
+  normalizeProductUnits,
+  roundCurrency,
+  roundStockQty,
+  toBaseUnits,
+} from '../utils/unitConversion';
 
 const STORAGE_KEYS = {
   PROFILE: 'quickreceipt_business_profile_v1',
@@ -47,6 +64,9 @@ const STORAGE_KEYS = {
   INVENTORY_SALES: 'quickreceipt_inventory_sales_v1',
   INVENTORY_EXPENSES: 'quickreceipt_inventory_expenses_v1',
   INVENTORY_DEBTS: 'quickreceipt_inventory_debts_v1',
+  SUPPLIERS: 'brivu_inventory_suppliers_v1',
+  STOCK_PURCHASES: 'brivu_inventory_purchases_v1',
+  STOCK_MOVEMENTS: 'brivu_inventory_movements_v1',
   SHOPPING_LIST: 'quickreceipt_shopping_list_v1',
   SHOPPING_CATEGORIES: 'quickreceipt_shopping_categories_v1',
   PRODUCT_CATEGORIES: 'quickreceipt_product_categories_v1',
@@ -77,6 +97,7 @@ const STORAGE_KEYS = {
   AUTH_SESSION: 'brivu_auth_session_v1',
   ACTIVE_WORKSPACE_USER: 'quickreceipt_active_workspace_user_v1',
   STOCK_VIEW_MODE: 'quickreceipt_stock_view_mode_v1',
+  SECTOR_RECORDS: 'brivu_sector_records_v1',
 };
 
 export const ADMIN_LIFETIME_EMAILS = [
@@ -139,6 +160,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customFooter: '',
   darkMode: false,
   hapticsEnabled: true,
+  allowNegativeInventory: false,
+  stockDisplayMode: 'both',
 };
 
 // No sample receipts by default
@@ -742,20 +765,158 @@ export const StorageService = {
     return receipts.find((r) => r.id === id);
   },
 
+  validateReceiptStock(receipt: Receipt): { ok: boolean; errors: string[] } {
+    if (receipt.documentType === 'quotation') {
+      return { ok: true, errors: [] };
+    }
+    const settings = this.getSettings();
+    const allowGlobalNeg = Boolean(settings.allowNegativeInventory);
+    const products = this.getInventoryProducts();
+    const existingReceipt = this.getReceiptById(receipt.id);
+
+    const prevMap = new Map<string, number>();
+    if (existingReceipt && Array.isArray(existingReceipt.appliedStockDeductions)) {
+      for (const prev of existingReceipt.appliedStockDeductions) {
+        if (!prev?.productId) continue;
+        prevMap.set(prev.productId, roundStockQty((prevMap.get(prev.productId) || 0) + (prev.baseUnitsDeducted || 0)));
+      }
+    }
+
+    const nextMap = new Map<string, number>();
+    for (const item of receipt.items || []) {
+      if (!item.inventoryProductId) continue;
+      const conv = item.conversionToBase && item.conversionToBase > 0 ? item.conversionToBase : 1;
+      const baseQty = item.baseUnitsDeducted !== undefined && item.baseUnitsDeducted > 0
+        ? roundStockQty(item.baseUnitsDeducted)
+        : toBaseUnits(Number(item.quantity) || 0, conv);
+      if (baseQty > 0) {
+        nextMap.set(item.inventoryProductId, roundStockQty((nextMap.get(item.inventoryProductId) || 0) + baseQty));
+      }
+    }
+
+    const errors: string[] = [];
+    for (const [productId, neededTotal] of nextMap.entries()) {
+      const product = products.find((p) => p.id === productId);
+      if (!product) continue;
+      const alreadyDeducted = prevMap.get(productId) || 0;
+      const netAdditional = roundStockQty(neededTotal - alreadyDeducted);
+      if (netAdditional <= 0) continue;
+      const allowNeg = allowGlobalNeg || Boolean(product.allowNegativeStock);
+      if (!allowNeg && roundStockQty((product.quantity || 0) - netAdditional) < -1e-6) {
+        const availableLabel = formatInventoryStockLabel(product, 'both');
+        const baseUnit = getProductBaseUnit(product);
+        errors.push(`"${product.name}": only ${availableLabel} left (cannot deduct ${netAdditional} ${baseUnit}).`);
+      }
+    }
+
+    return { ok: errors.length === 0, errors };
+  },
+
   saveReceipt(receipt: Receipt): boolean {
     // Unmark from deleted list if user explicitly created/saved this receipt
     this.unmarkDeletedReceipt(receipt.id, receipt.receiptNumber);
 
     const receipts = this.getReceipts();
     const existingIndex = receipts.findIndex((r) => r.id === receipt.id);
-    let updated: Receipt[];
+    const existingReceipt = existingIndex >= 0 ? receipts[existingIndex] : undefined;
     const isNew = existingIndex < 0;
 
+    // Idempotent stock sync for receipts and invoices (quotations never deduct stock)
+    let receiptToSave: Receipt = receipt;
+    if (receipt.documentType !== 'quotation') {
+      const prevMap = new Map<string, { productName: string; baseUnitsDeducted: number }>();
+      if (existingReceipt && Array.isArray(existingReceipt.appliedStockDeductions)) {
+        for (const prev of existingReceipt.appliedStockDeductions) {
+          if (!prev?.productId) continue;
+          const cur = prevMap.get(prev.productId) || { productName: prev.productName, baseUnitsDeducted: 0 };
+          cur.baseUnitsDeducted = roundStockQty(cur.baseUnitsDeducted + (prev.baseUnitsDeducted || 0));
+          prevMap.set(prev.productId, cur);
+        }
+      }
+
+      const nextDeductions: NonNullable<Receipt['appliedStockDeductions']> = [];
+      const nextMap = new Map<string, { productName: string; unitName?: string; unitQty: number; baseUnits: number }>();
+      for (const item of receipt.items || []) {
+        if (!item.inventoryProductId) continue;
+        const conv = item.conversionToBase && item.conversionToBase > 0 ? item.conversionToBase : 1;
+        const qty = Number(item.quantity) || 0;
+        const baseUnits = item.baseUnitsDeducted !== undefined && item.baseUnitsDeducted > 0
+          ? roundStockQty(item.baseUnitsDeducted)
+          : toBaseUnits(qty, conv);
+        if (baseUnits <= 0) continue;
+        nextDeductions.push({
+          productId: item.inventoryProductId,
+          productName: item.name,
+          unitName: item.unitName,
+          unitQuantity: qty,
+          baseUnitsDeducted: baseUnits,
+        });
+        const agg = nextMap.get(item.inventoryProductId) || {
+          productName: item.name,
+          unitName: item.unitName,
+          unitQty: 0,
+          baseUnits: 0,
+        };
+        agg.unitQty = roundStockQty(agg.unitQty + qty);
+        agg.baseUnits = roundStockQty(agg.baseUnits + baseUnits);
+        nextMap.set(item.inventoryProductId, agg);
+      }
+
+      const allAffectedIds = new Set<string>([...prevMap.keys(), ...nextMap.keys()]);
+      if (allAffectedIds.size > 0) {
+        const products = this.getInventoryProducts();
+        const settings = this.getSettings();
+        const dateStr = (receipt.createdAt || new Date().toISOString()).slice(0, 10);
+        for (const productId of allAffectedIds) {
+          const prevAmt = prevMap.get(productId)?.baseUnitsDeducted || 0;
+          const nextEntry = nextMap.get(productId);
+          const nextAmt = nextEntry?.baseUnits || 0;
+          const netDeduction = roundStockQty(nextAmt - prevAmt);
+          if (Math.abs(netDeduction) < 1e-6) continue;
+          const prod = products.find((p) => p.id === productId);
+          if (!prod) continue;
+          const stockBefore = roundStockQty(prod.quantity || 0);
+          const allowNeg = Boolean(settings.allowNegativeInventory || prod.allowNegativeStock);
+          const rawAfter = roundStockQty(stockBefore - netDeduction);
+          const stockAfter = allowNeg ? rawAfter : Math.max(0, rawAfter);
+          const actualDelta = roundStockQty(stockAfter - stockBefore);
+          prod.quantity = stockAfter;
+          prod.updatedAt = new Date().toISOString();
+          this.addStockMovement({
+            productId: prod.id,
+            productName: prod.name,
+            type: prevAmt > 0 ? 'receipt_edit' : 'receipt_sale',
+            unitName: nextEntry?.unitName || getProductBaseUnit(prod),
+            unitQuantity: Math.abs(actualDelta),
+            conversionToBase: 1,
+            baseDelta: actualDelta,
+            stockBeforeBase: stockBefore,
+            stockAfterBase: stockAfter,
+            unitCostPerBase: getCostPerBaseUnit(prod),
+            partyName: receipt.customerName,
+            referenceId: receipt.id,
+            reason: `${receipt.documentType === 'invoice' ? 'Invoice' : 'Receipt'} ${receipt.receiptNumber}`,
+            date: dateStr,
+          });
+        }
+        writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+        }
+      }
+
+      receiptToSave = {
+        ...receipt,
+        appliedStockDeductions: nextDeductions.length > 0 ? nextDeductions : undefined,
+      };
+    }
+
+    let updated: Receipt[];
     if (existingIndex >= 0) {
       updated = [...receipts];
-      updated[existingIndex] = receipt;
+      updated[existingIndex] = receiptToSave;
     } else {
-      updated = [receipt, ...receipts];
+      updated = [receiptToSave, ...receipts];
     }
     const success = writeToStorage(STORAGE_KEYS.RECEIPTS, updated);
 
@@ -814,6 +975,48 @@ export const StorageService = {
     const target = receipts.find((r) => r.id === id);
     const receiptNumber = target?.receiptNumber;
     const customerName = target?.customerName;
+
+    // Restore any stock deducted by this receipt/invoice
+    if (target && target.documentType !== 'quotation' && Array.isArray(target.appliedStockDeductions) && target.appliedStockDeductions.length > 0) {
+      const products = this.getInventoryProducts();
+      let restoredAny = false;
+      const grouped = new Map<string, number>();
+      for (const ded of target.appliedStockDeductions) {
+        if (!ded?.productId || !(ded.baseUnitsDeducted > 0)) continue;
+        grouped.set(ded.productId, roundStockQty((grouped.get(ded.productId) || 0) + ded.baseUnitsDeducted));
+      }
+      for (const [productId, baseToRestore] of grouped.entries()) {
+        const prod = products.find((p) => p.id === productId);
+        if (!prod) continue;
+        const stockBefore = roundStockQty(prod.quantity || 0);
+        const stockAfter = roundStockQty(stockBefore + baseToRestore);
+        prod.quantity = stockAfter;
+        prod.updatedAt = new Date().toISOString();
+        restoredAny = true;
+        this.addStockMovement({
+          productId: prod.id,
+          productName: prod.name,
+          type: 'receipt_delete',
+          unitName: getProductBaseUnit(prod),
+          unitQuantity: baseToRestore,
+          conversionToBase: 1,
+          baseDelta: baseToRestore,
+          stockBeforeBase: stockBefore,
+          stockAfterBase: stockAfter,
+          unitCostPerBase: getCostPerBaseUnit(prod),
+          partyName: target.customerName,
+          referenceId: target.id,
+          reason: `Deleted ${target.documentType === 'invoice' ? 'Invoice' : 'Receipt'} ${target.receiptNumber}`,
+          date: new Date().toISOString().slice(0, 10),
+        });
+      }
+      if (restoredAny) {
+        writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+        }
+      }
+    }
 
     // Record persistent deletion tombstone
     this.recordDeletedReceipt(id, receiptNumber, customerName);
@@ -1032,6 +1235,9 @@ export const StorageService = {
       inventorySales: this.getInventorySales(),
       inventoryExpenses: this.getInventoryExpenses(),
       inventoryDebts: this.getInventoryDebts(),
+      suppliers: this.getSuppliers(),
+      stockPurchases: this.getStockPurchases(),
+      stockMovements: this.getStockMovements(),
       shoppingListItems: this.getShoppingListItems(),
       shoppingCategories: this.getShoppingCategories(),
       productCategories: this.getProductCategories(),
@@ -1049,6 +1255,7 @@ export const StorageService = {
       eventsQrItems: this.getEventsQrItems(),
       deletedEventIds: this.getDeletedEventIds(),
       roomsQrItems: this.getRoomsQrItems(),
+      sectorRecords: this.getSectorRecords(),
     };
   },
 
@@ -1112,6 +1319,9 @@ export const StorageService = {
       (Array.isArray(backupData.inventorySales) && backupData.inventorySales.length > 0) ||
       (Array.isArray(backupData.inventoryExpenses) && backupData.inventoryExpenses.length > 0) ||
       (Array.isArray(backupData.inventoryDebts) && backupData.inventoryDebts.length > 0) ||
+      (Array.isArray(backupData.suppliers) && backupData.suppliers.length > 0) ||
+      (Array.isArray(backupData.stockPurchases) && backupData.stockPurchases.length > 0) ||
+      (Array.isArray(backupData.stockMovements) && backupData.stockMovements.length > 0) ||
       (Array.isArray(backupData.productCategories) && backupData.productCategories.length > 0) ||
       (Array.isArray(backupData.shoppingCategories) && backupData.shoppingCategories.length > 0) ||
       (Array.isArray(backupData.agentLedger) && backupData.agentLedger.length > 0) ||
@@ -1431,6 +1641,28 @@ export const StorageService = {
           STORAGE_KEYS.INVENTORY_DEBTS,
           mergeByIdPreservingLocalNonMatching(this.getInventoryDebts(), backupData.inventoryDebts, replaceExisting)
         );
+      }
+
+      // 7b. Multi-Unit Suppliers, Purchases & Stock Movements (idempotent merge by ID)
+      if (Array.isArray(backupData.suppliers)) {
+        writeToStorage(
+          STORAGE_KEYS.SUPPLIERS,
+          mergeByIdPreservingLocalNonMatching(this.getSuppliers(), backupData.suppliers, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.stockPurchases)) {
+        writeToStorage(
+          STORAGE_KEYS.STOCK_PURCHASES,
+          mergeByIdPreservingLocalNonMatching(this.getStockPurchases(), backupData.stockPurchases, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.stockMovements)) {
+        const mergedMovements = mergeByIdPreservingLocalNonMatching(
+          this.getStockMovements(),
+          backupData.stockMovements,
+          replaceExisting
+        ).sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+        writeToStorage(STORAGE_KEYS.STOCK_MOVEMENTS, mergedMovements.slice(0, 2000));
       }
 
       // 8. Shopping List Items
@@ -1918,6 +2150,13 @@ export const StorageService = {
           mergeByIdPreservingLocalNonMatching(this.getRoomsQrItems(), incomingRoomsItems, replaceExisting)
         );
       }
+
+      if (Array.isArray(backupData.sectorRecords) && backupData.sectorRecords.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.SECTOR_RECORDS,
+          mergeByIdPreservingLocalNonMatching(this.getSectorRecords(), backupData.sectorRecords, replaceExisting)
+        );
+      }
       const recCount = Array.isArray(incomingReceipts) ? incomingReceipts.length : 0;
       const prodCount = Array.isArray(incomingProducts) ? incomingProducts.length : 0;
       return {
@@ -1959,20 +2198,76 @@ export const StorageService = {
       return false;
     }
 
+    const norm = normalizeProductUnits(product);
+    const normalizedProduct: InventoryProduct = {
+      ...product,
+      quantity: roundStockQty(Number(product.quantity ?? 0)),
+      unit: norm.baseUnit,
+      baseUnit: norm.baseUnit,
+      purchaseUnit: norm.purchaseUnit,
+      purchaseConversion: norm.purchaseConversion,
+      purchaseUnitCost: norm.purchaseUnitCost,
+      costPrice: norm.costPerBaseUnit,
+      sellingPrice: norm.baseSellingPrice,
+      unitConfigs: norm.unitConfigs,
+      multiUnitEnabled: norm.multiUnitEnabled,
+      updatedAt: new Date().toISOString(),
+    };
+
     const existingIndex = products.findIndex((p) => p.id === product.id);
+    const prevProduct = existingIndex >= 0 ? products[existingIndex] : undefined;
     if (existingIndex >= 0) {
-      products[existingIndex] = { ...product, updatedAt: new Date().toISOString() };
+      products[existingIndex] = normalizedProduct;
     } else {
-      products.unshift({ ...product, updatedAt: new Date().toISOString() });
+      products.unshift(normalizedProduct);
     }
     const success = writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
 
+    if (success) {
+      if (!prevProduct && normalizedProduct.quantity !== 0) {
+        this.addStockMovement({
+          productId: normalizedProduct.id,
+          productName: normalizedProduct.name,
+          type: 'initial',
+          unitName: normalizedProduct.baseUnit || 'pcs',
+          unitQuantity: Math.abs(normalizedProduct.quantity),
+          conversionToBase: 1,
+          baseDelta: normalizedProduct.quantity,
+          stockBeforeBase: 0,
+          stockAfterBase: normalizedProduct.quantity,
+          unitCostPerBase: normalizedProduct.costPrice,
+          totalValue: roundCurrency(normalizedProduct.quantity * normalizedProduct.costPrice),
+          reason: 'Initial opening stock',
+          date: new Date().toISOString().slice(0, 10),
+        });
+      } else if (prevProduct) {
+        const diff = roundStockQty(normalizedProduct.quantity - (prevProduct.quantity || 0));
+        if (Math.abs(diff) >= 1e-6) {
+          this.addStockMovement({
+            productId: normalizedProduct.id,
+            productName: normalizedProduct.name,
+            type: 'adjustment',
+            unitName: normalizedProduct.baseUnit || 'pcs',
+            unitQuantity: Math.abs(diff),
+            conversionToBase: 1,
+            baseDelta: diff,
+            stockBeforeBase: roundStockQty(prevProduct.quantity || 0),
+            stockAfterBase: normalizedProduct.quantity,
+            unitCostPerBase: normalizedProduct.costPrice,
+            totalValue: roundCurrency(Math.abs(diff) * normalizedProduct.costPrice),
+            reason: 'Edited product stock level',
+            date: new Date().toISOString().slice(0, 10),
+          });
+        }
+      }
+    }
+
     // Check if low stock
     const threshold = 5;
-    if (success && product.quantity <= threshold) {
+    if (success && normalizedProduct.quantity <= threshold) {
       PushNotificationService.triggerBusinessAlert({
-        title: `⚠️ Low Stock Warning: ${product.name}`,
-        body: `Only ${product.quantity} items left in stock!`,
+        title: `⚠️ Low Stock Warning: ${normalizedProduct.name}`,
+        body: `Only ${formatInventoryStockLabel(normalizedProduct, 'both')} left in stock!`,
         type: 'low_stock',
       }).catch(() => {});
     }
@@ -2011,7 +2306,9 @@ export const StorageService = {
     const products = this.getInventoryProducts();
     const product = products.find((p) => p.id === productId);
     if (product) {
-      product.quantity = Math.max(0, newQuantity);
+      const settings = this.getSettings();
+      const allowNeg = Boolean(settings.allowNegativeInventory || product.allowNegativeStock);
+      product.quantity = roundStockQty(allowNeg ? newQuantity : Math.max(0, newQuantity));
       product.updatedAt = new Date().toISOString();
       writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
       if (typeof window !== 'undefined') {
@@ -2022,18 +2319,62 @@ export const StorageService = {
       if (product.quantity <= threshold) {
         PushNotificationService.triggerBusinessAlert({
           title: `⚠️ Low Stock Warning: ${product.name}`,
-          body: `Only ${product.quantity} items left in stock!`,
+          body: `Only ${formatInventoryStockLabel(product, 'both')} left in stock!`,
           type: 'low_stock',
         }).catch(() => {});
       }
     }
   },
 
+  tryAdjustInventoryProductStock(
+    productId: string,
+    delta: number
+  ): { success: boolean; stockBefore: number; stockAfter: number; error?: string } {
+    const products = this.getInventoryProducts();
+    const product = products.find((p) => p.id === productId);
+    if (!product) {
+      return { success: false, stockBefore: 0, stockAfter: 0, error: 'Product not found.' };
+    }
+    const stockBefore = roundStockQty(product.quantity || 0);
+    const settings = this.getSettings();
+    const allowNeg = Boolean(settings.allowNegativeInventory || product.allowNegativeStock);
+    const candidateAfter = roundStockQty(stockBefore + delta);
+    if (!allowNeg && candidateAfter < -1e-6) {
+      return {
+        success: false,
+        stockBefore,
+        stockAfter: stockBefore,
+        error: `Insufficient stock for "${product.name}". Available: ${formatInventoryStockLabel(product, 'both')}.`,
+      };
+    }
+    const stockAfter = allowNeg ? candidateAfter : Math.max(0, candidateAfter);
+    product.quantity = stockAfter;
+    product.updatedAt = new Date().toISOString();
+    writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+
+    const threshold = 5;
+    if (product.quantity <= threshold) {
+      PushNotificationService.triggerBusinessAlert({
+        title: `⚠️ Low Stock Warning: ${product.name}`,
+        body: `Only ${formatInventoryStockLabel(product, 'both')} left in stock!`,
+        type: 'low_stock',
+      }).catch(() => {});
+    }
+
+    return { success: true, stockBefore, stockAfter };
+  },
+
   adjustInventoryProductStock(productId: string, delta: number): void {
     const products = this.getInventoryProducts();
     const product = products.find((p) => p.id === productId);
     if (product) {
-      product.quantity = Math.max(0, product.quantity + delta);
+      const settings = this.getSettings();
+      const allowNeg = Boolean(settings.allowNegativeInventory || product.allowNegativeStock);
+      const rawNext = roundStockQty((product.quantity || 0) + delta);
+      product.quantity = allowNeg ? rawNext : Math.max(0, rawNext);
       product.updatedAt = new Date().toISOString();
       writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
       if (typeof window !== 'undefined') {
@@ -2044,7 +2385,7 @@ export const StorageService = {
       if (product.quantity <= threshold) {
         PushNotificationService.triggerBusinessAlert({
           title: `⚠️ Low Stock Warning: ${product.name}`,
-          body: `Only ${product.quantity} items left in stock!`,
+          body: `Only ${formatInventoryStockLabel(product, 'both')} left in stock!`,
           type: 'low_stock',
         }).catch(() => {});
       }
@@ -2060,24 +2401,342 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.STOCK_VIEW_MODE, mode);
   },
 
+  // --- SUPPLIERS, PURCHASES & STOCK MOVEMENTS ---
+  getSuppliers(): Supplier[] {
+    return readFromStorage<Supplier[]>(STORAGE_KEYS.SUPPLIERS, []);
+  },
+
+  saveSupplier(supplierData: Omit<Supplier, 'id' | 'createdAt'> & { id?: string }): Supplier {
+    const suppliers = this.getSuppliers();
+    const now = new Date().toISOString();
+    if (supplierData.id) {
+      const idx = suppliers.findIndex((s) => s.id === supplierData.id);
+      if (idx >= 0) {
+        const updated: Supplier = { ...suppliers[idx], ...supplierData, updatedAt: now };
+        suppliers[idx] = updated;
+        writeToStorage(STORAGE_KEYS.SUPPLIERS, suppliers);
+        return updated;
+      }
+    }
+    const created: Supplier = {
+      ...supplierData,
+      id: supplierData.id || `sup-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    suppliers.unshift(created);
+    writeToStorage(STORAGE_KEYS.SUPPLIERS, suppliers);
+    return created;
+  },
+
+  deleteSupplier(id: string): boolean {
+    const next = this.getSuppliers().filter((s) => s.id !== id);
+    return writeToStorage(STORAGE_KEYS.SUPPLIERS, next);
+  },
+
+  getStockPurchases(productId?: string): StockPurchase[] {
+    const all = readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []);
+    if (productId) {
+      return all.filter((p) => p.productId === productId);
+    }
+    return all;
+  },
+
+  getStockMovements(productId?: string): StockMovement[] {
+    const all = readFromStorage<StockMovement[]>(STORAGE_KEYS.STOCK_MOVEMENTS, []);
+    if (productId) {
+      return all.filter((m) => m.productId === productId);
+    }
+    return all;
+  },
+
+  addStockMovement(data: Omit<StockMovement, 'id' | 'createdAt'>): StockMovement {
+    const all = this.getStockMovements();
+    const created: StockMovement = {
+      ...data,
+      id: `mov-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    const next = [created, ...all].slice(0, 2000);
+    writeToStorage(STORAGE_KEYS.STOCK_MOVEMENTS, next);
+    return created;
+  },
+
+  recordStockPurchase(input: {
+    productId: string;
+    supplierId?: string;
+    supplierName?: string;
+    unitId?: string;
+    unitName: string;
+    quantityInUnit: number;
+    conversionToBase: number;
+    unitCost: number;
+    date?: string;
+    notes?: string;
+    updateProductPurchaseCost?: boolean;
+  }): { success: boolean; purchase?: StockPurchase; stockAfterBase?: number; error?: string } {
+    const qty = Number(input.quantityInUnit);
+    const conv = Number(input.conversionToBase);
+    const unitCost = Math.max(0, Number(input.unitCost) || 0);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return { success: false, error: 'Purchase quantity must be greater than 0.' };
+    }
+    if (!Number.isFinite(conv) || conv <= 0) {
+      return { success: false, error: 'Unit conversion factor must be greater than 0.' };
+    }
+
+    const products = this.getInventoryProducts();
+    const prod = products.find((p) => p.id === input.productId);
+    if (!prod) {
+      return { success: false, error: 'Product not found.' };
+    }
+
+    const baseUnitsAdded = toBaseUnits(qty, conv);
+    const stockBefore = roundStockQty(prod.quantity || 0);
+    const stockAfter = roundStockQty(stockBefore + baseUnitsAdded);
+    const costPerBase = roundCurrency(unitCost / conv);
+    const totalCost = roundCurrency(qty * unitCost);
+    const dateStr = input.date || new Date().toISOString().slice(0, 10);
+
+    prod.quantity = stockAfter;
+    prod.updatedAt = new Date().toISOString();
+
+    if (input.updateProductPurchaseCost !== false && unitCost > 0) {
+      prod.costPrice = costPerBase;
+      if (prod.purchaseUnit && prod.purchaseUnit.toLowerCase() === input.unitName.trim().toLowerCase()) {
+        prod.purchaseUnitCost = unitCost;
+      }
+      if (Array.isArray(prod.unitConfigs)) {
+        prod.unitConfigs = prod.unitConfigs.map((uc) =>
+          uc.unitName.toLowerCase() === input.unitName.trim().toLowerCase()
+            ? { ...uc, purchasePrice: unitCost }
+            : uc
+        );
+      }
+    }
+
+    writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
+
+    const purchase: StockPurchase = {
+      id: `purch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      productId: prod.id,
+      productName: prod.name,
+      supplierId: input.supplierId,
+      supplierName: input.supplierName,
+      unitId: input.unitId,
+      unitName: input.unitName,
+      quantityInUnit: qty,
+      conversionToBase: conv,
+      baseUnitsAdded,
+      unitCost,
+      totalCost,
+      date: dateStr,
+      notes: input.notes,
+      createdAt: new Date().toISOString(),
+    };
+    const purchases = this.getStockPurchases();
+    purchases.unshift(purchase);
+    writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, purchases);
+
+    this.addStockMovement({
+      productId: prod.id,
+      productName: prod.name,
+      type: 'purchase',
+      unitName: input.unitName,
+      unitQuantity: qty,
+      conversionToBase: conv,
+      baseDelta: baseUnitsAdded,
+      stockBeforeBase: stockBefore,
+      stockAfterBase: stockAfter,
+      unitCostPerBase: costPerBase,
+      totalValue: totalCost,
+      partyName: input.supplierName,
+      referenceId: purchase.id,
+      reason: input.notes || `Purchased ${qty} ${input.unitName}`,
+      date: dateStr,
+    });
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+
+    return { success: true, purchase, stockAfterBase: stockAfter };
+  },
+
+  recordStockAdjustment(input: {
+    productId: string;
+    type: 'return' | 'damage' | 'loss' | 'adjustment';
+    direction?: 'add' | 'deduct' | 'set';
+    unitName: string;
+    unitQuantity: number;
+    conversionToBase: number;
+    reason?: string;
+    partyName?: string;
+    date?: string;
+  }): { success: boolean; stockBeforeBase?: number; stockAfterBase?: number; error?: string } {
+    const qty = Number(input.unitQuantity);
+    const conv = Number(input.conversionToBase);
+    if (!Number.isFinite(qty) || (input.direction !== 'set' && qty <= 0) || (input.direction === 'set' && qty < 0)) {
+      return { success: false, error: 'Quantity must be valid and greater than 0.' };
+    }
+    if (!Number.isFinite(conv) || conv <= 0) {
+      return { success: false, error: 'Unit conversion factor must be greater than 0.' };
+    }
+
+    const products = this.getInventoryProducts();
+    const prod = products.find((p) => p.id === input.productId);
+    if (!prod) {
+      return { success: false, error: 'Product not found.' };
+    }
+
+    const stockBefore = roundStockQty(prod.quantity || 0);
+    const convertedBase = toBaseUnits(qty, conv);
+    let baseDelta = 0;
+
+    if (input.direction === 'set') {
+      baseDelta = roundStockQty(convertedBase - stockBefore);
+    } else if (input.type === 'return' || input.direction === 'add') {
+      baseDelta = convertedBase;
+    } else {
+      baseDelta = -convertedBase;
+    }
+
+    const candidateAfter = roundStockQty(stockBefore + baseDelta);
+    const settings = this.getSettings();
+    const allowNeg = Boolean(settings.allowNegativeInventory || prod.allowNegativeStock);
+    if (!allowNeg && candidateAfter < -1e-6) {
+      return {
+        success: false,
+        stockBeforeBase: stockBefore,
+        error: `Cannot reduce stock below zero for "${prod.name}". Available: ${formatInventoryStockLabel(prod, 'both')}.`,
+      };
+    }
+
+    const stockAfter = allowNeg ? candidateAfter : Math.max(0, candidateAfter);
+    const actualDelta = roundStockQty(stockAfter - stockBefore);
+    prod.quantity = stockAfter;
+    prod.updatedAt = new Date().toISOString();
+    writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
+
+    const costPerBase = getCostPerBaseUnit(prod);
+    this.addStockMovement({
+      productId: prod.id,
+      productName: prod.name,
+      type: input.type,
+      unitName: input.unitName,
+      unitQuantity: qty,
+      conversionToBase: conv,
+      baseDelta: actualDelta,
+      stockBeforeBase: stockBefore,
+      stockAfterBase: stockAfter,
+      unitCostPerBase: costPerBase,
+      totalValue: roundCurrency(Math.abs(actualDelta) * costPerBase),
+      partyName: input.partyName,
+      reason: input.reason || `${input.type.toUpperCase()}: ${qty} ${input.unitName}`,
+      date: input.date || new Date().toISOString().slice(0, 10),
+    });
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+
+    return { success: true, stockBeforeBase: stockBefore, stockAfterBase: stockAfter };
+  },
+
   getInventorySales(): InventorySale[] {
     return readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []);
   },
 
+  validateSaleStockAvailability(
+    productId: string | undefined,
+    unitQuantity: number,
+    conversionToBase: number = 1,
+    alreadyDeductedBase: number = 0
+  ): { ok: boolean; availableBase: number; neededBase: number; error?: string } {
+    if (!productId) return { ok: true, availableBase: 0, neededBase: 0 };
+    const prod = this.getInventoryProducts().find((p) => p.id === productId);
+    if (!prod) return { ok: true, availableBase: 0, neededBase: 0 };
+
+    const settings = this.getSettings();
+    const allowNeg = Boolean(settings.allowNegativeInventory || prod.allowNegativeStock);
+    const neededBase = toBaseUnits(unitQuantity, conversionToBase > 0 ? conversionToBase : 1);
+    const effectiveAvailable = roundStockQty((prod.quantity || 0) + alreadyDeductedBase);
+    if (!allowNeg && roundStockQty(effectiveAvailable - neededBase) < -1e-6) {
+      return {
+        ok: false,
+        availableBase: effectiveAvailable,
+        neededBase,
+        error: `Insufficient stock for "${prod.name}". Available: ${formatInventoryStockLabel(prod, 'both', effectiveAvailable)}.`,
+      };
+    }
+    return { ok: true, availableBase: effectiveAvailable, neededBase };
+  },
+
   recordInventorySale(saleData: Omit<InventorySale, 'id' | 'createdAt'>): InventorySale {
     const sales = this.getInventorySales();
+    const conv = saleData.conversionToBase && saleData.conversionToBase > 0 ? saleData.conversionToBase : 1;
+    const baseUnitsDeducted = saleData.baseUnitsDeducted !== undefined && saleData.baseUnitsDeducted > 0
+      ? roundStockQty(saleData.baseUnitsDeducted)
+      : toBaseUnits(saleData.quantity, conv);
+
+    const linkedProduct = saleData.productId
+      ? this.getInventoryProducts().find((p) => p.id === saleData.productId)
+      : undefined;
+    const costPerBaseUnit = saleData.costPerBaseUnit !== undefined
+      ? saleData.costPerBaseUnit
+      : linkedProduct
+        ? getCostPerBaseUnit(linkedProduct)
+        : roundCurrency((saleData.costPrice || 0) / conv);
+
+    const totalPrice = roundCurrency(
+      saleData.totalPrice !== undefined ? saleData.totalPrice : saleData.quantity * saleData.sellingPrice
+    );
+    const totalCost = roundCurrency(baseUnitsDeducted * costPerBaseUnit);
+    const profit = roundCurrency(totalPrice - totalCost);
+
+    const saleId = `sale-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    let remainingStock = saleData.remainingStock;
+
+    if (linkedProduct) {
+      const adj = this.tryAdjustInventoryProductStock(linkedProduct.id, -baseUnitsDeducted);
+      if (adj.success) {
+        remainingStock = adj.stockAfter;
+        this.addStockMovement({
+          productId: linkedProduct.id,
+          productName: linkedProduct.name,
+          type: 'sale',
+          unitName: saleData.unitName || getProductBaseUnit(linkedProduct),
+          unitQuantity: saleData.quantity,
+          conversionToBase: conv,
+          baseDelta: roundStockQty(adj.stockAfter - adj.stockBefore),
+          stockBeforeBase: adj.stockBefore,
+          stockAfterBase: adj.stockAfter,
+          unitCostPerBase: costPerBaseUnit,
+          totalValue: totalPrice,
+          partyName: saleData.customerName,
+          referenceId: saleId,
+          reason: `Sold ${saleData.quantity} ${saleData.unitName || getProductBaseUnit(linkedProduct)}`,
+          date: saleData.date,
+        });
+      }
+    }
+
     const newSale: InventorySale = {
       ...saleData,
-      id: `sale-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      id: saleId,
+      unitName: saleData.unitName || (linkedProduct ? getProductBaseUnit(linkedProduct) : undefined),
+      conversionToBase: conv,
+      baseUnitsDeducted,
+      costPerBaseUnit,
+      costPrice: roundCurrency(costPerBaseUnit * conv),
+      totalPrice,
+      profit,
+      remainingStock,
       createdAt: new Date().toISOString(),
     };
     sales.unshift(newSale);
     writeToStorage(STORAGE_KEYS.INVENTORY_SALES, sales);
 
-    // If sale is tied to an inventory product, deduct stock
-    if (newSale.productId) {
-      this.adjustInventoryProductStock(newSale.productId, -newSale.quantity);
-    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
     }
@@ -2089,7 +2748,30 @@ export const StorageService = {
     const sales = this.getInventorySales();
     const saleToDelete = sales.find((s) => s.id === id);
     if (saleToDelete && restoreStock && saleToDelete.productId) {
-      this.adjustInventoryProductStock(saleToDelete.productId, saleToDelete.quantity);
+      const conv = saleToDelete.conversionToBase && saleToDelete.conversionToBase > 0 ? saleToDelete.conversionToBase : 1;
+      const baseToRestore = saleToDelete.baseUnitsDeducted !== undefined && saleToDelete.baseUnitsDeducted > 0
+        ? roundStockQty(saleToDelete.baseUnitsDeducted)
+        : toBaseUnits(saleToDelete.quantity, conv);
+      const prod = this.getInventoryProducts().find((p) => p.id === saleToDelete.productId);
+      const stockBefore = roundStockQty(prod?.quantity || 0);
+      this.adjustInventoryProductStock(saleToDelete.productId, baseToRestore);
+      if (prod) {
+        this.addStockMovement({
+          productId: prod.id,
+          productName: prod.name,
+          type: 'sale_delete',
+          unitName: saleToDelete.unitName || getProductBaseUnit(prod),
+          unitQuantity: saleToDelete.quantity,
+          conversionToBase: conv,
+          baseDelta: baseToRestore,
+          stockBeforeBase: stockBefore,
+          stockAfterBase: roundStockQty(stockBefore + baseToRestore),
+          unitCostPerBase: saleToDelete.costPerBaseUnit ?? getCostPerBaseUnit(prod),
+          referenceId: saleToDelete.id,
+          reason: `Deleted sale (${saleToDelete.quantity} ${saleToDelete.unitName || getProductBaseUnit(prod)})`,
+          date: new Date().toISOString().slice(0, 10),
+        });
+      }
     }
     const filtered = sales.filter((s) => s.id !== id);
     writeToStorage(STORAGE_KEYS.INVENTORY_SALES, filtered);
@@ -2103,19 +2785,70 @@ export const StorageService = {
     const index = sales.findIndex((s) => s.id === id);
     if (index === -1) return false;
     const oldSale = sales[index];
+    const oldConv = oldSale.conversionToBase && oldSale.conversionToBase > 0 ? oldSale.conversionToBase : 1;
+    const oldBase = oldSale.baseUnitsDeducted !== undefined && oldSale.baseUnitsDeducted > 0
+      ? roundStockQty(oldSale.baseUnitsDeducted)
+      : toBaseUnits(oldSale.quantity, oldConv);
+
     const newQty = updates.quantity !== undefined ? updates.quantity : oldSale.quantity;
+    const newConv = updates.conversionToBase !== undefined && updates.conversionToBase > 0
+      ? updates.conversionToBase
+      : oldConv;
+    const newBase = updates.baseUnitsDeducted !== undefined
+      ? roundStockQty(updates.baseUnitsDeducted)
+      : toBaseUnits(newQty, newConv);
+
+    const costPerBase = updates.costPerBaseUnit !== undefined
+      ? updates.costPerBaseUnit
+      : oldSale.costPerBaseUnit !== undefined
+        ? oldSale.costPerBaseUnit
+        : roundCurrency((oldSale.costPrice || 0) / oldConv);
+
     const newPrice = updates.sellingPrice !== undefined ? updates.sellingPrice : oldSale.sellingPrice;
+    const totalPrice = roundCurrency(newQty * newPrice);
+    const totalCost = roundCurrency(newBase * costPerBase);
+    const profit = roundCurrency(totalPrice - totalCost);
+
+    const baseDiff = roundStockQty(newBase - oldBase);
+    let remainingStock = oldSale.remainingStock;
+    if (Math.abs(baseDiff) >= 1e-6 && oldSale.productId) {
+      const adj = this.tryAdjustInventoryProductStock(oldSale.productId, -baseDiff);
+      if (!adj.success) {
+        return false;
+      }
+      remainingStock = adj.stockAfter;
+      const prod = this.getInventoryProducts().find((p) => p.id === oldSale.productId);
+      if (prod) {
+        this.addStockMovement({
+          productId: prod.id,
+          productName: prod.name,
+          type: 'sale_edit',
+          unitName: updates.unitName || oldSale.unitName || getProductBaseUnit(prod),
+          unitQuantity: newQty,
+          conversionToBase: newConv,
+          baseDelta: roundStockQty(adj.stockAfter - adj.stockBefore),
+          stockBeforeBase: adj.stockBefore,
+          stockAfterBase: adj.stockAfter,
+          unitCostPerBase: costPerBase,
+          totalValue: totalPrice,
+          referenceId: oldSale.id,
+          reason: `Updated sale (${newQty} ${updates.unitName || oldSale.unitName || getProductBaseUnit(prod)})`,
+          date: updates.date || oldSale.date,
+        });
+      }
+    }
+
     const updated: InventorySale = {
       ...oldSale,
       ...updates,
-      totalPrice: newQty * newPrice,
-      profit: (newPrice - oldSale.costPrice) * newQty,
+      conversionToBase: newConv,
+      baseUnitsDeducted: newBase,
+      costPerBaseUnit: costPerBase,
+      costPrice: roundCurrency(costPerBase * newConv),
+      totalPrice,
+      profit,
+      remainingStock,
     };
-
-    if (updates.quantity !== undefined && updates.quantity !== oldSale.quantity && oldSale.productId) {
-      const diff = updates.quantity - oldSale.quantity;
-      this.adjustInventoryProductStock(oldSale.productId, -diff);
-    }
 
     sales[index] = updated;
     writeToStorage(STORAGE_KEYS.INVENTORY_SALES, sales);
@@ -2226,15 +2959,18 @@ export const StorageService = {
 
     let totalUnits = 0;
     let totalStockValue = 0;
+    let totalCostValue = 0;
     let lowStockCount = 0;
     let outOfStockCount = 0;
 
     for (const p of products) {
-      totalUnits += p.quantity;
-      totalStockValue += p.quantity * p.sellingPrice;
-      if (p.quantity === 0) {
+      const val = getProductStockValuation(p);
+      totalUnits = roundStockQty(totalUnits + val.baseQty);
+      totalStockValue = roundCurrency(totalStockValue + val.totalRetailValue);
+      totalCostValue = roundCurrency(totalCostValue + val.totalCostValue);
+      if (val.baseQty <= 0) {
         outOfStockCount++;
-      } else if (p.quantity < 5) {
+      } else if (val.baseQty < 5) {
         lowStockCount++;
       }
     }
@@ -2267,6 +3003,7 @@ export const StorageService = {
       totalProducts: products.length,
       totalUnits,
       totalStockValue,
+      totalCostValue,
       lowStockCount,
       outOfStockCount,
       totalSalesAmount,
@@ -3356,6 +4093,40 @@ export const StorageService = {
     return success;
   },
 
+  // --- SECTOR-SPECIFIC WORKSPACE RECORDS ---
+  getSectorRecords(businessType?: BusinessTypeId, sectionKey?: string): SectorRecord[] {
+    const all = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
+    return all.filter((rec) => {
+      if (!rec) return false;
+      if (businessType && rec.businessType !== businessType) return false;
+      if (sectionKey && rec.sectionKey !== sectionKey) return false;
+      return true;
+    });
+  },
+
+  saveSectorRecord(record: SectorRecord): boolean {
+    const all = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
+    const idx = all.findIndex((r) => r.id === record.id);
+    const next = idx >= 0
+      ? all.map((r) => (r.id === record.id ? record : r))
+      : [record, ...all];
+    const ok = writeToStorage(STORAGE_KEYS.SECTOR_RECORDS, next);
+    if (ok) {
+      CloudflareService.syncAllToCloudflare().catch(() => {});
+    }
+    return ok;
+  },
+
+  deleteSectorRecord(id: string): boolean {
+    const all = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
+    const next = all.filter((r) => r.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.SECTOR_RECORDS, next);
+    if (ok) {
+      CloudflareService.syncAllToCloudflare().catch(() => {});
+    }
+    return ok;
+  },
+
   isAdminEmail(email?: string | null): boolean {
     return isAdminLifetimeEmail(email);
   },
@@ -3962,6 +4733,9 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.INVENTORY_SALES, []);
     writeToStorage(STORAGE_KEYS.INVENTORY_EXPENSES, []);
     writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, []);
+    writeToStorage(STORAGE_KEYS.SUPPLIERS, []);
+    writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, []);
+    writeToStorage(STORAGE_KEYS.STOCK_MOVEMENTS, []);
     writeToStorage(STORAGE_KEYS.SHOPPING_LIST, []);
     writeToStorage(STORAGE_KEYS.SHOPPING_CATEGORIES, []);
     writeToStorage(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
@@ -4416,6 +5190,8 @@ export const StorageService = {
         'quotations',
         'inventory',
         'qr-hosting',
+        'hotel-menu',
+        'sector-workspace',
         'profile',
         'templates',
         'settings',
@@ -4425,6 +5201,14 @@ export const StorageService = {
         'upgrade',
       ];
       if (!parsed || !parsed.screen || !allowedScreens.includes(parsed.screen)) {
+        return null;
+      }
+      const prof = this.getProfile();
+      if (
+        parsed.screen === 'hotel-menu' &&
+        prof.businessType &&
+        prof.businessType !== 'hotels-restaurant'
+      ) {
         return null;
       }
       return parsed;
