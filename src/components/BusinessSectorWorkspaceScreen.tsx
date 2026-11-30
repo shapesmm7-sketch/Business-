@@ -13,8 +13,10 @@ import {
   X,
   Check,
   AlertCircle,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
-import { BusinessProfile, SectorRecord } from '../types';
+import { AdditionalFeeItem, BusinessProfile, SectorRecord } from '../types';
 import { StorageService } from '../services/storage';
 import { getBusinessTypeConfig, SectorTabSpec } from '../utils/businessTypeConfig';
 import { CategoryPhotoIcon } from './CategoryPhotoIcon';
@@ -22,6 +24,8 @@ import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { t, formatNumber } from '../utils/i18n';
 import { AdMobNativeAd } from './AdMobNativeAd';
 import { ADMOB_UNITS } from '../services/admobService';
+import { SchoolTermBar, useSchoolTerms, isDateInSchoolTerm } from './SchoolTermBar';
+import { YearFilterBar, getYearFilterOptions, matchesYearFilter } from './YearFilterButton';
 
 interface BusinessSectorWorkspaceScreenProps {
   business: BusinessProfile;
@@ -65,10 +69,14 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
   useEffect(() => {
     if (initialSectionKey && tabs.some((tb) => tb.key === initialSectionKey)) {
       setActiveTabKey(initialSectionKey);
-    } else if (!tabs.some((tb) => tb.key === activeTabKey)) {
+    }
+  }, [initialSectionKey, tabs]);
+
+  useEffect(() => {
+    if (!tabs.some((tb) => tb.key === activeTabKey)) {
       setActiveTabKey(tabs[0]?.key || 'tasks');
     }
-  }, [initialSectionKey, tabs, activeTabKey]);
+  }, [tabs, activeTabKey]);
 
   const activeSpec: SectorTabSpec = useMemo(
     () => tabs.find((tb) => tb.key === activeTabKey) || tabs[0],
@@ -80,12 +88,21 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [yearFilter, setYearFilter] = useState<string>('all');
 
   // Form modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<SectorRecord | null>(null);
   const [pendingDelete, setPendingDelete] = useState<SectorRecord | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [expandedRecordIds, setExpandedRecordIds] = useState<Record<string, boolean>>({});
+
+  const toggleRecordExpand = (id: string) => {
+    setExpandedRecordIds((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  };
 
   const [formTitle, setFormTitle] = useState('');
   const [formSubtitle, setFormSubtitle] = useState('');
@@ -95,6 +112,7 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
   const [formPartyPhone, setFormPartyPhone] = useState('');
   const [formAmount, setFormAmount] = useState('');
   const [formAmountPaid, setFormAmountPaid] = useState('');
+  const [formAdditionalFees, setFormAdditionalFees] = useState<Array<{ id: string; label: string; amount: string }>>([]);
   const [formQuantity, setFormQuantity] = useState('');
   const [formUnit, setFormUnit] = useState('');
   const [formDate, setFormDate] = useState('');
@@ -102,6 +120,39 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
   const [formStatus, setFormStatus] = useState('');
   const [formNotes, setFormNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  const isSchoolSector = typeConfig.id === 'school';
+  const isSchoolStudentSection = isSchoolSector && activeSpec.key === 'students';
+  const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
+  const ADDITIONAL_FEE_PRESETS = ['Registration', 'Admission', 'Uniform Fee', 'Exam Fee', 'Development'];
+
+  const addAdditionalFeeRow = (presetLabel = '') => {
+    setFormAdditionalFees((prev) => [
+      ...prev,
+      {
+        id: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        label: presetLabel,
+        amount: '',
+      },
+    ]);
+  };
+
+  const applyAdditionalFeePreset = (preset: string) => {
+    setFormAdditionalFees((prev) => {
+      const emptyIdx = prev.findIndex((item) => !item.label.trim());
+      if (emptyIdx !== -1) {
+        return prev.map((item, idx) => (idx === emptyIdx ? { ...item, label: preset } : item));
+      }
+      return [
+        ...prev,
+        {
+          id: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label: preset,
+          amount: '',
+        },
+      ];
+    });
+  };
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -121,10 +172,29 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
     };
   }, [typeConfig.id]);
 
-  const tabRecords = useMemo(
+  const allTabRecords = useMemo(
     () => records.filter((r) => r.sectionKey === activeSpec.key),
     [records, activeSpec.key]
   );
+
+  const availableYears = useMemo(
+    () => getYearFilterOptions(allTabRecords.map((r) => r.date || r.createdAt)),
+    [allTabRecords]
+  );
+
+  const tabRecords = useMemo(() => {
+    return allTabRecords.filter((r) => {
+      if (isSchoolSector && activeSchoolTerm !== 'all') {
+        if (!isDateInSchoolTerm(r.date || r.createdAt?.slice(0, 10), activeSchoolTerm, schoolTerms)) {
+          return false;
+        }
+      }
+      if (yearFilter !== 'all') {
+        if (!matchesYearFilter(yearFilter, r.date, r.createdAt)) return false;
+      }
+      return true;
+    });
+  }, [allTabRecords, isSchoolSector, activeSchoolTerm, schoolTerms, yearFilter]);
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -161,6 +231,7 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
     setFormPartyPhone('');
     setFormAmount('');
     setFormAmountPaid('');
+    setFormAdditionalFees([]);
     setFormQuantity('');
     setFormUnit(activeSpec.unitPlaceholder || '');
     setFormDate(today);
@@ -172,6 +243,18 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
   };
 
   const openEditModal = (rec: SectorRecord) => {
+    const existingExtras = (rec.additionalFees || []).map((f) => ({
+      id: f.id,
+      label: f.label,
+      amount: String(f.amount || ''),
+    }));
+    const existingExtrasSum = (rec.additionalFees || []).reduce(
+      (sum, f) => sum + (Number(f.amount) || 0),
+      0
+    );
+    const baseAmount =
+      rec.amount !== undefined ? Math.max(0, (Number(rec.amount) || 0) - existingExtrasSum) : undefined;
+
     setEditingRecord(rec);
     setFormTitle(rec.title || '');
     setFormSubtitle(rec.subtitle || '');
@@ -179,8 +262,9 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
     setFormCategory(rec.category || activeSpec.categoryOptions?.[0] || '');
     setFormPartyName(rec.partyName || '');
     setFormPartyPhone(rec.partyPhone || '');
-    setFormAmount(rec.amount !== undefined ? String(rec.amount) : '');
+    setFormAmount(baseAmount !== undefined ? String(baseAmount) : '');
     setFormAmountPaid(rec.amountPaid !== undefined ? String(rec.amountPaid) : '');
+    setFormAdditionalFees(existingExtras);
     setFormQuantity(rec.quantity !== undefined ? String(rec.quantity) : '');
     setFormUnit(rec.unit || '');
     setFormDate(rec.date || '');
@@ -198,6 +282,20 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
       return;
     }
 
+    const validAdditionalFees: AdditionalFeeItem[] = isSchoolStudentSection
+      ? formAdditionalFees
+          .map((f) => ({
+            id: f.id,
+            label: f.label.trim() || 'Additional Fee',
+            amount: Math.max(0, Number(f.amount) || 0),
+          }))
+          .filter((f) => f.amount > 0)
+      : [];
+    const additionalTotal = validAdditionalFees.reduce((sum, f) => sum + f.amount, 0);
+    const baseAmount = formAmount !== '' ? Math.max(0, Number(formAmount) || 0) : 0;
+    const combinedAmount =
+      formAmount !== '' || additionalTotal > 0 ? baseAmount + additionalTotal : undefined;
+
     const now = new Date().toISOString();
     const nextRecord: SectorRecord = {
       id: editingRecord?.id || `sec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -209,8 +307,9 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
       category: formCategory.trim() || undefined,
       partyName: formPartyName.trim() || undefined,
       partyPhone: formPartyPhone.trim() || undefined,
-      amount: formAmount !== '' ? Math.max(0, Number(formAmount) || 0) : undefined,
+      amount: combinedAmount,
       amountPaid: formAmountPaid !== '' ? Math.max(0, Number(formAmountPaid) || 0) : undefined,
+      additionalFees: validAdditionalFees.length > 0 ? validAdditionalFees : undefined,
       quantity: formQuantity !== '' ? Math.max(0, Number(formQuantity) || 0) : undefined,
       unit: formUnit.trim() || undefined,
       date: formDate || undefined,
@@ -222,6 +321,17 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
     };
 
     StorageService.saveSectorRecord(nextRecord);
+    if (isSchoolStudentSection && (nextRecord.partyName || nextRecord.partyPhone)) {
+      StorageService.syncStudentParentToCustomers({
+        studentName: nextRecord.title,
+        studentClass: nextRecord.subtitle,
+        parentName: nextRecord.partyName,
+        parentPhone: nextRecord.partyPhone,
+      });
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+    }
     setRecords(StorageService.getSectorRecords(typeConfig.id));
     setIsModalOpen(false);
     showToast(`${activeSpec.singularLabel} ${editingRecord ? 'updated' : 'added'}`);
@@ -230,6 +340,9 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
   const handleConfirmDelete = () => {
     if (!pendingDelete) return;
     StorageService.deleteSectorRecord(pendingDelete.id);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+    }
     setRecords(StorageService.getSectorRecords(typeConfig.id));
     setPendingDelete(null);
     showToast(`${activeSpec.singularLabel} removed`);
@@ -333,6 +446,7 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
                   onClick={() => {
                     setActiveTabKey(tb.key);
                     setStatusFilter('ALL');
+                    setSearchQuery('');
                   }}
                   className={`flex-1 py-2 px-3 rounded-lg text-xs font-extrabold transition whitespace-nowrap cursor-pointer min-h-[40px] ${
                     active
@@ -346,6 +460,23 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
             })}
           </div>
         )}
+
+        {/* School Terms Filter & Setup Bar */}
+        {isSchoolSector && (
+          <SchoolTermBar
+            terms={schoolTerms}
+            activeTerm={activeSchoolTerm}
+            onSelectTerm={setActiveSchoolTerm}
+          />
+        )}
+
+        {/* Year Filter Bar (All Businesses & Sections) */}
+        <YearFilterBar
+          id="sector-year-filter"
+          selectedYear={yearFilter}
+          years={availableYears}
+          onChange={setYearFilter}
+        />
 
         {/* Top Summary Strip + Primary Add Action */}
         <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
@@ -442,15 +573,25 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
             </div>
             <div className="space-y-1">
               <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                {tabRecords.length === 0 ? activeSpec.emptyTitle : 'No Matching Records'}
+                {allTabRecords.length === 0
+                  ? activeSpec.emptyTitle
+                  : tabRecords.length === 0
+                  ? yearFilter !== 'all'
+                    ? `No Records in ${yearFilter}`
+                    : 'No Records in Selected Term'
+                  : 'No Matching Records'}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
-                {tabRecords.length === 0
+                {allTabRecords.length === 0
                   ? activeSpec.emptyDescription
+                  : tabRecords.length === 0
+                  ? yearFilter !== 'all'
+                    ? `No ${activeSpec.label.toLowerCase()} recorded for ${yearFilter}.`
+                    : 'Try switching to All Terms or adjusting your term dates.'
                   : 'Try clearing your search or status filter.'}
               </p>
             </div>
-            {tabRecords.length === 0 && (
+            {allTabRecords.length === 0 ? (
               <button
                 type="button"
                 onClick={openCreateModal}
@@ -459,7 +600,15 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
                 <Plus className="w-4 h-4" />
                 <span>Add First {activeSpec.singularLabel}</span>
               </button>
-            )}
+            ) : tabRecords.length === 0 && yearFilter !== 'all' ? (
+              <button
+                type="button"
+                onClick={() => setYearFilter('all')}
+                className="px-4 py-2.5 min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <span>Show All Years</span>
+              </button>
+            ) : null}
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -473,33 +622,33 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
                 rec.status === 'Low Stock' ||
                 rec.status === 'Out of Stock' ||
                 rec.status === 'Cancelled';
+              const isExpanded = Boolean(expandedRecordIds[rec.id]);
 
               return (
                 <div
                   key={rec.id}
-                  className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-2.5"
+                  className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden"
                 >
-                  <div className="flex items-start justify-between gap-3">
+                  {/* Compact Top Header (Always Visible - Tap to Open Full Details) */}
+                  <button
+                    type="button"
+                    onClick={() => toggleRecordExpand(rec.id)}
+                    aria-expanded={isExpanded}
+                    className="w-full text-left px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition cursor-pointer"
+                  >
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <h3 className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug truncate">
                           {rec.title}
                         </h3>
-                        {rec.codeOrRef && (
-                          <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400">
-                            · {rec.codeOrRef}
+                        {rec.subtitle && (
+                          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                            · {rec.subtitle}
                           </span>
                         )}
                       </div>
-
-                      {rec.subtitle && (
-                        <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                          {rec.subtitle}
-                        </p>
-                      )}
-
-                      <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                        {rec.status && (
+                      {rec.status && (
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px]">
                           <span
                             className={`font-bold ${
                               isAlertStatus
@@ -509,125 +658,152 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
                           >
                             {rec.status}
                           </span>
-                        )}
-                        {rec.category && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>{rec.category}</span>
-                          </>
-                        )}
-                        {rec.partyName && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-semibold text-slate-700 dark:text-slate-200">
-                              {rec.partyName}
-                            </span>
-                          </>
-                        )}
-                        {rec.quantity !== undefined && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="tabular-nums font-semibold">
-                              {rec.quantity} {rec.unit || 'units'}
-                            </span>
-                          </>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
 
-                    {amount > 0 && (
-                      <div className="text-right shrink-0">
-                        <div className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
-                          {currency} {formatNumber(amount, lang)}
-                        </div>
-                        {activeSpec.amountPaidLabel && (
-                          <div className="text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400">
-                            {balance > 0
-                              ? `Bal: ${currency} ${formatNumber(balance, lang)}`
-                              : 'Settled'}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {amount > 0 && (
+                        <div className="text-right">
+                          <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white tabular-nums">
+                            {currency} {formatNumber(amount, lang)}
                           </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {(rec.date || rec.dueOrExpiryDate || rec.partyPhone || rec.notes) && (
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-500 dark:text-slate-400 space-y-1">
-                      <div className="flex items-center flex-wrap gap-x-4 gap-y-1">
-                        {rec.date && (
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            <Calendar className="w-3 h-3 text-slate-400" />
-                            <span>{activeSpec.dateLabel || 'Date'}: {rec.date}</span>
-                          </span>
-                        )}
-                        {rec.dueOrExpiryDate && (
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            <Calendar className="w-3 h-3 text-amber-500" />
-                            <span>{activeSpec.dueDateLabel || 'Due / Expiry'}: {rec.dueOrExpiryDate}</span>
-                          </span>
-                        )}
-                        {rec.partyPhone && (
-                          <a
-                            href={`tel:${rec.partyPhone}`}
-                            className="inline-flex items-center gap-1 font-semibold text-[#0E6A33] dark:text-emerald-400 hover:underline"
-                          >
-                            <Phone className="w-3 h-3" />
-                            <span>{rec.partyPhone}</span>
-                          </a>
-                        )}
-                      </div>
-                      {rec.notes && (
-                        <p className="text-slate-600 dark:text-slate-300 leading-snug">
-                          {rec.notes}
-                        </p>
+                          {activeSpec.amountPaidLabel && (
+                            <div className="text-[10px] font-semibold tabular-nums text-slate-500 dark:text-slate-400">
+                              {balance > 0
+                                ? `Bal: ${currency} ${formatNumber(balance, lang)}`
+                                : 'Settled'}
+                            </div>
+                          )}
+                        </div>
                       )}
+                      <span className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                        {isExpanded ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
+                      </span>
+                    </div>
+                  </button>
+
+                  {/* Expandable Full Details & Actions */}
+                  {isExpanded && (
+                    <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-2.5 animate-fadeIn">
+                      {(rec.codeOrRef || rec.category || rec.partyName || rec.quantity !== undefined) && (
+                        <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                          {rec.codeOrRef && (
+                            <span className="font-mono font-bold text-slate-600 dark:text-slate-300">
+                              ID: {rec.codeOrRef}
+                            </span>
+                          )}
+                          {rec.category && (
+                            <span>· {rec.category}</span>
+                          )}
+                          {rec.partyName && (
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              · {rec.partyName}
+                            </span>
+                          )}
+                          {rec.quantity !== undefined && (
+                            <span className="tabular-nums font-semibold">
+                              · {rec.quantity} {rec.unit || 'units'}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {(rec.date || rec.dueOrExpiryDate || rec.partyPhone || rec.notes) && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-1">
+                          <div className="flex items-center flex-wrap gap-x-4 gap-y-1">
+                            {rec.date && (
+                              <span className="inline-flex items-center gap-1 tabular-nums">
+                                <Calendar className="w-3 h-3 text-slate-400" />
+                                <span>{activeSpec.dateLabel || 'Date'}: {rec.date}</span>
+                              </span>
+                            )}
+                            {rec.dueOrExpiryDate && (
+                              <span className="inline-flex items-center gap-1 tabular-nums">
+                                <Calendar className="w-3 h-3 text-amber-500" />
+                                <span>{activeSpec.dueDateLabel || 'Due / Expiry'}: {rec.dueOrExpiryDate}</span>
+                              </span>
+                            )}
+                            {rec.partyPhone && (
+                              <a
+                                href={`tel:${rec.partyPhone}`}
+                                className="inline-flex items-center gap-1 font-semibold text-[#0E6A33] dark:text-emerald-400 hover:underline"
+                              >
+                                <Phone className="w-3 h-3" />
+                                <span>{rec.partyPhone}</span>
+                              </a>
+                            )}
+                          </div>
+                          {rec.additionalFees && rec.additionalFees.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              {rec.additionalFees.map((extra) => (
+                                <span
+                                  key={extra.id}
+                                  className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800/70 text-[10px] font-bold text-[#0E6A33] dark:text-emerald-300 tabular-nums"
+                                >
+                                  {extra.label}: {currency} {formatNumber(extra.amount, lang)}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {rec.notes && (
+                            <p className="text-slate-600 dark:text-slate-300 leading-snug">
+                              {rec.notes}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Row Actions */}
+                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {activeSpec.allowBilling && onCreateReceiptWithItem && (
+                            <button
+                              type="button"
+                              onClick={() => handleBillAction(rec, 'receipt')}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#EAF6EC] dark:bg-emerald-950/70 text-[#0E6A33] dark:text-emerald-300 text-[11px] font-bold hover:bg-[#DCF0DF] flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <ReceiptIcon className="w-3 h-3" />
+                              <span>Receipt</span>
+                            </button>
+                          )}
+                          {activeSpec.allowBilling && onCreateInvoiceWithItem && (
+                            <button
+                              type="button"
+                              onClick={() => handleBillAction(rec, 'invoice')}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <FileText className="w-3 h-3" />
+                              <span>Invoice</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(rec)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center gap-1 transition cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(rec)}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 text-[11px] font-bold hover:bg-rose-100 flex items-center gap-1 transition cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   )}
-
-                  {/* Row Actions */}
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {activeSpec.allowBilling && onCreateReceiptWithItem && (
-                        <button
-                          type="button"
-                          onClick={() => handleBillAction(rec, 'receipt')}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#EAF6EC] dark:bg-emerald-950/70 text-[#0E6A33] dark:text-emerald-300 text-[11px] font-bold hover:bg-[#DCF0DF] flex items-center gap-1 transition cursor-pointer"
-                        >
-                          <ReceiptIcon className="w-3 h-3" />
-                          <span>Receipt</span>
-                        </button>
-                      )}
-                      {activeSpec.allowBilling && onCreateInvoiceWithItem && (
-                        <button
-                          type="button"
-                          onClick={() => handleBillAction(rec, 'invoice')}
-                          className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center gap-1 transition cursor-pointer"
-                        >
-                          <FileText className="w-3 h-3" />
-                          <span>Invoice</span>
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(rec)}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center gap-1 transition cursor-pointer"
-                      >
-                        <Edit3 className="w-3 h-3" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPendingDelete(rec)}
-                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 text-[11px] font-bold hover:bg-rose-100 flex items-center gap-1 transition cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>Delete</span>
-                      </button>
-                    </div>
-                  </div>
                 </div>
               );
             })}
@@ -858,6 +1034,121 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
                           placeholder="0"
                           className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white tabular-nums focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
                         />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {isSchoolStudentSection && (
+                  <div className="space-y-2.5 pt-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-700 dark:text-slate-300 text-[11px]">
+                        Other Fees (Registration, Admission, Uniform, etc.)
+                      </span>
+                      <button
+                        id="btn-add-student-additional-fee"
+                        type="button"
+                        onClick={() => addAdditionalFeeRow()}
+                        className="px-2.5 py-1.5 rounded-xl bg-[#EAF6EC] dark:bg-emerald-950/70 hover:bg-[#DCF0DF] dark:hover:bg-emerald-900/70 text-[#0E6A33] dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[11px] font-extrabold inline-flex items-center gap-1 transition active:scale-95 cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                        <span>Additional Fee</span>
+                      </button>
+                    </div>
+
+                    {formAdditionalFees.length > 0 && (
+                      <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {ADDITIONAL_FEE_PRESETS.map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => applyAdditionalFeePreset(preset)}
+                              className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-emerald-400 hover:text-[#0E6A33] dark:hover:text-emerald-300 transition cursor-pointer"
+                            >
+                              + {preset}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="space-y-2">
+                          {formAdditionalFees.map((extra, idx) => (
+                            <div key={extra.id} className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={extra.label}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setFormAdditionalFees((prev) =>
+                                    prev.map((item, i) => (i === idx ? { ...item, label: val } : item))
+                                  );
+                                }}
+                                placeholder="e.g. Registration, Uniform"
+                                className="flex-1 min-w-0 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                              />
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={extra.amount}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setFormAdditionalFees((prev) =>
+                                    prev.map((item, i) => (i === idx ? { ...item, amount: val } : item))
+                                  );
+                                }}
+                                placeholder={`0 (${currency})`}
+                                className="w-28 sm:w-32 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-mono font-bold tabular-nums focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFormAdditionalFees((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 transition shrink-0 cursor-pointer"
+                                title="Remove additional fee"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+
+                        {(() => {
+                          const tuition = Math.max(0, Number(formAmount) || 0);
+                          const extrasSum = formAdditionalFees.reduce(
+                            (sum, f) => sum + Math.max(0, Number(f.amount) || 0),
+                            0
+                          );
+                          const total = tuition + extrasSum;
+                          const paid = Math.max(0, Number(formAmountPaid) || 0);
+                          const bal = Math.max(0, total - paid);
+                          if (extrasSum <= 0 && tuition <= 0) return null;
+                          return (
+                            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/80 space-y-1 text-[11px]">
+                              <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                                <span>Tuition + Additional Fees</span>
+                                <span className="font-mono font-semibold tabular-nums">
+                                  {currency} {formatNumber(tuition, lang)} + {currency} {formatNumber(extrasSum, lang)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between font-extrabold text-slate-900 dark:text-white">
+                                <span>Total School Fees</span>
+                                <span className="font-mono text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                                  {currency} {formatNumber(total, lang)}
+                                </span>
+                              </div>
+                              {formAmountPaid !== '' && (
+                                <div className="flex items-center justify-between text-amber-600 dark:text-amber-400 font-bold">
+                                  <span>Remaining Balance</span>
+                                  <span className="font-mono tabular-nums">
+                                    {currency} {formatNumber(bal, lang)}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>

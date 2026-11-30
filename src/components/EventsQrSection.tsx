@@ -41,6 +41,8 @@ import { CloudflareService } from '../services/cloudflareService';
 import { QrDeleteConfirmModal } from './QrDeleteConfirmModal';
 import { FlyerQrPosterModal } from './FlyerQrPosterModal';
 import { t } from '../utils/i18n';
+import { useSchoolTerms, isDateInSchoolTerm } from './SchoolTermBar';
+import { YearFilterBar, getYearFilterOptions, matchesYearFilter } from './YearFilterButton';
 
 export type { EventQrItem };
 
@@ -57,9 +59,31 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
   showToast,
   onOpenCustomerView,
 }) => {
+  const isSchoolMode = business?.businessType === 'school';
+  const { terms: schoolTerms, activeTerm: activeSchoolTerm } = useSchoolTerms();
   const [items, setItems] = useState<EventQrItem[]>(() => {
     return StorageService.getEventsQrItems();
   });
+
+  const [yearFilter, setYearFilter] = useState<string>('all');
+  const availableYears = useMemo(
+    () => getYearFilterOptions(items.map((it) => it.startDate || it.createdAt)),
+    [items]
+  );
+
+  const visibleItems = useMemo(() => {
+    return items.filter((it) => {
+      if (isSchoolMode && activeSchoolTerm !== 'all') {
+        if (!isDateInSchoolTerm(it.startDate || it.createdAt?.slice(0, 10), activeSchoolTerm, schoolTerms)) {
+          return false;
+        }
+      }
+      if (yearFilter !== 'all') {
+        if (!matchesYearFilter(yearFilter, it.startDate, it.createdAt)) return false;
+      }
+      return true;
+    });
+  }, [items, isSchoolMode, activeSchoolTerm, schoolTerms, yearFilter]);
 
   const [activeQrDataUrl, setActiveQrDataUrl] = useState<string>('');
   const [showModal, setShowModal] = useState<boolean>(false);
@@ -114,7 +138,13 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
   });
 
   const isAllSelected = selectedItemId === 'all';
-  const activeItem = items.find((i) => i.id === selectedItemId) || null;
+  const activeItem = visibleItems.find((i) => i.id === selectedItemId) || null;
+
+  useEffect(() => {
+    if (selectedItemId !== 'all' && !visibleItems.some((i) => i.id === selectedItemId)) {
+      setSelectedItemId(visibleItems.length > 0 ? visibleItems[0].id : '');
+    }
+  }, [visibleItems, selectedItemId]);
 
   const eventsHubUrl = useMemo(() => {
     return QRHostingService.getCustomerEventsHubUrl(business.name, business.email);
@@ -644,6 +674,14 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
         </div>
       </div>
 
+      {/* Year Filter Bar */}
+      <YearFilterBar
+        id="events-qr-year-filter"
+        selectedYear={yearFilter}
+        years={availableYears}
+        onChange={setYearFilter}
+      />
+
       {/* QR Generation Mode Selector (ALL vs SINGLE) */}
       <div className="p-1.5 bg-slate-100 dark:bg-slate-800/80 rounded-2xl flex items-center gap-1.5 border border-slate-200/80 dark:border-slate-700/80">
         <button
@@ -658,7 +696,7 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
           <Layers className="w-4 h-4" />
           <span>{t('all_events_and_invitations', business?.language)}</span>
           <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${isAllSelected ? 'bg-white/20 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'}`}>
-            {items.length}
+            {visibleItems.length}
           </span>
         </button>
 
@@ -666,7 +704,7 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
           type="button"
           onClick={() => {
             if (isAllSelected) {
-              setSelectedItemId(items.length > 0 ? items[0].id : '');
+              setSelectedItemId(visibleItems.length > 0 ? visibleItems[0].id : '');
             }
           }}
           className={`flex-1 py-2.5 px-3 rounded-xl font-black text-xs transition flex items-center justify-center gap-2 cursor-pointer ${
@@ -685,7 +723,7 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
         <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              {t('select_active_event_lbl', business?.language)} ({items.length})
+              {t('select_active_event_lbl', business?.language)} ({visibleItems.length})
             </span>
             <button
               type="button"
@@ -697,14 +735,14 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
             </button>
           </div>
 
-          {items.length > 0 ? (
+          {visibleItems.length > 0 ? (
             <div className="flex items-center gap-2 min-w-0 w-full">
               <select
                 value={selectedItemId}
                 onChange={(e) => setSelectedItemId(e.target.value)}
                 className="flex-1 min-w-0 w-full truncate px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
               >
-                {items.map((it) => (
+                {visibleItems.map((it) => (
                   <option key={it.id} value={it.id}>
                     {it.title} ({it.startDate || 'Upcoming'})
                   </option>
@@ -836,7 +874,7 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
                 <div>
                   <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 mb-1.5">
                     <Layers className="w-3 h-3" />
-                    {t('our_events_hub', business?.language)} {items.length > 0 ? `(${items.length})` : ''}
+                    {t('our_events_hub', business?.language)} {visibleItems.length > 0 ? `(${visibleItems.length})` : ''}
                   </span>
                   <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
                     {t('our_events', business?.language)}
@@ -845,13 +883,13 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
                     {t('events_hub_desc', business?.language)}
                   </p>
 
-                  {items.length > 0 && (
+                  {visibleItems.length > 0 && (
                     <div className="mt-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 space-y-2">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                        {t('upcoming_events', business?.language)} ({items.length})
+                        {t('upcoming_events', business?.language)} ({visibleItems.length})
                       </span>
                       <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                        {items.map((it) => (
+                        {visibleItems.map((it) => (
                           <div key={it.id} className="flex items-center justify-between gap-2 p-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700 text-xs">
                             <span className="font-bold truncate text-slate-800 dark:text-slate-200">{it.title}</span>
                             <span className="text-[10px] text-purple-600 dark:text-purple-400 font-semibold shrink-0">{it.startDate || 'Upcoming'}</span>

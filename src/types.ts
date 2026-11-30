@@ -106,6 +106,12 @@ export type BusinessTypeId =
   | 'transport-logistics'
   | 'others';
 
+export interface AdditionalFeeItem {
+  id: string;
+  label: string;
+  amount: number;
+}
+
 export interface SectorRecord {
   id: string;
   businessType: BusinessTypeId;
@@ -118,6 +124,7 @@ export interface SectorRecord {
   partyPhone?: string;
   amount?: number;
   amountPaid?: number;
+  additionalFees?: AdditionalFeeItem[];
   quantity?: number;
   unit?: string;
   date?: string; // YYYY-MM-DD or scheduled date
@@ -397,6 +404,7 @@ export interface InventoryDebt {
   status: 'unpaid' | 'paid' | 'partial';
   isPaid?: boolean;     // Helper boolean alias for status === 'paid'
   paidAmount?: number;  // amount paid so far
+  additionalFees?: AdditionalFeeItem[];
   payments?: DebtPayment[]; // History of payments made
   createdAt: string;
   settledAt?: string;
@@ -542,6 +550,38 @@ export interface StaffIncidentRecord {
   createdAt: string;
 }
 
+export interface StaffDutyRecord {
+  id: string;
+  workerId: string;
+  className: string; // e.g. 'Primary 6' or 'All School'
+  subjectOrDuty: string; // e.g. 'Mathematics', 'Morning Assembly Duty'
+  schedule?: string; // e.g. 'Mon - Fri · 8:00 AM'
+  status: 'Active' | 'Covering' | 'Completed';
+  notes?: string;
+  date?: string; // YYYY-MM-DD
+  createdAt: string;
+}
+
+export interface StaffSalaryPaymentRecord {
+  id: string;
+  workerId: string;
+  date: string; // YYYY-MM-DD
+  amount: number;
+  type: 'salary' | 'advance' | 'allowance';
+  notes?: string;
+  createdAt: string;
+}
+
+export type SchoolTermId = 'term1' | 'term2' | 'term3';
+export type SchoolTermFilterId = 'all' | SchoolTermId;
+
+export interface SchoolTermConfig {
+  id: SchoolTermId;
+  name: string;
+  startDate: string; // YYYY-MM-DD or ''
+  endDate: string; // YYYY-MM-DD or ''
+}
+
 export type InventoryTab = 'add' | 'sales' | 'stock' | 'expense' | 'debts' | 'shoppingList' | 'report' | 'customers' | 'agents' | 'workers';
 
 export interface AppBackupData {
@@ -570,6 +610,9 @@ export interface AppBackupData {
   staffLosses?: StaffLossRecord[];
   staffSales?: StaffSaleRecord[];
   staffIncidents?: StaffIncidentRecord[];
+  staffDuties?: StaffDutyRecord[];
+  staffSalaryPayments?: StaffSalaryPaymentRecord[];
+  schoolTerms?: SchoolTermConfig[];
   qrHostedPages?: QRCodeHostedPage[];
   websitesQrItems?: WebsiteAppQrItem[];
   socialsQrItems?: SocialQrItem[];

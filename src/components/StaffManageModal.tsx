@@ -39,8 +39,10 @@ import {
   Boxes,
   Package,
   Scan,
+  BookOpen,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
+import { YearFilterButton, getYearFilterOptions } from './YearFilterButton';
 import {
   BusinessWorker,
   StaffAttendanceRecord,
@@ -51,12 +53,15 @@ import {
   StaffIncidentRecord,
   StaffIncidentType,
   StaffIncidentSeverity,
+  StaffDutyRecord,
+  StaffSalaryPaymentRecord,
   BusinessProfile,
 } from '../types';
 import { StorageService } from '../services/storage';
 import { AdMobService } from '../services/admobService';
 import { StockProductPickerModal, SelectedStockItem } from './StockProductPickerModal';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { useSchoolTerms, formatShortTermDate } from './SchoolTermBar';
 
 interface StaffManageModalProps {
   worker: BusinessWorker;
@@ -67,7 +72,7 @@ interface StaffManageModalProps {
   initialTab?: ManageTab;
 }
 
-type ManageTab = 'sales' | 'losses' | 'incidents' | 'payroll' | 'analytics' | 'manage_attendance';
+type ManageTab = 'sales' | 'losses' | 'incidents' | 'payroll' | 'duties' | 'analytics' | 'manage_attendance';
 
 export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   worker,
@@ -76,13 +81,20 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   onClose,
   initialTab = 'sales',
 }) => {
-  const [activeTab, setActiveTab] = useState<ManageTab>(initialTab);
+  const isSchoolMode = businessProfile?.businessType === 'school';
+  const defaultMainTab: ManageTab = isSchoolMode ? 'duties' : 'sales';
+  const [activeTab, setActiveTab] = useState<ManageTab>(() =>
+    isSchoolMode && (initialTab === 'sales' || initialTab === 'losses') ? 'duties' : initialTab
+  );
+  const { terms: schoolTerms } = useSchoolTerms();
 
   // Staff Records State
   const [attendanceList, setAttendanceList] = useState<StaffAttendanceRecord[]>([]);
   const [salesList, setSalesList] = useState<StaffSaleRecord[]>([]);
   const [lossesList, setLossesList] = useState<StaffLossRecord[]>([]);
   const [incidentsList, setIncidentsList] = useState<StaffIncidentRecord[]>([]);
+  const [dutiesList, setDutiesList] = useState<StaffDutyRecord[]>([]);
+  const [salaryPaymentsList, setSalaryPaymentsList] = useState<StaffSalaryPaymentRecord[]>([]);
 
   // Feedback Notification
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -340,6 +352,8 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
     setSalesList(StorageService.getStaffSales(worker.id));
     setLossesList(StorageService.getStaffLosses(worker.id));
     setIncidentsList(StorageService.getStaffIncidents(worker.id));
+    setDutiesList(StorageService.getStaffDuties(worker.id));
+    setSalaryPaymentsList(StorageService.getStaffSalaryPayments(worker.id));
   };
 
   // --- ATTENDANCE FORM STATE ---
@@ -419,23 +433,64 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   const [incNotes, setIncNotes] = useState<string>('');
   const [editingIncId, setEditingIncId] = useState<string | null>(null);
 
+  // --- CLASSES & DUTIES FORM STATE (SCHOOL MODE) ---
+  const [showAddDuty, setShowAddDuty] = useState(false);
+  const [dutyClassName, setDutyClassName] = useState<string>('');
+  const [dutySubjectOrDuty, setDutySubjectOrDuty] = useState<string>('');
+  const [dutySchedule, setDutySchedule] = useState<string>('');
+  const [dutyStatus, setDutyStatus] = useState<'Active' | 'Covering' | 'Completed'>('Active');
+  const [dutyNotes, setDutyNotes] = useState<string>('');
+  const [dutyDate, setDutyDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [editingDutyId, setEditingDutyId] = useState<string | null>(null);
+
+  // --- SALARY / ADVANCE PAYMENT FORM STATE ---
+  const [showAddSalaryPayment, setShowAddSalaryPayment] = useState(false);
+  const [payDate, setPayDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [payAmount, setPayAmount] = useState<string>('');
+  const [payType, setPayType] = useState<'salary' | 'advance' | 'allowance'>('salary');
+  const [payNotes, setPayNotes] = useState<string>('');
+
   // --- ATTENDANCE CATEGORY SELECTION ---
   type AttendanceCategoryType = 'all' | 'present' | 'late' | 'absent' | 'leave' | 'left_early';
   const [attendanceCategory, setAttendanceCategory] = useState<AttendanceCategoryType>('all');
 
-  // --- TIMEFRAME FILTER ('today' | 'week' | 'month' | 'year' | 'all' | 'custom') ---
-  type StaffTimeframeFilter = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
+  // --- TIMEFRAME FILTER ('today' | 'week' | 'month' | 'year' | 'custom-year' | 'all' | 'custom' | 'term1' | 'term2' | 'term3') ---
+  type StaffTimeframeFilter = 'today' | 'week' | 'month' | 'year' | 'custom-year' | 'all' | 'custom' | 'term1' | 'term2' | 'term3';
   const [timeframeFilter, setTimeframeFilter] = useState<StaffTimeframeFilter>('all');
+  const [selectedYear, setSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
   const [customFilterDate, setCustomFilterDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [showStaffAnalytics, setShowStaffAnalytics] = useState<boolean>(false);
   const [showTodayAttendanceManagement, setShowTodayAttendanceManagement] = useState<boolean>(false);
 
+  const availableYears = useMemo(
+    () =>
+      getYearFilterOptions([
+        ...attendanceList.map((a) => a.date),
+        ...salesList.map((s) => s.date || s.createdAt),
+        ...lossesList.map((l) => l.date),
+        ...incidentsList.map((i) => i.date),
+        ...dutiesList.map((d) => d.date || d.createdAt),
+        ...salaryPaymentsList.map((p) => p.date || p.createdAt),
+      ]),
+    [attendanceList, salesList, lossesList, incidentsList, dutiesList, salaryPaymentsList]
+  );
+
   const getTimeframeLabel = (tf: StaffTimeframeFilter): string => {
+    if (tf === 'term1' || tf === 'term2' || tf === 'term3') {
+      const term = schoolTerms.find((t) => t.id === tf);
+      if (term) {
+        const range = term.startDate || term.endDate
+          ? ` (${formatShortTermDate(term.startDate) || '?'}–${formatShortTermDate(term.endDate) || '?'})`
+          : '';
+        return `${term.name}${range}`;
+      }
+    }
     switch (tf) {
       case 'today': return 'Today';
       case 'week': return 'This Week';
       case 'month': return 'This Month';
       case 'year': return 'This Year';
+      case 'custom-year': return selectedYear;
       case 'all': return 'All Time';
       case 'custom':
         if (customFilterDate) {
@@ -446,6 +501,8 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
           }
         }
         return 'Selected Date';
+      default:
+        return 'All Time';
     }
   };
 
@@ -492,10 +549,17 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
     } else if (timeframeFilter === 'year') {
       start = thisYearStart;
       end = thisYearEnd;
+    } else if (timeframeFilter === 'custom-year') {
+      start = `${selectedYear}-01-01`;
+      end = `${selectedYear}-12-31`;
+    } else if (timeframeFilter === 'term1' || timeframeFilter === 'term2' || timeframeFilter === 'term3') {
+      const term = schoolTerms.find((t) => t.id === timeframeFilter);
+      start = term?.startDate || '';
+      end = term?.endDate || '';
     }
 
     return { start, end, todayStr, mondayStr, sundayStr, thisMonthStr: `${curYear}-${curMonth}`, thisYearStr: `${curYear}` };
-  }, [timeframeFilter, customFilterDate]);
+  }, [timeframeFilter, selectedYear, customFilterDate, schoolTerms]);
 
   // Helper to calculate days duration of an attendance record within the active timeframe
   const getRecordDaysWithinTimeframe = (rec: StaffAttendanceRecord): number => {
@@ -503,11 +567,12 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       return getRecordDaysCount(rec);
     }
     const { start: tfStart, end: tfEnd } = timeframeBoundaries;
+    if (!tfStart && !tfEnd) return getRecordDaysCount(rec);
     const recStart = rec.date;
     const recEnd = rec.endDate || rec.date;
 
-    const oStart = recStart > tfStart ? recStart : tfStart;
-    const oEnd = recEnd < tfEnd ? recEnd : tfEnd;
+    const oStart = tfStart && recStart < tfStart ? tfStart : recStart;
+    const oEnd = tfEnd && recEnd > tfEnd ? tfEnd : recEnd;
 
     if (oStart <= oEnd) {
       const diff = getCalendarDayDiff(oStart, oEnd) + 1;
@@ -516,12 +581,15 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
     return 0;
   };
 
-  // Filter single-date records (sales, losses, incidents)
+  // Filter single-date records (sales, losses, incidents, duties, salary payments)
   const isDateInTimeframe = (dateStr: string): boolean => {
     if (timeframeFilter === 'all') return true;
-    if (!dateStr) return false;
     const { start: tfStart, end: tfEnd } = timeframeBoundaries;
-    return dateStr >= tfStart && dateStr <= tfEnd;
+    if (!tfStart && !tfEnd) return true;
+    if (!dateStr) return false;
+    if (tfStart && dateStr < tfStart) return false;
+    if (tfEnd && dateStr > tfEnd) return false;
+    return true;
   };
 
   // Timeframe filtered lists
@@ -547,6 +615,16 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
     if (timeframeFilter === 'all') return incidentsList;
     return incidentsList.filter((i) => isDateInTimeframe(i.date));
   }, [incidentsList, timeframeFilter, timeframeBoundaries]);
+
+  const timeframeDutiesList = useMemo(() => {
+    if (timeframeFilter === 'all') return dutiesList;
+    return dutiesList.filter((d) => isDateInTimeframe(d.date || (d.createdAt ? d.createdAt.split('T')[0] : '')));
+  }, [dutiesList, timeframeFilter, timeframeBoundaries]);
+
+  const timeframeSalaryPaymentsList = useMemo(() => {
+    if (timeframeFilter === 'all') return salaryPaymentsList;
+    return salaryPaymentsList.filter((p) => isDateInTimeframe(p.date || (p.createdAt ? p.createdAt.split('T')[0] : '')));
+  }, [salaryPaymentsList, timeframeFilter, timeframeBoundaries]);
 
   // --- CALCULATED METRICS (REFLECTING ACTIVE TIMEFRAME) ---
   const totalDaysPresent = timeframeAttendanceList
@@ -608,8 +686,102 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   const totalMistakes = timeframeIncidentsList.filter((i) => i.type === 'mistake' || i.type === 'warning').length;
   const totalCommendations = timeframeIncidentsList.filter((i) => i.type === 'appreciation').length;
 
-  // Net Estimated Salary Payable = Base Salary + Commissions - Deducted Losses
-  const netEstimatedPay = Math.max(0, (worker.salary || 0) + totalCommissions - totalLossesDeducted);
+  const totalSalaryAllowances = timeframeSalaryPaymentsList
+    .filter((p) => p.type === 'allowance')
+    .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const totalSalaryPaidOut = timeframeSalaryPaymentsList
+    .filter((p) => p.type === 'salary' || p.type === 'advance')
+    .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+  // Net Estimated Salary Payable
+  const netEstimatedPay = isSchoolMode
+    ? Math.max(0, (worker.salary || 0) + totalSalaryAllowances - totalSalaryPaidOut)
+    : Math.max(0, (worker.salary || 0) + totalCommissions - totalLossesDeducted);
+
+  // --- DUTY / CLASS ASSIGNMENT HANDLERS (SCHOOL MODE) ---
+  const handleSaveDuty = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dutyClassName.trim() || !dutySubjectOrDuty.trim()) {
+      showToast('Please enter class and subject or duty');
+      return;
+    }
+    if (editingDutyId) {
+      StorageService.updateStaffDuty(editingDutyId, {
+        className: dutyClassName.trim(),
+        subjectOrDuty: dutySubjectOrDuty.trim(),
+        schedule: dutySchedule.trim() || undefined,
+        status: dutyStatus,
+        notes: dutyNotes.trim() || undefined,
+        date: dutyDate || undefined,
+      });
+      showToast('Class / duty updated');
+    } else {
+      StorageService.addStaffDuty({
+        workerId: worker.id,
+        className: dutyClassName.trim(),
+        subjectOrDuty: dutySubjectOrDuty.trim(),
+        schedule: dutySchedule.trim() || undefined,
+        status: dutyStatus,
+        notes: dutyNotes.trim() || undefined,
+        date: dutyDate || undefined,
+      });
+      showToast(`Assigned ${dutyClassName.trim()} (${dutySubjectOrDuty.trim()})`);
+    }
+    setEditingDutyId(null);
+    setShowAddDuty(false);
+    setDutyClassName('');
+    setDutySubjectOrDuty('');
+    setDutySchedule('');
+    setDutyStatus('Active');
+    setDutyNotes('');
+    loadStaffData();
+  };
+
+  const handleDeleteDuty = (id: string) => {
+    showConfirmDelete(
+      'Delete Class / Duty',
+      'Remove this assigned class or duty?',
+      () => {
+        StorageService.deleteStaffDuty(id);
+        showToast('Class / duty removed');
+        loadStaffData();
+      }
+    );
+  };
+
+  // --- SALARY PAYMENT HANDLERS ---
+  const handleSaveSalaryPayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = parseFloat(payAmount);
+    if (isNaN(amt) || amt <= 0) {
+      showToast('Please enter a valid payment amount');
+      return;
+    }
+    StorageService.addStaffSalaryPayment({
+      workerId: worker.id,
+      date: payDate || new Date().toISOString().split('T')[0],
+      amount: amt,
+      type: payType,
+      notes: payNotes.trim() || undefined,
+    });
+    showToast(`Recorded ${payType}: ${currency} ${amt.toLocaleString()}`);
+    setShowAddSalaryPayment(false);
+    setPayAmount('');
+    setPayNotes('');
+    loadStaffData();
+  };
+
+  const handleDeleteSalaryPayment = (id: string) => {
+    showConfirmDelete(
+      'Delete Payment Record',
+      'Remove this salary payment record?',
+      () => {
+        StorageService.deleteStaffSalaryPayment(id);
+        showToast('Payment record deleted');
+        loadStaffData();
+      }
+    );
+  };
 
   // --- QUICK ATTENDANCE ACTION (One-click Today) ---
   const handleQuickMarkToday = (status: StaffAttendanceStatus) => {
@@ -1222,33 +1394,41 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       doc.setFontSize(12);
       doc.text(`${totalDaysPresent} Days (${attendanceRate}%)`, 38, kpiY + 34);
 
-      // Box 2: Total Sales
+      // Box 2: Total Sales OR Classes/Duties
       doc.setFillColor(239, 246, 255); // Blue 50
       doc.roundedRect(30 + kpiW + 10, kpiY, kpiW, 45, 4, 4, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
       doc.setTextColor(30, 64, 175);
-      doc.text('TOTAL SALES', 38 + kpiW + 10, kpiY + 15);
+      doc.text(isSchoolMode ? 'CLASSES & DUTIES' : 'TOTAL SALES', 38 + kpiW + 10, kpiY + 15);
       doc.setFontSize(11);
-      doc.text(`${currency} ${totalSalesAmount.toLocaleString()}`, 38 + kpiW + 10, kpiY + 34);
+      doc.text(
+        isSchoolMode ? `${timeframeDutiesList.length} Assigned` : `${currency} ${totalSalesAmount.toLocaleString()}`,
+        38 + kpiW + 10,
+        kpiY + 34
+      );
 
-      // Box 3: Total Losses
+      // Box 3: Total Losses OR Salary Paid
       doc.setFillColor(254, 242, 242); // Red 50
       doc.roundedRect(30 + (kpiW + 10) * 2, kpiY, kpiW, 45, 4, 4, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
       doc.setTextColor(153, 27, 27);
-      doc.text('TOTAL LOSSES', 38 + (kpiW + 10) * 2, kpiY + 15);
+      doc.text(isSchoolMode ? 'SALARY PAID' : 'TOTAL LOSSES', 38 + (kpiW + 10) * 2, kpiY + 15);
       doc.setFontSize(11);
-      doc.text(`${currency} ${totalLossesIncurred.toLocaleString()}`, 38 + (kpiW + 10) * 2, kpiY + 34);
+      doc.text(
+        isSchoolMode ? `${currency} ${totalSalaryPaidOut.toLocaleString()}` : `${currency} ${totalLossesIncurred.toLocaleString()}`,
+        38 + (kpiW + 10) * 2,
+        kpiY + 34
+      );
 
-      // Box 4: Net Estimated Pay
+      // Box 4: Net Estimated Pay / Due Pay
       doc.setFillColor(254, 243, 199); // Amber 50
       doc.roundedRect(30 + (kpiW + 10) * 3, kpiY, kpiW, 45, 4, 4, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
       doc.setTextColor(146, 64, 14);
-      doc.text('EST. PAYABLE', 38 + (kpiW + 10) * 3, kpiY + 15);
+      doc.text(isSchoolMode ? 'DUE PAY' : 'EST. PAYABLE', 38 + (kpiW + 10) * 3, kpiY + 15);
       doc.setFontSize(11);
       doc.text(`${currency} ${netEstimatedPay.toLocaleString()}`, 38 + (kpiW + 10) * 3, kpiY + 34);
 
@@ -1281,27 +1461,51 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
 
       y += 10;
 
-      // Section: Losses & Damages
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
-      doc.setTextColor(15, 23, 42);
-      doc.text('2. LOSSES, SHORTAGES & DAMAGES', 30, y);
-      y += 14;
+      if (!isSchoolMode) {
+        // Section: Losses & Damages
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(15, 23, 42);
+        doc.text('2. LOSSES, SHORTAGES & DAMAGES', 30, y);
+        y += 14;
 
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.5);
-      doc.setTextColor(71, 85, 105);
-      if (timeframeLossesList.length === 0) {
-        doc.text(`No losses or shortages recorded for ${getTimeframeLabel(timeframeFilter).toLowerCase()}.`, 30, y);
-        y += 18;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.5);
+        doc.setTextColor(71, 85, 105);
+        if (timeframeLossesList.length === 0) {
+          doc.text(`No losses or shortages recorded for ${getTimeframeLabel(timeframeFilter).toLowerCase()}.`, 30, y);
+          y += 18;
+        } else {
+          timeframeLossesList.slice(0, 6).forEach((loss) => {
+            doc.text(`• ${loss.date}: ${loss.title} | ${currency} ${loss.amount.toLocaleString()} [Status: ${loss.status.toUpperCase()}]`, 40, y);
+            y += 13;
+          });
+        }
+
+        y += 10;
       } else {
-        timeframeLossesList.slice(0, 6).forEach((loss) => {
-          doc.text(`• ${loss.date}: ${loss.title} | ${currency} ${loss.amount.toLocaleString()} [Status: ${loss.status.toUpperCase()}]`, 40, y);
-          y += 13;
-        });
-      }
+        // Section: Classes & Duties
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(15, 23, 42);
+        doc.text('2. CLASSES, SUBJECTS & DUTIES', 30, y);
+        y += 14;
 
-      y += 10;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.5);
+        doc.setTextColor(71, 85, 105);
+        if (timeframeDutiesList.length === 0) {
+          doc.text(`No classes or duties logged for ${getTimeframeLabel(timeframeFilter).toLowerCase()}.`, 30, y);
+          y += 18;
+        } else {
+          timeframeDutiesList.slice(0, 6).forEach((d) => {
+            doc.text(`• ${d.className} - ${d.subjectOrDuty}${d.schedule ? ` (${d.schedule})` : ''} [${d.status}]`, 40, y);
+            y += 13;
+          });
+        }
+
+        y += 10;
+      }
 
       // Section: Mistakes & Incidents
       doc.setFont('helvetica', 'bold');
@@ -1325,25 +1529,27 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
 
       y += 10;
 
-      // Section: Sales Generated
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
-      doc.setTextColor(15, 23, 42);
-      doc.text('4. SALES GENERATED BY STAFF', 30, y);
-      y += 14;
+      if (!isSchoolMode) {
+        // Section: Sales Generated
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(15, 23, 42);
+        doc.text('4. SALES GENERATED BY STAFF', 30, y);
+        y += 14;
 
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.5);
-      doc.setTextColor(71, 85, 105);
-      if (timeframeSalesList.length === 0) {
-        doc.text(`No sales recorded for ${getTimeframeLabel(timeframeFilter).toLowerCase()}.`, 30, y);
-        y += 18;
-      } else {
-        timeframeSalesList.slice(0, 6).forEach((sale) => {
-          const commText = sale.commission ? ` (+${currency} ${sale.commission.toLocaleString()} comm.)` : '';
-          doc.text(`• ${sale.date}: ${sale.item} | Total: ${currency} ${sale.amount.toLocaleString()}${commText}`, 40, y);
-          y += 13;
-        });
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.5);
+        doc.setTextColor(71, 85, 105);
+        if (timeframeSalesList.length === 0) {
+          doc.text(`No sales recorded for ${getTimeframeLabel(timeframeFilter).toLowerCase()}.`, 30, y);
+          y += 18;
+        } else {
+          timeframeSalesList.slice(0, 6).forEach((sale) => {
+            const commText = sale.commission ? ` (+${currency} ${sale.commission.toLocaleString()} comm.)` : '';
+            doc.text(`• ${sale.date}: ${sale.item} | Total: ${currency} ${sale.amount.toLocaleString()}${commText}`, 40, y);
+            y += 13;
+          });
+        }
       }
 
       // Footer
@@ -1383,11 +1589,17 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       const boxWidth = baseWidth - 56;
       const scale = 2;
 
-      const summaryCards = [
-        { label: 'ATTENDANCE', value: `${attendanceRate}% (${totalDaysPresent}/${totalDaysTotal} days)`, color: '#0284c7' },
-        { label: 'SALES GENERATED', value: `${currency} ${totalSalesAmount.toLocaleString()}`, color: '#15803d' },
-        { label: 'NET PAYABLE', value: `${currency} ${netEstimatedPay.toLocaleString()}`, color: '#4f46e5' },
-      ];
+      const summaryCards = isSchoolMode
+        ? [
+            { label: 'ATTENDANCE', value: `${attendanceRate}% (${totalDaysPresent}/${totalDaysTotal} days)`, color: '#0284c7' },
+            { label: 'CLASSES & DUTIES', value: `${timeframeDutiesList.length} Assigned`, color: '#15803d' },
+            { label: 'DUE PAY', value: `${currency} ${netEstimatedPay.toLocaleString()}`, color: '#4f46e5' },
+          ]
+        : [
+            { label: 'ATTENDANCE', value: `${attendanceRate}% (${totalDaysPresent}/${totalDaysTotal} days)`, color: '#0284c7' },
+            { label: 'SALES GENERATED', value: `${currency} ${totalSalesAmount.toLocaleString()}`, color: '#15803d' },
+            { label: 'NET PAYABLE', value: `${currency} ${netEstimatedPay.toLocaleString()}`, color: '#4f46e5' },
+          ];
 
       const columns = [
         { header: 'SECTION / RECORD', x: boxX + 16, align: 'left' as const },
@@ -1408,25 +1620,36 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
         ]);
       });
 
-      // Sales samples
-      timeframeSalesList.slice(0, 8).forEach((s) => {
-        rows.push([
-          `Sale: ${s.item}`,
-          s.commission ? `Comm: ${currency} ${Number(s.commission).toLocaleString()}` : '-',
-          s.date || '',
-          `${currency} ${(Number(s.amount) || 0).toLocaleString()}`,
-        ]);
-      });
+      if (isSchoolMode) {
+        timeframeDutiesList.slice(0, 8).forEach((d) => {
+          rows.push([
+            `Class: ${d.className}`,
+            d.subjectOrDuty,
+            d.schedule || d.date || '-',
+            d.status.toUpperCase(),
+          ]);
+        });
+      } else {
+        // Sales samples
+        timeframeSalesList.slice(0, 8).forEach((s) => {
+          rows.push([
+            `Sale: ${s.item}`,
+            s.commission ? `Comm: ${currency} ${Number(s.commission).toLocaleString()}` : '-',
+            s.date || '',
+            `${currency} ${(Number(s.amount) || 0).toLocaleString()}`,
+          ]);
+        });
 
-      // Losses samples
-      timeframeLossesList.slice(0, 6).forEach((l) => {
-        rows.push([
-          `Loss: ${l.title}`,
-          l.notes || '-',
-          l.date,
-          `${currency} ${(Number(l.amount) || 0).toLocaleString()} (${l.status.toUpperCase()})`,
-        ]);
-      });
+        // Losses samples
+        timeframeLossesList.slice(0, 6).forEach((l) => {
+          rows.push([
+            `Loss: ${l.title}`,
+            l.notes || '-',
+            l.date,
+            `${currency} ${(Number(l.amount) || 0).toLocaleString()} (${l.status.toUpperCase()})`,
+          ]);
+        });
+      }
 
       // Incidents samples
       timeframeIncidentsList.slice(0, 6).forEach((inc) => {
@@ -1681,14 +1904,52 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
             </div>
           </div>
 
-          {/* Timeframe Filter Buttons: Today | This Week | This Month | This Year | All Time | Select Date */}
+          {/* Timeframe Filter Buttons: Today | This Week | This Month | This Year | Year | All Time | Term 1-3 (School) | Select Date */}
           <div className="mt-3 bg-white/10 dark:bg-slate-900/60 p-1.5 rounded-2xl border border-white/20 dark:border-slate-800 flex items-center gap-1 overflow-x-auto no-scrollbar">
             {[
               { id: 'today' as StaffTimeframeFilter, label: 'Today' },
               { id: 'week' as StaffTimeframeFilter, label: 'This Week' },
               { id: 'month' as StaffTimeframeFilter, label: 'This Month' },
               { id: 'year' as StaffTimeframeFilter, label: 'This Year' },
+            ].map((f) => {
+              const active = timeframeFilter === f.id;
+              return (
+                <button
+                  key={f.id}
+                  id={`btn-staff-filter-${f.id}`}
+                  type="button"
+                  onClick={() => setTimeframeFilter(f.id)}
+                  className={`flex-1 min-w-[68px] py-1.5 px-2 rounded-xl font-bold text-xs text-center transition whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'bg-white dark:bg-slate-800 text-sky-700 dark:text-sky-300 shadow-md scale-[1.02]'
+                      : 'text-white/80 dark:text-slate-400 hover:text-white dark:hover:text-slate-200 hover:bg-white/10 dark:hover:bg-slate-800/50'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
+
+            <YearFilterButton
+              id="btn-staff-filter-custom-year"
+              variant="staff"
+              active={timeframeFilter === 'custom-year'}
+              selectedYear={selectedYear}
+              years={availableYears}
+              onSelectYear={(yr) => {
+                setSelectedYear(yr);
+                setTimeframeFilter('custom-year');
+              }}
+            />
+
+            {[
               { id: 'all' as StaffTimeframeFilter, label: 'All Time' },
+              ...(isSchoolMode
+                ? schoolTerms.map((tm) => ({
+                    id: tm.id as StaffTimeframeFilter,
+                    label: tm.name,
+                  }))
+                : []),
             ].map((f) => {
               const active = timeframeFilter === f.id;
               return (
@@ -1867,7 +2128,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-sky-100 truncate font-medium mt-0.5">
-                      Work days, sales, losses & earnings
+                      {isSchoolMode ? 'Work days, duties, conduct & salary' : 'Work days, sales, losses & earnings'}
                     </p>
                   </div>
                 </div>
@@ -1880,37 +2141,59 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
 
             {/* MANAGEMENT FEATURE TABS (BELOW OPEN BUTTONS) */}
             <div className="flex items-center border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 sm:px-4 overflow-x-auto no-scrollbar shrink-0 shadow-2xs">
-              <button
-                type="button"
-                onClick={() => setActiveTab('sales')}
-                className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
-                  activeTab === 'sales'
-                    ? 'border-sky-600 text-sky-600 dark:text-sky-400 bg-sky-50/50 dark:bg-sky-950/20'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                }`}
-              >
-                <TrendingUp className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                <span>Sales Made</span>
-                <span className="px-1.5 py-0.2 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold">
-                  {timeframeSalesList.length}
-                </span>
-              </button>
+              {!isSchoolMode && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('sales')}
+                  className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
+                    activeTab === 'sales'
+                      ? 'border-sky-600 text-sky-600 dark:text-sky-400 bg-sky-50/50 dark:bg-sky-950/20'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  <TrendingUp className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Sales Made</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold">
+                    {timeframeSalesList.length}
+                  </span>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => setActiveTab('losses')}
-                className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition ${
-                  activeTab === 'losses'
-                    ? 'border-rose-600 text-rose-600 dark:text-rose-400 bg-rose-50/50 dark:bg-rose-950/20'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                }`}
-              >
-                <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
-                <span>Losses & Shortages</span>
-                <span className="px-1.5 py-0.2 rounded-full bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 text-[10px] font-semibold">
-                  {timeframeLossesList.length}
-                </span>
-              </button>
+              {!isSchoolMode && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('losses')}
+                  className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition ${
+                    activeTab === 'losses'
+                      ? 'border-rose-600 text-rose-600 dark:text-rose-400 bg-rose-50/50 dark:bg-rose-950/20'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
+                  <span>Losses & Shortages</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 text-[10px] font-semibold">
+                    {timeframeLossesList.length}
+                  </span>
+                </button>
+              )}
+
+              {isSchoolMode && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('duties')}
+                  className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
+                    activeTab === 'duties'
+                      ? 'border-sky-600 text-sky-600 dark:text-sky-400 bg-sky-50/50 dark:bg-sky-950/20'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Classes & Duties</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold">
+                    {timeframeDutiesList.length}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -2180,7 +2463,76 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                 </div>
               </div>
 
-              {/* Section 2: Sales & Revenue Contribution + Losses & Conduct Grid */}
+              {/* Section 2: School (Classes & Conduct) OR Non-School (Sales & Losses) Grid */}
+              {isSchoolMode ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Classes & Duties Summary */}
+                  <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-xl bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center">
+                            <BookOpen className="w-3.5 h-3.5" />
+                          </div>
+                          <h3 className="text-sm font-bold text-slate-900 dark:text-white">Classes &amp; Duties</h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('duties')}
+                          className="text-xs font-bold text-sky-600 hover:text-sky-700 dark:text-sky-400 flex items-center gap-1 hover:underline cursor-pointer"
+                        >
+                          <span>View Duties</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <div className="mt-3 grid grid-cols-2 gap-2">
+                        <div className="p-2.5 rounded-xl bg-sky-50/60 dark:bg-sky-950/20 text-center">
+                          <div className="text-[10px] text-slate-400 font-bold uppercase">Assigned</div>
+                          <div className="text-sm font-black text-sky-700 dark:text-sky-300 mt-0.5">{timeframeDutiesList.length}</div>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-center">
+                          <div className="text-[10px] text-slate-400 font-bold uppercase">Active</div>
+                          <div className="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
+                            {timeframeDutiesList.filter((d) => d.status === 'Active').length}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Conduct & Commendations */}
+                  <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-xl bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 flex items-center justify-center">
+                            <FileText className="w-3.5 h-3.5" />
+                          </div>
+                          <h3 className="text-sm font-bold text-slate-900 dark:text-white">Conduct &amp; Notes</h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('incidents')}
+                          className="text-xs font-bold text-purple-600 hover:text-purple-700 dark:text-purple-400 flex items-center gap-1 hover:underline cursor-pointer"
+                        >
+                          <span>View Log</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <div className="mt-3 grid grid-cols-2 gap-2">
+                        <div className="p-2.5 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 text-center">
+                          <div className="text-[10px] text-slate-400 font-bold uppercase">Mistakes / Notes</div>
+                          <div className="text-sm font-black text-amber-700 dark:text-amber-300 mt-0.5">{totalMistakes}</div>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-center">
+                          <div className="text-[10px] text-slate-400 font-bold uppercase">Commendations</div>
+                          <div className="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-0.5">{totalCommendations}</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* Sales Analytics */}
                 <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5 flex flex-col justify-between">
@@ -2282,6 +2634,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                   </p>
                 </div>
               </div>
+              )}
 
               {/* Section 3: Salary & Settlement Calculation Card */}
               <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-6 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
@@ -2319,22 +2672,41 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
-                    <span className="font-semibold">Sales Commissions & Bonuses</span>
-                    <span className="font-bold">
-                      +{currency} {totalCommissions.toLocaleString()}
-                    </span>
-                  </div>
+                  {isSchoolMode ? (
+                    <>
+                      <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                        <span className="font-semibold">Allowances &amp; Bonuses</span>
+                        <span className="font-bold">
+                          +{currency} {totalSalaryAllowances.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between p-3 rounded-2xl bg-sky-50/60 dark:bg-sky-950/20 text-sky-900 dark:text-sky-300">
+                        <span className="font-semibold">Salary &amp; Advances Paid</span>
+                        <span className="font-bold">
+                          -{currency} {totalSalaryPaidOut.toLocaleString()}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                        <span className="font-semibold">Sales Commissions & Bonuses</span>
+                        <span className="font-bold">
+                          +{currency} {totalCommissions.toLocaleString()}
+                        </span>
+                      </div>
 
-                  <div className="flex items-center justify-between p-3 rounded-2xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
-                    <span className="font-semibold">Losses Deducted from Salary</span>
-                    <span className="font-bold">
-                      -{currency} {totalLossesDeducted.toLocaleString()}
-                    </span>
-                  </div>
+                      <div className="flex items-center justify-between p-3 rounded-2xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
+                        <span className="font-semibold">Losses Deducted from Salary</span>
+                        <span className="font-bold">
+                          -{currency} {totalLossesDeducted.toLocaleString()}
+                        </span>
+                      </div>
+                    </>
+                  )}
 
                   <div className="flex items-center justify-between p-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black text-sm sm:text-base shadow-md mt-2">
-                    <span>Estimated Net Payable</span>
+                    <span>{isSchoolMode ? 'Remaining Due Pay' : 'Estimated Net Payable'}</span>
                     <span>
                       {currency} {netEstimatedPay.toLocaleString()}
                     </span>
@@ -3285,6 +3657,218 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
           )}
 
           {/* ========================================================= */}
+          {/* TAB: CLASSES, SUBJECTS & DUTIES (SCHOOL STAFF) */}
+          {/* ========================================================= */}
+          {activeTab === 'duties' && isSchoolMode && (
+            <div className="space-y-4 animate-fadeIn">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Classes, Subjects &amp; Duties
+                  </h4>
+                  <p className="text-[11px] text-slate-400">
+                    {timeframeDutiesList.length} assignment{timeframeDutiesList.length === 1 ? '' : 's'} for {worker.name}
+                  </p>
+                </div>
+                <button
+                  id="btn-add-staff-duty"
+                  type="button"
+                  onClick={() => {
+                    setEditingDutyId(null);
+                    setDutyClassName('');
+                    setDutySubjectOrDuty('');
+                    setDutySchedule('');
+                    setDutyStatus('Active');
+                    setDutyNotes('');
+                    setDutyDate(new Date().toISOString().split('T')[0]);
+                    setShowAddDuty(!showAddDuty);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{showAddDuty ? 'Close' : 'Assign Class / Duty'}</span>
+                </button>
+              </div>
+
+              {showAddDuty && (
+                <form
+                  onSubmit={handleSaveDuty}
+                  className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-sky-100 dark:border-slate-800 shadow-sm space-y-3 text-xs animate-fadeIn"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        Class / Grade / Section *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={dutyClassName}
+                        onChange={(e) => setDutyClassName(e.target.value)}
+                        placeholder="e.g. Primary 6 · East or All School"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        Subject / Duty Role *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={dutySubjectOrDuty}
+                        onChange={(e) => setDutySubjectOrDuty(e.target.value)}
+                        placeholder="e.g. Mathematics, Class Teacher, Assembly"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-semibold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        Schedule / Timetable
+                      </label>
+                      <input
+                        type="text"
+                        value={dutySchedule}
+                        onChange={(e) => setDutySchedule(e.target.value)}
+                        placeholder="e.g. Mon–Fri · 8:00 AM"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        Status
+                      </label>
+                      <select
+                        value={dutyStatus}
+                        onChange={(e) => setDutyStatus(e.target.value as 'Active' | 'Covering' | 'Completed')}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-semibold"
+                      >
+                        <option value="Active">Active</option>
+                        <option value="Covering">Covering</option>
+                        <option value="Completed">Completed</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        Date
+                      </label>
+                      <input
+                        type="date"
+                        value={dutyDate}
+                        onChange={(e) => setDutyDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Notes (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={dutyNotes}
+                      onChange={(e) => setDutyNotes(e.target.value)}
+                      placeholder="Extra lesson notes or responsibilities"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                  </div>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddDuty(false)}
+                      className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold"
+                    >
+                      {editingDutyId ? 'Update Assignment' : 'Save Assignment'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {timeframeDutiesList.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 text-center border border-dashed border-slate-200 dark:border-slate-800 space-y-2">
+                  <BookOpen className="w-8 h-8 text-sky-400 mx-auto" />
+                  <h4 className="text-sm font-bold text-slate-800 dark:text-white">
+                    No classes or duties assigned yet
+                  </h4>
+                  <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                    Assign classes, subjects taught, or school duties (e.g. class teacher, sports, assembly) for {worker.name}.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {timeframeDutiesList.map((d) => (
+                    <div
+                      key={d.id}
+                      className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 border border-slate-200/80 dark:border-slate-800 shadow-2xs flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                            {d.className}
+                          </span>
+                          <span className="text-xs font-bold text-sky-600 dark:text-sky-400">
+                            · {d.subjectOrDuty}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[10px] font-bold">
+                            {d.status}
+                          </span>
+                        </div>
+                        {(d.schedule || d.date) && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-3 flex-wrap">
+                            {d.schedule && <span>Schedule: {d.schedule}</span>}
+                            {d.date && <span>Date: {d.date}</span>}
+                          </div>
+                        )}
+                        {d.notes && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300">{d.notes}</p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDutyId(d.id);
+                            setDutyClassName(d.className);
+                            setDutySubjectOrDuty(d.subjectOrDuty);
+                            setDutySchedule(d.schedule || '');
+                            setDutyStatus(d.status);
+                            setDutyNotes(d.notes || '');
+                            setDutyDate(d.date || new Date().toISOString().split('T')[0]);
+                            setShowAddDuty(true);
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-sky-600"
+                          title="Edit assignment"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDuty(d.id)}
+                          className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400"
+                          title="Delete assignment"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ========================================================= */}
           {/* TAB 4: MISTAKES & INCIDENTS */}
           {/* ========================================================= */}
           {activeTab === 'incidents' && (
@@ -3551,14 +4135,18 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                   <div>
                     <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                       <Wallet className="w-4 h-4 text-emerald-600" />
-                      <span>Net Salary & Payroll Breakdown</span>
+                      <span>Net Salary &amp; Payroll Breakdown</span>
                     </h4>
                     <p className="text-[11px] text-slate-400">
-                      Calculated net payout for {worker.name} taking into account base wage, bonuses, and loss deductions.
+                      {isSchoolMode
+                        ? `Salary, allowances, paid advances & remaining due pay for ${worker.name}`
+                        : `Calculated net payout for ${worker.name} taking into account base wage, bonuses, and loss deductions.`}
                     </p>
                   </div>
                   <div className="text-right">
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Est. Net Due</span>
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                      {isSchoolMode ? 'Remaining Due' : 'Est. Net Due'}
+                    </span>
                     <span className="text-lg font-black text-emerald-600 dark:text-emerald-400">
                       {currency} {netEstimatedPay.toLocaleString()}
                     </span>
@@ -3573,32 +4161,179 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
-                    <span className="font-semibold">Sales Commissions & Performance Bonuses</span>
-                    <span className="font-bold">
-                      +{currency} {totalCommissions.toLocaleString()}
-                    </span>
-                  </div>
+                  {isSchoolMode ? (
+                    <>
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                        <span className="font-semibold">Allowances &amp; Bonuses</span>
+                        <span className="font-bold">
+                          +{currency} {totalSalaryAllowances.toLocaleString()}
+                        </span>
+                      </div>
 
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
-                    <span className="font-semibold">Losses Deducted from Salary</span>
-                    <span className="font-bold">
-                      -{currency} {totalLossesDeducted.toLocaleString()}
-                    </span>
-                  </div>
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-sky-50/60 dark:bg-sky-950/20 text-sky-900 dark:text-sky-300">
+                        <span className="font-semibold">Salary &amp; Advances Paid</span>
+                        <span className="font-bold">
+                          -{currency} {totalSalaryPaidOut.toLocaleString()}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                        <span className="font-semibold">Sales Commissions & Performance Bonuses</span>
+                        <span className="font-bold">
+                          +{currency} {totalCommissions.toLocaleString()}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
+                        <span className="font-semibold">Losses Deducted from Salary</span>
+                        <span className="font-bold">
+                          -{currency} {totalLossesDeducted.toLocaleString()}
+                        </span>
+                      </div>
+                    </>
+                  )}
 
                   <div className="flex items-center justify-between p-4 rounded-2xl bg-emerald-600 text-white font-black text-sm shadow-md mt-3">
-                    <span>Final Estimated Pay</span>
+                    <span>{isSchoolMode ? 'Remaining Salary Due' : 'Final Estimated Pay'}</span>
                     <span>
                       {currency} {netEstimatedPay.toLocaleString()}
                     </span>
                   </div>
                 </div>
 
+                {/* Salary / Advance Payment Recorder */}
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                      Salary &amp; Advance Payments ({timeframeSalaryPaymentsList.length})
+                    </span>
+                    <button
+                      id="btn-add-staff-salary-payment"
+                      type="button"
+                      onClick={() => setShowAddSalaryPayment(!showAddSalaryPayment)}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{showAddSalaryPayment ? 'Close' : 'Record Payment'}</span>
+                    </button>
+                  </div>
+
+                  {showAddSalaryPayment && (
+                    <form
+                      onSubmit={handleSaveSalaryPayment}
+                      className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5 text-xs"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                            Type
+                          </label>
+                          <select
+                            value={payType}
+                            onChange={(e) => setPayType(e.target.value as 'salary' | 'advance' | 'allowance')}
+                            className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold"
+                          >
+                            <option value="salary">Salary Paid</option>
+                            <option value="advance">Salary Advance</option>
+                            <option value="allowance">Allowance / Bonus</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                            Amount ({currency}) *
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            required
+                            value={payAmount}
+                            onChange={(e) => setPayAmount(e.target.value)}
+                            placeholder="0"
+                            className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                            Date
+                          </label>
+                          <input
+                            type="date"
+                            value={payDate}
+                            onChange={(e) => setPayDate(e.target.value)}
+                            className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={payNotes}
+                          onChange={(e) => setPayNotes(e.target.value)}
+                          placeholder="Notes (e.g. Term 1 salary, transport allowance)"
+                          className="flex-1 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                        />
+                        <button
+                          type="submit"
+                          className="px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold shrink-0 cursor-pointer"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {timeframeSalaryPaymentsList.length > 0 && (
+                    <div className="space-y-1.5">
+                      {timeframeSalaryPaymentsList.map((p) => (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/60 dark:border-slate-700/60 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-900 dark:text-white capitalize">
+                                {p.type === 'allowance' ? 'Allowance / Bonus' : p.type === 'advance' ? 'Salary Advance' : 'Salary Paid'}
+                              </span>
+                              <span className="text-[10px] text-slate-400">{p.date}</span>
+                            </div>
+                            {p.notes && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{p.notes}</p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className={`font-mono font-extrabold ${
+                                p.type === 'allowance'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-sky-600 dark:text-sky-400'
+                              }`}
+                            >
+                              {p.type === 'allowance' ? '+' : '-'}{currency} {p.amount.toLocaleString()}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSalaryPayment(p.id)}
+                              className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg"
+                              title="Delete payment"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/40 text-[11px] text-sky-800 dark:text-sky-300 space-y-1">
                   <strong>Audit Summary:</strong>
                   <p>
-                    {worker.name} worked <strong>{totalDaysPresent} days</strong> (Attendance rate: {attendanceRate}%), generated <strong>{currency} {totalSalesAmount.toLocaleString()}</strong> in sales, and incurred <strong>{currency} {totalLossesIncurred.toLocaleString()}</strong> in losses ({currency} {totalLossesDeducted.toLocaleString()} deducted).
+                    {isSchoolMode
+                      ? `${worker.name} worked ${totalDaysPresent} days (Attendance rate: ${attendanceRate}%), handles ${timeframeDutiesList.length} assigned class/duty record(s), and has received ${currency} ${totalSalaryPaidOut.toLocaleString()} in salary payments.`
+                      : `${worker.name} worked ${totalDaysPresent} days (Attendance rate: ${attendanceRate}%), generated ${currency} ${totalSalesAmount.toLocaleString()} in sales, and incurred ${currency} ${totalLossesIncurred.toLocaleString()} in losses (${currency} ${totalLossesDeducted.toLocaleString()} deducted).`}
                   </p>
                 </div>
               </div>

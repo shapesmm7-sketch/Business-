@@ -22,6 +22,10 @@ import {
   StaffLossRecord,
   StaffSaleRecord,
   StaffIncidentRecord,
+  StaffDutyRecord,
+  StaffSalaryPaymentRecord,
+  SchoolTermConfig,
+  SchoolTermFilterId,
   QRCodeHostedPage,
   WebsiteAppQrItem,
   SocialQrItem,
@@ -78,6 +82,10 @@ const STORAGE_KEYS = {
   STAFF_LOSSES: 'quickreceipt_staff_losses_v1',
   STAFF_SALES: 'quickreceipt_staff_sales_v1',
   STAFF_INCIDENTS: 'quickreceipt_staff_incidents_v1',
+  STAFF_DUTIES: 'brivu_staff_duties_v1',
+  STAFF_SALARY_PAYMENTS: 'brivu_staff_salary_payments_v1',
+  SCHOOL_TERMS: 'brivu_school_terms_v1',
+  ACTIVE_SCHOOL_TERM: 'brivu_active_school_term_v1',
   QR_HOSTED_PAGES: 'quickreceipt_qr_hosted_pages_v1',
   WEBSITES_QR: 'quickreceipt_websites_apps_qr_v1',
   SOCIALS_QR: 'quickreceipt_socials_qr_v1',
@@ -1249,6 +1257,9 @@ export const StorageService = {
       staffLosses: this.getStaffLosses(),
       staffSales: this.getStaffSales(),
       staffIncidents: this.getStaffIncidents(),
+      staffDuties: this.getStaffDuties(),
+      staffSalaryPayments: this.getStaffSalaryPayments(),
+      schoolTerms: this.getSchoolTerms(),
       qrHostedPages: this.getAllHostedPagesForSync(),
       websitesQrItems: this.getWebsitesQrItems(),
       socialsQrItems: this.getSocialsQrItems(),
@@ -1807,6 +1818,21 @@ export const StorageService = {
           STORAGE_KEYS.STAFF_INCIDENTS,
           mergeByIdPreservingLocalNonMatching(this.getStaffIncidents(), backupData.staffIncidents, replaceExisting)
         );
+      }
+      if (Array.isArray(backupData.staffDuties)) {
+        writeToStorage(
+          STORAGE_KEYS.STAFF_DUTIES,
+          mergeByIdPreservingLocalNonMatching(this.getStaffDuties(), backupData.staffDuties, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.staffSalaryPayments)) {
+        writeToStorage(
+          STORAGE_KEYS.STAFF_SALARY_PAYMENTS,
+          mergeByIdPreservingLocalNonMatching(this.getStaffSalaryPayments(), backupData.staffSalaryPayments, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.schoolTerms) && backupData.schoolTerms.length > 0) {
+        this.saveSchoolTerms(backupData.schoolTerms);
       }
 
       // 14. QR Hosted Pages & Items (preserve all Business QR info, menus, socials, photos, websites, socials, events)
@@ -3179,6 +3205,61 @@ export const StorageService = {
     return writeToStorage(STORAGE_KEYS.CUSTOMERS, filtered);
   },
 
+  syncStudentParentToCustomers(params: {
+    studentName: string;
+    studentClass?: string;
+    parentName?: string;
+    parentPhone?: string;
+  }): void {
+    const pName = (params.parentName || '').trim();
+    const pPhone = (params.parentPhone || '').trim();
+    const stuName = (params.studentName || '').trim();
+    const stuClass = (params.studentClass || '').trim();
+    if (!pName && !pPhone) return;
+
+    const customers = this.getCustomers();
+    const normPhone = (val: string) => val.replace(/\D/g, '').slice(-9);
+    const targetDigits = normPhone(pPhone);
+
+    const existingIndex = customers.findIndex((c) => {
+      if (targetDigits.length >= 7 && normPhone(c.contact || '') === targetDigits) return true;
+      if (pName && c.name.trim().toLowerCase() === pName.toLowerCase()) return true;
+      return false;
+    });
+
+    const studentTag = stuClass ? `${stuName} (${stuClass})` : stuName;
+
+    if (existingIndex >= 0) {
+      const existing = customers[existingIndex];
+      const existingNotes = (existing.notes || '').trim();
+      let nextNotes = existingNotes;
+      if (stuName && !existingNotes.toLowerCase().includes(stuName.toLowerCase())) {
+        nextNotes = existingNotes ? `${existingNotes} · Student: ${studentTag}` : `Parent of ${studentTag}`;
+      }
+      customers[existingIndex] = {
+        ...existing,
+        name: pName || existing.name,
+        contact: pPhone || existing.contact,
+        notes: nextNotes || existing.notes,
+      };
+      writeToStorage(STORAGE_KEYS.CUSTOMERS, customers);
+    } else {
+      const newParent: Customer = {
+        id: `cust-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        name: pName || `Parent of ${stuName}`,
+        contact: pPhone || '',
+        location: stuClass ? `Class: ${stuClass}` : undefined,
+        notes: stuName ? `Parent of ${studentTag}` : undefined,
+        createdAt: new Date().toISOString(),
+      };
+      customers.unshift(newParent);
+      writeToStorage(STORAGE_KEYS.CUSTOMERS, customers);
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+    }
+  },
+
   // --- AGENT MANAGEMENT (LocalStorage Only) ---
   getAgents(): BusinessAgent[] {
     return readFromStorage<BusinessAgent[]>(STORAGE_KEYS.AGENTS, []);
@@ -3454,6 +3535,107 @@ export const StorageService = {
     const records = this.getStaffIncidents();
     const filtered = records.filter((r) => r.id !== id);
     return writeToStorage(STORAGE_KEYS.STAFF_INCIDENTS, filtered);
+  },
+
+  // --- STAFF CLASSES, SUBJECTS & DUTIES (SCHOOL STAFF) ---
+  getStaffDuties(workerId?: string): StaffDutyRecord[] {
+    const records = readFromStorage<StaffDutyRecord[]>(STORAGE_KEYS.STAFF_DUTIES, []);
+    if (workerId) {
+      return records.filter((r) => r.workerId === workerId);
+    }
+    return records;
+  },
+
+  addStaffDuty(record: Omit<StaffDutyRecord, 'id' | 'createdAt'>): StaffDutyRecord {
+    const records = this.getStaffDuties();
+    const newRecord: StaffDutyRecord = {
+      ...record,
+      id: `sduty-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    records.unshift(newRecord);
+    writeToStorage(STORAGE_KEYS.STAFF_DUTIES, records);
+    return newRecord;
+  },
+
+  updateStaffDuty(id: string, updates: Partial<StaffDutyRecord>): boolean {
+    const records = this.getStaffDuties();
+    const index = records.findIndex((r) => r.id === id);
+    if (index === -1) return false;
+    records[index] = { ...records[index], ...updates };
+    return writeToStorage(STORAGE_KEYS.STAFF_DUTIES, records);
+  },
+
+  deleteStaffDuty(id: string): boolean {
+    const records = this.getStaffDuties();
+    const filtered = records.filter((r) => r.id !== id);
+    return writeToStorage(STORAGE_KEYS.STAFF_DUTIES, filtered);
+  },
+
+  // --- STAFF SALARY & ADVANCE PAYMENTS ---
+  getStaffSalaryPayments(workerId?: string): StaffSalaryPaymentRecord[] {
+    const records = readFromStorage<StaffSalaryPaymentRecord[]>(STORAGE_KEYS.STAFF_SALARY_PAYMENTS, []);
+    if (workerId) {
+      return records.filter((r) => r.workerId === workerId);
+    }
+    return records;
+  },
+
+  addStaffSalaryPayment(record: Omit<StaffSalaryPaymentRecord, 'id' | 'createdAt'>): StaffSalaryPaymentRecord {
+    const records = this.getStaffSalaryPayments();
+    const newRecord: StaffSalaryPaymentRecord = {
+      ...record,
+      id: `spay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    records.unshift(newRecord);
+    writeToStorage(STORAGE_KEYS.STAFF_SALARY_PAYMENTS, records);
+    return newRecord;
+  },
+
+  deleteStaffSalaryPayment(id: string): boolean {
+    const records = this.getStaffSalaryPayments();
+    const filtered = records.filter((r) => r.id !== id);
+    return writeToStorage(STORAGE_KEYS.STAFF_SALARY_PAYMENTS, filtered);
+  },
+
+  // --- SCHOOL TERMS CONFIGURATION & ACTIVE FILTER ---
+  getSchoolTerms(): SchoolTermConfig[] {
+    const defaults: SchoolTermConfig[] = [
+      { id: 'term1', name: 'Term 1', startDate: '', endDate: '' },
+      { id: 'term2', name: 'Term 2', startDate: '', endDate: '' },
+      { id: 'term3', name: 'Term 3', startDate: '', endDate: '' },
+    ];
+    const saved = readFromStorage<SchoolTermConfig[]>(STORAGE_KEYS.SCHOOL_TERMS, defaults);
+    if (!Array.isArray(saved) || saved.length === 0) return defaults;
+    return defaults.map((def) => {
+      const match = saved.find((s) => s && s.id === def.id);
+      return match ? { ...def, ...match } : def;
+    });
+  },
+
+  saveSchoolTerms(terms: SchoolTermConfig[]): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.SCHOOL_TERMS, terms);
+    if (ok) {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('brivu_school_terms_changed'));
+      }
+      CloudflareService.syncAllToCloudflare().catch(() => {});
+    }
+    return ok;
+  },
+
+  getActiveSchoolTerm(): SchoolTermFilterId {
+    const raw = readFromStorage<string>(STORAGE_KEYS.ACTIVE_SCHOOL_TERM, 'all');
+    if (raw === 'term1' || raw === 'term2' || raw === 'term3') return raw;
+    return 'all';
+  },
+
+  setActiveSchoolTerm(termId: SchoolTermFilterId): void {
+    writeToStorage(STORAGE_KEYS.ACTIVE_SCHOOL_TERM, termId);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_school_terms_changed'));
+    }
   },
 
   // ==================== QR CODE HOSTED PAGES (DIGITAL MENUS & BUSINESS SHOWCASES) ====================

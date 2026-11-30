@@ -9,6 +9,7 @@ import {
 import { CreateInvoiceScreen } from './CreateInvoiceScreen';
 import { ReceiptsHistoryScreen } from './ReceiptsHistoryScreen';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
+import { SchoolTermBar, useSchoolTerms } from './SchoolTermBar';
 
 export type QuotationTab = 'create' | 'list';
 
@@ -61,6 +62,8 @@ export const QuotationScreen: React.FC<QuotationScreenProps> = ({
   onOpenTemplates,
   onEditProfile,
 }) => {
+  const isSchoolMode = business?.businessType === 'school';
+  const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
   const quotationsCount = (receipts || []).filter(
     (r) => r.documentType === 'quotation'
   ).length;
@@ -130,6 +133,15 @@ export const QuotationScreen: React.FC<QuotationScreenProps> = ({
         />
       </div>
 
+      {isSchoolMode && (
+        <SchoolTermBar
+          terms={schoolTerms}
+          activeTerm={activeSchoolTerm}
+          onSelectTerm={setActiveSchoolTerm}
+          compact
+        />
+      )}
+
       {activeTab === 'create' ? (
         <CreateInvoiceScreen
           mode="quotation"
@@ -150,6 +162,7 @@ export const QuotationScreen: React.FC<QuotationScreenProps> = ({
           receipts={receipts}
           business={business}
           mode="quotations"
+          hideTermBar={true}
           onOpenReceipt={onOpenReceipt}
           onEditReceipt={onEditReceipt}
           onShareReceipt={onShareReceipt}

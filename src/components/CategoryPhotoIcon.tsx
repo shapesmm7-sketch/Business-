@@ -36,6 +36,7 @@ import {
   STAFF_TEAM_PHOTO,
   HOTEL_ROOM_PHOTO,
 } from '../assets/images/photoIconsData';
+import FEES_DOCUMENT_PHOTO from '../assets/images/icon_fees_document_1796033388757.jpg';
 
 export type CategoryPhotoKind =
   | 'stock'
@@ -50,6 +51,7 @@ export type CategoryPhotoKind =
   | 'staff'
   | 'expenses'
   | 'debts'
+  | 'fees'
   | 'report'
   | 'agent'
   | 'receipts-invoices'
@@ -83,6 +85,7 @@ const PHOTO_MAP: Partial<Record<CategoryPhotoKind, { src: string; label: string;
   'shopping-list': { src: SHOPPING_LIST_PHOTO, label: 'Shopping list cart', fit: 'contain' },
   expenses: { src: EXPENSES_WALLET_PHOTO, label: 'Expenses wallet and calculator', fit: 'cover' },
   debts: { src: DEBTS_DOCUMENT_PHOTO, label: 'Debt document and pen', fit: 'contain' },
+  fees: { src: FEES_DOCUMENT_PHOTO, label: 'Fees document and pen', fit: 'contain' },
   staff: { src: STAFF_TEAM_PHOTO, label: 'Staff team', fit: 'contain' },
 };
 
@@ -110,6 +113,7 @@ const FallbackLucide: React.FC<{ kind: CategoryPhotoKind }> = ({ kind }) => {
     case 'expenses':
       return <Wallet className={cls} />;
     case 'debts':
+    case 'fees':
       return <FileText className={cls} />;
     case 'report':
       return <BarChart2 className={cls} />;
@@ -651,6 +655,7 @@ export const CategoryPhotoIcon: React.FC<CategoryPhotoIconProps> = ({
           alt={alt || photo.label}
           loading="eager"
           decoding="sync"
+          referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
           className={`w-full h-full select-none ${
             photo.fit === 'contain' ? 'object-contain p-0.5' : 'object-cover'

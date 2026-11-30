@@ -10,6 +10,7 @@ import { t } from '../utils/i18n';
 import { AdMobNativeAd } from './AdMobNativeAd';
 import { ADMOB_UNITS } from '../services/admobService';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
+import { SchoolTermBar, useSchoolTerms } from './SchoolTermBar';
 
 interface ReceiptsInvoicesScreenProps {
   business: BusinessProfile;
@@ -33,6 +34,8 @@ export const ReceiptsInvoicesScreen: React.FC<ReceiptsInvoicesScreenProps> = ({
   onNavigateHome,
 }) => {
   const lang = business?.language;
+  const isSchoolMode = business?.businessType === 'school';
+  const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
 
   return (
     <div className="space-y-6 pt-2 pb-36 sm:pb-40 animate-fadeIn max-w-2xl mx-auto">
@@ -64,6 +67,15 @@ export const ReceiptsInvoicesScreen: React.FC<ReceiptsInvoicesScreenProps> = ({
           }}
         />
       </div>
+
+      {isSchoolMode && (
+        <SchoolTermBar
+          terms={schoolTerms}
+          activeTerm={activeSchoolTerm}
+          onSelectTerm={setActiveSchoolTerm}
+          compact
+        />
+      )}
 
       {/* Main Two Action Buttons (Identical to original home page card styling) */}
       <div className="space-y-3">

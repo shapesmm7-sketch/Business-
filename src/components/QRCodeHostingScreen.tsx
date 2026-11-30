@@ -66,6 +66,7 @@ import { FlyerQrPosterModal } from './FlyerQrPosterModal';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { CategoryPhotoIcon } from './CategoryPhotoIcon';
 import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
+import { SchoolTermBar, useSchoolTerms } from './SchoolTermBar';
 
 interface QRCodeHostingScreenProps {
   business: BusinessProfile;
@@ -189,6 +190,8 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   onOpenQrScanner,
 }) => {
   const typeConfig = getBusinessTypeConfig(business?.businessType);
+  const isSchoolMode = business?.businessType === 'school';
+  const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
   const sanitizeQrCategory = (cat: QrCategoryId | null | undefined): QrCategoryId | null => {
     if (!cat) return null;
     if (!typeConfig.showHotelMenu && (cat === 'rooms' || cat === 'menu')) {
@@ -2137,6 +2140,15 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
           )}
         </div>
       </div>
+
+      {isSchoolMode && (
+        <SchoolTermBar
+          terms={schoolTerms}
+          activeTerm={activeSchoolTerm}
+          onSelectTerm={setActiveSchoolTerm}
+          compact
+        />
+      )}
 
       {!trialStatus.subscribed && trialStatus.isGracePeriod && (
         <div className="rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 p-3.5 flex items-start justify-between gap-3">

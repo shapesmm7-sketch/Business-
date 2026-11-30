@@ -95,6 +95,7 @@ import {
   StockDisplayMode,
   AppSettings,
   SectorRecord,
+  AdditionalFeeItem,
 } from '../types';
 import { StorageService } from '../services/storage';
 import { AdMobService, ADMOB_UNITS } from '../services/admobService';
@@ -108,6 +109,8 @@ import { jsPDF } from 'jspdf';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { CategoryPhotoIcon, CategoryPhotoKind } from './CategoryPhotoIcon';
 import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
+import { SchoolTermBar, useSchoolTerms, isDateInSchoolTerm } from './SchoolTermBar';
+import { YearFilterBar, YearFilterButton, getYearFilterOptions, matchesYearFilter } from './YearFilterButton';
 import {
   MULTI_UNIT_PRESETS,
   findProductAndUnitByBarcode,
@@ -181,14 +184,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     onCategoryChange?.(currentCategory);
   }, [currentCategory, onCategoryChange]);
 
-  useEffect(() => {
-    setActiveTab(initialTab);
-    setCurrentCategory(resolveCategoryFromTab(initialTab, initialCategory));
-    setLocalEntryOrigin(entryOrigin);
-  }, [initialTab, initialCategory, entryOrigin, resetTick]);
-
   const typeConfig = getBusinessTypeConfig(business?.businessType);
   const isSchoolMode = business?.businessType === 'school';
+  const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
+
+  useEffect(() => {
+    const safeTab = isSchoolMode && initialTab === 'agents' ? 'workers' : initialTab;
+    setActiveTab(safeTab);
+    setCurrentCategory(resolveCategoryFromTab(safeTab, initialCategory));
+    setLocalEntryOrigin(entryOrigin);
+  }, [initialTab, initialCategory, entryOrigin, resetTick, isSchoolMode]);
 
   const getSectionMeta = (
     tab: InventoryTab
@@ -225,7 +230,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         return {
           title: hasCustomType ? invLabels.debtsTitle : (t('debtors', lang) || invLabels.debtsTitle),
           subtitle: invLabels.debtsSub,
-          photoKind: 'debts',
+          photoKind: isSchoolMode ? 'fees' : 'debts',
         };
       case 'report':
         return {
@@ -347,6 +352,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [shoppingSearchQuery, setShoppingSearchQuery] = useState<string>('');
   const [shoppingFilter, setShoppingFilter] = useState<'all' | 'unchecked' | 'checked' | 'hidden'>('all');
   const [shoppingCategoryFilter, setShoppingCategoryFilter] = useState<string>('all');
+  const [shoppingYearFilter, setShoppingYearFilter] = useState<string>('all');
   const [editingShoppingId, setEditingShoppingId] = useState<string | null>(null);
   const [showShoppingForm, setShowShoppingForm] = useState<boolean>(false);
   const [showCategoryForm, setShowCategoryForm] = useState<boolean>(false);
@@ -357,6 +363,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   // Product Category States
   const [productCategories, setProductCategories] = useState<ProductCategory[]>(() => StorageService.getProductCategories());
   const [productCategoryFilter, setProductCategoryFilter] = useState<string>('all');
+  const [stockYearFilter, setStockYearFilter] = useState<string>('all');
   const [showProductCategoryForm, setShowProductCategoryForm] = useState<boolean>(false);
   const [newProductCategoryName, setNewProductCategoryName] = useState<string>('');
   const [newProductCategoryColor, setNewProductCategoryColor] = useState<string>('#64748b');
@@ -470,6 +477,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   // Customer Directory States (rendered below stock section)
   const [customers, setCustomers] = useState<Customer[]>(() => StorageService.getCustomers());
   const [customerSearchQuery, setCustomerSearchQuery] = useState<string>('');
+  const [customerYearFilter, setCustomerYearFilter] = useState<string>('all');
   const [showAddCustomerForm, setShowAddCustomerForm] = useState<boolean>(false);
   const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
   const [custDirectoryName, setCustDirectoryName] = useState<string>('');
@@ -484,6 +492,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   // Business Agent Directory States
   const [agents, setAgents] = useState<BusinessAgent[]>(() => StorageService.getAgents());
   const [agentSearchQuery, setAgentSearchQuery] = useState<string>('');
+  const [agentYearFilter, setAgentYearFilter] = useState<string>('all');
   const [showAddAgentForm, setShowAddAgentForm] = useState<boolean>(false);
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
   const [agentNameInput, setAgentNameInput] = useState<string>('');
@@ -500,6 +509,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   // Business Worker / Staff Directory States
   const [workers, setWorkers] = useState<BusinessWorker[]>(() => StorageService.getWorkers());
   const [workerSearchQuery, setWorkerSearchQuery] = useState<string>('');
+  const [workerYearFilter, setWorkerYearFilter] = useState<string>('all');
   const [showAddWorkerForm, setShowAddWorkerForm] = useState<boolean>(false);
   const [editingWorkerId, setEditingWorkerId] = useState<string | null>(null);
   const [workerNameInput, setWorkerNameInput] = useState<string>('');
@@ -519,7 +529,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const workerFileInputRef = useRef<HTMLInputElement>(null);
   const [expandedWorkerIds, setExpandedWorkerIds] = useState<Record<string, boolean>>({});
   const [managedWorker, setManagedWorker] = useState<BusinessWorker | null>(null);
-  const [managedWorkerInitialTab, setManagedWorkerInitialTab] = useState<'sales' | 'losses' | 'incidents' | 'payroll' | 'analytics' | 'manage_attendance'>('sales');
+  const [managedWorkerInitialTab, setManagedWorkerInitialTab] = useState<'sales' | 'losses' | 'incidents' | 'payroll' | 'analytics' | 'manage_attendance' | 'duties'>('sales');
 
   const toggleWorkerExpand = (id: string) => {
     setExpandedWorkerIds(prev => ({
@@ -612,7 +622,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleSaveCustomer = (e: React.FormEvent) => {
     e.preventDefault();
     if (!custDirectoryName.trim()) {
-      showToast('Please enter customer name');
+      showToast(isSchoolMode ? 'Please enter parent name' : 'Please enter customer name');
       return;
     }
     if (!customerContact.trim()) {
@@ -629,7 +639,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         profilePic: custProfilePic,
         notes: customerNotes.trim() || undefined,
       });
-      showToast('Client details updated & saved to Cloud Storage!');
+      showToast(
+        isSchoolMode
+          ? 'Parent details updated & saved to Cloud Storage!'
+          : 'Client details updated & saved to Cloud Storage!'
+      );
     } else {
       StorageService.addCustomer({
         name: custDirectoryName.trim(),
@@ -639,7 +653,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         profilePic: custProfilePic,
         notes: customerNotes.trim() || undefined,
       });
-      showToast('Client added to directory & saved to Cloud Storage!');
+      showToast(
+        isSchoolMode
+          ? 'Parent added to directory & saved to Cloud Storage!'
+          : 'Client added to directory & saved to Cloud Storage!'
+      );
     }
     AdMobService.showInterstitial('customer_saved');
 
@@ -666,11 +684,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const handleDeleteCustomer = (id: string, name: string) => {
-    showConfirm(`Delete ${name}?`, 'Are you sure you want to remove this client?', () => {
-      StorageService.deleteCustomer(id);
-      refreshData();
-      showToast('Client removed');
-    });
+    showConfirm(
+      `Delete ${name}?`,
+      isSchoolMode ? 'Are you sure you want to remove this parent?' : 'Are you sure you want to remove this client?',
+      () => {
+        StorageService.deleteCustomer(id);
+        refreshData();
+        showToast(isSchoolMode ? 'Parent removed' : 'Client removed');
+      }
+    );
   };
 
   const handleCancelCustomerForm = () => {
@@ -684,10 +706,53 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setShowAddCustomerForm(false);
   };
 
+  const yearFilteredCustomers = useMemo(() => {
+    const termStudentRecords =
+      isSchoolMode && activeSchoolTerm !== 'all'
+        ? schoolStudentRecords.filter((r) =>
+            isDateInSchoolTerm(r.date || r.createdAt?.slice(0, 10), activeSchoolTerm, schoolTerms)
+          )
+        : [];
+    const yearStudentRecords =
+      isSchoolMode && customerYearFilter !== 'all'
+        ? schoolStudentRecords.filter((r) => matchesYearFilter(customerYearFilter, r.date, r.createdAt))
+        : [];
+    const normPhoneTail = (val?: string) => (val || '').replace(/\D/g, '').slice(-9);
+
+    return customers.filter((c) => {
+      if (isSchoolMode && activeSchoolTerm !== 'all') {
+        const custDate = c.createdAt ? c.createdAt.slice(0, 10) : '';
+        const matchesTermByDate = isDateInSchoolTerm(custDate, activeSchoolTerm, schoolTerms);
+        const cPhone = normPhoneTail(c.contact);
+        const cName = c.name.trim().toLowerCase();
+        const matchesTermByStudent = termStudentRecords.some((st) => {
+          const sPhone = normPhoneTail(st.partyPhone);
+          const sName = (st.partyName || '').trim().toLowerCase();
+          return (cPhone && sPhone && cPhone === sPhone) || (cName && sName && cName === sName);
+        });
+        if (!matchesTermByDate && !matchesTermByStudent) return false;
+      }
+      if (customerYearFilter !== 'all') {
+        const matchesYearByDate = matchesYearFilter(customerYearFilter, c.createdAt);
+        const cPhone = normPhoneTail(c.contact);
+        const cName = c.name.trim().toLowerCase();
+        const matchesYearByStudent =
+          isSchoolMode &&
+          yearStudentRecords.some((st) => {
+            const sPhone = normPhoneTail(st.partyPhone);
+            const sName = (st.partyName || '').trim().toLowerCase();
+            return (cPhone && sPhone && cPhone === sPhone) || (cName && sName && cName === sName);
+          });
+        if (!matchesYearByDate && !matchesYearByStudent) return false;
+      }
+      return true;
+    });
+  }, [customers, customerYearFilter, isSchoolMode, activeSchoolTerm, schoolTerms, schoolStudentRecords]);
+
   const filteredCustomers = useMemo(() => {
-    if (!customerSearchQuery.trim()) return customers;
     const q = customerSearchQuery.toLowerCase().trim();
-    return customers.filter(
+    if (!q) return yearFilteredCustomers;
+    return yearFilteredCustomers.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
         (c.location && c.location.toLowerCase().includes(q)) ||
@@ -695,7 +760,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         (c.email && c.email.toLowerCase().includes(q)) ||
         (c.notes && c.notes.toLowerCase().includes(q))
     );
-  }, [customers, customerSearchQuery]);
+  }, [yearFilteredCustomers, customerSearchQuery]);
 
   const handleSaveAgent = (e: React.FormEvent) => {
     e.preventDefault();
@@ -777,10 +842,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setShowAddAgentForm(false);
   };
 
+  const yearFilteredAgents = useMemo(() => {
+    if (agentYearFilter === 'all') return agents;
+    return agents.filter((a) => {
+      if (matchesYearFilter(agentYearFilter, a.createdAt)) return true;
+      return agentLedger.some(
+        (l) => l.agentId === a.id && matchesYearFilter(agentYearFilter, l.date, l.createdAt)
+      );
+    });
+  }, [agents, agentLedger, agentYearFilter]);
+
   const filteredAgents = useMemo(() => {
-    if (!agentSearchQuery.trim()) return agents;
+    if (!agentSearchQuery.trim()) return yearFilteredAgents;
     const q = agentSearchQuery.toLowerCase().trim();
-    return agents.filter(
+    return yearFilteredAgents.filter(
       (a) =>
         a.agentName.toLowerCase().includes(q) ||
         (a.shopName && a.shopName.toLowerCase().includes(q)) ||
@@ -789,7 +864,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         (a.email && a.email.toLowerCase().includes(q)) ||
         (a.notes && a.notes.toLowerCase().includes(q))
     );
-  }, [agents, agentSearchQuery]);
+  }, [yearFilteredAgents, agentSearchQuery]);
 
   const handleSaveWorker = (e: React.FormEvent) => {
     e.preventDefault();
@@ -903,10 +978,28 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setShowAddWorkerForm(false);
   };
 
+  const yearFilteredWorkers = useMemo(() => {
+    const activeTermObj =
+      isSchoolMode && activeSchoolTerm !== 'all'
+        ? schoolTerms.find((term) => term.id === activeSchoolTerm)
+        : undefined;
+
+    return workers.filter((w) => {
+      if (activeTermObj && activeTermObj.endDate) {
+        const startStr = (w.startDate || w.createdAt || '').slice(0, 10);
+        if (startStr && startStr > activeTermObj.endDate) return false;
+      }
+      if (workerYearFilter !== 'all') {
+        if (!matchesYearFilter(workerYearFilter, w.startDate, w.createdAt)) return false;
+      }
+      return true;
+    });
+  }, [workers, workerYearFilter, isSchoolMode, activeSchoolTerm, schoolTerms]);
+
   const filteredWorkers = useMemo(() => {
-    if (!workerSearchQuery.trim()) return workers;
     const q = workerSearchQuery.toLowerCase().trim();
-    return workers.filter(
+    if (!q) return yearFilteredWorkers;
+    return yearFilteredWorkers.filter(
       (w) =>
         w.name.toLowerCase().includes(q) ||
         w.phone.toLowerCase().includes(q) ||
@@ -918,16 +1011,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         (w.workHours && w.workHours.toLowerCase().includes(q)) ||
         (w.notes && w.notes.toLowerCase().includes(q))
     );
-  }, [workers, workerSearchQuery]);
+  }, [yearFilteredWorkers, workerSearchQuery]);
 
   const totalMonthlyPayroll = useMemo(() => {
-    return workers.reduce((acc, w) => {
+    return yearFilteredWorkers.reduce((acc, w) => {
       const sal = w.salary || 0;
       if (w.salaryPeriod === 'daily') return acc + sal * 26;
       if (w.salaryPeriod === 'weekly') return acc + sal * 4.33;
       return acc + sal;
     }, 0);
-  }, [workers]);
+  }, [yearFilteredWorkers]);
 
   /* -------------------------------------------------------------------------- */
   /* TAB 1: ADD PRODUCT FORM STATE                                              */
@@ -1335,7 +1428,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [customerName, setCustomerName] = useState<string>('');
   const [saleSortOrder, setSaleSortOrder] = useState<'latest' | 'amount'>('latest');
   const [saleFilterQuery, setSaleFilterQuery] = useState<string>('');
-  const [saleDateFilter, setSaleDateFilter] = useState<'today' | 'week' | 'month' | 'year' | 'custom' | 'all'>('all');
+  const [saleDateFilter, setSaleDateFilter] = useState<'today' | 'week' | 'month' | 'year' | 'custom-year' | 'custom' | 'all'>('all');
+  const [saleSelectedYear, setSaleSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
   const [saleCustomFilterDate, setSaleCustomFilterDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [showSaleForm, setShowSaleForm] = useState<boolean>(false);
 
@@ -1347,7 +1441,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [expenseAmount, setExpenseAmount] = useState<string>('');
   const [expenseNotes, setExpenseNotes] = useState<string>('');
   const [expenseDate, setExpenseDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
-  const [expenseFilter, setExpenseFilter] = useState<'today' | 'week' | 'month' | 'year' | 'all'>('all');
+  const [expenseFilter, setExpenseFilter] = useState<'today' | 'week' | 'month' | 'year' | 'custom-year' | 'all'>('all');
+  const [expenseSelectedYear, setExpenseSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
   const [showExpenseForm, setShowExpenseForm] = useState<boolean>(false);
 
   const totalRecordedExpenses = useMemo(() => {
@@ -1379,14 +1474,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
     return expenses.filter((exp) => {
       const d = getExpenseDateStr(exp);
+      if (isSchoolMode && !isDateInSchoolTerm(d, activeSchoolTerm, schoolTerms)) return false;
       if (!d) return expenseFilter === 'all';
       if (expenseFilter === 'today') return d === todayStr;
       if (expenseFilter === 'week') return d >= mondayStr && d <= sundayStr;
       if (expenseFilter === 'month') return d.startsWith(thisMonthStr);
       if (expenseFilter === 'year') return d.startsWith(thisYearStr);
+      if (expenseFilter === 'custom-year') return d.startsWith(expenseSelectedYear);
       return true;
     });
-  }, [expenses, expenseFilter]);
+  }, [expenses, expenseFilter, expenseSelectedYear, isSchoolMode, activeSchoolTerm, schoolTerms]);
 
   const filteredExpensesTotal = useMemo(() => {
     return filteredExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
@@ -1411,16 +1508,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
     return sales.reduce((sum, s) => {
       const sDate = (s.date && s.date.length >= 10) ? s.date.substring(0, 10) : (s.createdAt ? s.createdAt.substring(0, 10) : '');
+      if (isSchoolMode && !isDateInSchoolTerm(sDate, activeSchoolTerm, schoolTerms)) return sum;
       if (!sDate) return expenseFilter === 'all' ? sum + (s.totalPrice || 0) : sum;
       let match = false;
       if (expenseFilter === 'today') match = sDate === todayStr;
       else if (expenseFilter === 'week') match = sDate >= mondayStr && sDate <= sundayStr;
       else if (expenseFilter === 'month') match = sDate.startsWith(thisMonthStr);
       else if (expenseFilter === 'year') match = sDate.startsWith(thisYearStr);
+      else if (expenseFilter === 'custom-year') match = sDate.startsWith(expenseSelectedYear);
       else match = true;
       return match ? sum + (s.totalPrice || 0) : sum;
     }, 0);
-  }, [sales, expenseFilter]);
+  }, [sales, expenseFilter, expenseSelectedYear, isSchoolMode, activeSchoolTerm, schoolTerms]);
 
   const filteredNetProfit = useMemo(() => {
     return filteredPeriodSalesTotal - filteredExpensesTotal;
@@ -1714,6 +1813,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [debtColor, setDebtColor] = useState<string>('');
   const [debtAmount, setDebtAmount] = useState<string>('');
   const [debtPaidAmount, setDebtPaidAmount] = useState<string>('');
+  const [debtAdditionalFees, setDebtAdditionalFees] = useState<Array<{ id: string; label: string; amount: string }>>([]);
   const [payingStudentFeeRecord, setPayingStudentFeeRecord] = useState<SectorRecord | null>(null);
   const [studentFeePayInput, setStudentFeePayInput] = useState<string>('');
   const [editingStudentFeeRecord, setEditingStudentFeeRecord] = useState<SectorRecord | null>(null);
@@ -1721,6 +1821,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [editStudentFeeClass, setEditStudentFeeClass] = useState<string>('');
   const [editStudentFeeTotal, setEditStudentFeeTotal] = useState<string>('');
   const [editStudentFeePaid, setEditStudentFeePaid] = useState<string>('');
+  const [editStudentAdditionalFees, setEditStudentAdditionalFees] = useState<Array<{ id: string; label: string; amount: string }>>([]);
   const [debtDescription, setDebtDescription] = useState<string>('');
   const [debtCategoryId, setDebtCategoryId] = useState<string>('');
   const [showDebtCategoryInput, setShowDebtCategoryInput] = useState<boolean>(false);
@@ -1734,7 +1835,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [settleType, setSettleType] = useState<'full' | 'partial'>('full');
   const [partialAmount, setPartialAmount] = useState<string>('');
   const [debtStatusFilter, setDebtStatusFilter] = useState<'all' | 'unpaid' | 'paid'>('all');
-  const [debtTimeFilter, setDebtTimeFilter] = useState<'today' | 'week' | 'month' | 'year' | 'custom' | 'all'>('all');
+  const [debtTimeFilter, setDebtTimeFilter] = useState<'today' | 'week' | 'month' | 'year' | 'custom-year' | 'custom' | 'all'>('all');
+  const [debtSelectedYear, setDebtSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
   const [debtCustomFilterDate, setDebtCustomFilterDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [debtSearchQuery, setDebtSearchQuery] = useState<string>('');
   const [expandedDebts, setExpandedDebts] = useState<Record<string, boolean>>({});
@@ -1764,15 +1866,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
     return debts.filter((d) => {
       const dateStr = (d.date && d.date.length >= 10) ? d.date.substring(0, 10) : (d.createdAt ? d.createdAt.substring(0, 10) : '');
+      if (isSchoolMode && !isDateInSchoolTerm(dateStr, activeSchoolTerm, schoolTerms)) return false;
       if (!dateStr) return debtTimeFilter === 'all';
       if (debtTimeFilter === 'today') return dateStr === todayStr;
       if (debtTimeFilter === 'week') return dateStr >= mondayStr && dateStr <= sundayStr;
       if (debtTimeFilter === 'month') return dateStr.startsWith(thisMonthStr);
       if (debtTimeFilter === 'year') return dateStr.startsWith(thisYearStr);
+      if (debtTimeFilter === 'custom-year') return dateStr.startsWith(debtSelectedYear);
       if (debtTimeFilter === 'custom') return dateStr === debtCustomFilterDate;
       return true;
     });
-  }, [debts, debtTimeFilter, debtCustomFilterDate]);
+  }, [debts, debtTimeFilter, debtSelectedYear, debtCustomFilterDate, isSchoolMode, activeSchoolTerm, schoolTerms]);
 
   const totalOutstandingDebts = useMemo(() => {
     return timeFilteredDebts
@@ -1811,21 +1915,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     );
   }, [isSchoolMode, schoolStudentRecords]);
 
-  const schoolFeeTotals = useMemo(() => {
-    const directBilled = timeFilteredDebts.reduce((sum, d) => sum + d.amount, 0);
-    const ledgerBilled = schoolStudentFeeRecords.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
-    const ledgerPaid = schoolStudentFeeRecords.reduce((sum, r) => sum + (Number(r.amountPaid) || 0), 0);
-    const ledgerBalance = schoolStudentFeeRecords.reduce(
-      (sum, r) => sum + Math.max(0, (Number(r.amount) || 0) - (Number(r.amountPaid) || 0)),
-      0
-    );
-    return {
-      totalFees: directBilled + ledgerBilled,
-      paidFees: totalRecoveredDebts + ledgerPaid,
-      balanceFees: totalOutstandingDebts + ledgerBalance,
-    };
-  }, [timeFilteredDebts, schoolStudentFeeRecords, totalRecoveredDebts, totalOutstandingDebts]);
-
   const timeFilteredSchoolStudents = useMemo(() => {
     if (!isSchoolMode) return [];
     const now = new Date();
@@ -1850,15 +1939,32 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     return schoolStudentRecords.filter((r) => {
       if ((Number(r.amount) || 0) <= 0 && (Number(r.amountPaid) || 0) <= 0) return false;
       const dateStr = (r.date && r.date.length >= 10) ? r.date.substring(0, 10) : (r.createdAt ? r.createdAt.substring(0, 10) : '');
+      if (!isDateInSchoolTerm(dateStr, activeSchoolTerm, schoolTerms)) return false;
       if (!dateStr) return debtTimeFilter === 'all';
       if (debtTimeFilter === 'today') return dateStr === todayStr;
       if (debtTimeFilter === 'week') return dateStr >= mondayStr && dateStr <= sundayStr;
       if (debtTimeFilter === 'month') return dateStr.startsWith(thisMonthStr);
       if (debtTimeFilter === 'year') return dateStr.startsWith(thisYearStr);
+      if (debtTimeFilter === 'custom-year') return dateStr.startsWith(debtSelectedYear);
       if (debtTimeFilter === 'custom') return dateStr === debtCustomFilterDate;
       return true;
     });
-  }, [isSchoolMode, schoolStudentRecords, debtTimeFilter, debtCustomFilterDate]);
+  }, [isSchoolMode, schoolStudentRecords, debtTimeFilter, debtSelectedYear, debtCustomFilterDate, activeSchoolTerm, schoolTerms]);
+
+  const schoolFeeTotals = useMemo(() => {
+    const directBilled = timeFilteredDebts.reduce((sum, d) => sum + d.amount, 0);
+    const ledgerBilled = timeFilteredSchoolStudents.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+    const ledgerPaid = timeFilteredSchoolStudents.reduce((sum, r) => sum + (Number(r.amountPaid) || 0), 0);
+    const ledgerBalance = timeFilteredSchoolStudents.reduce(
+      (sum, r) => sum + Math.max(0, (Number(r.amount) || 0) - (Number(r.amountPaid) || 0)),
+      0
+    );
+    return {
+      totalFees: directBilled + ledgerBilled,
+      paidFees: totalRecoveredDebts + ledgerPaid,
+      balanceFees: totalOutstandingDebts + ledgerBalance,
+    };
+  }, [timeFilteredDebts, timeFilteredSchoolStudents, totalRecoveredDebts, totalOutstandingDebts]);
 
   const totalFeeRecordsCount = timeFilteredDebts.length + timeFilteredSchoolStudents.length;
 
@@ -1925,7 +2031,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleSaveEditedStudentFee = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStudentFeeRecord) return;
-    const tot = parseFloat(editStudentFeeTotal);
+    const baseTuition = Math.max(0, parseFloat(editStudentFeeTotal) || 0);
+    const validExtras: AdditionalFeeItem[] = editStudentAdditionalFees
+      .map((f) => ({
+        id: f.id,
+        label: f.label.trim() || 'Additional Fee',
+        amount: Math.max(0, parseFloat(f.amount) || 0),
+      }))
+      .filter((f) => f.amount > 0);
+    const extrasSum = validExtras.reduce((sum, f) => sum + f.amount, 0);
+    const tot = baseTuition + extrasSum;
     if (isNaN(tot) || tot < 0) {
       showToast('Please enter a valid total fee amount');
       return;
@@ -1939,11 +2054,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       subtitle: editStudentFeeClass.trim() || undefined,
       amount: tot,
       amountPaid: paidVal,
+      additionalFees: validExtras.length > 0 ? validExtras : undefined,
       updatedAt: new Date().toISOString(),
     };
     StorageService.saveSectorRecord(updated);
     showToast(`Fee record for ${updated.title} updated successfully!`);
     setEditingStudentFeeRecord(null);
+    setEditStudentAdditionalFees([]);
     refreshData();
   };
 
@@ -1957,7 +2074,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       showToast(isSchoolMode ? 'Please specify the fee type or term' : 'Please specify the product taken');
       return;
     }
-    const amount = parseFloat(debtAmount);
+    const validAdditionalFees: AdditionalFeeItem[] = isSchoolMode
+      ? debtAdditionalFees
+          .map((f) => ({
+            id: f.id,
+            label: f.label.trim() || 'Additional Fee',
+            amount: Math.max(0, parseFloat(f.amount) || 0),
+          }))
+          .filter((f) => f.amount > 0)
+      : [];
+    const additionalTotal = validAdditionalFees.reduce((sum, f) => sum + f.amount, 0);
+    const baseAmount = Math.max(0, parseFloat(debtAmount) || 0);
+    const amount = baseAmount + additionalTotal;
     if (isNaN(amount) || amount <= 0) {
       showToast('Please enter a valid amount');
       return;
@@ -1982,6 +2110,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         color: debtColor.trim() || undefined,
         amount,
         paidAmount: nextPaid,
+        additionalFees: validAdditionalFees.length > 0 ? validAdditionalFees : undefined,
         status: nextStatus,
         description: debtDescription.trim() || undefined,
         categoryId: debtCategoryId || undefined,
@@ -2004,6 +2133,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         size: debtSize.trim() || undefined,
         color: debtColor.trim() || undefined,
         amount,
+        additionalFees: validAdditionalFees.length > 0 ? validAdditionalFees : undefined,
         description: debtDescription.trim() || undefined,
         categoryId: debtCategoryId || undefined,
         date: debtDate,
@@ -2031,6 +2161,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setDebtColor('');
     setDebtAmount('');
     setDebtPaidAmount('');
+    setDebtAdditionalFees([]);
     setDebtDescription('');
     setDebtCategoryId('');
     setShowDebtCategoryInput(false);
@@ -2041,6 +2172,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const startEditDebt = (debt: InventoryDebt) => {
+    const existingExtras = (debt.additionalFees || []).map((f) => ({
+      id: f.id,
+      label: f.label,
+      amount: String(f.amount || ''),
+    }));
+    const extrasSum = (debt.additionalFees || []).reduce((sum, f) => sum + (Number(f.amount) || 0), 0);
+    const baseAmt = Math.max(0, (Number(debt.amount) || 0) - extrasSum);
+
     setEditingDebtId(debt.id);
     setShowDebtForm(true);
     setDebtCustomerName(debt.customerName);
@@ -2049,8 +2188,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setDebtQuantity(debt.quantity || 1);
     setDebtSize(debt.size || '');
     setDebtColor(debt.color || '');
-    setDebtAmount(String(debt.amount));
+    setDebtAmount(String(baseAmt));
     setDebtPaidAmount(debt.paidAmount !== undefined ? String(debt.paidAmount) : '');
+    setDebtAdditionalFees(existingExtras);
     setDebtDescription(debt.description || '');
     setDebtCategoryId(debt.categoryId || '');
     setShowDebtCategoryInput(false);
@@ -2071,6 +2211,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setDebtColor('');
     setDebtAmount('');
     setDebtPaidAmount('');
+    setDebtAdditionalFees([]);
     setDebtDescription('');
     setDebtCategoryId('');
     setShowDebtCategoryInput(false);
@@ -2341,12 +2482,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     },
   });
 
+  const yearFilteredProducts = useMemo(() => {
+    return products.filter((p) => {
+      if (isSchoolMode && activeSchoolTerm !== 'all') {
+        const pDate = p.createdAt ? p.createdAt.slice(0, 10) : '';
+        if (!isDateInSchoolTerm(pDate, activeSchoolTerm, schoolTerms)) return false;
+      }
+      if (stockYearFilter !== 'all') {
+        if (!matchesYearFilter(stockYearFilter, p.createdAt, p.updatedAt)) return false;
+      }
+      return true;
+    });
+  }, [products, stockYearFilter, isSchoolMode, activeSchoolTerm, schoolTerms]);
+
   const stockAnalytics = useMemo(() => {
     let totalItems = 0;
     let totalCostValue = 0;
     let totalRetailValue = 0;
 
-    products.forEach((p) => {
+    yearFilteredProducts.forEach((p) => {
       const val = getProductStockValuation(p);
       totalItems = roundStockQty(totalItems + val.baseQty);
       totalCostValue = roundCurrency(totalCostValue + val.totalCostValue);
@@ -2359,10 +2513,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       totalRetailValue,
       potentialProfit: roundCurrency(totalRetailValue - totalCostValue),
     };
-  }, [products]);
+  }, [yearFilteredProducts]);
+
+  const stockLowCount = useMemo(
+    () => yearFilteredProducts.filter((p) => p.quantity > 0 && p.quantity < 5).length,
+    [yearFilteredProducts]
+  );
+
+  const stockOutCount = useMemo(
+    () => yearFilteredProducts.filter((p) => p.quantity <= 0).length,
+    [yearFilteredProducts]
+  );
 
   const filteredProducts = useMemo(() => {
-    return products.filter((p) => {
+    return yearFilteredProducts.filter((p) => {
       const q = stockSearch.trim().toLowerCase();
       const matchUnitBarcode =
         Array.isArray(p.unitConfigs) &&
@@ -2392,7 +2556,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
       return true;
     });
-  }, [products, stockSearch, stockFilter, productCategoryFilter]);
+  }, [yearFilteredProducts, stockSearch, stockFilter, productCategoryFilter]);
 
   const handleConfirmRestock = () => {
     if (!restockModalProduct || restockQtyInput <= 0) return;
@@ -2700,9 +2864,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     );
   };
 
+  const yearFilteredShoppingList = useMemo(() => {
+    return shoppingList.filter((item) => {
+      if (isSchoolMode && activeSchoolTerm !== 'all') {
+        const iDate = item.createdAt ? item.createdAt.slice(0, 10) : '';
+        if (!isDateInSchoolTerm(iDate, activeSchoolTerm, schoolTerms)) return false;
+      }
+      if (shoppingYearFilter !== 'all') {
+        if (!matchesYearFilter(shoppingYearFilter, item.createdAt)) return false;
+      }
+      return true;
+    });
+  }, [shoppingList, shoppingYearFilter, isSchoolMode, activeSchoolTerm, schoolTerms]);
+
   // Filter and search shopping list items
   const filteredShoppingList = useMemo(() => {
-    return shoppingList.filter((item) => {
+    return yearFilteredShoppingList.filter((item) => {
       // Hidden filter handling
       if (shoppingFilter === 'hidden') {
         if (!item.hidden) return false;
@@ -2728,14 +2905,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       }
       return true;
     });
-  }, [shoppingList, shoppingFilter, shoppingCategoryFilter, shoppingSearchQuery]);
+  }, [yearFilteredShoppingList, shoppingFilter, shoppingCategoryFilter, shoppingSearchQuery]);
 
   // Calculate total budget (strictly active non-hidden items)
   const shoppingBudgetSummary = useMemo(() => {
     let totalEstimated = 0;
     let checkedEstimated = 0;
 
-    shoppingList.filter((item) => !item.hidden).forEach((item) => {
+    yearFilteredShoppingList.filter((item) => !item.hidden).forEach((item) => {
       const price = item.estimatedPrice || 0;
       // Extract numeric prefix from quantity e.g. "5 kg" -> 5
       const qtyNum = parseFloat(item.quantity) || 1;
@@ -2748,7 +2925,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     });
 
     return { totalEstimated, checkedEstimated };
-  }, [shoppingList]);
+  }, [yearFilteredShoppingList]);
 
   // Combined sales list: Merges inventory sales with staff sales records
   const allSalesCombined = useMemo(() => {
@@ -2777,9 +2954,28 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   /* -------------------------------------------------------------------------- */
   /* TAB 4: REPORT STATE                                                        */
   /* -------------------------------------------------------------------------- */
-  const [reportTimeFilter, setReportTimeFilter] = useState<'today' | 'week' | 'month' | 'year' | 'custom' | 'all'>('all');
+  const [reportTimeFilter, setReportTimeFilter] = useState<'today' | 'week' | 'month' | 'year' | 'custom-year' | 'custom' | 'all'>('all');
+  const [reportSelectedYear, setReportSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
   const [reportCustomFilterDate, setReportCustomFilterDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [reportMetricView, setReportMetricView] = useState<'sales' | 'profit'>('sales');
+
+  const availableInventoryYears = useMemo(
+    () =>
+      getYearFilterOptions([
+        ...products.map((p) => p.createdAt || p.updatedAt),
+        ...sales.map((s) => s.date || s.createdAt),
+        ...expenses.map((e) => e.date || e.createdAt),
+        ...debts.map((d) => d.date || d.createdAt),
+        ...schoolStudentRecords.map((r) => r.date || r.createdAt),
+        ...shoppingList.map((s) => s.createdAt),
+        ...agentLedger.map((a) => a.date || a.createdAt),
+        ...staffSales.map((s) => s.date || s.createdAt),
+        ...workers.map((w) => w.startDate || w.createdAt),
+        ...customers.map((c) => c.createdAt),
+        ...agents.map((a) => a.createdAt),
+      ]),
+    [products, sales, expenses, debts, schoolStudentRecords, shoppingList, agentLedger, staffSales, workers, customers, agents]
+  );
 
   const periodSales = useMemo(() => {
     const now = new Date();
@@ -2802,16 +2998,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     return allSalesCombined
       .filter((s) => {
         const sDate = s.date || (s.createdAt ? s.createdAt.split('T')[0] : '');
+        if (isSchoolMode && !isDateInSchoolTerm(sDate, activeSchoolTerm, schoolTerms)) return false;
         if (!sDate) return reportTimeFilter === 'all';
         if (reportTimeFilter === 'today') return sDate === todayStr;
         if (reportTimeFilter === 'week') return sDate >= mondayStr && sDate <= sundayStr;
         if (reportTimeFilter === 'month') return sDate.startsWith(thisMonthStr);
         if (reportTimeFilter === 'year') return sDate.startsWith(thisYearStr);
+        if (reportTimeFilter === 'custom-year') return sDate.startsWith(reportSelectedYear);
         if (reportTimeFilter === 'custom') return sDate === reportCustomFilterDate;
         return true;
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [allSalesCombined, reportTimeFilter, reportCustomFilterDate]);
+  }, [allSalesCombined, reportTimeFilter, reportSelectedYear, reportCustomFilterDate, isSchoolMode, activeSchoolTerm, schoolTerms]);
 
   const periodTotalSales = useMemo(() => {
     return periodSales.reduce((acc, s) => acc + s.totalPrice, 0);
@@ -2845,6 +3043,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       if (reportTimeFilter === 'week') return dStr >= mondayStr && dStr <= sundayStr;
       if (reportTimeFilter === 'month') return dStr.startsWith(thisMonthStr);
       if (reportTimeFilter === 'year') return dStr.startsWith(thisYearStr);
+      if (reportTimeFilter === 'custom-year') return dStr.startsWith(reportSelectedYear);
       if (reportTimeFilter === 'custom') return dStr === reportCustomFilterDate;
       return true;
     };
@@ -2872,7 +3071,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       totalRemainingBalance,
       agentBreakdown,
     };
-  }, [agents, agentLedger, reportTimeFilter, reportCustomFilterDate]);
+  }, [agents, agentLedger, reportTimeFilter, reportSelectedYear, reportCustomFilterDate]);
 
   // Per-Worker Staff Sales & Performance Analytics for Report Period
   const workerPeriodSalesAnalytics = useMemo(() => {
@@ -2893,11 +3092,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     const thisYearStr = `${curYear}`;
 
     const isDateMatch = (dStr: string) => {
+      if (isSchoolMode && !isDateInSchoolTerm(dStr, activeSchoolTerm, schoolTerms)) return false;
       if (!dStr) return reportTimeFilter === 'all';
       if (reportTimeFilter === 'today') return dStr === todayStr;
       if (reportTimeFilter === 'week') return dStr >= mondayStr && dStr <= sundayStr;
       if (reportTimeFilter === 'month') return dStr.startsWith(thisMonthStr);
       if (reportTimeFilter === 'year') return dStr.startsWith(thisYearStr);
+      if (reportTimeFilter === 'custom-year') return dStr.startsWith(reportSelectedYear);
       if (reportTimeFilter === 'custom') return dStr === reportCustomFilterDate;
       return true;
     };
@@ -2922,7 +3123,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       totalStaffCommissions,
       workerBreakdown,
     };
-  }, [workers, staffSales, reportTimeFilter, reportCustomFilterDate]);
+  }, [workers, staffSales, reportTimeFilter, reportSelectedYear, reportCustomFilterDate, isSchoolMode, activeSchoolTerm, schoolTerms]);
 
   const reportMetrics = useMemo(() => {
     const now = new Date();
@@ -2942,11 +3143,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     const thisYearStr = `${curYear}`;
 
     const isDateMatch = (dStr: string) => {
+      if (isSchoolMode && !isDateInSchoolTerm(dStr, activeSchoolTerm, schoolTerms)) return false;
       if (!dStr) return reportTimeFilter === 'all';
       if (reportTimeFilter === 'today') return dStr === todayStr;
       if (reportTimeFilter === 'week') return dStr >= mondayStr && dStr <= sundayStr;
       if (reportTimeFilter === 'month') return dStr.startsWith(thisMonthStr);
       if (reportTimeFilter === 'year') return dStr.startsWith(thisYearStr);
+      if (reportTimeFilter === 'custom-year') return dStr.startsWith(reportSelectedYear);
       if (reportTimeFilter === 'custom') return dStr === reportCustomFilterDate;
       return true;
     };
@@ -2975,7 +3178,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       totalDebtsPaid,
       totalShoppingCost
     };
-  }, [sales, expenses, debts, shoppingList, reportTimeFilter, reportCustomFilterDate]);
+  }, [sales, expenses, debts, shoppingList, reportTimeFilter, reportSelectedYear, reportCustomFilterDate, isSchoolMode, activeSchoolTerm, schoolTerms]);
 
   // Dynamic Chart Breakdown according to active timeframe filter
   const reportChartData = useMemo(() => {
@@ -3042,14 +3245,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       };
     }
 
-    if (reportTimeFilter === 'year') {
+    if (reportTimeFilter === 'year' || reportTimeFilter === 'custom-year') {
+      const targetYear = reportTimeFilter === 'custom-year' ? (Number(reportSelectedYear) || curYear) : curYear;
       const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
       const items = months.map((mName, idx) => {
-        const mPrefix = `${curYear}-${String(idx + 1).padStart(2, '0')}`;
+        const mPrefix = `${targetYear}-${String(idx + 1).padStart(2, '0')}`;
         const mSales = periodSales.filter((s) => (s.date || (s.createdAt ? s.createdAt.split('T')[0] : '')).startsWith(mPrefix));
         return {
           label: mName,
-          tooltip: `${mName} ${curYear}`,
+          tooltip: `${mName} ${targetYear}`,
           sales: mSales.reduce((acc, s) => acc + s.totalPrice, 0),
           profit: mSales.reduce((acc, s) => acc + s.profit, 0),
         };
@@ -3057,8 +3261,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
       return {
         items,
-        chartTitle: `${curYear} MONTHLY BREAKDOWN`,
-        subtitle: `Full Year ${curYear}`,
+        chartTitle: `${targetYear} MONTHLY BREAKDOWN`,
+        subtitle: `Full Year ${targetYear}`,
       };
     }
 
@@ -3105,7 +3309,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       chartTitle: 'DAILY SALES',
       subtitle: monthName,
     };
-  }, [periodSales, reportTimeFilter, reportCustomFilterDate]);
+  }, [periodSales, reportTimeFilter, reportSelectedYear, reportCustomFilterDate]);
 
   const maxChartValue = useMemo(() => {
     let max = 0;
@@ -3138,11 +3342,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     return allSalesCombined
       .filter((s) => {
         const sDate = s.date || (s.createdAt ? s.createdAt.split('T')[0] : '');
+        if (isSchoolMode && !isDateInSchoolTerm(sDate, activeSchoolTerm, schoolTerms)) return false;
         if (!sDate) return saleDateFilter === 'all';
         if (saleDateFilter === 'today') return sDate === todayStr;
         if (saleDateFilter === 'week') return sDate >= mondayStr && sDate <= sundayStr;
         if (saleDateFilter === 'month') return sDate.startsWith(thisMonthStr);
         if (saleDateFilter === 'year') return sDate.startsWith(thisYearStr);
+        if (saleDateFilter === 'custom-year') return sDate.startsWith(saleSelectedYear);
         if (saleDateFilter === 'custom') return sDate === saleCustomFilterDate;
         return true;
       })
@@ -3157,7 +3363,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         if (saleSortOrder === 'amount') return b.totalPrice - a.totalPrice;
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
-  }, [allSalesCombined, saleDateFilter, saleCustomFilterDate, saleFilterQuery, saleSortOrder]);
+  }, [allSalesCombined, saleDateFilter, saleSelectedYear, saleCustomFilterDate, saleFilterQuery, saleSortOrder, isSchoolMode, activeSchoolTerm, schoolTerms]);
 
   const totalSalesAmountForPeriod = useMemo(() => {
     return filteredSalesList.reduce((sum, s) => sum + (s.totalPrice || 0), 0);
@@ -3172,6 +3378,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     if (reportTimeFilter === 'week') return "This Week's Report";
     if (reportTimeFilter === 'month') return "This Month's Report";
     if (reportTimeFilter === 'year') return "This Year's Report";
+    if (reportTimeFilter === 'custom-year') return `${reportSelectedYear} Report`;
     if (reportTimeFilter === 'custom') {
       return `Report for ${new Date(reportCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`;
     }
@@ -3183,6 +3390,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     if (saleDateFilter === 'week') return "This Week's Sales";
     if (saleDateFilter === 'month') return "This Month's Sales";
     if (saleDateFilter === 'year') return "This Year's Sales";
+    if (saleDateFilter === 'custom-year') return `${saleSelectedYear} Sales`;
     if (saleDateFilter === 'custom') {
       return `Sales for ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`;
     }
@@ -3194,18 +3402,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     if (expenseFilter === 'week') return "This Week's Expenses";
     if (expenseFilter === 'month') return "This Month's Expenses";
     if (expenseFilter === 'year') return "This Year's Expenses";
+    if (expenseFilter === 'custom-year') return `${expenseSelectedYear} Expenses`;
     return 'All Time Expenses';
   };
 
   const getDebtPeriodTitle = () => {
-    if (debtTimeFilter === 'today') return "Today's Debts";
-    if (debtTimeFilter === 'week') return "This Week's Debts";
-    if (debtTimeFilter === 'month') return "This Month's Debts";
-    if (debtTimeFilter === 'year') return "This Year's Debts";
+    if (debtTimeFilter === 'today') return isSchoolMode ? "Today's Fees" : "Today's Debts";
+    if (debtTimeFilter === 'week') return isSchoolMode ? "This Week's Fees" : "This Week's Debts";
+    if (debtTimeFilter === 'month') return isSchoolMode ? "This Month's Fees" : "This Month's Debts";
+    if (debtTimeFilter === 'year') return isSchoolMode ? "This Year's Fees" : "This Year's Debts";
+    if (debtTimeFilter === 'custom-year') return `${debtSelectedYear} ${isSchoolMode ? 'Fees' : 'Debts'}`;
     if (debtTimeFilter === 'custom') {
-      return `Debts for ${new Date(debtCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`;
+      return `${isSchoolMode ? 'Fees' : 'Debts'} for ${new Date(debtCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`;
     }
-    return 'All Time Debts';
+    return isSchoolMode ? 'All Time Fees' : 'All Time Debts';
   };
 
   const handleSaveShoppingListPhoto = async () => {
@@ -3213,7 +3423,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       showToast('Generating shopping list photo...');
       await ensureStoragePermission();
 
-      const activeItems = shoppingList.filter((item) => {
+      const activeItems = yearFilteredShoppingList.filter((item) => {
         if (item.hidden) return false;
         if (shoppingCategoryFilter !== 'all' && item.categoryId !== shoppingCategoryFilter) return false;
         if (shoppingFilter === 'unchecked' && item.checked) return false;
@@ -3630,14 +3840,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           ];
         });
       } else if (section === 'customers') {
-        reportTitle = 'CLIENT DIRECTORY REPORT';
+        reportTitle = isSchoolMode ? 'PARENTS DIRECTORY REPORT' : 'CLIENT DIRECTORY REPORT';
         summaryCards = [
-          { label: 'TOTAL CLIENTS', value: `${filteredCustomers.length}` },
-          { label: 'ACTIVE DEBTS', value: `${unpaidDebtsCount} clients`, color: '#d97706' },
+          { label: isSchoolMode ? 'TOTAL PARENTS' : 'TOTAL CLIENTS', value: `${filteredCustomers.length}` },
+          {
+            label: isSchoolMode ? 'PENDING FEES' : 'ACTIVE DEBTS',
+            value: `${unpaidDebtsCount} ${isSchoolMode ? 'records' : 'clients'}`,
+            color: '#d97706',
+          },
         ];
         columns = [
           { header: '#', x: boxX + 16, align: 'left' },
-          { header: 'CLIENT NAME', x: boxX + 60, align: 'left' },
+          { header: isSchoolMode ? 'PARENT NAME' : 'CLIENT NAME', x: boxX + 60, align: 'left' },
           { header: 'CONTACT / PHONE', x: boxX + 320, align: 'left' },
           { header: 'LOCATION / NOTES', x: boxX + 520, align: 'left' },
           { header: 'DATE', x: boxX + boxWidth - 16, align: 'right' },
@@ -3684,7 +3898,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           { header: 'BUY/SELL', x: boxX + 580, align: 'right' },
           { header: 'VALUE', x: boxX + boxWidth - 16, align: 'right' },
         ];
-        rows = products.map(p => {
+        rows = yearFilteredProducts.map(p => {
           const cat = productCategories.find(c => c.id === p.categoryId)?.name || 'General';
           const val = getProductStockValuation(p);
           return [
@@ -4126,7 +4340,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       // 0. CLIENT DIRECTORY REPORT (ONLY CLIENTS)
       // -------------------------------------------------------------
       if (section === 'customers') {
-        const reportTitle = 'CLIENT DIRECTORY & CONTACTS LIST';
+        const reportTitle = isSchoolMode ? 'PARENTS DIRECTORY & CONTACTS LIST' : 'CLIENT DIRECTORY & CONTACTS LIST';
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(16);
         doc.text(reportTitle, pageWidth / 2, y, { align: 'center' });
@@ -4146,11 +4360,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(11);
-        doc.text('Client Summary', margin, y);
+        doc.text(isSchoolMode ? 'Parent Summary' : 'Client Summary', margin, y);
         y += 6;
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(9);
-        doc.text(`Total Clients on Record: ${filteredCustomers.length}`, margin, y);
+        doc.text(`${isSchoolMode ? 'Total Parents on Record' : 'Total Clients on Record'}: ${filteredCustomers.length}`, margin, y);
         y += 8;
 
         // Table headers
@@ -4167,7 +4381,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         const colDate = margin + 155;
 
         doc.text('#', colIdx, y + 5);
-        doc.text('CLIENT NAME', colName, y + 5);
+        doc.text(isSchoolMode ? 'PARENT NAME' : 'CLIENT NAME', colName, y + 5);
         doc.text('CONTACT / PHONE', colContact, y + 5);
         doc.text('LOCATION / ADDRESS', colLoc, y + 5);
         doc.text('DATE ADDED', colDate, y + 5);
@@ -4177,7 +4391,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         doc.setFont('helvetica', 'normal');
 
         if (filteredCustomers.length === 0) {
-          doc.text('No clients registered yet.', margin + 4, y + 5);
+          doc.text(isSchoolMode ? 'No parents registered yet.' : 'No clients registered yet.', margin + 4, y + 5);
           y += 8;
         } else {
           filteredCustomers.forEach((c, index) => {
@@ -4199,9 +4413,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         }
 
         const dateStr = new Date().toISOString().split('T')[0];
-        const pdfFilename = `Client_Directory_${dateStr}.pdf`;
+        const pdfFilename = `${isSchoolMode ? 'Parent_Directory' : 'Client_Directory'}_${dateStr}.pdf`;
         applyReportFooter(doc);
-        const res = await saveJsPdf(doc, pdfFilename, 'Client Directory');
+        const res = await saveJsPdf(doc, pdfFilename, isSchoolMode ? 'Parent Directory' : 'Client Directory');
         if (res.success) {
           showToast(res.message);
         } else {
@@ -4214,7 +4428,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       // 1. SHOPPING LIST REPORT (ONLY SHOPPING LIST ITEMS)
       // -------------------------------------------------------------
       if (section === 'shoppingList') {
-        const activeShoppingList = shoppingList.filter((item) => {
+        const activeShoppingList = yearFilteredShoppingList.filter((item) => {
           if (item.hidden) return false;
           if (shoppingCategoryFilter !== 'all' && item.categoryId !== shoppingCategoryFilter) return false;
           if (shoppingFilter === 'unchecked' && item.checked) return false;
@@ -4597,7 +4811,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           });
         }
 
-        const pdfFilename = `Sales_Report_${saleDateFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
+        const pdfFilename = `Sales_Report_${saleDateFilter === 'custom-year' ? saleSelectedYear : saleDateFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
         applyReportFooter(doc);
         const res = await saveJsPdf(doc, pdfFilename, 'Sales Report');
         if (res.success) {
@@ -4637,7 +4851,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         y += 6;
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(9);
-        doc.text(`Total Product Types (SKUs): ${products.length}  |  Total Base Units in Stock: ${formatQtyNumber(stockAnalytics.totalItems)}`, margin, y);
+        doc.text(`Total Product Types (SKUs): ${yearFilteredProducts.length}  |  Total Base Units in Stock: ${formatQtyNumber(stockAnalytics.totalItems)}`, margin, y);
         y += 5;
         doc.text(`Total Cost Value: ${currency} ${stockAnalytics.totalCostValue.toLocaleString()}`, margin, y);
         y += 5;
@@ -4646,8 +4860,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         const potentialProfit = stockAnalytics.potentialProfit;
         doc.text(`Potential Gross Profit: ${currency} ${potentialProfit.toLocaleString()}`, margin, y);
         y += 5;
-        const inStockCount = products.filter((p) => p.quantity > 0).length;
-        doc.text(`Stock Status: ${inStockCount} In-Stock, ${stats.lowStockCount} Low-Stock (<5), ${stats.outOfStockCount} Out-of-Stock`, margin, y);
+        const inStockCount = yearFilteredProducts.filter((p) => p.quantity > 0).length;
+        doc.text(`Stock Status: ${inStockCount} In-Stock, ${stockLowCount} Low-Stock (<5), ${stockOutCount} Out-of-Stock`, margin, y);
         y += 10;
 
         // Stock Table Header
@@ -4672,11 +4886,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
         doc.setFont('courier', 'normal');
 
-        if (products.length === 0) {
+        if (yearFilteredProducts.length === 0) {
           doc.text('No products in stock.', margin, y);
           y += 6;
         } else {
-          products.forEach((p) => {
+          yearFilteredProducts.forEach((p) => {
             if (y > 270) {
               doc.addPage();
               y = 20;
@@ -4813,7 +5027,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           doc.text(`TOTAL: ${currency} ${filteredExpensesTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, margin + 120, y);
         }
 
-        const pdfFilename = `Expenses_Report_${expenseFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
+        const pdfFilename = `Expenses_Report_${expenseFilter === 'custom-year' ? expenseSelectedYear : expenseFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
         applyReportFooter(doc);
         const res = await saveJsPdf(doc, pdfFilename, 'Expenses Report');
         if (res.success) {
@@ -4917,7 +5131,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           });
         }
 
-        const pdfFilename = `Debts_Report_${debtTimeFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
+        const pdfFilename = `Debts_Report_${debtTimeFilter === 'custom-year' ? debtSelectedYear : debtTimeFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
         applyReportFooter(doc);
         const res = await saveJsPdf(doc, pdfFilename, 'Debts Report');
         if (res.success) {
@@ -4969,8 +5183,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       y += 5;
       doc.text(`Stock Asset Value: ${currency} ${stockAnalytics.totalCostValue.toLocaleString()} (${stockAnalytics.totalItems} units available)`, margin, y);
       y += 5;
-      doc.text(`Agent Owed Balance: ${currency} ${agentPeriodAnalytics.totalRemainingBalance.toLocaleString()} (${agentPeriodAnalytics.totalConsignmentTaken.toLocaleString()} taken)`, margin, y);
-      y += 5;
+      if (!isSchoolMode) {
+        doc.text(`Agent Owed Balance: ${currency} ${agentPeriodAnalytics.totalRemainingBalance.toLocaleString()} (${agentPeriodAnalytics.totalConsignmentTaken.toLocaleString()} taken)`, margin, y);
+        y += 5;
+      }
       doc.text(`Customer Outstanding Debts: ${currency} ${totalOutstandingDebts.toLocaleString()}`, margin, y);
       y += 10;
 
@@ -5070,54 +5286,56 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       });
 
       // Agent Consignment & Ledger Overview Table
-      y += 8;
-      if (y > 240) {
-        doc.addPage();
-        y = 20;
-      }
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
-      doc.text('Agent Consignment & Ledger Summary', margin, y);
-      y += 6;
-      doc.setFont('courier', 'bold');
-      doc.setFontSize(8);
-
-      doc.text('AGENT', margin, y);
-      doc.text('SHOP/LOC', margin + 50, y);
-      doc.text('TAKEN VALUE', margin + 95, y);
-      doc.text('CASH PAID', margin + 130, y);
-      doc.text('OWED BAL', margin + 160, y);
-
-      y += 2;
-      doc.line(margin, y, pageWidth - margin, y);
-      y += 4;
-
-      doc.setFont('courier', 'normal');
-
-      agentPeriodAnalytics.agentBreakdown.forEach((ab) => {
-        if (y > 270) {
+      if (!isSchoolMode) {
+        y += 8;
+        if (y > 240) {
           doc.addPage();
           y = 20;
-          doc.setFont('courier', 'bold');
-          doc.text('AGENT', margin, y);
-          doc.text('SHOP/LOC', margin + 50, y);
-          doc.text('TAKEN VALUE', margin + 95, y);
-          doc.text('CASH PAID', margin + 130, y);
-          doc.text('OWED BAL', margin + 160, y);
-          y += 2;
-          doc.line(margin, y, pageWidth - margin, y);
-          y += 4;
-          doc.setFont('courier', 'normal');
         }
-        const name = ab.agent.agentName.length > 22 ? ab.agent.agentName.substring(0, 20) + '..' : ab.agent.agentName;
-        const shop = (ab.agent.shopName || '-').length > 20 ? (ab.agent.shopName || '-').substring(0, 18) + '..' : (ab.agent.shopName || '-');
-        doc.text(name, margin, y);
-        doc.text(shop, margin + 50, y);
-        doc.text(`${ab.takenValue.toLocaleString()}`, margin + 95, y);
-        doc.text(`${ab.cashPaid.toLocaleString()}`, margin + 130, y);
-        doc.text(`${ab.remainingBalance.toLocaleString()}`, margin + 160, y);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.text('Agent Consignment & Ledger Summary', margin, y);
+        y += 6;
+        doc.setFont('courier', 'bold');
+        doc.setFontSize(8);
+
+        doc.text('AGENT', margin, y);
+        doc.text('SHOP/LOC', margin + 50, y);
+        doc.text('TAKEN VALUE', margin + 95, y);
+        doc.text('CASH PAID', margin + 130, y);
+        doc.text('OWED BAL', margin + 160, y);
+
+        y += 2;
+        doc.line(margin, y, pageWidth - margin, y);
         y += 4;
-      });
+
+        doc.setFont('courier', 'normal');
+
+        agentPeriodAnalytics.agentBreakdown.forEach((ab) => {
+          if (y > 270) {
+            doc.addPage();
+            y = 20;
+            doc.setFont('courier', 'bold');
+            doc.text('AGENT', margin, y);
+            doc.text('SHOP/LOC', margin + 50, y);
+            doc.text('TAKEN VALUE', margin + 95, y);
+            doc.text('CASH PAID', margin + 130, y);
+            doc.text('OWED BAL', margin + 160, y);
+            y += 2;
+            doc.line(margin, y, pageWidth - margin, y);
+            y += 4;
+            doc.setFont('courier', 'normal');
+          }
+          const name = ab.agent.agentName.length > 22 ? ab.agent.agentName.substring(0, 20) + '..' : ab.agent.agentName;
+          const shop = (ab.agent.shopName || '-').length > 20 ? (ab.agent.shopName || '-').substring(0, 18) + '..' : (ab.agent.shopName || '-');
+          doc.text(name, margin, y);
+          doc.text(shop, margin + 50, y);
+          doc.text(`${ab.takenValue.toLocaleString()}`, margin + 95, y);
+          doc.text(`${ab.cashPaid.toLocaleString()}`, margin + 130, y);
+          doc.text(`${ab.remainingBalance.toLocaleString()}`, margin + 160, y);
+          y += 4;
+        });
+      }
 
       // Staff Sales & Performance Overview Table
       y += 8;
@@ -5169,7 +5387,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         y += 4;
       });
 
-      const pdfFilename = `Business_Report_${reportTimeFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
+      const pdfFilename = `Business_Report_${reportTimeFilter === 'custom-year' ? reportSelectedYear : reportTimeFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
       applyReportFooter(doc);
       const res = await saveJsPdf(doc, pdfFilename, 'Business Report');
       if (res.success) {
@@ -6273,6 +6491,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
       {/* TAB CONTENT CONTAINER */}
       <div className="max-w-xl mx-auto w-full px-4 pt-4 flex-1">
+        {isSchoolMode && currentCategory !== null && (
+          <div className="mb-3">
+            <SchoolTermBar
+              terms={schoolTerms}
+              activeTerm={activeSchoolTerm}
+              onSelectTerm={setActiveSchoolTerm}
+              compact
+            />
+          </div>
+        )}
         {/* MAIN INVENTORY SCREEN BODY: PRODUCTS, MONEY, PEOPLE */}
         {currentCategory === null && (
           <div className="space-y-5 py-1 animate-fadeIn pb-8">
@@ -6381,7 +6609,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
                 >
                   <CategoryPhotoIcon
-                    kind="debts"
+                    kind={isSchoolMode ? 'fees' : 'debts'}
                     className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
                     alt={typeConfig.inventoryLabels.debtsTitle}
                   />
@@ -6417,7 +6645,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
                 {t('people_category', business?.language) || 'PEOPLE'}
               </h2>
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+              <div className={`grid ${isSchoolMode ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 sm:gap-3`}>
                 <button
                   id="btn-inv-card-clients"
                   type="button"
@@ -6438,25 +6666,27 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </span>
                 </button>
 
-                <button
-                  id="btn-inv-card-agent"
-                  type="button"
-                  onClick={() => {
-                    setLocalEntryOrigin('inventory');
-                    setCurrentCategory('people');
-                    setActiveTab('agents');
-                  }}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <CategoryPhotoIcon
-                    kind="agent"
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt="Agent"
-                  />
-                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                    Agent
-                  </span>
-                </button>
+                {!isSchoolMode && (
+                  <button
+                    id="btn-inv-card-agent"
+                    type="button"
+                    onClick={() => {
+                      setLocalEntryOrigin('inventory');
+                      setCurrentCategory('people');
+                      setActiveTab('agents');
+                    }}
+                    className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <CategoryPhotoIcon
+                      kind="agent"
+                      className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                      alt="Agent"
+                    />
+                    <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                      Agent
+                    </span>
+                  </button>
+                )}
 
                 <button
                   id="btn-inv-card-staff"
@@ -7229,14 +7459,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             {/* Other sections shown only after sales have been added */}
             {sales.length > 0 && (
               <>
-                {/* Timeframe Filter Buttons: Today | This Week | This Month | This Year | All Time */}
+                {/* Timeframe Filter Buttons: Today | This Week | This Month | This Year | Year | All Time */}
             <div className="bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex items-center gap-1 overflow-x-auto no-scrollbar">
               {[
                 { id: 'today', label: 'Today' },
                 { id: 'week', label: 'This Week' },
                 { id: 'month', label: 'This Month' },
                 { id: 'year', label: 'This Year' },
-                { id: 'all', label: 'All Time' },
               ].map((f) => {
                 const active = saleDateFilter === f.id;
                 return (
@@ -7255,6 +7484,29 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </button>
                 );
               })}
+              <YearFilterButton
+                id="btn-sale-filter-custom-year"
+                variant="inventory"
+                active={saleDateFilter === 'custom-year'}
+                selectedYear={saleSelectedYear}
+                years={availableInventoryYears}
+                onSelectYear={(yr) => {
+                  setSaleSelectedYear(yr);
+                  setSaleDateFilter('custom-year');
+                }}
+              />
+              <button
+                id="btn-sale-filter-all"
+                type="button"
+                onClick={() => setSaleDateFilter('all')}
+                className={`flex-1 min-w-[72px] py-2 px-2.5 rounded-xl font-bold text-xs text-center transition whitespace-nowrap ${
+                  saleDateFilter === 'all'
+                    ? 'bg-[#0E6A33] dark:bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                }`}
+              >
+                All Time
+              </button>
             </div>
 
             {/* Sales Stats Summary Card */}
@@ -7288,6 +7540,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   {saleDateFilter === 'week' && "This Week's Sales"}
                   {saleDateFilter === 'month' && "This Month's Sales"}
                   {saleDateFilter === 'year' && "This Year's Sales"}
+                  {saleDateFilter === 'custom-year' && `${saleSelectedYear} Sales`}
                   {saleDateFilter === 'custom' && `Sales for ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`}
                   {saleDateFilter === 'all' && 'All Sales'} • {filteredSalesList.length} records
                 </span>
@@ -7352,6 +7605,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     {saleDateFilter === 'week' && 'No sales recorded this week.'}
                     {saleDateFilter === 'month' && 'No sales recorded this month.'}
                     {saleDateFilter === 'year' && 'No sales recorded this year.'}
+                    {saleDateFilter === 'custom-year' && `No sales recorded in ${saleSelectedYear}.`}
                     {saleDateFilter === 'custom' && `No sales recorded on ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}.`}
                     {saleDateFilter === 'all' && 'No sales recorded yet.'}
                   </p>
@@ -7470,6 +7724,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {currentCategory === 'products' && activeTab === 'stock' && (
           <div className="space-y-2 animate-fadeIn pb-6">
+            <YearFilterBar
+              id="stock-year-filter"
+              selectedYear={stockYearFilter}
+              years={availableInventoryYears}
+              onChange={setStockYearFilter}
+            />
+
             {/* Inline Add Product Form */}
             {showAddProductInline && (
               <div className="mb-4">
@@ -7505,6 +7766,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </button>
                 </div>
               )
+            ) : yearFilteredProducts.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 text-center border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-2.5">
+                <div className="w-12 h-12 mx-auto rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
+                  <Package className="w-6 h-6" />
+                </div>
+                <h4 className="text-sm font-extrabold text-slate-800 dark:text-white">
+                  No products recorded in {stockYearFilter}
+                </h4>
+                <p className="text-xs text-slate-400">
+                  Switch to All Years or select another year to view your stock items.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setStockYearFilter('all')}
+                  className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold shadow-sm transition"
+                >
+                  Show All Years
+                </button>
+              </div>
             ) : (
               /* Populated Stock Manager */
               <div className="space-y-2">
@@ -7513,7 +7793,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <div className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-sky-100 dark:border-slate-800 shadow-sm flex flex-col justify-center">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">{t('items_available', business?.language)}</span>
                     <span className="text-lg font-black text-slate-800 dark:text-white">{formatQtyNumber(stockAnalytics.totalItems)}</span>
-                    <span className="text-[10px] text-slate-400 font-medium">Base units across {products.length} items</span>
+                    <span className="text-[10px] text-slate-400 font-medium">Base units across {yearFilteredProducts.length} items</span>
                   </div>
                   <div className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-sky-100 dark:border-slate-800 shadow-sm flex flex-col justify-center">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">{t('total_stock_cost', business?.language)}</span>
@@ -7747,12 +8027,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     >
                       <span>All Categories</span>
                       <span className="bg-slate-200/50 dark:bg-slate-700 px-1.5 rounded-full text-[9px]">
-                        {products.length}
+                        {yearFilteredProducts.length}
                       </span>
                     </button>
 
                     {productCategories.map((cat) => {
-                      const count = products.filter((prod) => prod.categoryId === cat.id).length;
+                      const count = yearFilteredProducts.filter((prod) => prod.categoryId === cat.id).length;
                       const isSelected = productCategoryFilter === cat.id;
                       return (
                         <div key={cat.id} className="flex items-center gap-1 shrink-0">
@@ -7866,7 +8146,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      All ({products.length})
+                      All ({yearFilteredProducts.length})
                     </button>
                     <button
                       type="button"
@@ -7877,7 +8157,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      In Stock ({products.filter((p) => p.quantity > 0).length})
+                      In Stock ({yearFilteredProducts.filter((p) => p.quantity > 0).length})
                     </button>
                     <button
                       type="button"
@@ -7888,7 +8168,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      Low Stock ({stats.lowStockCount})
+                      Low Stock ({stockLowCount})
                     </button>
                     <button
                       type="button"
@@ -7899,7 +8179,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      Out ({stats.outOfStockCount})
+                      Out ({stockOutCount})
                     </button>
                   </div>
                 </div>
@@ -8438,6 +8718,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       {expenseFilter === 'week' && "This Week's Expenses"}
                       {expenseFilter === 'month' && "This Month's Expenses"}
                       {expenseFilter === 'year' && "This Year's Expenses"}
+                      {expenseFilter === 'custom-year' && `${expenseSelectedYear} Expenses`}
                       {expenseFilter === 'all' && 'Total Expenses (All Time)'}
                     </span>
                     <span className="text-lg sm:text-xl font-extrabold text-rose-600 dark:text-rose-400 font-mono mt-0.5 block">
@@ -8454,14 +8735,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </div>
                 </div>
 
-                {/* Timeframe Filter Buttons: Today | This Week | This Month | This Year | All Time */}
+                {/* Timeframe Filter Buttons: Today | This Week | This Month | This Year | Year | All Time */}
                 <div className="bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex items-center gap-1 overflow-x-auto no-scrollbar">
                   {[
                     { id: 'today', label: 'Today' },
                     { id: 'week', label: 'This Week' },
                     { id: 'month', label: 'This Month' },
                     { id: 'year', label: 'This Year' },
-                    { id: 'all', label: 'All Time' },
                   ].map((f) => {
                     const active = expenseFilter === f.id;
                     return (
@@ -8480,6 +8760,29 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       </button>
                     );
                   })}
+                  <YearFilterButton
+                    id="btn-expense-filter-custom-year"
+                    variant="inventory"
+                    active={expenseFilter === 'custom-year'}
+                    selectedYear={expenseSelectedYear}
+                    years={availableInventoryYears}
+                    onSelectYear={(yr) => {
+                      setExpenseSelectedYear(yr);
+                      setExpenseFilter('custom-year');
+                    }}
+                  />
+                  <button
+                    id="btn-expense-filter-all"
+                    type="button"
+                    onClick={() => setExpenseFilter('all')}
+                    className={`flex-1 min-w-[72px] py-2 px-2.5 rounded-xl font-bold text-xs text-center transition whitespace-nowrap ${
+                      expenseFilter === 'all'
+                        ? 'bg-[#0E6A33] dark:bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    All Time
+                  </button>
                 </div>
 
                 {/* Expenses History List */}
@@ -8490,6 +8793,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       {expenseFilter === 'week' && "This Week's Expenses"}
                       {expenseFilter === 'month' && "This Month's Expenses"}
                       {expenseFilter === 'year' && "This Year's Expenses"}
+                      {expenseFilter === 'custom-year' && `${expenseSelectedYear} Expenses`}
                       {expenseFilter === 'all' && 'All Expenses'} • {filteredExpenses.length} records
                     </span>
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -8529,6 +8833,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 ? 'this week'
                                 : expenseFilter === 'month'
                                 ? 'this month'
+                                : expenseFilter === 'custom-year'
+                                ? expenseSelectedYear
                                 : 'this year'
                             }.`}
                       </p>
@@ -8667,7 +8973,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
 
                 <form onSubmit={handleSaveDebt} className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className={`grid grid-cols-1 ${isSchoolMode ? '' : 'sm:grid-cols-2'} gap-2.5`}>
                     {/* 1. Debtor / Student Name */}
                     <div>
                       <div className="flex items-center justify-between mb-0.5">
@@ -8697,21 +9003,23 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       </div>
                     </div>
 
-                    {/* 2. Phone Number */}
-                    <div>
-                      <PhoneInputField
-                        id="input-debt-phone"
-                        label={
-                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            {isSchoolMode ? 'Parent / Guardian Phone' : 'Phone Number'}
-                          </span>
-                        }
-                        value={debtPhone}
-                        onChange={(val) => setDebtPhone(val)}
-                        placeholder="700 123 456"
-                        compact
-                      />
-                    </div>
+                    {/* 2. Phone Number (Hidden in School mode) */}
+                    {!isSchoolMode && (
+                      <div>
+                        <PhoneInputField
+                          id="input-debt-phone"
+                          label={
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              Phone Number
+                            </span>
+                          }
+                          value={debtPhone}
+                          onChange={(val) => setDebtPhone(val)}
+                          placeholder="700 123 456"
+                          compact
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* 3. Product Taken / Fee Type */}
@@ -8816,92 +9124,96 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                   </div>
 
-                  {/* Category (Optional) */}
-                  <div>
-                    <div className="flex items-center justify-between mb-0.5">
-                      <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        Category
-                      </label>
-                      {debtCategoryId && (
-                        <button
-                          type="button"
-                          onClick={() => setDebtCategoryId('')}
-                          className="text-[10px] text-rose-500 hover:underline"
-                        >
-                          Clear Category
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex gap-2">
-                      <select
-                        id="select-debt-category"
-                        aria-label="Debt Category"
-                        value={debtCategoryId}
-                        onChange={(e) => setDebtCategoryId(e.target.value)}
-                        className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-xs focus:ring-1.5 focus:ring-sky-500 focus:outline-none"
-                      >
-                        <option value="">No Category / General</option>
-                        {productCategories.map((cat) => (
-                          <option key={cat.id} value={cat.id}>
-                            {cat.name}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        id="btn-new-debt-category"
-                        type="button"
-                        onClick={() => setShowDebtCategoryInput(!showDebtCategoryInput)}
-                        className="px-2.5 py-1.5 bg-sky-50 dark:bg-slate-800 border border-sky-100 dark:border-slate-700 text-sky-600 dark:text-sky-400 font-extrabold text-xs rounded-xl flex items-center justify-center gap-1 transition active:scale-95 shrink-0"
-                        title="Create new category"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span className="text-[11px]">New</span>
-                      </button>
-                    </div>
-
-                    {/* Inline Quick Category Creation for Debt Form */}
-                    {showDebtCategoryInput && (
-                      <div className="mt-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2 animate-fadeIn">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                          Create New Category
-                        </span>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={debtQuickCategoryName}
-                            onChange={(e) => setDebtQuickCategoryName(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                handleCreateDebtQuickCategory();
-                              }
-                            }}
-                            placeholder="e.g. Groceries, Shoes, Electronics..."
-                            className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500"
-                          />
+                  {/* Category (Optional - Hidden in School mode) */}
+                  {!isSchoolMode && (
+                    <div>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Category
+                        </label>
+                        {debtCategoryId && (
                           <button
                             type="button"
-                            onClick={handleCreateDebtQuickCategory}
-                            className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs rounded-lg transition shadow-xs"
+                            onClick={() => setDebtCategoryId('')}
+                            className="text-[10px] text-rose-500 hover:underline"
                           >
-                            Add
+                            Clear Category
                           </button>
-                        </div>
+                        )}
                       </div>
-                    )}
-                  </div>
+                      <div className="flex gap-2">
+                        <select
+                          id="select-debt-category"
+                          aria-label="Debt Category"
+                          value={debtCategoryId}
+                          onChange={(e) => setDebtCategoryId(e.target.value)}
+                          className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-xs focus:ring-1.5 focus:ring-sky-500 focus:outline-none"
+                        >
+                          <option value="">No Category / General</option>
+                          {productCategories.map((cat) => (
+                            <option key={cat.id} value={cat.id}>
+                              {cat.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          id="btn-new-debt-category"
+                          type="button"
+                          onClick={() => setShowDebtCategoryInput(!showDebtCategoryInput)}
+                          className="px-2.5 py-1.5 bg-sky-50 dark:bg-slate-800 border border-sky-100 dark:border-slate-700 text-sky-600 dark:text-sky-400 font-extrabold text-xs rounded-xl flex items-center justify-center gap-1 transition active:scale-95 shrink-0"
+                          title="Create new category"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span className="text-[11px]">New</span>
+                        </button>
+                      </div>
+
+                      {/* Inline Quick Category Creation for Debt Form */}
+                      {showDebtCategoryInput && (
+                        <div className="mt-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2 animate-fadeIn">
+                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                            Create New Category
+                          </span>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={debtQuickCategoryName}
+                              onChange={(e) => setDebtQuickCategoryName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleCreateDebtQuickCategory();
+                                }
+                              }}
+                              placeholder="e.g. Groceries, Shoes, Electronics..."
+                              className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleCreateDebtQuickCategory}
+                              className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs rounded-lg transition shadow-xs"
+                            >
+                              Add
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {/* 4. Total Amount / Total Fee */}
+                    {/* 4. Total Amount / School Tuition Fee */}
                     <div>
                       <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
-                        {isSchoolMode ? `Total Fee (${currency}) *` : `Amount (${currency}) *`}
+                        {isSchoolMode
+                          ? `School Fee (${currency})${debtAdditionalFees.some((f) => (parseFloat(f.amount) || 0) > 0) ? '' : ' *'}`
+                          : `Amount (${currency}) *`}
                       </label>
                       <input
                         type="number"
                         step="any"
                         min="0"
-                        required
+                        required={!(isSchoolMode && debtAdditionalFees.some((f) => (parseFloat(f.amount) || 0) > 0))}
                         value={debtAmount}
                         onChange={(e) => setDebtAmount(e.target.value)}
                         placeholder="0.00"
@@ -8926,16 +9238,150 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                   </div>
 
-                  {(parseFloat(debtAmount) > 0) && (
-                    <div className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-slate-500 dark:text-slate-400">
-                        {isSchoolMode ? 'Fee Balance:' : 'Remaining Balance:'}
-                      </span>
-                      <span className="font-mono font-extrabold text-amber-600 dark:text-amber-400">
-                        {currency} {Math.max(0, (parseFloat(debtAmount) || 0) - (parseFloat(debtPaidAmount) || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                      </span>
+                  {/* Additional Fees Section (School Mode only) */}
+                  {isSchoolMode && (
+                    <div className="space-y-2 pt-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Other Fees (Registration, Admission, Uniform, etc.)
+                        </span>
+                        <button
+                          id="btn-debt-add-additional-fee"
+                          type="button"
+                          onClick={() =>
+                            setDebtAdditionalFees((prev) => [
+                              ...prev,
+                              {
+                                id: `dfee-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                label: '',
+                                amount: '',
+                              },
+                            ])
+                          }
+                          className="px-2.5 py-1 rounded-xl bg-[#EAF6EC] dark:bg-emerald-950/70 hover:bg-[#DCF0DF] dark:hover:bg-emerald-900/70 text-[#0E6A33] dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10px] font-extrabold inline-flex items-center gap-1 transition active:scale-95 cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-3 h-3 stroke-[2.5]" />
+                          <span>Additional Fee</span>
+                        </button>
+                      </div>
+
+                      {debtAdditionalFees.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-2">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {['Registration', 'Admission', 'Uniform Fee', 'Exam Fee', 'Development'].map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() =>
+                                  setDebtAdditionalFees((prev) => {
+                                    const emptyIdx = prev.findIndex((item) => !item.label.trim());
+                                    if (emptyIdx !== -1) {
+                                      return prev.map((item, idx) =>
+                                        idx === emptyIdx ? { ...item, label: preset } : item
+                                      );
+                                    }
+                                    return [
+                                      ...prev,
+                                      {
+                                        id: `dfee-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                        label: preset,
+                                        amount: '',
+                                      },
+                                    ];
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-emerald-400 hover:text-[#0E6A33] dark:hover:text-emerald-300 transition cursor-pointer"
+                              >
+                                + {preset}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="space-y-1.5">
+                            {debtAdditionalFees.map((extra, idx) => (
+                              <div key={extra.id} className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={extra.label}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDebtAdditionalFees((prev) =>
+                                      prev.map((item, i) => (i === idx ? { ...item, label: val } : item))
+                                    );
+                                  }}
+                                  placeholder="e.g. Registration, Uniform"
+                                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-emerald-500"
+                                />
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  value={extra.amount}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDebtAdditionalFees((prev) =>
+                                      prev.map((item, i) => (i === idx ? { ...item, amount: val } : item))
+                                    );
+                                  }}
+                                  placeholder={`0 (${currency})`}
+                                  className="w-24 sm:w-28 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono font-bold focus:outline-none focus:ring-1.5 focus:ring-emerald-500"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDebtAdditionalFees((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                  className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 transition shrink-0"
+                                  title="Remove additional fee"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
+
+                  {(() => {
+                    const baseAmt = Math.max(0, parseFloat(debtAmount) || 0);
+                    const extrasAmt = isSchoolMode
+                      ? debtAdditionalFees.reduce((sum, f) => sum + Math.max(0, parseFloat(f.amount) || 0), 0)
+                      : 0;
+                    const combinedTotal = baseAmt + extrasAmt;
+                    if (combinedTotal <= 0) return null;
+                    const paidVal = Math.max(0, parseFloat(debtPaidAmount) || 0);
+                    const bal = Math.max(0, combinedTotal - paidVal);
+                    return (
+                      <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 space-y-1 text-[11px]">
+                        {isSchoolMode && extrasAmt > 0 && (
+                          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                            <span>School Fee + Additional Fees:</span>
+                            <span className="font-mono font-semibold">
+                              {currency} {baseAmt.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })} + {currency} {extrasAmt.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                        )}
+                        {isSchoolMode && extrasAmt > 0 && (
+                          <div className="flex items-center justify-between font-extrabold text-slate-800 dark:text-slate-100">
+                            <span>Total Fee:</span>
+                            <span className="font-mono text-[#0E6A33] dark:text-emerald-400">
+                              {currency} {combinedTotal.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-500 dark:text-slate-400">
+                            {isSchoolMode ? 'Fee Balance:' : 'Remaining Balance:'}
+                          </span>
+                          <span className="font-mono font-extrabold text-amber-600 dark:text-amber-400">
+                            {currency} {bal.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {/* 5. Date Taken */}
@@ -9045,6 +9491,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     {debtTimeFilter === 'week' && (isSchoolMode ? "This Week's Fees" : "This Week's Debts")}
                     {debtTimeFilter === 'month' && (isSchoolMode ? "This Month's Fees" : "This Month's Debts")}
                     {debtTimeFilter === 'year' && (isSchoolMode ? "This Year's Fees" : "This Year's Debts")}
+                    {debtTimeFilter === 'custom-year' && `${debtSelectedYear} ${isSchoolMode ? 'Fees' : 'Debts'}`}
                     {debtTimeFilter === 'custom' && `${isSchoolMode ? 'Fees' : 'Debts'} for ${new Date(debtCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`}
                     {debtTimeFilter === 'all' && (isSchoolMode ? 'Fee Records' : 'All Debts')} • {totalFeeRecordsCount} records
                   </span>
@@ -9093,14 +9540,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </div>
                 </div>
 
-                {/* 2. Days Filter (Today | This Week | This Month | This Year | All Time) */}
+                {/* 2. Days Filter (Today | This Week | This Month | This Year | Year | All Time) */}
                 <div className="bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex items-center gap-1 overflow-x-auto no-scrollbar">
                   {[
                     { id: 'today', label: 'Today' },
                     { id: 'week', label: 'This Week' },
                     { id: 'month', label: 'This Month' },
                     { id: 'year', label: 'This Year' },
-                    { id: 'all', label: 'All Time' },
                   ].map((f) => {
                     const active = debtTimeFilter === f.id;
                     return (
@@ -9119,6 +9565,29 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       </button>
                     );
                   })}
+                  <YearFilterButton
+                    id="btn-debt-filter-custom-year"
+                    variant="inventory"
+                    active={debtTimeFilter === 'custom-year'}
+                    selectedYear={debtSelectedYear}
+                    years={availableInventoryYears}
+                    onSelectYear={(yr) => {
+                      setDebtSelectedYear(yr);
+                      setDebtTimeFilter('custom-year');
+                    }}
+                  />
+                  <button
+                    id="btn-debt-filter-all"
+                    type="button"
+                    onClick={() => setDebtTimeFilter('all')}
+                    className={`flex-1 min-w-[72px] py-2 px-2.5 rounded-xl font-bold text-xs text-center transition whitespace-nowrap ${
+                      debtTimeFilter === 'all'
+                        ? 'bg-[#0E6A33] dark:bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    All Time
+                  </button>
                 </div>
 
                 {/* 3. Dashboard Summary Cards */}
@@ -9295,11 +9764,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const existingExtras = (stu.additionalFees || []).map((f) => ({
+                                    id: f.id,
+                                    label: f.label,
+                                    amount: String(f.amount || ''),
+                                  }));
+                                  const extrasSum = (stu.additionalFees || []).reduce(
+                                    (sum, f) => sum + (Number(f.amount) || 0),
+                                    0
+                                  );
+                                  const baseTuition = Math.max(0, (Number(stu.amount) || 0) - extrasSum);
                                   setEditingStudentFeeRecord(stu);
                                   setEditStudentFeeName(stu.title);
                                   setEditStudentFeeClass(stu.subtitle || '');
-                                  setEditStudentFeeTotal(String(stu.amount || ''));
+                                  setEditStudentFeeTotal(String(baseTuition));
                                   setEditStudentFeePaid(String(stu.amountPaid || ''));
+                                  setEditStudentAdditionalFees(existingExtras);
                                 }}
                                 className="p-1.5 text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition"
                                 title="Edit student fee record"
@@ -9328,6 +9808,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 </span>
                               </div>
                             </div>
+                            {stu.additionalFees && stu.additionalFees.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                                {stu.additionalFees.map((extra) => (
+                                  <span
+                                    key={extra.id}
+                                    className="px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/70 dark:border-emerald-800/60 text-[9px] font-bold text-[#0E6A33] dark:text-emerald-300"
+                                  >
+                                    +{extra.label}: {currency} {extra.amount.toLocaleString()}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -9339,7 +9831,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 <div className="space-y-2 pt-1">
 
               {/* High-Density Compact Debt / Fee Cards */}
-              {filteredDebts.length === 0 && (!isSchoolMode || schoolStudentFeeRecords.length === 0) ? (
+              {filteredDebts.length === 0 && (!isSchoolMode || filteredSchoolStudents.length === 0) ? (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 text-center text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-800 shadow-2xs">
                   <p className="text-xs font-medium">
                     {debtTimeFilter === 'all'
@@ -9359,6 +9851,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             ? 'this week'
                             : debtTimeFilter === 'month'
                             ? 'this month'
+                            : debtTimeFilter === 'custom-year'
+                            ? debtSelectedYear
                             : 'this year'
                         }.`}
                   </p>
@@ -9497,6 +9991,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   <Package className="w-3 h-3 text-sky-600 shrink-0" />
                                   <span className="truncate">{debt.productTaken}</span>
                                 </span>
+                                {debt.additionalFees && debt.additionalFees.length > 0 && debt.additionalFees.map((extra) => (
+                                  <span
+                                    key={extra.id}
+                                    className="px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/70 dark:border-emerald-800/60 text-[#0E6A33] dark:text-emerald-300 font-bold text-[9px] shrink-0"
+                                  >
+                                    +{extra.label}: {currency} {extra.amount.toLocaleString()}
+                                  </span>
+                                ))}
                                 {debt.quantity && debt.quantity > 1 && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 font-extrabold text-[9px] shrink-0">
                                     Qty: {debt.quantity}
@@ -9718,6 +10220,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
             </div>
 
+            <YearFilterBar
+              id="shopping-year-filter"
+              selectedYear={shoppingYearFilter}
+              years={availableInventoryYears}
+              onChange={setShoppingYearFilter}
+            />
+
             {/* If no items have been added yet, show only the Add Shopping Item button */}
             {shoppingList.length === 0 && (
               <button
@@ -9745,8 +10254,26 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </button>
             )}
 
+            {shoppingList.length > 0 && yearFilteredShoppingList.length === 0 && (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 text-center border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-2.5">
+                <p className="text-sm font-extrabold text-slate-800 dark:text-white">
+                  No shopping items in {shoppingYearFilter}
+                </p>
+                <p className="text-xs text-slate-400">
+                  Switch back to All Years or add an item for this year.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShoppingYearFilter('all')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold shadow-sm transition"
+                >
+                  Show All Years
+                </button>
+              </div>
+            )}
+
             {/* Other sections shown only after shopping list items have been added */}
-            {shoppingList.length > 0 && (
+            {yearFilteredShoppingList.length > 0 && (
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-sm border border-sky-100 dark:border-slate-800">
                 <div className="grid grid-cols-3 gap-2 text-center">
                   <div className="border-r border-slate-100 dark:border-slate-800 pr-1">
@@ -9770,19 +10297,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       {t('to_buy', business?.language)}
                     </span>
                     <span className="text-sm font-extrabold font-mono text-amber-500 block mt-0.5">
-                      {shoppingList.filter((item) => !item.checked).length} items
+                      {yearFilteredShoppingList.filter((item) => !item.checked).length} items
                     </span>
                   </div>
                 </div>
 
                 {/* Progress Bar */}
-                {shoppingList.length > 0 && (
+                {yearFilteredShoppingList.length > 0 && (
                   <div className="mt-3">
                     <div className="flex justify-between items-center text-[10px] text-slate-400 font-semibold mb-1">
                       <span>{t('shopping_progress', business?.language)}</span>
                       <span>
                         {Math.round(
-                          (shoppingList.filter((i) => i.checked).length / shoppingList.length) * 100
+                          (yearFilteredShoppingList.filter((i) => i.checked).length / yearFilteredShoppingList.length) * 100
                         )}
                         % {t('completed', business?.language)}
                       </span>
@@ -9792,7 +10319,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         className="bg-emerald-500 h-1.5 rounded-full transition-all duration-300"
                         style={{
                           width: `${
-                            (shoppingList.filter((i) => i.checked).length / shoppingList.length) * 100
+                            (yearFilteredShoppingList.filter((i) => i.checked).length / yearFilteredShoppingList.length) * 100
                           }%`,
                         }}
                       />
@@ -10190,7 +10717,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             )}
 
             {/* List & Filtering Section (Shown only after items have been added) */}
-            {shoppingList.length > 0 && (
+            {yearFilteredShoppingList.length > 0 && (
               <div className="space-y-2">
                 <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between">
                   <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
@@ -10203,7 +10730,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 border border-slate-200 dark:border-slate-800'
                       }`}
                     >
-                      {t('all_filter', business?.language)} ({shoppingList.filter((i) => !i.hidden).length})
+                      {t('all_filter', business?.language)} ({yearFilteredShoppingList.filter((i) => !i.hidden).length})
                     </button>
                     <button
                       type="button"
@@ -10214,7 +10741,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 border border-slate-200 dark:border-slate-800'
                       }`}
                     >
-                      {t('to_buy_filter', business?.language)} ({shoppingList.filter((i) => !i.checked && !i.hidden).length})
+                      {t('to_buy_filter', business?.language)} ({yearFilteredShoppingList.filter((i) => !i.checked && !i.hidden).length})
                     </button>
                     <button
                       type="button"
@@ -10225,7 +10752,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 border border-slate-200 dark:border-slate-800'
                       }`}
                     >
-                      {t('completed_filter', business?.language)} ({shoppingList.filter((i) => i.checked && !i.hidden).length})
+                      {t('completed_filter', business?.language)} ({yearFilteredShoppingList.filter((i) => i.checked && !i.hidden).length})
                     </button>
                     <button
                       type="button"
@@ -10236,7 +10763,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 border border-slate-200 dark:border-slate-800'
                       }`}
                     >
-                      {t('hidden_filter', business?.language)} ({shoppingList.filter((i) => i.hidden).length})
+                      {t('hidden_filter', business?.language)} ({yearFilteredShoppingList.filter((i) => i.hidden).length})
                     </button>
                   </div>
 
@@ -10279,12 +10806,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     >
                       <span>{t('all_categories', business?.language)}</span>
                       <span className="bg-slate-200/50 dark:bg-slate-700 px-1.5 rounded-full text-[9px]">
-                        {shoppingList.length}
+                        {yearFilteredShoppingList.length}
                       </span>
                     </button>
 
                     {shoppingCategories.map((cat) => {
-                      const count = shoppingList.filter((item) => item.categoryId === cat.id).length;
+                      const count = yearFilteredShoppingList.filter((item) => item.categoryId === cat.id).length;
                       const isSelected = shoppingCategoryFilter === cat.id;
                       return (
                         <div key={cat.id} className="flex items-center gap-1 shrink-0">
@@ -10609,14 +11136,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
             ) : (
               <>
-                {/* Timeframe Filter Buttons: Today | This Week | This Month | This Year | All Time */}
+                {/* Timeframe Filter Buttons: Today | This Week | This Month | This Year | Year | All Time */}
                 <div className="bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex items-center gap-1 overflow-x-auto no-scrollbar">
                   {[
                     { id: 'today', label: t('today', business?.language) },
                     { id: 'week', label: t('this_week', business?.language) },
                     { id: 'month', label: t('this_month', business?.language) },
                     { id: 'year', label: t('this_year', business?.language) },
-                    { id: 'all', label: t('all_time', business?.language) || 'All Time' },
                   ].map((f) => {
                     const active = reportTimeFilter === f.id;
                     return (
@@ -10635,6 +11161,29 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       </button>
                     );
                   })}
+                  <YearFilterButton
+                    id="btn-report-filter-custom-year"
+                    variant="inventory"
+                    active={reportTimeFilter === 'custom-year'}
+                    selectedYear={reportSelectedYear}
+                    years={availableInventoryYears}
+                    onSelectYear={(yr) => {
+                      setReportSelectedYear(yr);
+                      setReportTimeFilter('custom-year');
+                    }}
+                  />
+                  <button
+                    id="btn-report-filter-all"
+                    type="button"
+                    onClick={() => setReportTimeFilter('all')}
+                    className={`flex-1 min-w-[72px] py-2 px-2.5 rounded-xl font-bold text-xs text-center transition whitespace-nowrap ${
+                      reportTimeFilter === 'all'
+                        ? 'bg-[#0E6A33] dark:bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    {t('all_time', business?.language) || 'All Time'}
+                  </button>
                 </div>
 
             {/* Top Period Header & Action Controls */}
@@ -10787,17 +11336,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
 
               {/* Agent Consignment Balance Owed */}
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-md border border-sky-100 dark:border-slate-800">
-                <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                  Agent Owed Bal
-                </span>
-                <span className="text-lg font-extrabold text-amber-600 dark:text-amber-400 font-mono mt-1 block">
-                  {currency} {agentPeriodAnalytics.totalRemainingBalance.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                </span>
-                <span className="text-[10px] text-slate-400 font-medium block mt-0.5">
-                  {agentPeriodAnalytics.totalConsignmentTaken > 0 ? `${currency} ${agentPeriodAnalytics.totalConsignmentTaken.toLocaleString()} taken` : '0 consigned'}
-                </span>
-              </div>
+              {!isSchoolMode && (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-md border border-sky-100 dark:border-slate-800">
+                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Agent Owed Bal
+                  </span>
+                  <span className="text-lg font-extrabold text-amber-600 dark:text-amber-400 font-mono mt-1 block">
+                    {currency} {agentPeriodAnalytics.totalRemainingBalance.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-medium block mt-0.5">
+                    {agentPeriodAnalytics.totalConsignmentTaken > 0 ? `${currency} ${agentPeriodAnalytics.totalConsignmentTaken.toLocaleString()} taken` : '0 consigned'}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* DAILY / PERIOD BREAKDOWN Chart Card */}
@@ -10879,99 +11430,101 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </div>
 
             {/* AGENT CONSIGNMENT & AUDIT ANALYTICS CARD */}
-            <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-lg border border-sky-100 dark:border-slate-800 space-y-3">
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
-                    <Briefcase className="w-4 h-4" />
+            {!isSchoolMode && (
+              <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-lg border border-sky-100 dark:border-slate-800 space-y-3">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
+                      <Briefcase className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="font-extrabold text-xs uppercase tracking-wider text-slate-800 dark:text-white">
+                        Agent Consignment & Ledger Analytics
+                      </h4>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                        Consignment stock taken, cash paid & outstanding balance owed
+                      </span>
+                    </div>
                   </div>
-                  <div>
-                    <h4 className="font-extrabold text-xs uppercase tracking-wider text-slate-800 dark:text-white">
-                      Agent Consignment & Ledger Analytics
-                    </h4>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                      Consignment stock taken, cash paid & outstanding balance owed
+                  <span className="text-xs font-extrabold font-mono text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/80 px-2.5 py-1 rounded-xl">
+                    {agentPeriodAnalytics.agentBreakdown.length} Agents
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 py-1">
+                  <div className="p-2.5 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-100 dark:border-slate-800 text-center">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Consigned Taken</span>
+                    <span className="text-sm font-black text-slate-800 dark:text-white font-mono mt-0.5 block">
+                      {currency} {agentPeriodAnalytics.totalConsignmentTaken.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-emerald-50/60 dark:bg-emerald-950/30 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 text-center">
+                    <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider block">Cash Paid</span>
+                    <span className="text-sm font-black text-emerald-700 dark:text-emerald-400 font-mono mt-0.5 block">
+                      {currency} {agentPeriodAnalytics.totalCashPaid.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-amber-50/60 dark:bg-amber-950/30 rounded-2xl border border-amber-100 dark:border-amber-900/40 text-center">
+                    <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider block">Owed Balance</span>
+                    <span className="text-sm font-black text-amber-700 dark:text-amber-400 font-mono mt-0.5 block">
+                      {currency} {agentPeriodAnalytics.totalRemainingBalance.toLocaleString()}
                     </span>
                   </div>
                 </div>
-                <span className="text-xs font-extrabold font-mono text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/80 px-2.5 py-1 rounded-xl">
-                  {agentPeriodAnalytics.agentBreakdown.length} Agents
-                </span>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 py-1">
-                <div className="p-2.5 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-100 dark:border-slate-800 text-center">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Consigned Taken</span>
-                  <span className="text-sm font-black text-slate-800 dark:text-white font-mono mt-0.5 block">
-                    {currency} {agentPeriodAnalytics.totalConsignmentTaken.toLocaleString()}
-                  </span>
-                </div>
-                <div className="p-2.5 bg-emerald-50/60 dark:bg-emerald-950/30 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 text-center">
-                  <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider block">Cash Paid</span>
-                  <span className="text-sm font-black text-emerald-700 dark:text-emerald-400 font-mono mt-0.5 block">
-                    {currency} {agentPeriodAnalytics.totalCashPaid.toLocaleString()}
-                  </span>
-                </div>
-                <div className="p-2.5 bg-amber-50/60 dark:bg-amber-950/30 rounded-2xl border border-amber-100 dark:border-amber-900/40 text-center">
-                  <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider block">Owed Balance</span>
-                  <span className="text-sm font-black text-amber-700 dark:text-amber-400 font-mono mt-0.5 block">
-                    {currency} {agentPeriodAnalytics.totalRemainingBalance.toLocaleString()}
-                  </span>
+                {/* Agent Breakdown Table */}
+                <div className="overflow-x-auto no-scrollbar pt-1">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-100 dark:border-slate-800 text-[10px] font-bold uppercase text-slate-400">
+                        <th className="pb-2">Agent / Shop</th>
+                        <th className="pb-2 text-right">Taken Value</th>
+                        <th className="pb-2 text-right">Cash Paid</th>
+                        <th className="pb-2 text-right">Balance Owed</th>
+                        <th className="pb-2 text-center">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                      {agentPeriodAnalytics.agentBreakdown.map(({ agent, takenValue, cashPaid, remainingBalance }) => (
+                        <tr key={agent.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
+                          <td className="py-2.5 font-bold text-slate-800 dark:text-slate-200">
+                            {agent.agentName}
+                            {agent.shopName && (
+                              <span className="block text-[10px] text-slate-400 font-normal">{agent.shopName}</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 text-right font-mono text-slate-700 dark:text-slate-300">
+                            {currency} {takenValue.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 text-right font-mono text-emerald-600 dark:text-emerald-400 font-bold">
+                            {currency} {cashPaid.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 text-right font-mono text-amber-600 dark:text-amber-400 font-extrabold">
+                            {currency} {remainingBalance.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 text-center">
+                            <button
+                              type="button"
+                              onClick={() => setManagingAgent(agent)}
+                              className="px-2 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/80 hover:bg-sky-100 text-sky-700 dark:text-sky-300 font-bold text-[10px] transition"
+                            >
+                              Manage
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                      {agentPeriodAnalytics.agentBreakdown.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="py-4 text-center text-slate-400 text-xs italic">
+                            No agents configured yet.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-
-              {/* Agent Breakdown Table */}
-              <div className="overflow-x-auto no-scrollbar pt-1">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 dark:border-slate-800 text-[10px] font-bold uppercase text-slate-400">
-                      <th className="pb-2">Agent / Shop</th>
-                      <th className="pb-2 text-right">Taken Value</th>
-                      <th className="pb-2 text-right">Cash Paid</th>
-                      <th className="pb-2 text-right">Balance Owed</th>
-                      <th className="pb-2 text-center">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                    {agentPeriodAnalytics.agentBreakdown.map(({ agent, takenValue, cashPaid, remainingBalance }) => (
-                      <tr key={agent.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                        <td className="py-2.5 font-bold text-slate-800 dark:text-slate-200">
-                          {agent.agentName}
-                          {agent.shopName && (
-                            <span className="block text-[10px] text-slate-400 font-normal">{agent.shopName}</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 text-right font-mono text-slate-700 dark:text-slate-300">
-                          {currency} {takenValue.toLocaleString()}
-                        </td>
-                        <td className="py-2.5 text-right font-mono text-emerald-600 dark:text-emerald-400 font-bold">
-                          {currency} {cashPaid.toLocaleString()}
-                        </td>
-                        <td className="py-2.5 text-right font-mono text-amber-600 dark:text-amber-400 font-extrabold">
-                          {currency} {remainingBalance.toLocaleString()}
-                        </td>
-                        <td className="py-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => setManagingAgent(agent)}
-                            className="px-2 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/80 hover:bg-sky-100 text-sky-700 dark:text-sky-300 font-bold text-[10px] transition"
-                          >
-                            Manage
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                    {agentPeriodAnalytics.agentBreakdown.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="py-4 text-center text-slate-400 text-xs italic">
-                          No agents configured yet.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            )}
 
             {/* STAFF SALES & PERFORMANCE ANALYTICS CARD */}
             <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-lg border border-sky-100 dark:border-slate-800 space-y-3">
@@ -11070,7 +11623,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 7.5: AGENTS TAB (Directory in Header Row 2)                 */}
         {/* ==================================================================== */}
-        {currentCategory === 'people' && activeTab === 'agents' && (
+        {currentCategory === 'people' && activeTab === 'agents' && !isSchoolMode && (
           <div className="space-y-3 animate-fadeIn pb-8">
             {/* Header Title & Actions Card */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-slate-900 rounded-2xl px-4 py-3.5 shadow-sm border border-sky-100 dark:border-slate-800">
@@ -11084,7 +11637,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       {t('business_agents_title', business?.language)}
                     </h3>
                     <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 text-[10px] font-bold">
-                      {agents.length}
+                      {yearFilteredAgents.length}
                     </span>
                   </div>
                   <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
@@ -11142,6 +11695,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </button>
               </div>
             </div>
+
+            <YearFilterBar
+              id="agents-year-filter"
+              selectedYear={agentYearFilter}
+              years={availableInventoryYears}
+              onChange={setAgentYearFilter}
+            />
 
             {/* Add / Edit Agent Form */}
             {showAddAgentForm && (
@@ -11342,7 +11902,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             )}
 
             {/* Search Bar */}
-            {agents.length > 0 && (
+            {yearFilteredAgents.length > 0 && (
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -11386,8 +11946,23 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </button>
               </div>
             ) : filteredAgents.length === 0 ? (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 text-center border border-slate-100 dark:border-slate-800 text-xs text-slate-500">
-                No agents found matching "{agentSearchQuery}"
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 text-center border border-slate-100 dark:border-slate-800 text-xs text-slate-500 space-y-2">
+                {yearFilteredAgents.length === 0 && agentYearFilter !== 'all' ? (
+                  <>
+                    <p className="font-bold text-slate-700 dark:text-slate-200">
+                      No agents recorded for {agentYearFilter}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setAgentYearFilter('all')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold shadow-sm transition"
+                    >
+                      Show All Years
+                    </button>
+                  </>
+                ) : (
+                  <p>No agents found matching "{agentSearchQuery}"</p>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-2.5">
@@ -11559,7 +12134,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       {t('staff_list_title', business?.language)}
                     </h3>
                     <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 text-[10px] font-bold">
-                      {workers.length}
+                      {yearFilteredWorkers.length}
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -11622,8 +12197,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
             </div>
 
+            <YearFilterBar
+              id="workers-year-filter"
+              selectedYear={workerYearFilter}
+              years={availableInventoryYears}
+              onChange={setWorkerYearFilter}
+            />
+
             {/* Micro Stats Strip */}
-            {workers.length > 0 && (
+            {yearFilteredWorkers.length > 0 && (
               <div className="grid grid-cols-2 gap-2">
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-sky-100 dark:border-slate-800 flex items-center gap-3">
                   <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950 text-sky-600 dark:text-sky-400 flex items-center justify-center font-bold">
@@ -11632,7 +12214,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <div>
                     <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">Total Staff</span>
                     <span className="text-sm font-extrabold text-slate-800 dark:text-white leading-tight">
-                      {workers.length}
+                      {yearFilteredWorkers.length}
                     </span>
                   </div>
                 </div>
@@ -11762,7 +12344,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         type="text"
                         value={workerRoleInput}
                         onChange={(e) => setWorkerRoleInput(e.target.value)}
-                        placeholder="e.g. Cashier, Sales Rep, Storekeeper"
+                        placeholder={isSchoolMode ? 'e.g. Teacher, Bursar, Secretary, Matron, Cleaner' : 'e.g. Cashier, Sales Rep, Storekeeper'}
                         className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
                       />
                       <Briefcase className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -12000,25 +12582,47 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 <div className="w-12 h-12 rounded-2xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 mx-auto flex items-center justify-center">
                   <UserCheck className="w-6 h-6" />
                 </div>
-                <div>
-                  <h4 className="text-sm font-bold text-slate-800 dark:text-white">
-                    {workerSearchQuery ? 'No staff match your search' : t('no_staff_registered', business?.language)}
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto mt-1">
-                    {workerSearchQuery
-                      ? 'Try searching with different keywords.'
-                      : t('no_staff_sub', business?.language)}
-                  </p>
-                </div>
-                {!workerSearchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAddWorkerForm(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold shadow-sm transition"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>{t('add_first_staff', business?.language)}</span>
-                  </button>
+                {workers.length > 0 && yearFilteredWorkers.length === 0 && workerYearFilter !== 'all' ? (
+                  <>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-800 dark:text-white">
+                        No staff recorded for {workerYearFilter}
+                      </h4>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto mt-1">
+                        Switch to All Years or select another year to see all staff members.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setWorkerYearFilter('all')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold shadow-sm transition"
+                    >
+                      Show All Years
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-800 dark:text-white">
+                        {workerSearchQuery ? 'No staff match your search' : t('no_staff_registered', business?.language)}
+                      </h4>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto mt-1">
+                        {workerSearchQuery
+                          ? 'Try searching with different keywords.'
+                          : t('no_staff_sub', business?.language)}
+                      </p>
+                    </div>
+                    {!workerSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAddWorkerForm(true)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold shadow-sm transition"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{t('add_first_staff', business?.language)}</span>
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             ) : (
@@ -12142,7 +12746,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           type="button"
                           id={`btn-worker-manage-${worker.id}`}
                           onClick={() => {
-                            setManagedWorkerInitialTab('sales');
+                            setManagedWorkerInitialTab(isSchoolMode ? 'duties' : 'sales');
                             setManagedWorker(worker);
                           }}
                           className="flex-1 py-1.5 px-3 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition active:scale-[0.98]"
@@ -12295,14 +12899,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 <div>
                   <div className="flex items-center gap-2">
                     <h3 className="text-sm font-black text-slate-800 dark:text-white uppercase tracking-wider">
-                      {t('clients_directory', business?.language)}
+                      {isSchoolMode ? 'PARENTS DIRECTORY' : t('clients_directory', business?.language)}
                     </h3>
                     <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 text-[10px] font-bold">
-                      {customers.length}
+                      {yearFilteredCustomers.length}
                     </span>
                   </div>
                   <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    {t('manage_clients_sub', business?.language)}
+                    {isSchoolMode
+                      ? 'Manage parent & guardian contacts, home addresses & families'
+                      : t('manage_clients_sub', business?.language)}
                   </p>
                 </div>
               </div>
@@ -12331,7 +12937,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   ) : (
                     <>
                       <Plus className="w-3.5 h-3.5" />
-                      <span>{t('add_client', business?.language)}</span>
+                      <span>{isSchoolMode ? 'Add Parent' : t('add_client', business?.language)}</span>
                     </>
                   )}
                 </button>
@@ -12340,7 +12946,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   type="button"
                   onClick={() => handleExportReport('customers')}
                   className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-700 dark:text-sky-300 font-bold text-xs flex items-center gap-1 border border-slate-200 dark:border-slate-700 transition"
-                  title="Export Clients List (PDF)"
+                  title={isSchoolMode ? 'Export Parents List (PDF)' : 'Export Clients List (PDF)'}
                 >
                   <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                   <span>{t('export', business?.language)}</span>
@@ -12349,13 +12955,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   type="button"
                   onClick={() => handleSaveReportPhoto('customers')}
                   className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-700 dark:text-sky-300 font-bold text-xs flex items-center gap-1 border border-slate-200 dark:border-slate-700 transition"
-                  title="Save Clients List as Image"
+                  title={isSchoolMode ? 'Save Parents List as Image' : 'Save Clients List as Image'}
                 >
                   <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>{t('photo', business?.language)}</span>
                 </button>
               </div>
             </div>
+
+            <YearFilterBar
+              id="customers-year-filter"
+              selectedYear={customerYearFilter}
+              years={availableInventoryYears}
+              onChange={setCustomerYearFilter}
+            />
 
             {/* Add / Edit Client Form */}
             {showAddCustomerForm && (
@@ -12366,7 +12979,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
                   <span className="text-xs font-black uppercase tracking-wider text-sky-700 dark:text-sky-400 flex items-center gap-1.5">
                     <User className="w-3.5 h-3.5" />
-                    {editingCustomerId ? 'Edit Client Details' : 'Add New Client'}
+                    {editingCustomerId
+                      ? isSchoolMode
+                        ? 'Edit Parent Details'
+                        : 'Edit Client Details'
+                      : isSchoolMode
+                        ? 'Add New Parent'
+                        : 'Add New Client'}
                   </span>
                   <button
                     type="button"
@@ -12383,7 +13002,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     {custProfilePic ? (
                       <img
                         src={custProfilePic}
-                        alt="Client preview"
+                        alt={isSchoolMode ? 'Parent preview' : 'Client preview'}
                         className="w-16 h-16 rounded-2xl object-cover ring-2 ring-sky-500/30 shadow-xs"
                       />
                     ) : (
@@ -12401,10 +13020,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <div className="flex-1 text-center sm:text-left space-y-1">
                     <div className="text-xs font-bold text-slate-800 dark:text-white flex items-center justify-center sm:justify-start gap-1.5">
                       <Camera className="w-3.5 h-3.5 text-sky-500" />
-                      <span>Client Profile Picture</span>
+                      <span>{isSchoolMode ? 'Parent Profile Picture' : 'Client Profile Picture'}</span>
                     </div>
                     <p className="text-[10px] text-slate-400">
-                      Upload client portrait or shop photo (JPG, PNG, WebP)
+                      {isSchoolMode
+                        ? 'Upload parent or guardian portrait photo (JPG, PNG, WebP)'
+                        : 'Upload client portrait or shop photo (JPG, PNG, WebP)'}
                     </p>
 
                     <div className="flex items-center justify-center sm:justify-start gap-2 pt-1">
@@ -12440,10 +13061,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Client Name */}
+                  {/* Client / Parent Name */}
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1">
-                      Client Name <span className="text-rose-500">*</span>
+                      {isSchoolMode ? 'Parent / Guardian Name' : 'Client Name'} <span className="text-rose-500">*</span>
                     </label>
                     <div className="relative">
                       <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -12452,7 +13073,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         required
                         value={custDirectoryName}
                         onChange={(e) => setCustDirectoryName(e.target.value)}
-                        placeholder="e.g. John Doe / Sarah Namatovu"
+                        placeholder={isSchoolMode ? 'e.g. Mr. Joseph Mukasa / Sarah Nakato' : 'e.g. John Doe / Sarah Namatovu'}
                         className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-xs font-medium text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
                       />
                     </div>
@@ -12498,7 +13119,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         type="email"
                         value={customerEmail}
                         onChange={(e) => setCustomerEmail(e.target.value)}
-                        placeholder="e.g. client@example.com"
+                        placeholder={isSchoolMode ? 'e.g. parent@example.com' : 'e.g. client@example.com'}
                         className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-xs font-medium text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
                       />
                     </div>
@@ -12514,7 +13135,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     rows={2}
                     value={customerNotes}
                     onChange={(e) => setCustomerNotes(e.target.value)}
-                    placeholder="e.g. Regular buyer of bulk stock, delivery on Fridays"
+                    placeholder={
+                      isSchoolMode
+                        ? 'e.g. Mother of Sarah Nakato (Primary 6), prefers WhatsApp updates'
+                        : 'e.g. Regular buyer of bulk stock, delivery on Fridays'
+                    }
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-xs font-medium text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                 </div>
@@ -12532,21 +13157,33 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold shadow-sm transition active:scale-[0.98] flex items-center gap-1.5"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>{editingCustomerId ? 'Update Client' : 'Save Client'}</span>
+                    <span>
+                      {editingCustomerId
+                        ? isSchoolMode
+                          ? 'Update Parent'
+                          : 'Update Client'
+                        : isSchoolMode
+                          ? 'Save Parent'
+                          : 'Save Client'}
+                    </span>
                   </button>
                 </div>
               </form>
             )}
 
             {/* Search Bar */}
-            {customers.length > 0 && (
+            {yearFilteredCustomers.length > 0 && (
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={customerSearchQuery}
                   onChange={(e) => setCustomerSearchQuery(e.target.value)}
-                  placeholder="Search clients by name, location, or contact..."
+                  placeholder={
+                    isSchoolMode
+                      ? 'Search parents by name, location, or contact...'
+                      : 'Search clients by name, location, or contact...'
+                  }
                   className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-800 dark:text-white shadow-2xs focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
                 {customerSearchQuery && (
@@ -12561,17 +13198,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
             )}
 
-            {/* Client Cards List */}
+            {/* Client / Parent Cards List */}
             {customers.length === 0 ? (
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 text-center border border-dashed border-sky-200 dark:border-slate-800 shadow-xs space-y-2.5">
                 <div className="w-12 h-12 rounded-full bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 mx-auto flex items-center justify-center">
                   <Users className="w-6 h-6" />
                 </div>
                 <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                  {t('no_clients_added', business?.language)}
+                  {isSchoolMode ? 'NO PARENTS ADDED YET' : t('no_clients_added', business?.language)}
                 </h4>
                 <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
-                  {t('no_clients_sub', business?.language)}
+                  {isSchoolMode
+                    ? 'Keep your parent & guardian contacts, home addresses and student family notes organized.'
+                    : t('no_clients_sub', business?.language)}
                 </p>
                 <button
                   type="button"
@@ -12579,12 +13218,31 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold shadow-sm transition"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{t('add_first_client', business?.language)}</span>
+                  <span>{isSchoolMode ? 'Add First Parent' : t('add_first_client', business?.language)}</span>
                 </button>
               </div>
             ) : filteredCustomers.length === 0 ? (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 text-center border border-slate-100 dark:border-slate-800 text-xs text-slate-500">
-                No clients found matching "{customerSearchQuery}"
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 text-center border border-slate-100 dark:border-slate-800 text-xs text-slate-500 space-y-2">
+                {yearFilteredCustomers.length === 0 && customerYearFilter !== 'all' ? (
+                  <>
+                    <p className="font-bold text-slate-700 dark:text-slate-200">
+                      {isSchoolMode
+                        ? `No parents recorded for ${customerYearFilter}`
+                        : `No clients recorded for ${customerYearFilter}`}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setCustomerYearFilter('all')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold shadow-sm transition"
+                    >
+                      Show All Years
+                    </button>
+                  </>
+                ) : (
+                  <p>
+                    {isSchoolMode ? 'No parents' : 'No clients'} found matching "{customerSearchQuery}"
+                  </p>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-2.5">
@@ -12628,7 +13286,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             <a
                               href={`tel:${cleanPhone}`}
                               className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 font-semibold hover:underline"
-                              title="Call client"
+                              title={isSchoolMode ? 'Call parent' : 'Call client'}
                             >
                               <Phone className="w-3 h-3 text-sky-500 shrink-0" />
                               <span>{cust.contact}</span>
@@ -12665,7 +13323,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         <a
                           href={`tel:${cleanPhone}`}
                           className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                          title="Call client"
+                          title={isSchoolMode ? 'Call parent' : 'Call client'}
                         >
                           <PhoneCall className="w-3.5 h-3.5" />
                         </a>
@@ -12681,22 +13339,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           <MessageCircle className="w-3.5 h-3.5" />
                         </a>
 
-                        {/* Edit Client */}
+                        {/* Edit Client / Parent */}
                         <button
                           type="button"
                           onClick={() => handleEditCustomer(cust)}
                           className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 hover:text-sky-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                          title="Edit client details"
+                          title={isSchoolMode ? 'Edit parent details' : 'Edit client details'}
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
 
-                        {/* Delete Client */}
+                        {/* Delete Client / Parent */}
                         <button
                           type="button"
                           onClick={() => handleDeleteCustomer(cust.id, cust.name)}
                           className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                          title="Delete client"
+                          title={isSchoolMode ? 'Delete parent' : 'Delete client'}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -12832,13 +13490,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
               <div>
                 <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">
-                  Total Fee ({currency})
+                  School / Tuition Fee ({currency})
                 </label>
                 <input
                   type="number"
                   min="0"
                   step="any"
-                  required
+                  required={editStudentAdditionalFees.length === 0}
                   value={editStudentFeeTotal}
                   onChange={(e) => setEditStudentFeeTotal(e.target.value)}
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-sky-500"
@@ -12858,11 +13516,91 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
               </div>
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">
+                    Additional Fees
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditStudentAdditionalFees((prev) => [
+                        ...prev,
+                        {
+                          id: `efee-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                          label: '',
+                          amount: '',
+                        },
+                      ])
+                    }
+                    className="px-2 py-1 rounded-lg bg-[#EAF6EC] dark:bg-emerald-950/70 text-[#0E6A33] dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10px] font-extrabold inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3 h-3" /> Additional Fee
+                  </button>
+                </div>
+                {editStudentAdditionalFees.map((extra, idx) => (
+                  <div key={extra.id} className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={extra.label}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditStudentAdditionalFees((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, label: val } : item))
+                        );
+                      }}
+                      placeholder="e.g. Registration, Uniform"
+                      className="flex-1 min-w-0 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={extra.amount}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditStudentAdditionalFees((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, amount: val } : item))
+                        );
+                      }}
+                      placeholder="0"
+                      className="w-24 px-2 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditStudentAdditionalFees((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+                {editStudentAdditionalFees.length > 0 && (
+                  <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between text-[11px] font-bold">
+                    <span className="text-slate-500">Total Combined Fee</span>
+                    <span className="font-mono text-[#0E6A33] dark:text-emerald-400">
+                      {currency}{' '}
+                      {(
+                        Math.max(0, parseFloat(editStudentFeeTotal) || 0) +
+                        editStudentAdditionalFees.reduce(
+                          (s, f) => s + Math.max(0, parseFloat(f.amount) || 0),
+                          0
+                        )
+                      ).toLocaleString()}
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
             <div className="flex gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setEditingStudentFeeRecord(null)}
+                onClick={() => {
+                  setEditingStudentFeeRecord(null);
+                  setEditStudentAdditionalFees([]);
+                }}
                 className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-extrabold text-xs uppercase tracking-wider hover:bg-slate-200 transition"
               >
                 Cancel

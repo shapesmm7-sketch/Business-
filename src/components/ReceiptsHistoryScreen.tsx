@@ -42,11 +42,14 @@ import { DownloadSuccessModal } from './DownloadSuccessModal';
 import { AdMobNativeAd } from './AdMobNativeAd';
 import { ADMOB_UNITS } from '../services/admobService';
 import { t } from '../utils/i18n';
+import { SchoolTermBar, useSchoolTerms, isDateInSchoolTerm } from './SchoolTermBar';
+import { YearFilterButton, getYearFilterOptions } from './YearFilterButton';
 
 interface ReceiptsHistoryScreenProps {
   receipts: Receipt[];
   business: BusinessProfile;
   mode?: 'receipts' | 'invoices' | 'quotations';
+  hideTermBar?: boolean;
   onOpenReceipt: (receipt: Receipt) => void;
   onEditReceipt: (receipt: Receipt) => void;
   onShareReceipt: (receipt: Receipt) => void;
@@ -59,7 +62,7 @@ interface ReceiptsHistoryScreenProps {
   onOpenTemplates?: () => void;
 }
 
-type DateFilterOption = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom';
+type DateFilterOption = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom-year' | 'custom';
 type StatusFilterOption = 'all' | 'paid' | 'partial' | 'unpaid';
 
 function getInitials(name?: string): string {
@@ -165,6 +168,7 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
   receipts,
   business,
   mode = 'receipts',
+  hideTermBar = false,
   onOpenReceipt,
   onEditReceipt,
   onShareReceipt,
@@ -176,11 +180,14 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
   onEditProfile,
   onOpenTemplates,
 }) => {
+  const isSchoolMode = business?.businessType === 'school';
+  const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
   const isInvoiceMode = mode === 'invoices';
   const isQuotationMode = mode === 'quotations';
   const isBillMode = isInvoiceMode || isQuotationMode;
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState<DateFilterOption>('all');
+  const [selectedYear, setSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
   const [customDate, setCustomDate] = useState<string>(() => {
     const d = new Date();
     const year = d.getFullYear();
@@ -372,6 +379,14 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
         }
       }
 
+      // School Term filtering
+      if (isSchoolMode && activeSchoolTerm !== 'all') {
+        const docDateStr = receipt.createdAt ? receipt.createdAt.substring(0, 10) : '';
+        if (!isDateInSchoolTerm(docDateStr, activeSchoolTerm, schoolTerms)) {
+          return false;
+        }
+      }
+
       // Date filtering
       if (dateFilter === 'all') return true;
 
@@ -392,6 +407,13 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
         if (dateFilter === 'year') {
           return time >= yearStart;
         }
+        if (dateFilter === 'custom-year') {
+          const dt = new Date(receipt.createdAt);
+          if (!Number.isNaN(dt.getTime())) {
+            return String(dt.getFullYear()) === selectedYear;
+          }
+          return String(receipt.createdAt || '').startsWith(selectedYear);
+        }
         if (dateFilter === 'custom' && customDate) {
           const [yr, mo, dy] = customDate.split('-').map(Number);
           const customStart = new Date(yr, mo - 1, dy).getTime();
@@ -404,7 +426,12 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
 
       return true;
     });
-  }, [receipts, searchQuery, dateFilter, customDate, statusFilter, isInvoiceMode, isQuotationMode]);
+  }, [receipts, searchQuery, dateFilter, selectedYear, customDate, statusFilter, isInvoiceMode, isQuotationMode, isSchoolMode, activeSchoolTerm, schoolTerms]);
+
+  const availableYears = useMemo(
+    () => getYearFilterOptions((receipts || []).map((r) => r?.createdAt)),
+    [receipts]
+  );
 
   // Total count of relevant docs
   const totalModeCount = useMemo(() => {
@@ -448,6 +475,7 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
         case 'week': return 'This Week Quotations';
         case 'month': return 'This Month Quotations';
         case 'year': return 'This Year Quotations';
+        case 'custom-year': return `${selectedYear} Quotations`;
         default: return 'Total Quoted Value';
       }
     } else if (isInvoiceMode) {
@@ -457,6 +485,7 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
         case 'week': return t('this_week_invoiced', lang) || "This Week Invoiced";
         case 'month': return t('this_month_invoiced', lang) || "This Month Invoiced";
         case 'year': return t('this_year_invoiced', lang) || "This Year Invoiced";
+        case 'custom-year': return `${selectedYear} Invoiced`;
         default: return t('total_invoiced', lang) || "Total Invoiced";
       }
     } else {
@@ -466,6 +495,7 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
         case 'week': return t('this_week_sales', lang) || "This Week Sales";
         case 'month': return t('this_month_sales', lang) || "This Month Sales";
         case 'year': return t('this_year_sales', lang) || "This Year Sales";
+        case 'custom-year': return `${selectedYear} Sales`;
         default: return t('total_sales', lang) || "Total Sales";
       }
     }
@@ -505,6 +535,15 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
           </div>
         </div>,
         document.body
+      )}
+
+      {isSchoolMode && !hideTermBar && (
+        <SchoolTermBar
+          terms={schoolTerms}
+          activeTerm={activeSchoolTerm}
+          onSelectTerm={setActiveSchoolTerm}
+          compact
+        />
       )}
 
       {/* Dashboard Card */}
@@ -690,7 +729,6 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
             { id: 'week', label: t('this_week', business?.language) },
             { id: 'month', label: t('this_month', business?.language) },
             { id: 'year', label: t('this_year', business?.language) },
-            { id: 'custom', label: t('custom_date', business?.language) },
           ].map((f) => {
             const active = dateFilter === f.id;
             return (
@@ -707,6 +745,29 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
               </button>
             );
           })}
+
+          <YearFilterButton
+            id="btn-history-filter-custom-year"
+            variant="receipts"
+            active={dateFilter === 'custom-year'}
+            selectedYear={selectedYear}
+            years={availableYears}
+            onSelectYear={(yr) => {
+              setSelectedYear(yr);
+              setDateFilter('custom-year');
+            }}
+          />
+
+          <button
+            onClick={() => setDateFilter('custom')}
+            className={`shrink-0 font-semibold px-3 py-1.5 rounded-xl transition ${
+              dateFilter === 'custom'
+                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs'
+                : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 hover:bg-slate-50'
+            }`}
+          >
+            {t('custom_date', business?.language)}
+          </button>
 
           {/* Status Filter Separator */}
           <div className="h-4 w-px bg-slate-200 dark:bg-slate-700 shrink-0 mx-1" />

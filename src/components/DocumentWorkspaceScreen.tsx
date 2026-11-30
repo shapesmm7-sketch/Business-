@@ -10,6 +10,7 @@ import { CreateReceiptScreen } from './CreateReceiptScreen';
 import { CreateInvoiceScreen } from './CreateInvoiceScreen';
 import { ReceiptsHistoryScreen } from './ReceiptsHistoryScreen';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
+import { SchoolTermBar, useSchoolTerms } from './SchoolTermBar';
 
 export type DocumentWorkspaceTab = 'create' | 'list';
 
@@ -64,6 +65,8 @@ export const DocumentWorkspaceScreen: React.FC<DocumentWorkspaceScreenProps> = (
   onOpenTemplates,
   onEditProfile,
 }) => {
+  const isSchoolMode = business?.businessType === 'school';
+  const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
   const isInvoice = docType === 'invoice';
   const docCount = (receipts || []).filter((r) =>
     isInvoice ? r.documentType === 'invoice' : (r.documentType || 'receipt') === 'receipt'
@@ -144,6 +147,17 @@ export const DocumentWorkspaceScreen: React.FC<DocumentWorkspaceScreenProps> = (
         />
       </div>
 
+      {isSchoolMode && (
+        <div className="max-w-2xl mx-auto">
+          <SchoolTermBar
+            terms={schoolTerms}
+            activeTerm={activeSchoolTerm}
+            onSelectTerm={setActiveSchoolTerm}
+            compact
+          />
+        </div>
+      )}
+
       {activeTab === 'create' ? (
         isInvoice ? (
           <CreateInvoiceScreen
@@ -180,6 +194,7 @@ export const DocumentWorkspaceScreen: React.FC<DocumentWorkspaceScreenProps> = (
           receipts={receipts}
           business={business}
           mode={isInvoice ? 'invoices' : 'receipts'}
+          hideTermBar={true}
           onOpenReceipt={onOpenReceipt}
           onEditReceipt={onEditReceipt}
           onShareReceipt={onShareReceipt}

@@ -36,6 +36,7 @@ import {
   ProductCategory,
 } from '../types';
 import { StorageService } from '../services/storage';
+import { YearFilterButton, getYearFilterOptions } from './YearFilterButton';
 
 interface AgentManageModalProps {
   agent: BusinessAgent;
@@ -46,7 +47,7 @@ interface AgentManageModalProps {
   categories: ProductCategory[];
 }
 
-export type AgentTimeframeFilter = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
+export type AgentTimeframeFilter = 'today' | 'week' | 'month' | 'year' | 'custom-year' | 'all' | 'custom';
 
 export const AgentManageModal: React.FC<AgentManageModalProps> = ({
   agent,
@@ -58,6 +59,7 @@ export const AgentManageModal: React.FC<AgentManageModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'records' | 'analytics'>('records');
   const [timeframeFilter, setTimeframeFilter] = useState<AgentTimeframeFilter>('all');
+  const [selectedYear, setSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
   const [customFilterDate, setCustomFilterDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -165,6 +167,15 @@ export const AgentManageModal: React.FC<AgentManageModalProps> = ({
   const timeframeLedgerList = useMemo(() => {
     if (timeframeFilter === 'all') return ledgerList;
 
+    if (timeframeFilter === 'custom-year') {
+      return ledgerList.filter((rec) => {
+        if (!rec.date) return false;
+        if (rec.date.startsWith(selectedYear)) return true;
+        const dt = new Date(rec.date);
+        return !Number.isNaN(dt.getTime()) && String(dt.getFullYear()) === selectedYear;
+      });
+    }
+
     if (timeframeFilter === 'custom') {
       if (!customFilterDate) return ledgerList;
       return ledgerList.filter((rec) => {
@@ -204,7 +215,12 @@ export const AgentManageModal: React.FC<AgentManageModalProps> = ({
 
       return true;
     });
-  }, [ledgerList, timeframeFilter, customFilterDate]);
+  }, [ledgerList, timeframeFilter, selectedYear, customFilterDate]);
+
+  const availableYears = useMemo(
+    () => getYearFilterOptions(ledgerList.map((r) => r.date)),
+    [ledgerList]
+  );
 
   // Totals calculations
   const totalItemsValue = useMemo(() => {
@@ -704,6 +720,8 @@ export const AgentManageModal: React.FC<AgentManageModalProps> = ({
         return 'This Month';
       case 'year':
         return 'This Year';
+      case 'custom-year':
+        return selectedYear;
       case 'all':
         return 'All Time';
       case 'custom':
@@ -823,7 +841,6 @@ export const AgentManageModal: React.FC<AgentManageModalProps> = ({
               { id: 'week' as AgentTimeframeFilter, label: 'This Week' },
               { id: 'month' as AgentTimeframeFilter, label: 'This Month' },
               { id: 'year' as AgentTimeframeFilter, label: 'This Year' },
-              { id: 'all' as AgentTimeframeFilter, label: 'All Time' },
             ].map((f) => {
               const active = timeframeFilter === f.id;
               return (
@@ -842,6 +859,31 @@ export const AgentManageModal: React.FC<AgentManageModalProps> = ({
                 </button>
               );
             })}
+
+            <YearFilterButton
+              id="btn-agent-filter-custom-year"
+              variant="agent"
+              active={timeframeFilter === 'custom-year'}
+              selectedYear={selectedYear}
+              years={availableYears}
+              onSelectYear={(yr) => {
+                setSelectedYear(yr);
+                setTimeframeFilter('custom-year');
+              }}
+            />
+
+            <button
+              id="btn-agent-filter-all"
+              type="button"
+              onClick={() => setTimeframeFilter('all')}
+              className={`flex-1 min-w-[68px] py-1.5 px-2 rounded-xl font-bold text-xs text-center transition whitespace-nowrap cursor-pointer ${
+                timeframeFilter === 'all'
+                  ? 'bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 shadow-md scale-[1.02]'
+                  : 'text-white/80 dark:text-slate-400 hover:text-white dark:hover:text-slate-200 hover:bg-white/10 dark:hover:bg-slate-800/50'
+              }`}
+            >
+              All Time
+            </button>
 
             {/* Custom Date Picker Button */}
             <div className="relative flex-1 min-w-[105px] flex items-center shrink-0">
