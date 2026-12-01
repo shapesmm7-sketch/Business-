@@ -112,19 +112,32 @@ export interface AdditionalFeeItem {
   amount: number;
 }
 
+export interface BodaBodaLogEntry {
+  id: string;
+  type: 'payment' | 'missed' | 'repair' | 'mistake';
+  date: string; // YYYY-MM-DD
+  amount: number;
+  title?: string;
+  notes?: string;
+  settled?: boolean;
+  createdAt: string;
+}
+
 export interface SectorRecord {
   id: string;
   businessType: BusinessTypeId;
-  sectionKey: string; // e.g., 'students', 'fees', 'batches', 'prescriptions', 'trips', 'fleet', 'production', 'materials', 'bookings', 'bulk_orders', 'shelf_items', 'preorders', 'tasks'
+  sectionKey: string; // e.g., 'students', 'fees', 'batches', 'prescriptions', 'trips', 'fleet', 'bodaboda', 'production', 'materials', 'bookings', 'bulk_orders', 'shelf_items', 'preorders', 'tasks'
   title: string;
   subtitle?: string;
   codeOrRef?: string;
   category?: string;
-  partyName?: string; // Student/Parent/Patient/Driver/Client/Supplier
+  partyName?: string; // Student/Parent/Patient/Driver/Rider/Client/Supplier
   partyPhone?: string;
   amount?: number;
   amountPaid?: number;
   additionalFees?: AdditionalFeeItem[];
+  bodaFrequency?: 'daily' | 'weekly';
+  bodaLogs?: BodaBodaLogEntry[];
   quantity?: number;
   unit?: string;
   date?: string; // YYYY-MM-DD or scheduled date

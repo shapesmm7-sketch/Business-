@@ -186,6 +186,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
   const typeConfig = getBusinessTypeConfig(business?.businessType);
   const isSchoolMode = business?.businessType === 'school';
+  const isTransportMode = business?.businessType === 'transport-logistics';
   const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
 
   useEffect(() => {
@@ -352,7 +353,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [shoppingSearchQuery, setShoppingSearchQuery] = useState<string>('');
   const [shoppingFilter, setShoppingFilter] = useState<'all' | 'unchecked' | 'checked' | 'hidden'>('all');
   const [shoppingCategoryFilter, setShoppingCategoryFilter] = useState<string>('all');
-  const [shoppingYearFilter, setShoppingYearFilter] = useState<string>('all');
+  const [shoppingYearFilter, setShoppingYearFilter] = useState<string>(() => localStorage.getItem('brivu_global_year') || 'all');
   const [editingShoppingId, setEditingShoppingId] = useState<string | null>(null);
   const [showShoppingForm, setShowShoppingForm] = useState<boolean>(false);
   const [showCategoryForm, setShowCategoryForm] = useState<boolean>(false);
@@ -360,10 +361,65 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [newCategoryName, setNewCategoryName] = useState<string>('');
   const [newCategoryColor, setNewCategoryColor] = useState<string>('#64748b');
 
+  const handleGlobalYearChange = (yr: string) => {
+    localStorage.setItem('brivu_global_year', yr);
+    window.dispatchEvent(new CustomEvent('brivu_global_year_changed', { detail: { year: yr } }));
+    setStockYearFilter(yr);
+    setShoppingYearFilter(yr);
+    setCustomerYearFilter(yr);
+    setAgentYearFilter(yr);
+    setWorkerYearFilter(yr);
+    const targetYr = yr !== 'all' ? yr : String(new Date().getFullYear());
+    setSaleSelectedYear(targetYr);
+    setExpenseSelectedYear(targetYr);
+    setDebtSelectedYear(targetYr);
+    setReportSelectedYear(targetYr);
+    if (yr !== 'all') {
+      setSaleDateFilter('custom-year');
+      setExpenseFilter('custom-year');
+      setDebtTimeFilter('custom-year');
+      setReportTimeFilter('custom-year');
+    } else {
+      setSaleDateFilter('all');
+      setExpenseFilter('all');
+      setDebtTimeFilter('all');
+      setReportTimeFilter('all');
+    }
+  };
+
+  useEffect(() => {
+    const handleGlobalYear = (e: any) => {
+      const yr = e?.detail?.year || localStorage.getItem('brivu_global_year') || 'all';
+      setStockYearFilter(yr);
+      setShoppingYearFilter(yr);
+      setCustomerYearFilter(yr);
+      setAgentYearFilter(yr);
+      setWorkerYearFilter(yr);
+      const targetYr = yr !== 'all' ? yr : String(new Date().getFullYear());
+      setSaleSelectedYear(targetYr);
+      setExpenseSelectedYear(targetYr);
+      setDebtSelectedYear(targetYr);
+      setReportSelectedYear(targetYr);
+      if (yr !== 'all') {
+        setSaleDateFilter('custom-year');
+        setExpenseFilter('custom-year');
+        setDebtTimeFilter('custom-year');
+        setReportTimeFilter('custom-year');
+      } else {
+        setSaleDateFilter('all');
+        setExpenseFilter('all');
+        setDebtTimeFilter('all');
+        setReportTimeFilter('all');
+      }
+    };
+    window.addEventListener('brivu_global_year_changed', handleGlobalYear);
+    return () => window.removeEventListener('brivu_global_year_changed', handleGlobalYear);
+  }, []);
+
   // Product Category States
   const [productCategories, setProductCategories] = useState<ProductCategory[]>(() => StorageService.getProductCategories());
   const [productCategoryFilter, setProductCategoryFilter] = useState<string>('all');
-  const [stockYearFilter, setStockYearFilter] = useState<string>('all');
+  const [stockYearFilter, setStockYearFilter] = useState<string>(() => localStorage.getItem('brivu_global_year') || 'all');
   const [showProductCategoryForm, setShowProductCategoryForm] = useState<boolean>(false);
   const [newProductCategoryName, setNewProductCategoryName] = useState<string>('');
   const [newProductCategoryColor, setNewProductCategoryColor] = useState<string>('#64748b');
@@ -426,7 +482,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }
     refreshData();
     setEditingSale(null);
-    showToast('Sale updated successfully');
+    showToast(isTransportMode ? 'Trip income updated successfully' : 'Sale updated successfully');
   };
 
   // Logged-in account state (for showing header Cloud Sync button)
@@ -477,7 +533,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   // Customer Directory States (rendered below stock section)
   const [customers, setCustomers] = useState<Customer[]>(() => StorageService.getCustomers());
   const [customerSearchQuery, setCustomerSearchQuery] = useState<string>('');
-  const [customerYearFilter, setCustomerYearFilter] = useState<string>('all');
+  const [customerYearFilter, setCustomerYearFilter] = useState<string>(() => localStorage.getItem('brivu_global_year') || 'all');
   const [showAddCustomerForm, setShowAddCustomerForm] = useState<boolean>(false);
   const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
   const [custDirectoryName, setCustDirectoryName] = useState<string>('');
@@ -492,7 +548,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   // Business Agent Directory States
   const [agents, setAgents] = useState<BusinessAgent[]>(() => StorageService.getAgents());
   const [agentSearchQuery, setAgentSearchQuery] = useState<string>('');
-  const [agentYearFilter, setAgentYearFilter] = useState<string>('all');
+  const [agentYearFilter, setAgentYearFilter] = useState<string>(() => localStorage.getItem('brivu_global_year') || 'all');
   const [showAddAgentForm, setShowAddAgentForm] = useState<boolean>(false);
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
   const [agentNameInput, setAgentNameInput] = useState<string>('');
@@ -509,7 +565,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   // Business Worker / Staff Directory States
   const [workers, setWorkers] = useState<BusinessWorker[]>(() => StorageService.getWorkers());
   const [workerSearchQuery, setWorkerSearchQuery] = useState<string>('');
-  const [workerYearFilter, setWorkerYearFilter] = useState<string>('all');
+  const [workerYearFilter, setWorkerYearFilter] = useState<string>(() => localStorage.getItem('brivu_global_year') || 'all');
   const [showAddWorkerForm, setShowAddWorkerForm] = useState<boolean>(false);
   const [editingWorkerId, setEditingWorkerId] = useState<string | null>(null);
   const [workerNameInput, setWorkerNameInput] = useState<string>('');
@@ -1413,6 +1469,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   /* TAB 2: SALES FORM STATE                                                    */
   /* -------------------------------------------------------------------------- */
   const [saleDate, setSaleDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [saleRouteInput, setSaleRouteInput] = useState<string>('');
+  const [saleVehicleInput, setSaleVehicleInput] = useState<string>('');
+  const [saleWaybillInput, setSaleWaybillInput] = useState<string>('');
+  const [saleFareInput, setSaleFareInput] = useState<string>('');
   const [selectedProductForSale, setSelectedProductForSale] = useState<InventoryProduct | null>(null);
   const [saleUnitId, setSaleUnitId] = useState<string>('');
   const [saleItemId, setSaleItemId] = useState<string>('');
@@ -1651,6 +1711,39 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
   const handleRecordSale = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isTransportMode) {
+      const fare = parseFloat(saleFareInput) || 0;
+      if (!saleRouteInput.trim()) {
+        showToast('Please enter route (origin → destination)');
+        return;
+      }
+      if (fare <= 0) {
+        showToast('Please enter a valid trip fare / income amount');
+        return;
+      }
+      StorageService.recordInventorySale({
+        productName: saleRouteInput.trim(),
+        quantity: 1,
+        costPrice: 0,
+        sellingPrice: fare,
+        totalPrice: fare,
+        profit: fare,
+        size: saleVehicleInput.trim() || undefined,
+        itemId: saleWaybillInput.trim() || undefined,
+        customerName: customerName.trim() || undefined,
+        date: saleDate,
+      });
+      refreshData();
+      showToast('Trip income recorded successfully!');
+      AdMobService.showInterstitial('trip_income_recorded');
+      setSaleRouteInput('');
+      setSaleVehicleInput('');
+      setSaleWaybillInput('');
+      setSaleFareInput('');
+      setCustomerName('');
+      setShowSaleForm(false);
+      return;
+    }
     const totalSold = parseFloat(saleSoldPrice) || 0;
     if (totalSold <= 0 && !selectedProductForSale && !saleSearchQuery.trim()) {
       showToast('Please select a product or enter a sale description');
@@ -3386,15 +3479,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const getSalePeriodTitle = () => {
-    if (saleDateFilter === 'today') return "Today's Sales";
-    if (saleDateFilter === 'week') return "This Week's Sales";
-    if (saleDateFilter === 'month') return "This Month's Sales";
-    if (saleDateFilter === 'year') return "This Year's Sales";
-    if (saleDateFilter === 'custom-year') return `${saleSelectedYear} Sales`;
+    const noun = isTransportMode ? 'Trip Income' : 'Sales';
+    if (saleDateFilter === 'today') return `Today's ${noun}`;
+    if (saleDateFilter === 'week') return `This Week's ${noun}`;
+    if (saleDateFilter === 'month') return `This Month's ${noun}`;
+    if (saleDateFilter === 'year') return `This Year's ${noun}`;
+    if (saleDateFilter === 'custom-year') return `${saleSelectedYear} ${noun}`;
     if (saleDateFilter === 'custom') {
-      return `Sales for ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`;
+      return `${noun} for ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`;
     }
-    return 'All Time Sales';
+    return `All Time ${noun}`;
   };
 
   const getExpensePeriodTitle = () => {
@@ -3864,18 +3958,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           c.createdAt ? new Date(c.createdAt).toLocaleDateString('en-GB') : '-',
         ]);
       } else if (section === 'sales') {
-        reportTitle = 'SALES PERFORMANCE REPORT';
+        reportTitle = isTransportMode ? 'TRIP INCOME REPORT' : 'SALES PERFORMANCE REPORT';
         summaryCards = [
-          { label: 'TOTAL SALES', value: `${currency} ${periodTotalSales.toLocaleString()}`, color: '#059669' },
-          { label: 'GROSS PROFIT', value: `${currency} ${periodTotalProfit.toLocaleString()}`, color: '#0284c7' },
-          { label: 'TRANSACTIONS', value: `${periodSales.length}` },
+          { label: isTransportMode ? 'TOTAL TRIP INCOME' : 'TOTAL SALES', value: `${currency} ${periodTotalSales.toLocaleString()}`, color: '#059669' },
+          { label: isTransportMode ? 'NET FARE REVENUE' : 'GROSS PROFIT', value: `${currency} ${periodTotalProfit.toLocaleString()}`, color: '#0284c7' },
+          { label: isTransportMode ? 'TRIPS LOGGED' : 'TRANSACTIONS', value: `${periodSales.length}` },
         ];
         columns = [
           { header: 'DATE', x: boxX + 16, align: 'left' },
-          { header: 'PRODUCT', x: boxX + 130, align: 'left' },
-          { header: 'QTY', x: boxX + 370, align: 'center' },
-          { header: 'TOTAL', x: boxX + 520, align: 'right' },
-          { header: 'PROFIT', x: boxX + boxWidth - 16, align: 'right' },
+          { header: isTransportMode ? 'ROUTE' : 'PRODUCT', x: boxX + 130, align: 'left' },
+          { header: isTransportMode ? 'TRIPS' : 'QTY', x: boxX + 370, align: 'center' },
+          { header: isTransportMode ? 'FARE' : 'TOTAL', x: boxX + 520, align: 'right' },
+          { header: isTransportMode ? 'NET' : 'PROFIT', x: boxX + boxWidth - 16, align: 'right' },
         ];
         rows = periodSales.map(s => [
           (s.date || s.createdAt || '').substring(0, 10),
@@ -4720,7 +4814,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       // 2. SALES REPORT (ONLY SALES RECORDS)
       // -------------------------------------------------------------
       if (section === 'sales') {
-        const reportTitle = 'SALES REPORT';
+        const reportTitle = isTransportMode ? 'TRIP INCOME REPORT' : 'SALES REPORT';
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(16);
         doc.text(reportTitle, pageWidth / 2, y, { align: 'center' });
@@ -4741,7 +4835,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         // Sales Summary
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(11);
-        doc.text('Sales Summary', margin, y);
+        doc.text(isTransportMode ? 'Trip Income Summary' : 'Sales Summary', margin, y);
         y += 6;
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(9);
@@ -4749,26 +4843,34 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         const totalProfitAmount = filteredSalesList.reduce((sum, s) => sum + (s.profit || 0), 0);
         const totalItemsCount = filteredSalesList.reduce((sum, s) => sum + (s.quantity || 1), 0);
 
-        doc.text(`Total Sales Revenue: ${currency} ${totalSalesAmount.toLocaleString()}`, margin, y);
+        doc.text(`${isTransportMode ? 'Total Trip Income' : 'Total Sales Revenue'}: ${currency} ${totalSalesAmount.toLocaleString()}`, margin, y);
         y += 5;
-        doc.text(`Total Estimated Profit: ${currency} ${totalProfitAmount.toLocaleString()}`, margin, y);
-        y += 5;
-        doc.text(`Total Items Sold: ${totalItemsCount} units  |  Transactions: ${filteredSalesList.length}`, margin, y);
+        if (!isTransportMode) {
+          doc.text(`Total Estimated Profit: ${currency} ${totalProfitAmount.toLocaleString()}`, margin, y);
+          y += 5;
+        }
+        doc.text(
+          isTransportMode
+            ? `Trips Logged: ${filteredSalesList.length}`
+            : `Total Items Sold: ${totalItemsCount} units  |  Transactions: ${filteredSalesList.length}`,
+          margin,
+          y
+        );
         y += 10;
 
         // Sales Table Header
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(11);
-        doc.text('Sales Records', margin, y);
+        doc.text(isTransportMode ? 'Trip Income Records' : 'Sales Records', margin, y);
         y += 6;
         doc.setFont('courier', 'bold');
         doc.setFontSize(8);
 
         doc.text('DATE', margin, y);
-        doc.text('PRODUCT', margin + 25, y);
-        doc.text('QTY', margin + 85, y);
-        doc.text('TOTAL', margin + 102, y);
-        doc.text('PROFIT', margin + 130, y);
+        doc.text(isTransportMode ? 'ROUTE' : 'PRODUCT', margin + 25, y);
+        doc.text(isTransportMode ? 'TRIP' : 'QTY', margin + 85, y);
+        doc.text(isTransportMode ? 'FARE' : 'TOTAL', margin + 102, y);
+        doc.text(isTransportMode ? 'NET' : 'PROFIT', margin + 130, y);
         doc.text('CLIENT', margin + 155, y);
 
         y += 2;
@@ -4778,7 +4880,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         doc.setFont('courier', 'normal');
 
         if (filteredSalesList.length === 0) {
-          doc.text('No sales recorded for this period.', margin, y);
+          doc.text(isTransportMode ? 'No trip income recorded for this period.' : 'No sales recorded for this period.', margin, y);
           y += 6;
         } else {
           filteredSalesList.forEach((s) => {
@@ -4787,10 +4889,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               y = 20;
               doc.setFont('courier', 'bold');
               doc.text('DATE', margin, y);
-              doc.text('PRODUCT', margin + 25, y);
-              doc.text('QTY', margin + 85, y);
-              doc.text('TOTAL', margin + 102, y);
-              doc.text('PROFIT', margin + 130, y);
+              doc.text(isTransportMode ? 'ROUTE' : 'PRODUCT', margin + 25, y);
+              doc.text(isTransportMode ? 'TRIP' : 'QTY', margin + 85, y);
+              doc.text(isTransportMode ? 'FARE' : 'TOTAL', margin + 102, y);
+              doc.text(isTransportMode ? 'NET' : 'PROFIT', margin + 130, y);
               doc.text('CLIENT', margin + 155, y);
               y += 2;
               doc.line(margin, y, pageWidth - margin, y);
@@ -4811,9 +4913,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           });
         }
 
-        const pdfFilename = `Sales_Report_${saleDateFilter === 'custom-year' ? saleSelectedYear : saleDateFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
+        const pdfFilename = `${isTransportMode ? 'Trip_Income_Report' : 'Sales_Report'}_${saleDateFilter === 'custom-year' ? saleSelectedYear : saleDateFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
         applyReportFooter(doc);
-        const res = await saveJsPdf(doc, pdfFilename, 'Sales Report');
+        const res = await saveJsPdf(doc, pdfFilename, isTransportMode ? 'Trip Income Report' : 'Sales Report');
         if (res.success) {
           showToast(res.message);
         } else {
@@ -6634,7 +6736,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     alt="Report"
                   />
                   <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                    Report
+                    {isTransportMode ? 'Reports' : 'Report'}
                   </span>
                 </button>
               </div>
@@ -6645,7 +6747,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
                 {t('people_category', business?.language) || 'PEOPLE'}
               </h2>
-              <div className={`grid ${isSchoolMode ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 sm:gap-3`}>
+              <div className={`grid ${isSchoolMode || isTransportMode ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 sm:gap-3`}>
                 <button
                   id="btn-inv-card-clients"
                   type="button"
@@ -6666,7 +6768,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </span>
                 </button>
 
-                {!isSchoolMode && (
+                {!isSchoolMode && !isTransportMode && (
                   <button
                     id="btn-inv-card-agent"
                     type="button"
@@ -6725,7 +6827,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {currentCategory === 'products' && activeTab === 'sales' && (
           <div className="space-y-3 animate-fadeIn">
-            {/* Top of Sales Page: Add Sale Button */}
+            {/* Top of Sales / Trip Income Page: Add Button */}
             <button
               id="btn-add-sale"
               type="button"
@@ -6738,24 +6840,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             >
               {showSaleForm ? (
                 <>
-                  <X className="w-4 h-4" /> {t('close_sale_form', business?.language)}
+                  <X className="w-4 h-4" />{' '}
+                  {isTransportMode ? 'Close Trip Income Form' : t('close_sale_form', business?.language)}
                 </>
               ) : (
                 <>
-                  <Plus className="w-4 h-4 text-white" /> {t('add_sale', business?.language)}
+                  <Plus className="w-4 h-4 text-white" />{' '}
+                  {isTransportMode ? 'Add Trip Income' : t('add_sale', business?.language)}
                 </>
               )}
             </button>
 
-            {/* Collapsible Sold Details Form Card (Shown when Add Sale is clicked) */}
+            {/* Collapsible Sold Details / Trip Income Form Card */}
             {showSaleForm && (
               <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 shadow-lg border border-sky-100 dark:border-slate-800 space-y-4 animate-fadeIn">
-                {/* FORM: SOLD DETAILS */}
                 <form onSubmit={handleRecordSale} className="space-y-3.5">
                   <div className="flex items-center justify-between">
                     <div>
                       <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
-                        {t('sold_details', business?.language)}
+                        {isTransportMode ? 'Trip Income Details' : t('sold_details', business?.language)}
                       </h3>
                       <p className="text-[11px] text-slate-400">{t('tap_date_backdate', business?.language)}</p>
                     </div>
@@ -6786,6 +6889,100 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {isTransportMode ? (
+                    <>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                          Route (Origin → Destination) <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          id="input-trip-route"
+                          type="text"
+                          value={saleRouteInput}
+                          onChange={(e) => setSaleRouteInput(e.target.value)}
+                          placeholder="e.g. Kampala → Mbarara Cargo Run"
+                          className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                          required
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                          Trip Fare / Income Amount ({currency}) <span className="text-rose-500">*</span>
+                        </label>
+                        <div className="relative flex items-center">
+                          <input
+                            id="input-trip-fare"
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={saleFareInput}
+                            onChange={(e) => setSaleFareInput(e.target.value)}
+                            placeholder="e.g. 250000"
+                            className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none pr-14"
+                            required
+                          />
+                          <span className="absolute right-3 text-xs font-bold text-slate-400 pointer-events-none">
+                            {currency}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                            Vehicle / Plate & Driver (Optional)
+                          </label>
+                          <input
+                            id="input-trip-vehicle"
+                            type="text"
+                            value={saleVehicleInput}
+                            onChange={(e) => setSaleVehicleInput(e.target.value)}
+                            placeholder="e.g. UBK 412T · Musa"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                            Waybill / Trip Ref (Optional)
+                          </label>
+                          <input
+                            id="input-trip-waybill"
+                            type="text"
+                            value={saleWaybillInput}
+                            onChange={(e) => setSaleWaybillInput(e.target.value)}
+                            placeholder="e.g. WB-2091"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono text-xs font-semibold focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                          Passenger / Client Name (Optional)
+                        </label>
+                        <input
+                          id="input-trip-client"
+                          type="text"
+                          value={customerName}
+                          onChange={(e) => setCustomerName(e.target.value)}
+                          placeholder="e.g. Nile Traders Ltd, Walk-in Passenger"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <button
+                        id="btn-record-sold"
+                        type="submit"
+                        className="w-full py-4 rounded-2xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold text-sm uppercase tracking-wider shadow-lg shadow-emerald-900/15 active:scale-[0.99] transition"
+                      >
+                        Record Trip Income
+                      </button>
+                    </>
+                  ) : (
+                    <>
 
                   {/* SECTION 1: PRODUCT NAME / STOCK SEARCH */}
                   <div className="space-y-1 relative">
@@ -7452,6 +7649,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   >
                     SOLD
                   </button>
+                    </>
+                  )}
                 </form>
               </div>
             )}
@@ -7490,15 +7689,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 active={saleDateFilter === 'custom-year'}
                 selectedYear={saleSelectedYear}
                 years={availableInventoryYears}
-                onSelectYear={(yr) => {
-                  setSaleSelectedYear(yr);
-                  setSaleDateFilter('custom-year');
-                }}
+                onSelectYear={(yr) => handleGlobalYearChange(yr)}
               />
               <button
                 id="btn-sale-filter-all"
                 type="button"
-                onClick={() => setSaleDateFilter('all')}
+                onClick={() => handleGlobalYearChange('all')}
                 className={`flex-1 min-w-[72px] py-2 px-2.5 rounded-xl font-bold text-xs text-center transition whitespace-nowrap ${
                   saleDateFilter === 'all'
                     ? 'bg-[#0E6A33] dark:bg-emerald-600 text-white shadow-sm'
@@ -7509,11 +7705,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </button>
             </div>
 
-            {/* Sales Stats Summary Card */}
+            {/* Sales / Trip Income Stats Summary Card */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-slate-200/80 dark:border-slate-800 flex items-center justify-around gap-2">
               <div className="text-center flex-1">
                 <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
-                  Total Sale
+                  {isTransportMode ? 'Total Trip Income' : 'Total Sale'}
                 </span>
                 <span className="text-xs sm:text-sm font-extrabold font-mono text-slate-900 dark:text-white">
                   {currency} {totalSalesAmountForPeriod.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
@@ -7524,25 +7720,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
               <div className="text-center flex-1">
                 <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
-                  Items Sold
+                  {isTransportMode ? 'Trips Logged' : 'Items Sold'}
                 </span>
                 <span className="text-xs sm:text-sm font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
-                  {formatQtyNumber(totalItemsSoldForPeriod)} {totalItemsSoldForPeriod === 1 ? 'unit' : 'units'}
+                  {isTransportMode
+                    ? `${filteredSalesList.length} ${filteredSalesList.length === 1 ? 'trip' : 'trips'}`
+                    : `${formatQtyNumber(totalItemsSoldForPeriod)} ${totalItemsSoldForPeriod === 1 ? 'unit' : 'units'}`}
                 </span>
               </div>
             </div>
 
-            {/* Bottom Section: Dynamic Header • X sales (From Screenshot 2) */}
+            {/* Bottom Section: Dynamic Header • X records */}
             <div className="space-y-2 pt-1">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-800 dark:text-slate-100 px-1">
                 <span className="font-extrabold text-sm">
-                  {saleDateFilter === 'today' && "Today's Sales"}
-                  {saleDateFilter === 'week' && "This Week's Sales"}
-                  {saleDateFilter === 'month' && "This Month's Sales"}
-                  {saleDateFilter === 'year' && "This Year's Sales"}
-                  {saleDateFilter === 'custom-year' && `${saleSelectedYear} Sales`}
-                  {saleDateFilter === 'custom' && `Sales for ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`}
-                  {saleDateFilter === 'all' && 'All Sales'} • {filteredSalesList.length} records
+                  {getSalePeriodTitle()} • {filteredSalesList.length} records
                 </span>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <div className="relative">
@@ -7580,7 +7772,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     type="button"
                     onClick={() => handleExportReport('sales')}
                     className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 shadow-2xs flex items-center gap-1 font-semibold transition"
-                    title="Export Sales Report (PDF)"
+                    title={isTransportMode ? 'Export Trip Income Report (PDF)' : 'Export Sales Report (PDF)'}
                   >
                     <Download className="w-3 h-3 text-[#0E6A33] dark:text-emerald-400" />
                     <span>Export</span>
@@ -7589,7 +7781,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     type="button"
                     onClick={() => handleSaveReportPhoto('sales')}
                     className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 shadow-2xs flex items-center gap-1 font-semibold transition"
-                    title="Save Sales Report as Image"
+                    title={isTransportMode ? 'Save Trip Income Report as Image' : 'Save Sales Report as Image'}
                   >
                     <Download className="w-3 h-3 text-[#0E6A33] dark:text-emerald-400" />
                     <span>Image</span>
@@ -7597,17 +7789,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
               </div>
 
-              {/* Filtered Sales List */}
+              {/* Filtered Sales / Trip Income List */}
               {filteredSalesList.length === 0 ? (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 text-center text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-800 shadow-2xs">
                   <p className="text-xs">
-                    {saleDateFilter === 'today' && 'No sales recorded yet today.'}
-                    {saleDateFilter === 'week' && 'No sales recorded this week.'}
-                    {saleDateFilter === 'month' && 'No sales recorded this month.'}
-                    {saleDateFilter === 'year' && 'No sales recorded this year.'}
-                    {saleDateFilter === 'custom-year' && `No sales recorded in ${saleSelectedYear}.`}
-                    {saleDateFilter === 'custom' && `No sales recorded on ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}.`}
-                    {saleDateFilter === 'all' && 'No sales recorded yet.'}
+                    {saleDateFilter === 'today' && (isTransportMode ? 'No trip income recorded yet today.' : 'No sales recorded yet today.')}
+                    {saleDateFilter === 'week' && (isTransportMode ? 'No trip income recorded this week.' : 'No sales recorded this week.')}
+                    {saleDateFilter === 'month' && (isTransportMode ? 'No trip income recorded this month.' : 'No sales recorded this month.')}
+                    {saleDateFilter === 'year' && (isTransportMode ? 'No trip income recorded this year.' : 'No sales recorded this year.')}
+                    {saleDateFilter === 'custom-year' && (isTransportMode ? `No trip income recorded in ${saleSelectedYear}.` : `No sales recorded in ${saleSelectedYear}.`)}
+                    {saleDateFilter === 'custom' && `${isTransportMode ? 'No trip income' : 'No sales'} recorded on ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}.`}
+                    {saleDateFilter === 'all' && (isTransportMode ? 'No trip income recorded yet.' : 'No sales recorded yet.')}
                   </p>
                 </div>
               ) : (
@@ -7621,7 +7813,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           <div className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
                             {sale.itemId && (
                               <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px] font-bold">
-                                ID: #{sale.itemId}
+                                {isTransportMode ? `Ref: #${sale.itemId}` : `ID: #${sale.itemId}`}
                               </span>
                             )}
                             <span>{sale.productName}</span>
@@ -7642,17 +7834,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             {(sale as any).isStaffSale ? (
                               <span className="px-2 py-0.5 rounded-md bg-purple-100 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 font-extrabold text-[10px] flex items-center gap-1">
                                 <User className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                                <span>Staff Sale ({(sale as any).workerName})</span>
+                                <span>{isTransportMode ? `Driver: ${(sale as any).workerName}` : `Staff Sale (${(sale as any).workerName})`}</span>
                               </span>
-                            ) : (
+                            ) : !isTransportMode ? (
                               <span className="px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 font-extrabold text-[10px]">
                                 Qty: {formatQtyNumber(sale.quantity)} {sale.unitName || 'sold'}
                                 {(sale.conversionToBase || 1) > 1 && sale.baseUnitsDeducted ? ` (−${formatQtyNumber(sale.baseUnitsDeducted)} base)` : ''}
                               </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 font-extrabold text-[10px]">
+                                Trip Income
+                              </span>
                             )}
                             {sale.size && (
                               <span className="px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-extrabold text-[10px]">
-                                Size: {sale.size}
+                                {isTransportMode ? `Vehicle: ${sale.size}` : `Size: ${sale.size}`}
                               </span>
                             )}
                             {sale.color && (
@@ -7674,8 +7870,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           </div>
                           <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
                             {sale.customerName && <span>Client: <strong className="text-slate-600 dark:text-slate-300">{sale.customerName}</strong></span>}
-                            {sale.customerName && sale.quantity > 1 && <span>•</span>}
-                            {sale.quantity > 0 && <span>({currency} {sale.sellingPrice.toLocaleString()} / {sale.unitName || 'unit'})</span>}
+                            {sale.customerName && !isTransportMode && sale.quantity > 1 && <span>•</span>}
+                            {!isTransportMode && sale.quantity > 0 && <span>({currency} {sale.sellingPrice.toLocaleString()} / {sale.unitName || 'unit'})</span>}
+                            {isTransportMode && (sale.date || sale.createdAt) && (
+                              <span>{sale.customerName ? '• ' : ''}{sale.date || sale.createdAt.slice(0, 10)}</span>
+                            )}
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 sm:gap-2">
@@ -7686,7 +7885,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             type="button"
                             onClick={() => handleStartEditSale(sale)}
                             className="p-1.5 text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 transition rounded-lg"
-                            title="Edit sale"
+                            title={isTransportMode ? 'Edit trip income' : 'Edit sale'}
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
@@ -7694,7 +7893,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             type="button"
                             onClick={() => handleDeleteSale(sale.id)}
                             className="p-1.5 text-slate-400 hover:text-rose-500 transition rounded-lg"
-                            title="Delete sale"
+                            title={isTransportMode ? 'Delete trip income' : 'Delete sale'}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -7728,7 +7927,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               id="stock-year-filter"
               selectedYear={stockYearFilter}
               years={availableInventoryYears}
-              onChange={setStockYearFilter}
+              onChange={handleGlobalYearChange}
             />
 
             {/* Inline Add Product Form */}
@@ -8766,15 +8965,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     active={expenseFilter === 'custom-year'}
                     selectedYear={expenseSelectedYear}
                     years={availableInventoryYears}
-                    onSelectYear={(yr) => {
-                      setExpenseSelectedYear(yr);
-                      setExpenseFilter('custom-year');
-                    }}
+                    onSelectYear={(yr) => handleGlobalYearChange(yr)}
                   />
                   <button
                     id="btn-expense-filter-all"
                     type="button"
-                    onClick={() => setExpenseFilter('all')}
+                    onClick={() => handleGlobalYearChange('all')}
                     className={`flex-1 min-w-[72px] py-2 px-2.5 rounded-xl font-bold text-xs text-center transition whitespace-nowrap ${
                       expenseFilter === 'all'
                         ? 'bg-[#0E6A33] dark:bg-emerald-600 text-white shadow-sm'
@@ -9571,15 +9767,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     active={debtTimeFilter === 'custom-year'}
                     selectedYear={debtSelectedYear}
                     years={availableInventoryYears}
-                    onSelectYear={(yr) => {
-                      setDebtSelectedYear(yr);
-                      setDebtTimeFilter('custom-year');
-                    }}
+                    onSelectYear={(yr) => handleGlobalYearChange(yr)}
                   />
                   <button
                     id="btn-debt-filter-all"
                     type="button"
-                    onClick={() => setDebtTimeFilter('all')}
+                    onClick={() => handleGlobalYearChange('all')}
                     className={`flex-1 min-w-[72px] py-2 px-2.5 rounded-xl font-bold text-xs text-center transition whitespace-nowrap ${
                       debtTimeFilter === 'all'
                         ? 'bg-[#0E6A33] dark:bg-emerald-600 text-white shadow-sm'
@@ -10224,7 +10417,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               id="shopping-year-filter"
               selectedYear={shoppingYearFilter}
               years={availableInventoryYears}
-              onChange={setShoppingYearFilter}
+              onChange={handleGlobalYearChange}
             />
 
             {/* If no items have been added yet, show only the Add Shopping Item button */}
@@ -11167,15 +11360,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     active={reportTimeFilter === 'custom-year'}
                     selectedYear={reportSelectedYear}
                     years={availableInventoryYears}
-                    onSelectYear={(yr) => {
-                      setReportSelectedYear(yr);
-                      setReportTimeFilter('custom-year');
-                    }}
+                    onSelectYear={(yr) => handleGlobalYearChange(yr)}
                   />
                   <button
                     id="btn-report-filter-all"
                     type="button"
-                    onClick={() => setReportTimeFilter('all')}
+                    onClick={() => handleGlobalYearChange('all')}
                     className={`flex-1 min-w-[72px] py-2 px-2.5 rounded-xl font-bold text-xs text-center transition whitespace-nowrap ${
                       reportTimeFilter === 'all'
                         ? 'bg-[#0E6A33] dark:bg-emerald-600 text-white shadow-sm'
@@ -11700,7 +11890,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               id="agents-year-filter"
               selectedYear={agentYearFilter}
               years={availableInventoryYears}
-              onChange={setAgentYearFilter}
+              onChange={handleGlobalYearChange}
             />
 
             {/* Add / Edit Agent Form */}
@@ -12201,7 +12391,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               id="workers-year-filter"
               selectedYear={workerYearFilter}
               years={availableInventoryYears}
-              onChange={setWorkerYearFilter}
+              onChange={handleGlobalYearChange}
             />
 
             {/* Micro Stats Strip */}
@@ -12967,7 +13157,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               id="customers-year-filter"
               selectedYear={customerYearFilter}
               years={availableInventoryYears}
-              onChange={setCustomerYearFilter}
+              onChange={handleGlobalYearChange}
             />
 
             {/* Add / Edit Client Form */}
@@ -14904,7 +15094,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     <Edit3 className="w-4 h-4" />
                   </div>
                   <h3 className="text-base font-black text-slate-900 dark:text-white">
-                    Edit Sale: {editingSale.productName}
+                    {isTransportMode ? `Edit Trip Income: ${editingSale.productName}` : `Edit Sale: ${editingSale.productName}`}
                   </h3>
                 </div>
                 <button
@@ -14917,7 +15107,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
 
               <div className="space-y-4">
-                {sellableUnits.length > 1 && linkedProd && (
+                {!isTransportMode && sellableUnits.length > 1 && linkedProd && (
                   <div>
                     <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
                       Selling Unit
@@ -14942,23 +15132,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </div>
                 )}
 
-                <div>
-                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                    Quantity Sold
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0.01"
-                    value={editSaleQuantity}
-                    onChange={(e) => setEditSaleQuantity(Math.max(0.01, parseFloat(e.target.value) || 0.01))}
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm text-slate-800 dark:text-white"
-                  />
-                </div>
+                {!isTransportMode && (
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                      Quantity Sold
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      value={editSaleQuantity}
+                      onChange={(e) => setEditSaleQuantity(Math.max(0.01, parseFloat(e.target.value) || 0.01))}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm text-slate-800 dark:text-white"
+                    />
+                  </div>
+                )}
 
                 <div>
                   <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                    Selling Price ({currency})
+                    {isTransportMode ? `Trip Fare / Income (${currency})` : `Selling Price (${currency})`}
                   </label>
                   <input
                     type="number"
@@ -14972,7 +15164,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                 <div>
                   <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                    Customer / Client Name
+                    {isTransportMode ? 'Passenger / Client Name' : 'Customer / Client Name'}
                   </label>
                   <input
                     type="text"

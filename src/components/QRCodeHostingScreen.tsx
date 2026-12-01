@@ -194,7 +194,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
   const sanitizeQrCategory = (cat: QrCategoryId | null | undefined): QrCategoryId | null => {
     if (!cat) return null;
-    if (!typeConfig.showHotelMenu && (cat === 'rooms' || cat === 'menu')) {
+    if (!typeConfig.showHotelMenu && cat === 'rooms') {
       return null;
     }
     return cat;
@@ -2026,7 +2026,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                       : qrCategory === 'rooms'
                       ? 'Rooms'
                       : qrCategory === 'menu'
-                      ? 'Menu'
+                      ? (typeConfig.showHotelMenu ? 'Menu' : 'Image')
                       : qrCategory === 'wifi'
                       ? 'Wi-Fi'
                       : qrCategory === 'contacts'
@@ -2296,7 +2296,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
           {/* SMALL COMPACT BUTTONS MATCHING HOME STOCK & SALES CARDS */}
           <div
             className={`grid gap-2.5 sm:gap-3 pt-0.5 ${
-              typeConfig.showHotelMenu ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-2'
+              typeConfig.showHotelMenu ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-3'
             }`}
           >
             <button
@@ -2331,7 +2331,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               </span>
             </button>
 
-            {typeConfig.showHotelMenu && (
+            {typeConfig.showHotelMenu ? (
               <>
                 <button
                   id="btn-text-qr-rooms"
@@ -2365,6 +2365,22 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   </span>
                 </button>
               </>
+            ) : (
+              <button
+                id="btn-text-qr-image"
+                type="button"
+                onClick={() => setQrCategory('menu')}
+                className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                <CategoryPhotoIcon
+                  kind="image-qr"
+                  className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                  alt="Image"
+                />
+                <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
+                  Image{(activePage?.menuImages?.length || 0) > 0 ? ` (${activePage.menuImages!.length})` : ''}
+                </span>
+              </button>
             )}
           </div>
 

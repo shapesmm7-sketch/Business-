@@ -23,6 +23,8 @@ import {
   Wrench,
   Package,
   Store,
+  Image as ImageIcon,
+  Bike,
 } from 'lucide-react';
 
 import {
@@ -48,6 +50,7 @@ export type CategoryPhotoKind =
   | 'hotel-menu'
   | 'hotel-rooms'
   | 'menu-photos'
+  | 'image-qr'
   | 'staff'
   | 'expenses'
   | 'debts'
@@ -66,6 +69,7 @@ export type CategoryPhotoKind =
   | 'sector-manufacturing'
   | 'sector-services'
   | 'sector-transport'
+  | 'sector-bodaboda'
   | 'sector-others';
 
 interface CategoryPhotoIconProps {
@@ -108,6 +112,8 @@ const FallbackLucide: React.FC<{ kind: CategoryPhotoKind }> = ({ kind }) => {
       return <BedDouble className={cls} />;
     case 'menu-photos':
       return <Utensils className={cls} />;
+    case 'image-qr':
+      return <ImageIcon className={cls} />;
     case 'staff':
       return <UserCheck className={cls} />;
     case 'expenses':
@@ -142,6 +148,8 @@ const FallbackLucide: React.FC<{ kind: CategoryPhotoKind }> = ({ kind }) => {
       return <Wrench className={cls} />;
     case 'sector-transport':
       return <Truck className={cls} />;
+    case 'sector-bodaboda':
+      return <Bike className={cls} />;
     case 'sector-others':
       return <Briefcase className={cls} />;
   }
@@ -554,6 +562,45 @@ const renderDimensionalObjectSvg = (kind: CategoryPhotoKind): React.ReactElement
         </svg>
       );
 
+    case 'sector-bodaboda':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <defs>
+            <linearGradient id="cphiBodaTank" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#DC2626" />
+              <stop offset="100%" stopColor="#991B1B" />
+            </linearGradient>
+            <filter id="cphiBodaShadow" x="-15%" y="-15%" width="130%" height="140%">
+              <feDropShadow dx="0" dy="2.5" stdDeviation="2" floodColor="#0F172A" floodOpacity="0.2" />
+            </filter>
+          </defs>
+          <g filter="url(#cphiBodaShadow)">
+            {/* Rear and front wheels */}
+            <circle cx="21" cy="54" r="10.5" fill="#0F172A" stroke="#475569" strokeWidth="2" />
+            <circle cx="21" cy="54" r="4.5" fill="#E2E8F0" />
+            <circle cx="21" cy="54" r="1.8" fill="#475569" />
+            <circle cx="59" cy="54" r="10.5" fill="#0F172A" stroke="#475569" strokeWidth="2" />
+            <circle cx="59" cy="54" r="4.5" fill="#E2E8F0" />
+            <circle cx="59" cy="54" r="1.8" fill="#475569" />
+            {/* Exhaust pipe */}
+            <path d="M18 52L38 49L40 53L18 55Z" fill="#94A3B8" />
+            {/* Frame & Engine */}
+            <path d="M21 54L33 40H48L59 54" fill="none" stroke="#1E293B" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+            <rect x="33" y="42" width="13" height="10" rx="3" fill="#475569" />
+            <circle cx="39.5" cy="47" r="3" fill="#CBD5E1" />
+            {/* Front fork & handlebars */}
+            <path d="M59 54L50 26L45 24" fill="none" stroke="#334155" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+            <circle cx="55.5" cy="33" r="3.6" fill="#FDE68A" stroke="#D97706" strokeWidth="1.2" />
+            {/* Seat */}
+            <path d="M16 37C16 35 18 34 21 34H34C36 34 37 36 35 38H18C16.5 38 16 37.5 16 37Z" fill="#0F172A" />
+            {/* Fuel tank */}
+            <path d="M34 34C36 30 43 29 48 32L50 38H36L34 34Z" fill="url(#cphiBodaTank)" />
+            {/* Green stage / carrier badge */}
+            <rect x="13" y="39" width="12" height="5" rx="2" fill="#0E6A33" />
+          </g>
+        </svg>
+      );
+
     case 'sector-manufacturing':
       return (
         <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
@@ -624,6 +671,57 @@ const renderDimensionalObjectSvg = (kind: CategoryPhotoKind): React.ReactElement
           <path d="M30 24V19C30 16.8 31.8 15 34 15H46C48.2 15 50 16.8 50 19V24" fill="none" stroke="#0B592B" strokeWidth="4" />
           <rect x="14" y="38" width="52" height="5" fill="#08421F" />
           <rect x="35" y="36" width="10" height="10" rx="2.5" fill="#FDE68A" />
+        </svg>
+      );
+
+    case 'image-qr':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <defs>
+            <linearGradient id="cphiImgSky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#E0F2FE" />
+              <stop offset="100%" stopColor="#BAE6FD" />
+            </linearGradient>
+            <linearGradient id="cphiImgHill1" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#16A34A" />
+              <stop offset="100%" stopColor="#0E6A33" />
+            </linearGradient>
+            <linearGradient id="cphiImgHill2" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#34D399" />
+              <stop offset="100%" stopColor="#059669" />
+            </linearGradient>
+            <filter id="cphiImgShadow" x="-15%" y="-15%" width="130%" height="140%">
+              <feDropShadow dx="0" dy="3" stdDeviation="2.5" floodColor="#0F172A" floodOpacity="0.2" />
+            </filter>
+          </defs>
+          <g filter="url(#cphiImgShadow)">
+            <rect
+              x="16"
+              y="18"
+              width="52"
+              height="44"
+              rx="8"
+              fill="#E2E8F0"
+              stroke="#CBD5E1"
+              strokeWidth="1"
+              transform="rotate(6 42 40)"
+            />
+            <rect
+              x="12"
+              y="17"
+              width="52"
+              height="44"
+              rx="8"
+              fill="#FFFFFF"
+              stroke="#CBD5E1"
+              strokeWidth="1.2"
+            />
+            <rect x="16" y="21" width="44" height="31" rx="5" fill="url(#cphiImgSky)" />
+            <circle cx="48" cy="30" r="5" fill="#F59E0B" />
+            <path d="M16 46L29 33L41 44L47 38L60 49V52H16V46Z" fill="url(#cphiImgHill1)" />
+            <path d="M29 52L43 38L60 52H29Z" fill="url(#cphiImgHill2)" opacity="0.92" />
+            <rect x="18" y="55" width="22" height="2.6" rx="1.3" fill="#94A3B8" />
+          </g>
         </svg>
       );
 

@@ -26,6 +26,7 @@ import {
   Layers,
   ArrowUp,
   ArrowDown,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { BusinessProfile, QRBusinessPhoto, QRCodeHostedPage } from '../types';
 import { QRHostingService } from '../services/qrHostingService';
@@ -38,6 +39,7 @@ import { PhoneInputField } from './PhoneInputField';
 import { TouchZoomLightbox } from './TouchZoomLightbox';
 import { QrDeleteConfirmModal } from './QrDeleteConfirmModal';
 import { FlyerQrPosterModal } from './FlyerQrPosterModal';
+import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
 import { t } from '../utils/i18n';
 
 export type QuickSectionMode = 'menu' | 'wifi' | 'contacts' | 'location';
@@ -65,6 +67,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
   onUpdatePage,
   showToast,
 }) => {
+  const isHotelMenuMode = getBusinessTypeConfig(business?.businessType).showHotelMenu;
   const menuFileInputRef = useRef<HTMLInputElement | null>(null);
   const stitchFileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -359,14 +362,22 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
     const remainingSlots = MAX_MENU_IMAGES - menuImages.length;
     if (remainingSlots <= 0) {
-      showToast(`Limit reached: Maximum ${MAX_MENU_IMAGES} menu photos allowed. Delete or replace an existing menu photo.`);
+      showToast(
+        isHotelMenuMode
+          ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu photos allowed. Delete or replace an existing menu photo.`
+          : `Limit reached: Maximum ${MAX_MENU_IMAGES} images allowed. Delete or replace an existing image.`
+      );
       e.target.value = '';
       return;
     }
 
     const filesToProcess = files.slice(0, remainingSlots);
     if (files.length > remainingSlots) {
-      showToast(`Only ${remainingSlots} more menu photo${remainingSlots === 1 ? '' : 's'} allowed (Max ${MAX_MENU_IMAGES}).`);
+      showToast(
+        isHotelMenuMode
+          ? `Only ${remainingSlots} more menu photo${remainingSlots === 1 ? '' : 's'} allowed (Max ${MAX_MENU_IMAGES}).`
+          : `Only ${remainingSlots} more image${remainingSlots === 1 ? '' : 's'} allowed (Max ${MAX_MENU_IMAGES}).`
+      );
     }
 
     setIsUploadingMenu(true);
@@ -396,7 +407,11 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           if (uploadRes.success && uploadRes.url) {
             imageUrl = resolvePublicImageUrl(uploadRes.url) || uploadRes.url;
           } else if (uploadRes.requiresSubscription) {
-            lastUploadError = uploadRes.message || 'Subscribe to Basic to upload menu photos.';
+            lastUploadError =
+              uploadRes.message ||
+              (isHotelMenuMode
+                ? 'Subscribe to Basic to upload menu photos.'
+                : 'Subscribe to Basic to upload images.');
             showToast(lastUploadError);
             break;
           } else if (uploadRes.message) {
@@ -419,7 +434,9 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           newlyUploaded.push({
             id: `menu-img-${uploadTs}-${i}`,
             url: imageUrl,
-            title: cleanName || `Menu Page ${menuImages.length + newlyUploaded.length + 1}`,
+            title:
+              cleanName ||
+              `${isHotelMenuMode ? 'Menu Page' : 'Image'} ${menuImages.length + newlyUploaded.length + 1}`,
             version: uploadTs,
           });
         }
@@ -453,14 +470,14 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           ]);
           showToast(
             newlyUploaded.length === 1
-              ? 'Menu photo hosted & direct image QR ready!'
-              : `${newlyUploaded.length} menu photos hosted!`
+              ? (isHotelMenuMode ? 'Menu photo hosted & direct image QR ready!' : 'Image hosted & direct image QR ready!')
+              : (isHotelMenuMode ? `${newlyUploaded.length} menu photos hosted!` : `${newlyUploaded.length} images hosted!`)
           );
         } else {
           const isAuthErr = /auth|sign in|logged/i.test(lastUploadError);
           showToast(
             isAuthErr
-              ? 'Sign in with Google at the top bar to host & get your menu image QR link.'
+              ? `Sign in with Google at the top bar to host & get your ${isHotelMenuMode ? 'menu ' : ''}image QR link.`
               : lastUploadError || 'Saved locally. Connect to internet & tap Host Online to get QR link.'
           );
         }
@@ -482,7 +499,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
     const remaining = MAX_MENU_IMAGES - stagedStitchPages.length;
     if (remaining <= 0) {
-      showToast(`Maximum ${MAX_MENU_IMAGES} photos can be combined onto 1 menu page.`);
+      showToast(`Maximum ${MAX_MENU_IMAGES} photos can be combined onto 1 ${isHotelMenuMode ? 'menu ' : ''}page.`);
       return;
     }
 
@@ -528,11 +545,15 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
   const handleStitchAndUploadMenu = async () => {
     if (stagedStitchPages.length === 0) {
-      showToast('Select 2 to 5 menu photos first.');
+      showToast(`Select 2 to 5 ${isHotelMenuMode ? 'menu ' : ''}photos first.`);
       return;
     }
     if (menuImages.length >= MAX_MENU_IMAGES) {
-      showToast(`Limit reached: Maximum ${MAX_MENU_IMAGES} menu entries allowed. Delete an existing menu card first.`);
+      showToast(
+        isHotelMenuMode
+          ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu entries allowed. Delete an existing menu card first.`
+          : `Limit reached: Maximum ${MAX_MENU_IMAGES} image entries allowed. Delete an existing image card first.`
+      );
       return;
     }
 
@@ -579,7 +600,11 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
         if (uploadRes.success && uploadRes.url) {
           imageUrl = resolvePublicImageUrl(uploadRes.url) || uploadRes.url;
         } else if (uploadRes.requiresSubscription) {
-          lastUploadError = uploadRes.message || 'Subscribe to Basic to upload menu photos.';
+          lastUploadError =
+            uploadRes.message ||
+            (isHotelMenuMode
+              ? 'Subscribe to Basic to upload menu photos.'
+              : 'Subscribe to Basic to upload images.');
           showToast(lastUploadError);
           setIsUploadingMenu(false);
           return;
@@ -606,8 +631,8 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
         StorageService.unmarkQrAssetDeleted(imageUrl);
         const newId = `menu-img-${uploadTs}`;
         const defaultTitle = isCombined
-          ? `Full Menu (${pageCount} Pages)`
-          : stagedStitchPages[0].name || `Menu Page ${menuImages.length + 1}`;
+          ? `${isHotelMenuMode ? 'Full Menu' : 'Combined Images'} (${pageCount} Pages)`
+          : stagedStitchPages[0].name || `${isHotelMenuMode ? 'Menu Page' : 'Image'} ${menuImages.length + 1}`;
         const newEntry: QRBusinessPhoto = {
           id: newId,
           url: imageUrl,
@@ -643,7 +668,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           showToast(
             isCombined
               ? `${pageCount} pages stitched (${sizeKb} KB) & hosted on 1 QR link!`
-              : 'Menu photo hosted & direct image QR ready!'
+              : (isHotelMenuMode ? 'Menu photo hosted & direct image QR ready!' : 'Image hosted & direct image QR ready!')
           );
         } else {
           const isAuthErr = /auth|sign in|logged/i.test(lastUploadError);
@@ -731,19 +756,19 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
         ]);
         showToast(
           sameKey
-            ? 'Menu photo replaced! Your QR code & link stayed the same.'
-            : 'Menu photo replaced & old photo deleted!'
+            ? `${isHotelMenuMode ? 'Menu photo' : 'Image'} replaced! Your QR code & link stayed the same.`
+            : `${isHotelMenuMode ? 'Menu photo' : 'Image'} replaced & old photo deleted!`
         );
       } else {
         const isAuthErr = /auth|sign in|logged/i.test(uploadRes.message || '');
         showToast(
           isAuthErr
-            ? 'Sign in with Google at the top bar to replace the hosted menu photo.'
-            : uploadRes.message || 'Could not replace menu photo. Check internet connection.'
+            ? `Sign in with Google at the top bar to replace the hosted ${isHotelMenuMode ? 'menu photo' : 'image'}.`
+            : uploadRes.message || `Could not replace ${isHotelMenuMode ? 'menu photo' : 'image'}. Check internet connection.`
         );
       }
     } catch {
-      showToast('Could not replace menu photo. Please try again.');
+      showToast(`Could not replace ${isHotelMenuMode ? 'menu photo' : 'image'}. Please try again.`);
     } finally {
       setReuploadingId(null);
       replacingTargetRef.current = null;
@@ -786,12 +811,16 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           CloudflareService.saveSingleQrPage(updatedPage, resolvedAuthEmail || undefined, { immediate: true }),
           CloudflareService.syncAllToCloudflare(undefined, { immediate: true }),
         ]);
-        showToast('Menu photo hosted online! Direct image QR is ready.');
+        showToast(
+          isHotelMenuMode
+            ? 'Menu photo hosted online! Direct image QR is ready.'
+            : 'Image hosted online! Direct image QR is ready.'
+        );
       } else {
         const isAuthErr = /auth|sign in|logged/i.test(uploadRes.message || '');
         showToast(
           isAuthErr
-            ? 'Sign in with Google at the top bar to host & get your menu image QR link.'
+            ? `Sign in with Google at the top bar to host & get your ${isHotelMenuMode ? 'menu ' : ''}image QR link.`
             : uploadRes.message || 'Connect to internet to host photo online.'
         );
       }
@@ -809,7 +838,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
   const handleSaveMenuImageTitle = () => {
     onUpdatePage({ menuImages }, true);
-    showToast('Menu saved!');
+    showToast(isHotelMenuMode ? 'Menu saved!' : 'Image saved!');
   };
 
   const handleDeleteMenuImage = (id: string) => {
@@ -846,7 +875,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
       setSelectedMenuImgId(updated[0]?.id || null);
     }
     setMenuImageToDelete(null);
-    showToast('Menu image deleted');
+    showToast(isHotelMenuMode ? 'Menu image deleted' : 'Image deleted');
 
     if (targetUrl && (/^https?:\/\//i.test(targetUrl) || targetUrl.includes('/api/files/'))) {
       const stillUsedElsewhere = remaining.some((img) => img.url === targetUrl);
@@ -938,7 +967,8 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
       accentColor: activePage.accentColor || '#059669',
     });
 
-    const filename = `${(customQrName || mode).replace(/[^a-zA-Z0-9]/g, '_')}_QRCode.png`;
+    const defaultModeSlug = mode === 'menu' && !isHotelMenuMode ? 'image' : mode;
+    const filename = `${(customQrName || defaultModeSlug).replace(/[^a-zA-Z0-9]/g, '_')}_QRCode.png`;
     const res = await saveFile({
       data: finalPngUrl,
       filename,
@@ -948,7 +978,11 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     });
     if (res.success) {
       if (mode === 'menu' && !hasHostedMenuImage) {
-        showToast('QR downloaded! Upload your menu photo above so scanning opens your photo.');
+        showToast(
+          isHotelMenuMode
+            ? 'QR downloaded! Upload your menu photo above so scanning opens your photo.'
+            : 'QR downloaded! Upload your image above so scanning opens your photo.'
+        );
       } else {
         showToast(res.message);
       }
@@ -1000,7 +1034,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
       if (mode === 'menu') {
         headline = '';
-        calloutText = 'SCAN TO VIEW OUR MENU';
+        calloutText = isHotelMenuMode ? 'SCAN TO VIEW OUR MENU' : 'SCAN TO VIEW IMAGE';
         urlOrHandleText = undefined;
         description = undefined;
       } else if (mode === 'wifi') {
@@ -1020,7 +1054,8 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
         description = undefined;
       }
 
-      const safeFilePrefix = (customName || `${bizName || 'Business'}_${mode}`).replace(/[^a-zA-Z0-9]/g, '_');
+      const modeSlug = mode === 'menu' && !isHotelMenuMode ? 'image' : mode;
+      const safeFilePrefix = (customName || `${bizName || 'Business'}_${modeSlug}`).replace(/[^a-zA-Z0-9]/g, '_');
       const res = await QRHostingService.downloadGenericTableStand({
         businessName: bizName,
         headline,
@@ -1033,7 +1068,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
         filename: `${safeFilePrefix}_Table_Wall_Poster.pdf`,
         documentTitle:
           mode === 'menu'
-            ? 'Menu Table & Wall Poster'
+            ? (isHotelMenuMode ? 'Menu Table & Wall Poster' : 'Image Table & Wall Poster')
             : mode === 'wifi'
             ? 'WiFi Table & Wall Poster'
             : mode === 'contacts'
@@ -1043,7 +1078,11 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
       if (res.success) {
         if (mode === 'menu' && !hasHostedMenuImage) {
-          showToast('Poster PDF downloaded! Upload your menu photo above so scanning opens your photo.');
+          showToast(
+            isHotelMenuMode
+              ? 'Poster PDF downloaded! Upload your menu photo above so scanning opens your photo.'
+              : 'Poster PDF downloaded! Upload your image above so scanning opens your photo.'
+          );
         } else {
           showToast('Table & Wall QR Code Poster (PDF) downloaded!');
         }
@@ -1107,24 +1146,26 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
         onChange={handleReplaceMenuImageSelected}
       />
 
-      {/* MENU SECTION: Upload Hotel Menu Image */}
+      {/* MENU / IMAGE SECTION: Upload Hosted Photo */}
       {mode === 'menu' && (
         <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-200 dark:border-slate-800 space-y-4 shadow-xs">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-              <Utensils className="w-5 h-5" />
+              {isHotelMenuMode ? <Utensils className="w-5 h-5" /> : <ImageIcon className="w-5 h-5" />}
             </div>
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-black text-slate-900 dark:text-white tracking-tight">
-                  Menu
+                  {isHotelMenuMode ? 'Menu' : 'Image'}
                 </h2>
                 <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
                   {menuImages.length}/{MAX_MENU_IMAGES} Max
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Upload up to {MAX_MENU_IMAGES} menu photos one by one, or combine up to {MAX_MENU_IMAGES} pages onto 1 scrollable QR page
+                {isHotelMenuMode
+                  ? `Upload up to ${MAX_MENU_IMAGES} menu photos one by one, or combine up to ${MAX_MENU_IMAGES} pages onto 1 scrollable QR page`
+                  : `Upload up to ${MAX_MENU_IMAGES} photos one by one, or combine up to ${MAX_MENU_IMAGES} images onto 1 scrollable QR page`}
               </p>
             </div>
           </div>
@@ -1162,7 +1203,11 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
               type="button"
               onClick={() => {
                 if (menuImages.length >= MAX_MENU_IMAGES) {
-                  showToast(`Limit reached: Maximum ${MAX_MENU_IMAGES} menu photos allowed. Delete or replace a menu photo below.`);
+                  showToast(
+                    isHotelMenuMode
+                      ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu photos allowed. Delete or replace a menu photo below.`
+                      : `Limit reached: Maximum ${MAX_MENU_IMAGES} images allowed. Delete or replace an image below.`
+                  );
                   return;
                 }
                 menuFileInputRef.current?.click();
@@ -1187,17 +1232,21 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
               </div>
               <span className="text-sm font-black text-slate-900 dark:text-white">
                 {isUploadingMenu
-                  ? 'Uploading menu image...'
+                  ? (isHotelMenuMode ? 'Uploading menu image...' : 'Uploading image...')
                   : menuImages.length >= MAX_MENU_IMAGES
-                    ? `Menu Limit Reached (${MAX_MENU_IMAGES}/${MAX_MENU_IMAGES})`
+                    ? `${isHotelMenuMode ? 'Menu' : 'Image'} Limit Reached (${MAX_MENU_IMAGES}/${MAX_MENU_IMAGES})`
                     : menuImages.length > 0
-                      ? `Upload Another Menu Image (${MAX_MENU_IMAGES - menuImages.length} left)`
-                      : 'Click to Upload Hotel Menu Image'}
+                      ? `Upload Another ${isHotelMenuMode ? 'Menu ' : ''}Image (${MAX_MENU_IMAGES - menuImages.length} left)`
+                      : (isHotelMenuMode ? 'Click to Upload Hotel Menu Image' : 'Click to Upload Image')}
               </span>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
                 {menuImages.length >= MAX_MENU_IMAGES
-                  ? `Maximum ${MAX_MENU_IMAGES} menu photos reached. Delete or replace an existing menu photo below.`
-                  : `Supports PNG, JPG or WEBP · Upload up to ${MAX_MENU_IMAGES} menu photos`}
+                  ? (isHotelMenuMode
+                      ? `Maximum ${MAX_MENU_IMAGES} menu photos reached. Delete or replace an existing menu photo below.`
+                      : `Maximum ${MAX_MENU_IMAGES} images reached. Delete or replace an existing image below.`)
+                  : (isHotelMenuMode
+                      ? `Supports PNG, JPG or WEBP · Upload up to ${MAX_MENU_IMAGES} menu photos`
+                      : `Supports PNG, JPG or WEBP · Upload up to ${MAX_MENU_IMAGES} images`)}
               </span>
             </button>
           ) : (
@@ -1205,7 +1254,9 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <p className="text-sm font-black text-slate-900 dark:text-white">
-                    Combine 2–5 Menu Pages into 1 Scrollable Page
+                    {isHotelMenuMode
+                      ? 'Combine 2–5 Menu Pages into 1 Scrollable Page'
+                      : 'Combine 2–5 Images into 1 Scrollable Page'}
                   </p>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400">
                     Stitched on your device into 1 compact image &amp; 1 QR link — customers scroll smoothly to view all pages without logging in.
@@ -1221,7 +1272,11 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                   type="button"
                   onClick={() => {
                     if (menuImages.length >= MAX_MENU_IMAGES) {
-                      showToast(`Limit reached: Maximum ${MAX_MENU_IMAGES} menu entries allowed. Delete an existing menu below first.`);
+                      showToast(
+                        isHotelMenuMode
+                          ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu entries allowed. Delete an existing menu below first.`
+                          : `Limit reached: Maximum ${MAX_MENU_IMAGES} image entries allowed. Delete an existing image below first.`
+                      );
                       return;
                     }
                     stitchFileInputRef.current?.click();
@@ -1234,7 +1289,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                   </div>
                   <span>
                     {stagedStitchPages.length === 0
-                      ? `Select 2–${MAX_MENU_IMAGES} Menu Photos at Once (or Add Page by Page)`
+                      ? `Select 2–${MAX_MENU_IMAGES} ${isHotelMenuMode ? 'Menu ' : ''}Photos at Once (or Add Page by Page)`
                       : `Add More Pages (${MAX_MENU_IMAGES - stagedStitchPages.length} left)`}
                   </span>
                 </button>
@@ -1244,13 +1299,13 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 <div className="space-y-2.5 pt-1">
                   <div>
                     <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
-                      Menu Title (Optional)
+                      {isHotelMenuMode ? 'Menu Title (Optional)' : 'Image Title (Optional)'}
                     </label>
                     <input
                       type="text"
                       value={stitchMenuTitle}
                       onChange={(e) => setStitchMenuTitle(e.target.value)}
-                      placeholder={`Full Menu (${stagedStitchPages.length} Pages)`}
+                      placeholder={`${isHotelMenuMode ? 'Full Menu' : 'Combined Images'} (${stagedStitchPages.length} Pages)`}
                       className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
                     />
                   </div>
@@ -1333,7 +1388,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                           <span>
                             {stagedStitchPages.length >= 2
                               ? `Combine ${stagedStitchPages.length} Pages into 1 QR Link`
-                              : 'Upload 1 Menu Photo'}
+                              : (isHotelMenuMode ? 'Upload 1 Menu Photo' : 'Upload 1 Photo')}
                           </span>
                         </>
                       )}
@@ -1344,12 +1399,12 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
             </div>
           )}
 
-          {/* Uploaded Menu Images List */}
+          {/* Uploaded Menu / Image List */}
           {menuImages.length > 0 && (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
-                  Uploaded Menu ({menuImages.length}/{MAX_MENU_IMAGES})
+                  {isHotelMenuMode ? 'Uploaded Menu' : 'Uploaded Images'} ({menuImages.length}/{MAX_MENU_IMAGES})
                 </span>
                 <button
                   type="button"
@@ -1378,7 +1433,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                       <div className="relative aspect-[4/3] rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-900 group">
                         <img
                           src={getMenuPreviewSrc(img)}
-                          alt={img.title || `Menu ${idx + 1}`}
+                          alt={img.title || `${isHotelMenuMode ? 'Menu' : 'Image'} ${idx + 1}`}
                           className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
                         />
                         {isSelectedForQr && (
@@ -1397,7 +1452,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                             ev.stopPropagation();
                             setLightboxImg({
                               url: getMenuPreviewSrc(img),
-                              title: img.title || `Menu Page ${idx + 1}`,
+                              title: img.title || `${isHotelMenuMode ? 'Menu Page' : 'Image'} ${idx + 1}`,
                             });
                           }}
                           className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/60 text-white backdrop-blur-xs cursor-pointer"
@@ -1411,7 +1466,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                         <input
                           type="text"
                           value={img.title || ''}
-                          placeholder={`Menu Page ${idx + 1}`}
+                          placeholder={`${isHotelMenuMode ? 'Menu Page' : 'Image'} ${idx + 1}`}
                           onChange={(e) => handleRenameMenuImage(img.id, e.target.value)}
                           onBlur={handleSaveMenuImageTitle}
                           className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
@@ -1420,7 +1475,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                           type="button"
                           onClick={() => handleDeleteMenuImage(img.id)}
                           className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition cursor-pointer"
-                          title="Delete menu image"
+                          title={isHotelMenuMode ? 'Delete menu image' : 'Delete image'}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1715,7 +1770,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           <QrCode className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
           <span>
             {mode === 'menu'
-              ? 'Hotel Menu Image Link QR'
+              ? (isHotelMenuMode ? 'Hotel Menu Image Link QR' : 'Hosted Image Link QR')
               : mode === 'wifi'
                 ? 'Instant Guest WiFi QR Code'
                 : mode === 'contacts'
@@ -1806,8 +1861,12 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           <div className="max-w-xs mx-auto flex flex-col items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300 px-2">
             <span>
               {activeMenuImage
-                ? 'Tap Host Online so this QR opens your uploaded menu photo.'
-                : 'Upload your menu photo above to link it to this QR code.'}
+                ? (isHotelMenuMode
+                    ? 'Tap Host Online so this QR opens your uploaded menu photo.'
+                    : 'Tap Host Online so this QR opens your uploaded image.')
+                : (isHotelMenuMode
+                    ? 'Upload your menu photo above to link it to this QR code.'
+                    : 'Upload your image above to link it to this QR code.')}
             </span>
             {activeMenuImage && (
               <button
@@ -1988,13 +2047,17 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
         />
       )}
 
-      {/* Delete Menu Photo Warning Modal */}
+      {/* Delete Menu / Hosted Image Warning Modal */}
       <QrDeleteConfirmModal
         isOpen={Boolean(menuImageToDelete)}
-        title="Delete Menu Photo?"
-        description={`Are you sure you want to delete "${menuImageToDelete?.title || 'this menu photo'}"?`}
-        warningText="Warning: Deleting this menu photo will stop your live QR code from working. Customers scanning your printed or shared Menu QR code will no longer be able to view this menu."
-        confirmLabel="Delete Menu Photo"
+        title={isHotelMenuMode ? 'Delete Menu Photo?' : 'Delete Image?'}
+        description={`Are you sure you want to delete "${menuImageToDelete?.title || (isHotelMenuMode ? 'this menu photo' : 'this image')}"?`}
+        warningText={
+          isHotelMenuMode
+            ? 'Warning: Deleting this menu photo will stop your live QR code from working. Customers scanning your printed or shared Menu QR code will no longer be able to view this menu.'
+            : 'Warning: Deleting this image will stop your live QR code from working. Customers scanning your printed or shared Image QR code will no longer be able to view this image.'
+        }
+        confirmLabel={isHotelMenuMode ? 'Delete Menu Photo' : 'Delete Image'}
         onConfirm={handleConfirmDeleteMenuImage}
         onCancel={() => setMenuImageToDelete(null)}
       />

@@ -26,6 +26,7 @@ import { AdMobNativeAd } from './AdMobNativeAd';
 import { ADMOB_UNITS } from '../services/admobService';
 import { SchoolTermBar, useSchoolTerms, isDateInSchoolTerm } from './SchoolTermBar';
 import { YearFilterBar, getYearFilterOptions, matchesYearFilter } from './YearFilterButton';
+import { BodaBodaSection } from './BodaBodaSection';
 
 interface BusinessSectorWorkspaceScreenProps {
   business: BusinessProfile;
@@ -88,7 +89,22 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [yearFilter, setYearFilter] = useState<string>('all');
+  const [yearFilter, setYearFilter] = useState<string>(() => localStorage.getItem('brivu_global_year') || 'all');
+
+  const handleYearChange = (yr: string) => {
+    setYearFilter(yr);
+    localStorage.setItem('brivu_global_year', yr);
+    window.dispatchEvent(new CustomEvent('brivu_global_year_changed', { detail: { year: yr } }));
+  };
+
+  useEffect(() => {
+    const handleGlobalYear = (e: any) => {
+      const yr = e?.detail?.year || localStorage.getItem('brivu_global_year') || 'all';
+      setYearFilter(yr);
+    };
+    window.addEventListener('brivu_global_year_changed', handleGlobalYear);
+    return () => window.removeEventListener('brivu_global_year_changed', handleGlobalYear);
+  }, []);
 
   // Form modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -177,8 +193,14 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
     [records, activeSpec.key]
   );
 
+  const isBodaBodaSection = typeConfig.id === 'transport-logistics' && activeSpec.key === 'bodaboda';
+
   const availableYears = useMemo(
-    () => getYearFilterOptions(allTabRecords.map((r) => r.date || r.createdAt)),
+    () =>
+      getYearFilterOptions([
+        ...allTabRecords.map((r) => r.date || r.createdAt),
+        ...allTabRecords.flatMap((r) => (r.bodaLogs || []).map((l) => l.date)),
+      ]),
     [allTabRecords]
   );
 
@@ -190,11 +212,16 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
         }
       }
       if (yearFilter !== 'all') {
-        if (!matchesYearFilter(yearFilter, r.date, r.createdAt)) return false;
+        const bikeMatches = matchesYearFilter(yearFilter, r.date, r.createdAt);
+        const logMatches =
+          isBodaBodaSection &&
+          Array.isArray(r.bodaLogs) &&
+          r.bodaLogs.some((l) => matchesYearFilter(yearFilter, l.date, l.createdAt));
+        if (!bikeMatches && !logMatches) return false;
       }
       return true;
     });
-  }, [allTabRecords, isSchoolSector, activeSchoolTerm, schoolTerms, yearFilter]);
+  }, [allTabRecords, isSchoolSector, isBodaBodaSection, activeSchoolTerm, schoolTerms, yearFilter]);
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -475,9 +502,22 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
           id="sector-year-filter"
           selectedYear={yearFilter}
           years={availableYears}
-          onChange={setYearFilter}
+          onChange={handleYearChange}
         />
 
+        {isBodaBodaSection ? (
+          <BodaBodaSection
+            records={tabRecords}
+            allTabRecords={allTabRecords}
+            yearFilter={yearFilter}
+            onResetYearFilter={() => handleYearChange('all')}
+            currency={currency}
+            lang={lang}
+            onRecordsChanged={() => setRecords(StorageService.getSectorRecords(typeConfig.id))}
+            showToast={showToast}
+          />
+        ) : (
+          <>
         {/* Top Summary Strip + Primary Add Action */}
         <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
           <div className="flex items-center justify-between gap-3">
@@ -809,6 +849,8 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
             })}
           </div>
         )}
+          </>
+        )}
 
         <div className="pt-2">
           <AdMobNativeAd
@@ -920,22 +962,32 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
                   </div>
                 </div>
 
-                {activeSpec.categoryLabel && activeSpec.categoryOptions && (
+                {activeSpec.categoryLabel && (
                   <div>
                     <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                       {activeSpec.categoryLabel}
                     </label>
-                    <select
-                      value={formCategory}
-                      onChange={(e) => setFormCategory(e.target.value)}
-                      className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
-                    >
-                      {activeSpec.categoryOptions.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
+                    {activeSpec.categoryOptions && activeSpec.categoryOptions.length > 0 ? (
+                      <select
+                        value={formCategory}
+                        onChange={(e) => setFormCategory(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                      >
+                        {activeSpec.categoryOptions.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={formCategory}
+                        onChange={(e) => setFormCategory(e.target.value)}
+                        placeholder={activeSpec.categoryPlaceholder || `Enter ${activeSpec.categoryLabel.toLowerCase()}...`}
+                        className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                      />
+                    )}
                   </div>
                 )}
 

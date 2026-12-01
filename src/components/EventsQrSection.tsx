@@ -65,7 +65,22 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
     return StorageService.getEventsQrItems();
   });
 
-  const [yearFilter, setYearFilter] = useState<string>('all');
+  const [yearFilter, setYearFilter] = useState<string>(() => localStorage.getItem('brivu_global_year') || 'all');
+
+  const handleYearChange = (yr: string) => {
+    setYearFilter(yr);
+    localStorage.setItem('brivu_global_year', yr);
+    window.dispatchEvent(new CustomEvent('brivu_global_year_changed', { detail: { year: yr } }));
+  };
+
+  useEffect(() => {
+    const handleGlobalYear = (e: any) => {
+      const yr = e?.detail?.year || localStorage.getItem('brivu_global_year') || 'all';
+      setYearFilter(yr);
+    };
+    window.addEventListener('brivu_global_year_changed', handleGlobalYear);
+    return () => window.removeEventListener('brivu_global_year_changed', handleGlobalYear);
+  }, []);
   const availableYears = useMemo(
     () => getYearFilterOptions(items.map((it) => it.startDate || it.createdAt)),
     [items]
@@ -679,7 +694,7 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
         id="events-qr-year-filter"
         selectedYear={yearFilter}
         years={availableYears}
-        onChange={setYearFilter}
+        onChange={handleYearChange}
       />
 
       {/* QR Generation Mode Selector (ALL vs SINGLE) */}
