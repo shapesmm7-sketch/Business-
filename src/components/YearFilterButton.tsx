@@ -151,20 +151,13 @@ export const YearFilterBar: React.FC<YearFilterBarProps> = ({
 }) => {
   const isAll = !selectedYear || selectedYear === 'all';
   return (
-    <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-3 py-1.5">
-      <div className="flex items-center gap-1.5 min-w-0">
-        <Calendar className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-400 shrink-0" />
-        <span className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200 whitespace-nowrap">
-          Year
-        </span>
-      </div>
-
-      <div className="flex items-center gap-1 bg-slate-100/90 dark:bg-slate-800/80 p-0.5 rounded-xl shrink-0">
+    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] p-1">
+      <div className="grid grid-cols-2 gap-1 bg-slate-100/90 dark:bg-slate-800/80 p-0.5 rounded-xl">
         <button
           id={id ? `${id}-all` : undefined}
           type="button"
           onClick={() => onChange('all')}
-          className={`px-3 py-1.5 rounded-[10px] font-bold text-xs whitespace-nowrap transition cursor-pointer ${
+          className={`w-full px-3 py-1.5 rounded-[10px] font-bold text-xs whitespace-nowrap transition cursor-pointer ${
             isAll
               ? 'bg-[#0E6A33] dark:bg-emerald-600 text-white shadow-xs'
               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -173,7 +166,7 @@ export const YearFilterBar: React.FC<YearFilterBarProps> = ({
           All Years
         </button>
 
-        <div className="relative shrink-0 min-w-[74px]">
+        <div className="relative w-full">
           <button
             id={id}
             type="button"
@@ -184,6 +177,7 @@ export const YearFilterBar: React.FC<YearFilterBarProps> = ({
             }`}
             aria-label="Filter by specific year"
           >
+            <Calendar className="w-3.5 h-3.5 opacity-85 shrink-0" />
             <span>{!isAll ? selectedYear : 'Select Year'}</span>
             <ChevronDown className="w-3 h-3 opacity-80 shrink-0" />
           </button>

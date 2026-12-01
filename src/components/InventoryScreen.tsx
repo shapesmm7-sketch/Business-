@@ -187,14 +187,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const typeConfig = getBusinessTypeConfig(business?.businessType);
   const isSchoolMode = business?.businessType === 'school';
   const isTransportMode = business?.businessType === 'transport-logistics';
+  const isServicesMode = business?.businessType === 'services';
   const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
 
   useEffect(() => {
-    const safeTab = isSchoolMode && initialTab === 'agents' ? 'workers' : initialTab;
+    const safeTab = (isSchoolMode || isTransportMode || isServicesMode) && initialTab === 'agents' ? 'workers' : initialTab;
     setActiveTab(safeTab);
     setCurrentCategory(resolveCategoryFromTab(safeTab, initialCategory));
     setLocalEntryOrigin(entryOrigin);
-  }, [initialTab, initialCategory, entryOrigin, resetTick, isSchoolMode]);
+  }, [initialTab, initialCategory, entryOrigin, resetTick, isSchoolMode, isTransportMode, isServicesMode]);
 
   const getSectionMeta = (
     tab: InventoryTab
@@ -482,7 +483,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }
     refreshData();
     setEditingSale(null);
-    showToast(isTransportMode ? 'Trip income updated successfully' : 'Sale updated successfully');
+    showToast(
+      isTransportMode
+        ? 'Trip income updated successfully'
+        : isServicesMode
+        ? 'Service income updated successfully'
+        : 'Sale updated successfully'
+    );
   };
 
   // Logged-in account state (for showing header Cloud Sync button)
@@ -1711,14 +1718,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
   const handleRecordSale = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isTransportMode) {
+    if (isTransportMode || isServicesMode) {
       const fare = parseFloat(saleFareInput) || 0;
       if (!saleRouteInput.trim()) {
-        showToast('Please enter route (origin → destination)');
+        showToast(
+          isTransportMode
+            ? 'Please enter route (origin → destination)'
+            : 'Please enter the service provided'
+        );
         return;
       }
       if (fare <= 0) {
-        showToast('Please enter a valid trip fare / income amount');
+        showToast(
+          isTransportMode
+            ? 'Please enter a valid trip fare / income amount'
+            : 'Please enter a valid service income amount'
+        );
         return;
       }
       StorageService.recordInventorySale({
@@ -1734,8 +1749,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         date: saleDate,
       });
       refreshData();
-      showToast('Trip income recorded successfully!');
-      AdMobService.showInterstitial('trip_income_recorded');
+      showToast(isTransportMode ? 'Trip income recorded successfully!' : 'Service income recorded successfully!');
+      AdMobService.showInterstitial(isTransportMode ? 'trip_income_recorded' : 'service_income_recorded');
       setSaleRouteInput('');
       setSaleVehicleInput('');
       setSaleWaybillInput('');
@@ -2160,11 +2175,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleSaveDebt = (e: React.FormEvent) => {
     e.preventDefault();
     if (!debtCustomerName.trim()) {
-      showToast(isSchoolMode ? 'Please enter student name' : 'Please enter customer name');
+      showToast(isSchoolMode ? 'Please enter student name' : isServicesMode ? 'Please enter client name' : 'Please enter customer name');
       return;
     }
     if (!debtProductTaken.trim()) {
-      showToast(isSchoolMode ? 'Please specify the fee type or term' : 'Please specify the product taken');
+      showToast(
+        isSchoolMode
+          ? 'Please specify the fee type or term'
+          : isServicesMode
+            ? 'Please enter the service or reason for debt'
+            : 'Please specify the product taken'
+      );
       return;
     }
     const validAdditionalFees: AdditionalFeeItem[] = isSchoolMode
@@ -2198,15 +2219,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         customerName: debtCustomerName.trim(),
         phone: debtPhone.trim(),
         productTaken: debtProductTaken.trim(),
-        quantity: debtQuantity || 1,
-        size: debtSize.trim() || undefined,
-        color: debtColor.trim() || undefined,
+        quantity: isServicesMode ? 1 : (debtQuantity || 1),
+        size: isServicesMode ? undefined : (debtSize.trim() || undefined),
+        color: isServicesMode ? undefined : (debtColor.trim() || undefined),
         amount,
         paidAmount: nextPaid,
         additionalFees: validAdditionalFees.length > 0 ? validAdditionalFees : undefined,
         status: nextStatus,
         description: debtDescription.trim() || undefined,
-        categoryId: debtCategoryId || undefined,
+        categoryId: isServicesMode ? undefined : (debtCategoryId || undefined),
         date: debtDate,
         dueDate: debtDueDate || undefined,
       });
@@ -2222,13 +2243,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         customerName: debtCustomerName.trim(),
         phone: debtPhone.trim(),
         productTaken: debtProductTaken.trim(),
-        quantity: debtQuantity || 1,
-        size: debtSize.trim() || undefined,
-        color: debtColor.trim() || undefined,
+        quantity: isServicesMode ? 1 : (debtQuantity || 1),
+        size: isServicesMode ? undefined : (debtSize.trim() || undefined),
+        color: isServicesMode ? undefined : (debtColor.trim() || undefined),
         amount,
         additionalFees: validAdditionalFees.length > 0 ? validAdditionalFees : undefined,
         description: debtDescription.trim() || undefined,
-        categoryId: debtCategoryId || undefined,
+        categoryId: isServicesMode ? undefined : (debtCategoryId || undefined),
         date: debtDate,
         dueDate: debtDueDate || undefined,
         status: resolvedStatus,
@@ -3479,7 +3500,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const getSalePeriodTitle = () => {
-    const noun = isTransportMode ? 'Trip Income' : 'Sales';
+    const noun = isTransportMode ? 'Trip Income' : isServicesMode ? 'Service Income' : 'Sales';
     if (saleDateFilter === 'today') return `Today's ${noun}`;
     if (saleDateFilter === 'week') return `This Week's ${noun}`;
     if (saleDateFilter === 'month') return `This Month's ${noun}`;
@@ -3958,18 +3979,33 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           c.createdAt ? new Date(c.createdAt).toLocaleDateString('en-GB') : '-',
         ]);
       } else if (section === 'sales') {
-        reportTitle = isTransportMode ? 'TRIP INCOME REPORT' : 'SALES PERFORMANCE REPORT';
+        reportTitle = isTransportMode
+          ? 'TRIP INCOME REPORT'
+          : isServicesMode
+          ? 'SERVICE INCOME REPORT'
+          : 'SALES PERFORMANCE REPORT';
         summaryCards = [
-          { label: isTransportMode ? 'TOTAL TRIP INCOME' : 'TOTAL SALES', value: `${currency} ${periodTotalSales.toLocaleString()}`, color: '#059669' },
-          { label: isTransportMode ? 'NET FARE REVENUE' : 'GROSS PROFIT', value: `${currency} ${periodTotalProfit.toLocaleString()}`, color: '#0284c7' },
-          { label: isTransportMode ? 'TRIPS LOGGED' : 'TRANSACTIONS', value: `${periodSales.length}` },
+          {
+            label: isTransportMode ? 'TOTAL TRIP INCOME' : isServicesMode ? 'TOTAL SERVICE INCOME' : 'TOTAL SALES',
+            value: `${currency} ${periodTotalSales.toLocaleString()}`,
+            color: '#059669',
+          },
+          {
+            label: isTransportMode ? 'NET FARE REVENUE' : isServicesMode ? 'NET SERVICE REVENUE' : 'GROSS PROFIT',
+            value: `${currency} ${periodTotalProfit.toLocaleString()}`,
+            color: '#0284c7',
+          },
+          {
+            label: isTransportMode ? 'TRIPS LOGGED' : isServicesMode ? 'SERVICES LOGGED' : 'TRANSACTIONS',
+            value: `${periodSales.length}`,
+          },
         ];
         columns = [
           { header: 'DATE', x: boxX + 16, align: 'left' },
-          { header: isTransportMode ? 'ROUTE' : 'PRODUCT', x: boxX + 130, align: 'left' },
-          { header: isTransportMode ? 'TRIPS' : 'QTY', x: boxX + 370, align: 'center' },
-          { header: isTransportMode ? 'FARE' : 'TOTAL', x: boxX + 520, align: 'right' },
-          { header: isTransportMode ? 'NET' : 'PROFIT', x: boxX + boxWidth - 16, align: 'right' },
+          { header: isTransportMode ? 'ROUTE' : isServicesMode ? 'SERVICE' : 'PRODUCT', x: boxX + 130, align: 'left' },
+          { header: isTransportMode ? 'TRIPS' : isServicesMode ? 'JOBS' : 'QTY', x: boxX + 370, align: 'center' },
+          { header: isTransportMode ? 'FARE' : isServicesMode ? 'FEE' : 'TOTAL', x: boxX + 520, align: 'right' },
+          { header: isTransportMode || isServicesMode ? 'NET' : 'PROFIT', x: boxX + boxWidth - 16, align: 'right' },
         ];
         rows = periodSales.map(s => [
           (s.date || s.createdAt || '').substring(0, 10),
@@ -4814,7 +4850,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       // 2. SALES REPORT (ONLY SALES RECORDS)
       // -------------------------------------------------------------
       if (section === 'sales') {
-        const reportTitle = isTransportMode ? 'TRIP INCOME REPORT' : 'SALES REPORT';
+        const reportTitle = isTransportMode
+          ? 'TRIP INCOME REPORT'
+          : isServicesMode
+          ? 'SERVICE INCOME REPORT'
+          : 'SALES REPORT';
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(16);
         doc.text(reportTitle, pageWidth / 2, y, { align: 'center' });
@@ -4835,7 +4875,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         // Sales Summary
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(11);
-        doc.text(isTransportMode ? 'Trip Income Summary' : 'Sales Summary', margin, y);
+        doc.text(
+          isTransportMode
+            ? 'Trip Income Summary'
+            : isServicesMode
+            ? 'Service Income Summary'
+            : 'Sales Summary',
+          margin,
+          y
+        );
         y += 6;
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(9);
@@ -4843,15 +4891,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         const totalProfitAmount = filteredSalesList.reduce((sum, s) => sum + (s.profit || 0), 0);
         const totalItemsCount = filteredSalesList.reduce((sum, s) => sum + (s.quantity || 1), 0);
 
-        doc.text(`${isTransportMode ? 'Total Trip Income' : 'Total Sales Revenue'}: ${currency} ${totalSalesAmount.toLocaleString()}`, margin, y);
+        doc.text(
+          `${isTransportMode ? 'Total Trip Income' : isServicesMode ? 'Total Service Income' : 'Total Sales Revenue'}: ${currency} ${totalSalesAmount.toLocaleString()}`,
+          margin,
+          y
+        );
         y += 5;
-        if (!isTransportMode) {
+        if (!isTransportMode && !isServicesMode) {
           doc.text(`Total Estimated Profit: ${currency} ${totalProfitAmount.toLocaleString()}`, margin, y);
           y += 5;
         }
         doc.text(
           isTransportMode
             ? `Trips Logged: ${filteredSalesList.length}`
+            : isServicesMode
+            ? `Services Logged: ${filteredSalesList.length}`
             : `Total Items Sold: ${totalItemsCount} units  |  Transactions: ${filteredSalesList.length}`,
           margin,
           y
@@ -4861,16 +4915,24 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         // Sales Table Header
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(11);
-        doc.text(isTransportMode ? 'Trip Income Records' : 'Sales Records', margin, y);
+        doc.text(
+          isTransportMode
+            ? 'Trip Income Records'
+            : isServicesMode
+            ? 'Service Income Records'
+            : 'Sales Records',
+          margin,
+          y
+        );
         y += 6;
         doc.setFont('courier', 'bold');
         doc.setFontSize(8);
 
         doc.text('DATE', margin, y);
-        doc.text(isTransportMode ? 'ROUTE' : 'PRODUCT', margin + 25, y);
-        doc.text(isTransportMode ? 'TRIP' : 'QTY', margin + 85, y);
-        doc.text(isTransportMode ? 'FARE' : 'TOTAL', margin + 102, y);
-        doc.text(isTransportMode ? 'NET' : 'PROFIT', margin + 130, y);
+        doc.text(isTransportMode ? 'ROUTE' : isServicesMode ? 'SERVICE' : 'PRODUCT', margin + 25, y);
+        doc.text(isTransportMode ? 'TRIP' : isServicesMode ? 'JOB' : 'QTY', margin + 85, y);
+        doc.text(isTransportMode ? 'FARE' : isServicesMode ? 'FEE' : 'TOTAL', margin + 102, y);
+        doc.text(isTransportMode || isServicesMode ? 'NET' : 'PROFIT', margin + 130, y);
         doc.text('CLIENT', margin + 155, y);
 
         y += 2;
@@ -4880,7 +4942,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         doc.setFont('courier', 'normal');
 
         if (filteredSalesList.length === 0) {
-          doc.text(isTransportMode ? 'No trip income recorded for this period.' : 'No sales recorded for this period.', margin, y);
+          doc.text(
+            isTransportMode
+              ? 'No trip income recorded for this period.'
+              : isServicesMode
+              ? 'No service income recorded for this period.'
+              : 'No sales recorded for this period.',
+            margin,
+            y
+          );
           y += 6;
         } else {
           filteredSalesList.forEach((s) => {
@@ -4889,10 +4959,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               y = 20;
               doc.setFont('courier', 'bold');
               doc.text('DATE', margin, y);
-              doc.text(isTransportMode ? 'ROUTE' : 'PRODUCT', margin + 25, y);
-              doc.text(isTransportMode ? 'TRIP' : 'QTY', margin + 85, y);
-              doc.text(isTransportMode ? 'FARE' : 'TOTAL', margin + 102, y);
-              doc.text(isTransportMode ? 'NET' : 'PROFIT', margin + 130, y);
+              doc.text(isTransportMode ? 'ROUTE' : isServicesMode ? 'SERVICE' : 'PRODUCT', margin + 25, y);
+              doc.text(isTransportMode ? 'TRIP' : isServicesMode ? 'JOB' : 'QTY', margin + 85, y);
+              doc.text(isTransportMode ? 'FARE' : isServicesMode ? 'FEE' : 'TOTAL', margin + 102, y);
+              doc.text(isTransportMode || isServicesMode ? 'NET' : 'PROFIT', margin + 130, y);
               doc.text('CLIENT', margin + 155, y);
               y += 2;
               doc.line(margin, y, pageWidth - margin, y);
@@ -4913,9 +4983,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           });
         }
 
-        const pdfFilename = `${isTransportMode ? 'Trip_Income_Report' : 'Sales_Report'}_${saleDateFilter === 'custom-year' ? saleSelectedYear : saleDateFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
+        const pdfFilename = `${
+          isTransportMode ? 'Trip_Income_Report' : isServicesMode ? 'Service_Income_Report' : 'Sales_Report'
+        }_${saleDateFilter === 'custom-year' ? saleSelectedYear : saleDateFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
         applyReportFooter(doc);
-        const res = await saveJsPdf(doc, pdfFilename, isTransportMode ? 'Trip Income Report' : 'Sales Report');
+        const res = await saveJsPdf(
+          doc,
+          pdfFilename,
+          isTransportMode ? 'Trip Income Report' : isServicesMode ? 'Service Income Report' : 'Sales Report'
+        );
         if (res.success) {
           showToast(res.message);
         } else {
@@ -5285,7 +5361,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       y += 5;
       doc.text(`Stock Asset Value: ${currency} ${stockAnalytics.totalCostValue.toLocaleString()} (${stockAnalytics.totalItems} units available)`, margin, y);
       y += 5;
-      if (!isSchoolMode) {
+      if (!isSchoolMode && !isTransportMode && !isServicesMode) {
         doc.text(`Agent Owed Balance: ${currency} ${agentPeriodAnalytics.totalRemainingBalance.toLocaleString()} (${agentPeriodAnalytics.totalConsignmentTaken.toLocaleString()} taken)`, margin, y);
         y += 5;
       }
@@ -5388,7 +5464,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       });
 
       // Agent Consignment & Ledger Overview Table
-      if (!isSchoolMode) {
+      if (!isSchoolMode && !isTransportMode && !isServicesMode) {
         y += 8;
         if (y > 240) {
           doc.addPage();
@@ -6747,7 +6823,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
                 {t('people_category', business?.language) || 'PEOPLE'}
               </h2>
-              <div className={`grid ${isSchoolMode || isTransportMode ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 sm:gap-3`}>
+              <div className={`grid ${isSchoolMode || isTransportMode || isServicesMode ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 sm:gap-3`}>
                 <button
                   id="btn-inv-card-clients"
                   type="button"
@@ -6768,7 +6844,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </span>
                 </button>
 
-                {!isSchoolMode && !isTransportMode && (
+                {!isSchoolMode && !isTransportMode && !isServicesMode && (
                   <button
                     id="btn-inv-card-agent"
                     type="button"
@@ -6841,24 +6917,36 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               {showSaleForm ? (
                 <>
                   <X className="w-4 h-4" />{' '}
-                  {isTransportMode ? 'Close Trip Income Form' : t('close_sale_form', business?.language)}
+                  {isTransportMode
+                    ? 'Close Trip Income Form'
+                    : isServicesMode
+                    ? 'Close Service Income Form'
+                    : t('close_sale_form', business?.language)}
                 </>
               ) : (
                 <>
                   <Plus className="w-4 h-4 text-white" />{' '}
-                  {isTransportMode ? 'Add Trip Income' : t('add_sale', business?.language)}
+                  {isTransportMode
+                    ? 'Add Trip Income'
+                    : isServicesMode
+                    ? 'Add Service Income'
+                    : t('add_sale', business?.language)}
                 </>
               )}
             </button>
 
-            {/* Collapsible Sold Details / Trip Income Form Card */}
+            {/* Collapsible Sold Details / Trip Income / Service Income Form Card */}
             {showSaleForm && (
               <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 shadow-lg border border-sky-100 dark:border-slate-800 space-y-4 animate-fadeIn">
                 <form onSubmit={handleRecordSale} className="space-y-3.5">
                   <div className="flex items-center justify-between">
                     <div>
                       <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
-                        {isTransportMode ? 'Trip Income Details' : t('sold_details', business?.language)}
+                        {isTransportMode
+                          ? 'Trip Income Details'
+                          : isServicesMode
+                          ? 'Service Income Details'
+                          : t('sold_details', business?.language)}
                       </h3>
                       <p className="text-[11px] text-slate-400">{t('tap_date_backdate', business?.language)}</p>
                     </div>
@@ -6890,18 +6978,23 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                   </div>
 
-                  {isTransportMode ? (
+                  {isTransportMode || isServicesMode ? (
                     <>
                       <div className="space-y-1">
                         <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                          Route (Origin → Destination) <span className="text-rose-500">*</span>
+                          {isTransportMode ? 'Route (Origin → Destination)' : 'Service / Job Provided'}{' '}
+                          <span className="text-rose-500">*</span>
                         </label>
                         <input
                           id="input-trip-route"
                           type="text"
                           value={saleRouteInput}
                           onChange={(e) => setSaleRouteInput(e.target.value)}
-                          placeholder="e.g. Kampala → Mbarara Cargo Run"
+                          placeholder={
+                            isTransportMode
+                              ? 'e.g. Kampala → Mbarara Cargo Run'
+                              : 'e.g. Hair Styling, Laptop Repair, Plumbing Check'
+                          }
                           className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
                           required
                         />
@@ -6909,7 +7002,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                       <div className="space-y-1">
                         <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                          Trip Fare / Income Amount ({currency}) <span className="text-rose-500">*</span>
+                          {isTransportMode
+                            ? `Trip Fare / Income Amount (${currency})`
+                            : `Service Income Amount (${currency})`}{' '}
+                          <span className="text-rose-500">*</span>
                         </label>
                         <div className="relative flex items-center">
                           <input
@@ -6919,7 +7015,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             min="0"
                             value={saleFareInput}
                             onChange={(e) => setSaleFareInput(e.target.value)}
-                            placeholder="e.g. 250000"
+                            placeholder={isTransportMode ? 'e.g. 250000' : 'e.g. 50000'}
                             className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none pr-14"
                             required
                           />
@@ -6932,28 +7028,34 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div className="space-y-1">
                           <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                            Vehicle / Plate & Driver (Optional)
+                            {isTransportMode
+                              ? 'Vehicle / Plate & Driver (Optional)'
+                              : 'Staff / Specialist (Optional)'}
                           </label>
                           <input
                             id="input-trip-vehicle"
                             type="text"
                             value={saleVehicleInput}
                             onChange={(e) => setSaleVehicleInput(e.target.value)}
-                            placeholder="e.g. UBK 412T · Musa"
+                            placeholder={
+                              isTransportMode ? 'e.g. UBK 412T · Musa' : 'e.g. Sarah, Tech John'
+                            }
                             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:ring-2 focus:ring-sky-500 focus:outline-none"
                           />
                         </div>
 
                         <div className="space-y-1">
                           <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                            Waybill / Trip Ref (Optional)
+                            {isTransportMode
+                              ? 'Waybill / Trip Ref (Optional)'
+                              : 'Job / Ticket Ref (Optional)'}
                           </label>
                           <input
                             id="input-trip-waybill"
                             type="text"
                             value={saleWaybillInput}
                             onChange={(e) => setSaleWaybillInput(e.target.value)}
-                            placeholder="e.g. WB-2091"
+                            placeholder={isTransportMode ? 'e.g. WB-2091' : 'e.g. JOB-104'}
                             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono text-xs font-semibold focus:ring-2 focus:ring-sky-500 focus:outline-none"
                           />
                         </div>
@@ -6961,14 +7063,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                       <div className="space-y-1">
                         <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                          Passenger / Client Name (Optional)
+                          {isTransportMode
+                            ? 'Passenger / Client Name (Optional)'
+                            : 'Client Name (Optional)'}
                         </label>
                         <input
                           id="input-trip-client"
                           type="text"
                           value={customerName}
                           onChange={(e) => setCustomerName(e.target.value)}
-                          placeholder="e.g. Nile Traders Ltd, Walk-in Passenger"
+                          placeholder={
+                            isTransportMode
+                              ? 'e.g. Nile Traders Ltd, Walk-in Passenger'
+                              : 'e.g. Brenda Namukasa, Walk-in Client'
+                          }
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
                         />
                       </div>
@@ -6978,7 +7086,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         type="submit"
                         className="w-full py-4 rounded-2xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold text-sm uppercase tracking-wider shadow-lg shadow-emerald-900/15 active:scale-[0.99] transition"
                       >
-                        Record Trip Income
+                        {isTransportMode ? 'Record Trip Income' : 'Record Service Income'}
                       </button>
                     </>
                   ) : (
@@ -7709,7 +7817,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-slate-200/80 dark:border-slate-800 flex items-center justify-around gap-2">
               <div className="text-center flex-1">
                 <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
-                  {isTransportMode ? 'Total Trip Income' : 'Total Sale'}
+                  {isTransportMode ? 'Total Trip Income' : isServicesMode ? 'Total Service Income' : 'Total Sale'}
                 </span>
                 <span className="text-xs sm:text-sm font-extrabold font-mono text-slate-900 dark:text-white">
                   {currency} {totalSalesAmountForPeriod.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
@@ -7720,11 +7828,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
               <div className="text-center flex-1">
                 <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
-                  {isTransportMode ? 'Trips Logged' : 'Items Sold'}
+                  {isTransportMode ? 'Trips Logged' : isServicesMode ? 'Services Logged' : 'Items Sold'}
                 </span>
                 <span className="text-xs sm:text-sm font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
                   {isTransportMode
                     ? `${filteredSalesList.length} ${filteredSalesList.length === 1 ? 'trip' : 'trips'}`
+                    : isServicesMode
+                    ? `${filteredSalesList.length} ${filteredSalesList.length === 1 ? 'service' : 'services'}`
                     : `${formatQtyNumber(totalItemsSoldForPeriod)} ${totalItemsSoldForPeriod === 1 ? 'unit' : 'units'}`}
                 </span>
               </div>
@@ -7772,7 +7882,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     type="button"
                     onClick={() => handleExportReport('sales')}
                     className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 shadow-2xs flex items-center gap-1 font-semibold transition"
-                    title={isTransportMode ? 'Export Trip Income Report (PDF)' : 'Export Sales Report (PDF)'}
+                    title={
+                      isTransportMode
+                        ? 'Export Trip Income Report (PDF)'
+                        : isServicesMode
+                        ? 'Export Service Income Report (PDF)'
+                        : 'Export Sales Report (PDF)'
+                    }
                   >
                     <Download className="w-3 h-3 text-[#0E6A33] dark:text-emerald-400" />
                     <span>Export</span>
@@ -7781,7 +7897,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     type="button"
                     onClick={() => handleSaveReportPhoto('sales')}
                     className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 shadow-2xs flex items-center gap-1 font-semibold transition"
-                    title={isTransportMode ? 'Save Trip Income Report as Image' : 'Save Sales Report as Image'}
+                    title={
+                      isTransportMode
+                        ? 'Save Trip Income Report as Image'
+                        : isServicesMode
+                        ? 'Save Service Income Report as Image'
+                        : 'Save Sales Report as Image'
+                    }
                   >
                     <Download className="w-3 h-3 text-[#0E6A33] dark:text-emerald-400" />
                     <span>Image</span>
@@ -7789,17 +7911,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
               </div>
 
-              {/* Filtered Sales / Trip Income List */}
+              {/* Filtered Sales / Trip Income / Service Income List */}
               {filteredSalesList.length === 0 ? (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 text-center text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-800 shadow-2xs">
                   <p className="text-xs">
-                    {saleDateFilter === 'today' && (isTransportMode ? 'No trip income recorded yet today.' : 'No sales recorded yet today.')}
-                    {saleDateFilter === 'week' && (isTransportMode ? 'No trip income recorded this week.' : 'No sales recorded this week.')}
-                    {saleDateFilter === 'month' && (isTransportMode ? 'No trip income recorded this month.' : 'No sales recorded this month.')}
-                    {saleDateFilter === 'year' && (isTransportMode ? 'No trip income recorded this year.' : 'No sales recorded this year.')}
-                    {saleDateFilter === 'custom-year' && (isTransportMode ? `No trip income recorded in ${saleSelectedYear}.` : `No sales recorded in ${saleSelectedYear}.`)}
-                    {saleDateFilter === 'custom' && `${isTransportMode ? 'No trip income' : 'No sales'} recorded on ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}.`}
-                    {saleDateFilter === 'all' && (isTransportMode ? 'No trip income recorded yet.' : 'No sales recorded yet.')}
+                    {saleDateFilter === 'today' && (isTransportMode ? 'No trip income recorded yet today.' : isServicesMode ? 'No service income recorded yet today.' : 'No sales recorded yet today.')}
+                    {saleDateFilter === 'week' && (isTransportMode ? 'No trip income recorded this week.' : isServicesMode ? 'No service income recorded this week.' : 'No sales recorded this week.')}
+                    {saleDateFilter === 'month' && (isTransportMode ? 'No trip income recorded this month.' : isServicesMode ? 'No service income recorded this month.' : 'No sales recorded this month.')}
+                    {saleDateFilter === 'year' && (isTransportMode ? 'No trip income recorded this year.' : isServicesMode ? 'No service income recorded this year.' : 'No sales recorded this year.')}
+                    {saleDateFilter === 'custom-year' && (isTransportMode ? `No trip income recorded in ${saleSelectedYear}.` : isServicesMode ? `No service income recorded in ${saleSelectedYear}.` : `No sales recorded in ${saleSelectedYear}.`)}
+                    {saleDateFilter === 'custom' && `${isTransportMode ? 'No trip income' : isServicesMode ? 'No service income' : 'No sales'} recorded on ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}.`}
+                    {saleDateFilter === 'all' && (isTransportMode ? 'No trip income recorded yet.' : isServicesMode ? 'No service income recorded yet.' : 'No sales recorded yet.')}
                   </p>
                 </div>
               ) : (
@@ -7813,7 +7935,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           <div className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
                             {sale.itemId && (
                               <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px] font-bold">
-                                {isTransportMode ? `Ref: #${sale.itemId}` : `ID: #${sale.itemId}`}
+                                {isTransportMode || isServicesMode ? `Ref: #${sale.itemId}` : `ID: #${sale.itemId}`}
                               </span>
                             )}
                             <span>{sale.productName}</span>
@@ -7834,21 +7956,31 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             {(sale as any).isStaffSale ? (
                               <span className="px-2 py-0.5 rounded-md bg-purple-100 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 font-extrabold text-[10px] flex items-center gap-1">
                                 <User className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                                <span>{isTransportMode ? `Driver: ${(sale as any).workerName}` : `Staff Sale (${(sale as any).workerName})`}</span>
+                                <span>
+                                  {isTransportMode
+                                    ? `Driver: ${(sale as any).workerName}`
+                                    : isServicesMode
+                                    ? `Staff: ${(sale as any).workerName}`
+                                    : `Staff Sale (${(sale as any).workerName})`}
+                                </span>
                               </span>
-                            ) : !isTransportMode ? (
+                            ) : !isTransportMode && !isServicesMode ? (
                               <span className="px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 font-extrabold text-[10px]">
                                 Qty: {formatQtyNumber(sale.quantity)} {sale.unitName || 'sold'}
                                 {(sale.conversionToBase || 1) > 1 && sale.baseUnitsDeducted ? ` (−${formatQtyNumber(sale.baseUnitsDeducted)} base)` : ''}
                               </span>
                             ) : (
                               <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 font-extrabold text-[10px]">
-                                Trip Income
+                                {isTransportMode ? 'Trip Income' : 'Service Income'}
                               </span>
                             )}
                             {sale.size && (
                               <span className="px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-extrabold text-[10px]">
-                                {isTransportMode ? `Vehicle: ${sale.size}` : `Size: ${sale.size}`}
+                                {isTransportMode
+                                  ? `Vehicle: ${sale.size}`
+                                  : isServicesMode
+                                  ? `Staff: ${sale.size}`
+                                  : `Size: ${sale.size}`}
                               </span>
                             )}
                             {sale.color && (
@@ -7870,9 +8002,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           </div>
                           <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
                             {sale.customerName && <span>Client: <strong className="text-slate-600 dark:text-slate-300">{sale.customerName}</strong></span>}
-                            {sale.customerName && !isTransportMode && sale.quantity > 1 && <span>•</span>}
-                            {!isTransportMode && sale.quantity > 0 && <span>({currency} {sale.sellingPrice.toLocaleString()} / {sale.unitName || 'unit'})</span>}
-                            {isTransportMode && (sale.date || sale.createdAt) && (
+                            {sale.customerName && !isTransportMode && !isServicesMode && sale.quantity > 1 && <span>•</span>}
+                            {!isTransportMode && !isServicesMode && sale.quantity > 0 && <span>({currency} {sale.sellingPrice.toLocaleString()} / {sale.unitName || 'unit'})</span>}
+                            {(isTransportMode || isServicesMode) && (sale.date || sale.createdAt) && (
                               <span>{sale.customerName ? '• ' : ''}{sale.date || sale.createdAt.slice(0, 10)}</span>
                             )}
                           </div>
@@ -7885,7 +8017,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             type="button"
                             onClick={() => handleStartEditSale(sale)}
                             className="p-1.5 text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 transition rounded-lg"
-                            title={isTransportMode ? 'Edit trip income' : 'Edit sale'}
+                            title={
+                              isTransportMode
+                                ? 'Edit trip income'
+                                : isServicesMode
+                                ? 'Edit service income'
+                                : 'Edit sale'
+                            }
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
@@ -7893,7 +8031,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             type="button"
                             onClick={() => handleDeleteSale(sale.id)}
                             className="p-1.5 text-slate-400 hover:text-rose-500 transition rounded-lg"
-                            title={isTransportMode ? 'Delete trip income' : 'Delete sale'}
+                            title={
+                              isTransportMode
+                                ? 'Delete trip income'
+                                : isServicesMode
+                                ? 'Delete service income'
+                                : 'Delete sale'
+                            }
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -9154,7 +9298,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <p className="text-[10px] text-slate-400">
                         {isSchoolMode
                           ? 'Record total fee, paid fees & balance for a student'
-                          : t('record_debt_sub', business?.language)}
+                          : isServicesMode
+                            ? 'Record client name, service, amount & balance owed'
+                            : t('record_debt_sub', business?.language)}
                       </p>
                     </div>
                   </div>
@@ -9174,7 +9320,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     <div>
                       <div className="flex items-center justify-between mb-0.5">
                         <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                          {isSchoolMode ? 'Student Name' : t('customer_name', business?.language)} *
+                          {isSchoolMode ? 'Student Name' : isServicesMode ? 'Client Name' : t('customer_name', business?.language)} *
                         </label>
                         {isSchoolMode && (
                           <button
@@ -9218,13 +9364,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     )}
                   </div>
 
-                  {/* 3. Product Taken / Fee Type */}
+                  {/* 3. Product Taken / Service / Fee Type */}
                   <div>
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                       <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        {isSchoolMode ? 'Fee Type / Term' : 'Product Taken'} *
+                        {isSchoolMode ? 'Fee Type / Term' : isServicesMode ? 'Service / Reason for Debt' : 'Product Taken'} *
                       </label>
-                      {!isSchoolMode && (
+                      {!isSchoolMode && !isServicesMode && (
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             id="btn-scan-barcode-debt"
@@ -9256,7 +9402,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       )}
                     </div>
                     <div className="relative">
-                      <Package className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      {isSchoolMode || isServicesMode ? (
+                        <FileText className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      ) : (
+                        <Package className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      )}
                       <input
                         type="text"
                         required
@@ -9265,13 +9415,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         placeholder={
                           isSchoolMode
                             ? 'e.g. Term 2 Tuition, Uniform, Exam Fees'
-                            : 'Type product name, scan barcode or pick from stock'
+                            : isServicesMode
+                              ? 'e.g. Laptop repair balance, Consultation fee, Event styling'
+                              : 'Type product name, scan barcode or pick from stock'
                         }
                         className={`w-full pl-8 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-1.5 focus:ring-sky-500 ${
-                          isSchoolMode ? 'pr-2.5' : 'pr-28'
+                          isSchoolMode || isServicesMode ? 'pr-2.5' : 'pr-28'
                         }`}
                       />
-                      {!isSchoolMode && (
+                      {!isSchoolMode && !isServicesMode && (
                         <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
                           <button
                             type="button"
@@ -9320,8 +9472,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                   </div>
 
-                  {/* Category (Optional - Hidden in School mode) */}
-                  {!isSchoolMode && (
+                  {/* Category (Optional - Hidden in School and Services modes) */}
+                  {!isSchoolMode && !isServicesMode && (
                     <div>
                       <div className="flex items-center justify-between mb-0.5">
                         <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -9583,7 +9735,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     {/* 5. Date Taken */}
                     <div>
                       <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
-                        {isSchoolMode ? 'Fee Date' : 'Date Taken'}
+                        {isSchoolMode ? 'Fee Date' : isServicesMode ? 'Debt Date' : 'Date Taken'}
                       </label>
                       <input
                         type="date"
@@ -9607,8 +9759,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                   </div>
 
-                  {/* Quantity, Size, and Color inputs for Debts (Non-School mode only) */}
-                  {!isSchoolMode && (
+                  {/* Quantity, Size, and Color inputs for Debts (Non-School, Non-Services mode only) */}
+                  {!isSchoolMode && !isServicesMode && (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <div>
                         <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
@@ -9671,7 +9823,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   >
                     {editingDebtId
                       ? (isSchoolMode ? 'UPDATE FEE RECORD' : 'UPDATE DEBT RECORD')
-                      : (isSchoolMode ? 'SAVE FEE RECORD' : 'SAVE DEBT / DEMAND')}
+                      : (isSchoolMode ? 'SAVE FEE RECORD' : isServicesMode ? 'SAVE DEBT' : 'SAVE DEBT / DEMAND')}
                   </button>
                 </form>
               </div>
@@ -10181,7 +10333,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             <div className="flex items-center justify-between gap-2 mt-2 text-[11px] text-slate-500 dark:text-slate-400 flex-wrap">
                               <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
                                 <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1 truncate max-w-[140px] sm:max-w-[200px]">
-                                  <Package className="w-3 h-3 text-sky-600 shrink-0" />
+                                  {isServicesMode || isSchoolMode ? (
+                                    <FileText className="w-3 h-3 text-sky-600 shrink-0" />
+                                  ) : (
+                                    <Package className="w-3 h-3 text-sky-600 shrink-0" />
+                                  )}
                                   <span className="truncate">{debt.productTaken}</span>
                                 </span>
                                 {debt.additionalFees && debt.additionalFees.length > 0 && debt.additionalFees.map((extra) => (
@@ -11526,7 +11682,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
 
               {/* Agent Consignment Balance Owed */}
-              {!isSchoolMode && (
+              {!isSchoolMode && !isTransportMode && !isServicesMode && (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-md border border-sky-100 dark:border-slate-800">
                   <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
                     Agent Owed Bal
@@ -11620,7 +11776,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </div>
 
             {/* AGENT CONSIGNMENT & AUDIT ANALYTICS CARD */}
-            {!isSchoolMode && (
+            {!isSchoolMode && !isTransportMode && !isServicesMode && (
               <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-lg border border-sky-100 dark:border-slate-800 space-y-3">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-2.5">
@@ -11813,7 +11969,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 7.5: AGENTS TAB (Directory in Header Row 2)                 */}
         {/* ==================================================================== */}
-        {currentCategory === 'people' && activeTab === 'agents' && !isSchoolMode && (
+        {currentCategory === 'people' && activeTab === 'agents' && !isSchoolMode && !isTransportMode && !isServicesMode && (
           <div className="space-y-3 animate-fadeIn pb-8">
             {/* Header Title & Actions Card */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-slate-900 rounded-2xl px-4 py-3.5 shadow-sm border border-sky-100 dark:border-slate-800">
@@ -12432,7 +12588,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
                   <h4 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
                     <UserCheck className="w-4 h-4 text-sky-600" />
-                    {editingWorkerId ? 'Edit Staff Profile' : 'Add New Staff Member'}
+                    {editingWorkerId
+                      ? (isServicesMode ? 'Edit Worker Profile' : 'Edit Staff Profile')
+                      : (isServicesMode ? 'Add New Worker' : 'Add New Staff Member')}
                   </h4>
                   <button
                     type="button"
@@ -12509,7 +12667,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   {/* Worker Name */}
                   <div className="space-y-1">
                     <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block">
-                      Staff Name <span className="text-rose-500">*</span>
+                      {isServicesMode ? 'Worker Name' : 'Staff Name'} <span className="text-rose-500">*</span>
                     </label>
                     <div className="relative">
                       <input
@@ -12534,7 +12692,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         type="text"
                         value={workerRoleInput}
                         onChange={(e) => setWorkerRoleInput(e.target.value)}
-                        placeholder={isSchoolMode ? 'e.g. Teacher, Bursar, Secretary, Matron, Cleaner' : 'e.g. Cashier, Sales Rep, Storekeeper'}
+                        placeholder={
+                          isSchoolMode
+                            ? 'e.g. Teacher, Bursar, Secretary, Matron, Cleaner'
+                            : isServicesMode
+                              ? 'e.g. Stylist, Technician, Cleaner, Receptionist'
+                              : 'e.g. Cashier, Sales Rep, Storekeeper'
+                        }
                         className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
                       />
                       <Briefcase className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -12623,7 +12787,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   {/* Salary Amount & Period */}
                   <div className="space-y-1">
                     <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block">
-                      Salary ({currency}) & Payment Cycle
+                      {isServicesMode ? 'Wages/Salary Payment Cycle' : `Salary (${currency}) & Payment Cycle`}
                     </label>
                     <div className="flex items-center gap-2">
                       <div className="relative flex-1">
@@ -12738,7 +12902,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     className="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-sky-600/20 transition active:scale-95"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>{editingWorkerId ? 'Update Staff Member' : 'Save Staff Member'}</span>
+                    <span>
+                      {editingWorkerId
+                        ? (isServicesMode ? 'Update Worker' : 'Update Staff Member')
+                        : (isServicesMode ? 'Save Worker' : 'Save Staff Member')}
+                    </span>
                   </button>
                 </div>
               </form>
@@ -12936,7 +13104,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           type="button"
                           id={`btn-worker-manage-${worker.id}`}
                           onClick={() => {
-                            setManagedWorkerInitialTab(isSchoolMode ? 'duties' : 'sales');
+                            setManagedWorkerInitialTab(isSchoolMode ? 'duties' : isServicesMode ? 'losses' : 'sales');
                             setManagedWorker(worker);
                           }}
                           className="flex-1 py-1.5 px-3 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition active:scale-[0.98]"
@@ -15094,7 +15262,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     <Edit3 className="w-4 h-4" />
                   </div>
                   <h3 className="text-base font-black text-slate-900 dark:text-white">
-                    {isTransportMode ? `Edit Trip Income: ${editingSale.productName}` : `Edit Sale: ${editingSale.productName}`}
+                    {isTransportMode
+                      ? `Edit Trip Income: ${editingSale.productName}`
+                      : isServicesMode
+                      ? `Edit Service Income: ${editingSale.productName}`
+                      : `Edit Sale: ${editingSale.productName}`}
                   </h3>
                 </div>
                 <button
@@ -15107,7 +15279,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
 
               <div className="space-y-4">
-                {!isTransportMode && sellableUnits.length > 1 && linkedProd && (
+                {!isTransportMode && !isServicesMode && sellableUnits.length > 1 && linkedProd && (
                   <div>
                     <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
                       Selling Unit
@@ -15132,7 +15304,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </div>
                 )}
 
-                {!isTransportMode && (
+                {!isTransportMode && !isServicesMode && (
                   <div>
                     <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
                       Quantity Sold
@@ -15150,7 +15322,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                 <div>
                   <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                    {isTransportMode ? `Trip Fare / Income (${currency})` : `Selling Price (${currency})`}
+                    {isTransportMode
+                      ? `Trip Fare / Income (${currency})`
+                      : isServicesMode
+                      ? `Service Income (${currency})`
+                      : `Selling Price (${currency})`}
                   </label>
                   <input
                     type="number"
@@ -15164,7 +15340,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                 <div>
                   <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                    {isTransportMode ? 'Passenger / Client Name' : 'Customer / Client Name'}
+                    {isTransportMode
+                      ? 'Passenger / Client Name'
+                      : isServicesMode
+                      ? 'Client Name'
+                      : 'Customer / Client Name'}
                   </label>
                   <input
                     type="text"

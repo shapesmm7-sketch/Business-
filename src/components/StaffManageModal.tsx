@@ -82,10 +82,13 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   initialTab = 'sales',
 }) => {
   const isSchoolMode = businessProfile?.businessType === 'school';
-  const defaultMainTab: ManageTab = isSchoolMode ? 'duties' : 'sales';
-  const [activeTab, setActiveTab] = useState<ManageTab>(() =>
-    isSchoolMode && (initialTab === 'sales' || initialTab === 'losses') ? 'duties' : initialTab
-  );
+  const isServicesMode = businessProfile?.businessType === 'services';
+  const defaultMainTab: ManageTab = isSchoolMode ? 'duties' : isServicesMode ? 'losses' : 'sales';
+  const [activeTab, setActiveTab] = useState<ManageTab>(() => {
+    if (isSchoolMode && (initialTab === 'sales' || initialTab === 'losses')) return 'duties';
+    if (isServicesMode && initialTab === 'sales') return 'losses';
+    return initialTab;
+  });
   const { terms: schoolTerms } = useSchoolTerms();
 
   // Staff Records State
@@ -696,7 +699,9 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   // Net Estimated Salary Payable
   const netEstimatedPay = isSchoolMode
     ? Math.max(0, (worker.salary || 0) + totalSalaryAllowances - totalSalaryPaidOut)
-    : Math.max(0, (worker.salary || 0) + totalCommissions - totalLossesDeducted);
+    : isServicesMode
+      ? Math.max(0, (worker.salary || 0) - totalLossesDeducted)
+      : Math.max(0, (worker.salary || 0) + totalCommissions - totalLossesDeducted);
 
   // --- DUTY / CLASS ASSIGNMENT HANDLERS (SCHOOL MODE) ---
   const handleSaveDuty = (e: React.FormEvent) => {
@@ -1394,16 +1399,20 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       doc.setFontSize(12);
       doc.text(`${totalDaysPresent} Days (${attendanceRate}%)`, 38, kpiY + 34);
 
-      // Box 2: Total Sales OR Classes/Duties
+      // Box 2: Total Sales OR Classes/Duties OR Mistakes/Conduct (Services)
       doc.setFillColor(239, 246, 255); // Blue 50
       doc.roundedRect(30 + kpiW + 10, kpiY, kpiW, 45, 4, 4, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
       doc.setTextColor(30, 64, 175);
-      doc.text(isSchoolMode ? 'CLASSES & DUTIES' : 'TOTAL SALES', 38 + kpiW + 10, kpiY + 15);
+      doc.text(isSchoolMode ? 'CLASSES & DUTIES' : isServicesMode ? 'CONDUCT / NOTES' : 'TOTAL SALES', 38 + kpiW + 10, kpiY + 15);
       doc.setFontSize(11);
       doc.text(
-        isSchoolMode ? `${timeframeDutiesList.length} Assigned` : `${currency} ${totalSalesAmount.toLocaleString()}`,
+        isSchoolMode
+          ? `${timeframeDutiesList.length} Assigned`
+          : isServicesMode
+            ? `${timeframeIncidentsList.length} Logged`
+            : `${currency} ${totalSalesAmount.toLocaleString()}`,
         38 + kpiW + 10,
         kpiY + 34
       );
@@ -1529,7 +1538,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
 
       y += 10;
 
-      if (!isSchoolMode) {
+      if (!isSchoolMode && !isServicesMode) {
         // Section: Sales Generated
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(11);
@@ -1595,11 +1604,17 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
             { label: 'CLASSES & DUTIES', value: `${timeframeDutiesList.length} Assigned`, color: '#15803d' },
             { label: 'DUE PAY', value: `${currency} ${netEstimatedPay.toLocaleString()}`, color: '#4f46e5' },
           ]
-        : [
-            { label: 'ATTENDANCE', value: `${attendanceRate}% (${totalDaysPresent}/${totalDaysTotal} days)`, color: '#0284c7' },
-            { label: 'SALES GENERATED', value: `${currency} ${totalSalesAmount.toLocaleString()}`, color: '#15803d' },
-            { label: 'NET PAYABLE', value: `${currency} ${netEstimatedPay.toLocaleString()}`, color: '#4f46e5' },
-          ];
+        : isServicesMode
+          ? [
+              { label: 'ATTENDANCE', value: `${attendanceRate}% (${totalDaysPresent}/${totalDaysTotal} days)`, color: '#0284c7' },
+              { label: 'LOSSES', value: `${currency} ${totalLossesIncurred.toLocaleString()}`, color: '#dc2626' },
+              { label: 'NET PAYABLE', value: `${currency} ${netEstimatedPay.toLocaleString()}`, color: '#4f46e5' },
+            ]
+          : [
+              { label: 'ATTENDANCE', value: `${attendanceRate}% (${totalDaysPresent}/${totalDaysTotal} days)`, color: '#0284c7' },
+              { label: 'SALES GENERATED', value: `${currency} ${totalSalesAmount.toLocaleString()}`, color: '#15803d' },
+              { label: 'NET PAYABLE', value: `${currency} ${netEstimatedPay.toLocaleString()}`, color: '#4f46e5' },
+            ];
 
       const columns = [
         { header: 'SECTION / RECORD', x: boxX + 16, align: 'left' as const },
@@ -1630,15 +1645,17 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
           ]);
         });
       } else {
-        // Sales samples
-        timeframeSalesList.slice(0, 8).forEach((s) => {
-          rows.push([
-            `Sale: ${s.item}`,
-            s.commission ? `Comm: ${currency} ${Number(s.commission).toLocaleString()}` : '-',
-            s.date || '',
-            `${currency} ${(Number(s.amount) || 0).toLocaleString()}`,
-          ]);
-        });
+        if (!isServicesMode) {
+          // Sales samples
+          timeframeSalesList.slice(0, 8).forEach((s) => {
+            rows.push([
+              `Sale: ${s.item}`,
+              s.commission ? `Comm: ${currency} ${Number(s.commission).toLocaleString()}` : '-',
+              s.date || '',
+              `${currency} ${(Number(s.amount) || 0).toLocaleString()}`,
+            ]);
+          });
+        }
 
         // Losses samples
         timeframeLossesList.slice(0, 6).forEach((l) => {
@@ -2024,7 +2041,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
             <button
               type="button"
               id="btn-back-to-management"
-              onClick={() => setActiveTab('sales')}
+              onClick={() => setActiveTab(defaultMainTab)}
               className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-bold transition cursor-pointer border border-slate-200 dark:border-slate-700 shadow-2xs group"
             >
               <ArrowLeft className="w-4 h-4 text-sky-600 dark:text-sky-400 group-hover:-translate-x-0.5 transition-transform" />
@@ -2052,7 +2069,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
             <button
               type="button"
               id="btn-back-from-attendance-management"
-              onClick={() => setActiveTab('sales')}
+              onClick={() => setActiveTab(defaultMainTab)}
               className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-bold transition cursor-pointer border border-slate-200 dark:border-slate-700 shadow-2xs group"
             >
               <ArrowLeft className="w-4 h-4 text-sky-600 dark:text-sky-400 group-hover:-translate-x-0.5 transition-transform" />
@@ -2128,7 +2145,11 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-sky-100 truncate font-medium mt-0.5">
-                      {isSchoolMode ? 'Work days, duties, conduct & salary' : 'Work days, sales, losses & earnings'}
+                      {isSchoolMode
+                        ? 'Work days, duties, conduct & salary'
+                        : isServicesMode
+                          ? 'Work days, losses, conduct & earnings'
+                          : 'Work days, sales, losses & earnings'}
                     </p>
                   </div>
                 </div>
@@ -2141,7 +2162,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
 
             {/* MANAGEMENT FEATURE TABS (BELOW OPEN BUTTONS) */}
             <div className="flex items-center border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 sm:px-4 overflow-x-auto no-scrollbar shrink-0 shadow-2xs">
-              {!isSchoolMode && (
+              {!isSchoolMode && !isServicesMode && (
                 <button
                   type="button"
                   onClick={() => setActiveTab('sales')}
@@ -2269,8 +2290,8 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                 </div>
               </div>
 
-              {/* Top 5 KPI Summary Cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
+              {/* Top KPI Summary Cards */}
+              <div className={`grid grid-cols-2 sm:grid-cols-3 ${isServicesMode ? 'lg:grid-cols-4' : 'lg:grid-cols-5'} gap-2.5 sm:gap-3`}>
                 {/* Attendance KPI */}
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
                   <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400">
@@ -2297,26 +2318,28 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                   </div>
                 </div>
 
-                {/* Sales KPI */}
-                <div className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
-                  <div className="flex items-center justify-between text-sky-600 dark:text-sky-400">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Sales Closed</span>
-                    <div className="w-7 h-7 rounded-xl bg-sky-50 dark:bg-sky-950/50 flex items-center justify-center">
-                      <TrendingUp className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                {/* Sales KPI (Hidden in Services mode) */}
+                {!isServicesMode && (
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
+                    <div className="flex items-center justify-between text-sky-600 dark:text-sky-400">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Sales Closed</span>
+                      <div className="w-7 h-7 rounded-xl bg-sky-50 dark:bg-sky-950/50 flex items-center justify-center">
+                        <TrendingUp className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                      </div>
+                    </div>
+                    <div className="mt-2">
+                      <div className="text-base sm:text-lg font-black text-sky-700 dark:text-sky-300 truncate">
+                        {currency} {totalSalesAmount.toLocaleString()}
+                      </div>
+                      <div className="mt-1 text-xs font-bold text-slate-700 dark:text-slate-300">
+                        {timeframeSalesList.length} sales logged
+                      </div>
+                    </div>
+                    <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] text-sky-600 dark:text-sky-400 font-medium truncate">
+                      +{currency} {totalCommissions.toLocaleString()} commission
                     </div>
                   </div>
-                  <div className="mt-2">
-                    <div className="text-base sm:text-lg font-black text-sky-700 dark:text-sky-300 truncate">
-                      {currency} {totalSalesAmount.toLocaleString()}
-                    </div>
-                    <div className="mt-1 text-xs font-bold text-slate-700 dark:text-slate-300">
-                      {timeframeSalesList.length} sales logged
-                    </div>
-                  </div>
-                  <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] text-sky-600 dark:text-sky-400 font-medium truncate">
-                    +{currency} {totalCommissions.toLocaleString()} commission
-                  </div>
-                </div>
+                )}
 
                 {/* Losses KPI */}
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
@@ -2533,55 +2556,57 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                   </div>
                 </div>
               ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* Sales Analytics */}
-                <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5 flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-                      <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-xl bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center">
-                          <TrendingUp className="w-3.5 h-3.5" />
+              <div className={`grid grid-cols-1 ${isServicesMode ? '' : 'md:grid-cols-2'} gap-4`}>
+                {/* Sales Analytics (Hidden in Services mode) */}
+                {!isServicesMode && (
+                  <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-xl bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center">
+                            <TrendingUp className="w-3.5 h-3.5" />
+                          </div>
+                          <h3 className="text-sm font-bold text-slate-900 dark:text-white">Sales & Revenue Contribution</h3>
                         </div>
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">Sales & Revenue Contribution</h3>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('sales')}
+                          className="text-xs font-bold text-sky-600 hover:text-sky-700 dark:text-sky-400 flex items-center gap-1 hover:underline cursor-pointer"
+                        >
+                          <span>View Sales</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('sales')}
-                        className="text-xs font-bold text-sky-600 hover:text-sky-700 dark:text-sky-400 flex items-center gap-1 hover:underline cursor-pointer"
-                      >
-                        <span>View Sales</span>
-                        <ArrowRight className="w-3 h-3" />
-                      </button>
-                    </div>
 
-                    <div className="mt-3 space-y-2.5">
-                      <div className="p-3 rounded-2xl bg-sky-50/50 dark:bg-sky-950/20 border border-sky-100 dark:border-sky-900/40 flex items-center justify-between">
-                        <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Total Sales Value</span>
-                        <span className="text-base font-black text-sky-700 dark:text-sky-300">
-                          {currency} {totalSalesAmount.toLocaleString()}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-center">
-                          <div className="text-[10px] text-slate-400 font-bold uppercase">Transactions</div>
-                          <div className="text-sm font-black text-slate-900 dark:text-white mt-0.5">{timeframeSalesList.length}</div>
+                      <div className="mt-3 space-y-2.5">
+                        <div className="p-3 rounded-2xl bg-sky-50/50 dark:bg-sky-950/20 border border-sky-100 dark:border-sky-900/40 flex items-center justify-between">
+                          <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Total Sales Value</span>
+                          <span className="text-base font-black text-sky-700 dark:text-sky-300">
+                            {currency} {totalSalesAmount.toLocaleString()}
+                          </span>
                         </div>
-                        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-center">
-                          <div className="text-[10px] text-slate-400 font-bold uppercase">Earned Commission</div>
-                          <div className="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-                            +{currency} {totalCommissions.toLocaleString()}
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-center">
+                            <div className="text-[10px] text-slate-400 font-bold uppercase">Transactions</div>
+                            <div className="text-sm font-black text-slate-900 dark:text-white mt-0.5">{timeframeSalesList.length}</div>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-center">
+                            <div className="text-[10px] text-slate-400 font-bold uppercase">Earned Commission</div>
+                            <div className="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
+                              +{currency} {totalCommissions.toLocaleString()}
+                            </div>
                           </div>
                         </div>
                       </div>
                     </div>
-                  </div>
 
-                  <p className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
-                    {timeframeSalesList.length === 0
-                      ? 'No sales registered for this employee within this period.'
-                      : `Average value per transaction: ${currency} ${Math.round(totalSalesAmount / timeframeSalesList.length).toLocaleString()}`}
-                  </p>
-                </div>
+                    <p className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      {timeframeSalesList.length === 0
+                        ? 'No sales registered for this employee within this period.'
+                        : `Average value per transaction: ${currency} ${Math.round(totalSalesAmount / timeframeSalesList.length).toLocaleString()}`}
+                    </p>
+                  </div>
+                )}
 
                 {/* Losses & Shortages Analytics */}
                 <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5 flex flex-col justify-between">
@@ -2689,12 +2714,14 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                     </>
                   ) : (
                     <>
-                      <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
-                        <span className="font-semibold">Sales Commissions & Bonuses</span>
-                        <span className="font-bold">
-                          +{currency} {totalCommissions.toLocaleString()}
-                        </span>
-                      </div>
+                      {!isServicesMode && (
+                        <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                          <span className="font-semibold">Sales Commissions & Bonuses</span>
+                          <span className="font-bold">
+                            +{currency} {totalCommissions.toLocaleString()}
+                          </span>
+                        </div>
+                      )}
 
                       <div className="flex items-center justify-between p-3 rounded-2xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
                         <span className="font-semibold">Losses Deducted from Salary</span>
@@ -3159,7 +3186,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
           {/* ========================================================= */}
           {/* TAB 2: SALES MADE */}
           {/* ========================================================= */}
-          {activeTab === 'sales' && (
+          {activeTab === 'sales' && !isSchoolMode && !isServicesMode && (
             <div className="space-y-4 animate-fadeIn">
               <div className="flex items-center justify-between gap-2">
                 <div>
@@ -4179,12 +4206,14 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                     </>
                   ) : (
                     <>
-                      <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
-                        <span className="font-semibold">Sales Commissions & Performance Bonuses</span>
-                        <span className="font-bold">
-                          +{currency} {totalCommissions.toLocaleString()}
-                        </span>
-                      </div>
+                      {!isServicesMode && (
+                        <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                          <span className="font-semibold">Sales Commissions & Performance Bonuses</span>
+                          <span className="font-bold">
+                            +{currency} {totalCommissions.toLocaleString()}
+                          </span>
+                        </div>
+                      )}
 
                       <div className="flex items-center justify-between p-3 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
                         <span className="font-semibold">Losses Deducted from Salary</span>
@@ -4333,7 +4362,9 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                   <p>
                     {isSchoolMode
                       ? `${worker.name} worked ${totalDaysPresent} days (Attendance rate: ${attendanceRate}%), handles ${timeframeDutiesList.length} assigned class/duty record(s), and has received ${currency} ${totalSalaryPaidOut.toLocaleString()} in salary payments.`
-                      : `${worker.name} worked ${totalDaysPresent} days (Attendance rate: ${attendanceRate}%), generated ${currency} ${totalSalesAmount.toLocaleString()} in sales, and incurred ${currency} ${totalLossesIncurred.toLocaleString()} in losses (${currency} ${totalLossesDeducted.toLocaleString()} deducted).`}
+                      : isServicesMode
+                        ? `${worker.name} worked ${totalDaysPresent} days (Attendance rate: ${attendanceRate}%), and incurred ${currency} ${totalLossesIncurred.toLocaleString()} in losses (${currency} ${totalLossesDeducted.toLocaleString()} deducted).`
+                        : `${worker.name} worked ${totalDaysPresent} days (Attendance rate: ${attendanceRate}%), generated ${currency} ${totalSalesAmount.toLocaleString()} in sales, and incurred ${currency} ${totalLossesIncurred.toLocaleString()} in losses (${currency} ${totalLossesDeducted.toLocaleString()} deducted).`}
                   </p>
                 </div>
               </div>
