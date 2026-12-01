@@ -27,6 +27,7 @@ import { ADMOB_UNITS } from '../services/admobService';
 import { SchoolTermBar, useSchoolTerms, isDateInSchoolTerm } from './SchoolTermBar';
 import { YearFilterBar, getYearFilterOptions, matchesYearFilter } from './YearFilterButton';
 import { BodaBodaSection } from './BodaBodaSection';
+import { SchoolClassesSection } from './SchoolClassesSection';
 
 interface BusinessSectorWorkspaceScreenProps {
   business: BusinessProfile;
@@ -194,12 +195,14 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
   );
 
   const isBodaBodaSection = typeConfig.id === 'transport-logistics' && activeSpec.key === 'bodaboda';
+  const isSchoolClassesSection = isSchoolSector && activeSpec.key === 'notices';
 
   const availableYears = useMemo(
     () =>
       getYearFilterOptions([
         ...allTabRecords.map((r) => r.date || r.createdAt),
         ...allTabRecords.flatMap((r) => (r.bodaLogs || []).map((l) => l.date)),
+        ...allTabRecords.flatMap((r) => (r.teacherLessonLogs || []).map((l) => l.date)),
       ]),
     [allTabRecords]
   );
@@ -207,21 +210,30 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
   const tabRecords = useMemo(() => {
     return allTabRecords.filter((r) => {
       if (isSchoolSector && activeSchoolTerm !== 'all') {
-        if (!isDateInSchoolTerm(r.date || r.createdAt?.slice(0, 10), activeSchoolTerm, schoolTerms)) {
+        const classTermMatch = isDateInSchoolTerm(r.date || r.createdAt?.slice(0, 10), activeSchoolTerm, schoolTerms);
+        const logTermMatch =
+          isSchoolClassesSection &&
+          Array.isArray(r.teacherLessonLogs) &&
+          r.teacherLessonLogs.some((l) => isDateInSchoolTerm(l.date || l.createdAt?.slice(0, 10), activeSchoolTerm, schoolTerms));
+        if (!classTermMatch && !logTermMatch) {
           return false;
         }
       }
       if (yearFilter !== 'all') {
-        const bikeMatches = matchesYearFilter(yearFilter, r.date, r.createdAt);
-        const logMatches =
+        const recMatches = matchesYearFilter(yearFilter, r.date, r.createdAt);
+        const bodaLogMatches =
           isBodaBodaSection &&
           Array.isArray(r.bodaLogs) &&
           r.bodaLogs.some((l) => matchesYearFilter(yearFilter, l.date, l.createdAt));
-        if (!bikeMatches && !logMatches) return false;
+        const teacherLogMatches =
+          isSchoolClassesSection &&
+          Array.isArray(r.teacherLessonLogs) &&
+          r.teacherLessonLogs.some((l) => matchesYearFilter(yearFilter, l.date, l.createdAt));
+        if (!recMatches && !bodaLogMatches && !teacherLogMatches) return false;
       }
       return true;
     });
-  }, [allTabRecords, isSchoolSector, isBodaBodaSection, activeSchoolTerm, schoolTerms, yearFilter]);
+  }, [allTabRecords, isSchoolSector, isBodaBodaSection, isSchoolClassesSection, activeSchoolTerm, schoolTerms, yearFilter]);
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -461,8 +473,8 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
 
       {/* MAIN CONTENT */}
       <div className="max-w-xl mx-auto w-full px-4 pt-4 space-y-4 animate-fadeIn">
-        {/* Sector Sub-Tabs (when sector has 2+ tools, e.g. Students & Fees / Classes & Notices) */}
-        {tabs.length > 1 && (
+        {/* Sector Sub-Tabs (when sector has 2+ tools, e.g. Students / Classes/Teachers) */}
+        {tabs.length > 1 && !isBodaBodaSection && (
           <div className="p-1 bg-slate-200/70 dark:bg-slate-800/80 rounded-xl flex items-center gap-1 border border-slate-200/80 dark:border-slate-700/80">
             {tabs.map((tb) => {
               const active = tb.key === activeSpec.key;
@@ -513,6 +525,17 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
             onResetYearFilter={() => handleYearChange('all')}
             currency={currency}
             lang={lang}
+            onRecordsChanged={() => setRecords(StorageService.getSectorRecords(typeConfig.id))}
+            showToast={showToast}
+          />
+        ) : isSchoolClassesSection ? (
+          <SchoolClassesSection
+            records={tabRecords}
+            allTabRecords={allTabRecords}
+            yearFilter={yearFilter}
+            onResetYearFilter={() => handleYearChange('all')}
+            activeSchoolTerm={activeSchoolTerm}
+            schoolTerms={schoolTerms}
             onRecordsChanged={() => setRecords(StorageService.getSectorRecords(typeConfig.id))}
             showToast={showToast}
           />

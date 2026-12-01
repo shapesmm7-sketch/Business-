@@ -934,6 +934,14 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
                           )}
                           <span>•</span>
                           <span>{receiptItems.length} item{receiptItems.length !== 1 ? 's' : ''}</span>
+                          {receipt.servedByName && (
+                            <>
+                              <span>•</span>
+                              <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                                Served by: {receipt.servedByName}
+                              </span>
+                            </>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">

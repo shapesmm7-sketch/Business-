@@ -421,6 +421,7 @@ export const ReceiptPreviewScreen: React.FC<ReceiptPreviewScreenProps> = ({
             customerPhone: receipt.customerPhone,
             customerEmail: receipt.customerEmail,
             customerAddress: receipt.customerAddress,
+            servedBy: receipt.servedByName,
             documentType: receipt.documentType || (isQuotation ? 'quotation' : isInvoice ? 'invoice' : 'receipt'),
             dueDate: receipt.dueDate,
             paymentTerms: receipt.paymentTerms,

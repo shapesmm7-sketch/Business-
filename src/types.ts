@@ -123,6 +123,33 @@ export interface BodaBodaLogEntry {
   createdAt: string;
 }
 
+export interface SchoolClassTeacher {
+  id: string;
+  workerId?: string;
+  teacherName: string;
+  subject: string;
+  entryTime: string; // HH:mm
+  exitTime: string;  // HH:mm
+  days?: string;
+}
+
+export interface SchoolTeacherLessonLog {
+  id: string;
+  classId: string;
+  className: string;
+  teacherSlotId?: string;
+  workerId?: string;
+  teacherName: string;
+  subject: string;
+  date: string; // YYYY-MM-DD
+  entryTime?: string;
+  exitTime?: string;
+  status: 'attended' | 'missed';
+  reason?: string;
+  notes?: string;
+  createdAt: string;
+}
+
 export interface SectorRecord {
   id: string;
   businessType: BusinessTypeId;
@@ -138,6 +165,8 @@ export interface SectorRecord {
   additionalFees?: AdditionalFeeItem[];
   bodaFrequency?: 'daily' | 'weekly';
   bodaLogs?: BodaBodaLogEntry[];
+  classTeachers?: SchoolClassTeacher[];
+  teacherLessonLogs?: SchoolTeacherLessonLog[];
   quantity?: number;
   unit?: string;
   date?: string; // YYYY-MM-DD or scheduled date
@@ -191,6 +220,8 @@ export interface Receipt {
   customerEmail?: string;
   customerAddress?: string;
   customerTaxNumber?: string; // Client TIN / VAT
+  servedByWorkerId?: string;
+  servedByName?: string;
   items: ReceiptItem[];
   subtotal: number;
   discount: number;
@@ -317,6 +348,8 @@ export interface InventorySale {
   totalPrice: number;
   profit: number;
   customerName?: string;
+  servedByWorkerId?: string;
+  servedByName?: string;
   categoryId?: string; // product category referencing ProductCategory
   date: string; // YYYY-MM-DD
   createdAt: string;
@@ -545,6 +578,8 @@ export interface StaffSaleRecord {
   commission?: number; // Optional commission/bonus earned
   customerName?: string;
   notes?: string;
+  sourceSaleId?: string;
+  sourceReceiptId?: string;
   createdAt: string;
 }
 
@@ -595,7 +630,7 @@ export interface SchoolTermConfig {
   endDate: string; // YYYY-MM-DD or ''
 }
 
-export type InventoryTab = 'add' | 'sales' | 'stock' | 'expense' | 'debts' | 'shoppingList' | 'report' | 'customers' | 'agents' | 'workers';
+export type InventoryTab = 'add' | 'sales' | 'stock' | 'expense' | 'debts' | 'shoppingList' | 'report' | 'customers' | 'agents' | 'workers' | 'classes';
 
 export interface AppBackupData {
   version: number;

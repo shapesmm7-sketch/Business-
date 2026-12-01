@@ -30,9 +30,11 @@ import {
   Boxes,
   Scan,
   Users,
+  UserCheck,
 } from 'lucide-react';
 import {
   BusinessProfile,
+  BusinessWorker,
   InventoryProduct,
   PaymentMethod,
   PaymentStatus,
@@ -134,6 +136,8 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
     settings.defaultPaymentTerms || 'Net 14'
   );
   const [poNumber, setPoNumber] = useState<string>('');
+  const [workers] = useState<BusinessWorker[]>(() => StorageService.getWorkers());
+  const [servedByWorkerId, setServedByWorkerId] = useState<string>('');
 
   // Customer / Bill To Information
   const [customerName, setCustomerName] = useState<string>('');
@@ -238,6 +242,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
             : 'unpaid')
       );
       setAmountPaidValue(editingInvoice.amountPaid ?? 0);
+      setServedByWorkerId(editingInvoice.servedByWorkerId || '');
     } else if (duplicateFromInvoice) {
       setInvoiceNumber(
         isQuotation
@@ -267,6 +272,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
       setBankDetails(duplicateFromInvoice.bankDetails || defaultBankText);
       setPaymentStatus(duplicateFromInvoice.paymentStatus || 'unpaid');
       setAmountPaidValue(duplicateFromInvoice.amountPaid ?? 0);
+      setServedByWorkerId(duplicateFromInvoice.servedByWorkerId || '');
     } else {
       setInvoiceNumber(
         isQuotation
@@ -279,6 +285,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
       setBankDetails(defaultBankText);
       setPaymentStatus('unpaid');
       setAmountPaidValue(0);
+      setServedByWorkerId('');
     }
   }, [editingInvoice, duplicateFromInvoice, isQuotation]);
 
@@ -591,6 +598,10 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
 
     const effectiveCreatedAt = issueDate ? `${issueDate}T12:00:00` : new Date().toISOString();
 
+    const assignedWorker = servedByWorkerId
+      ? workers.find((w) => w.id === servedByWorkerId)
+      : undefined;
+
     const invoice: Receipt = {
       id: invoiceId,
       documentType: isQuotation ? 'quotation' : 'invoice',
@@ -619,6 +630,8 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
       paymentMethod: editingInvoice?.paymentMethod,
       notes: notes.trim() || undefined,
       bankDetails: bankDetails.trim() || undefined,
+      servedByWorkerId: servedByWorkerId || undefined,
+      servedByName: assignedWorker?.name || (servedByWorkerId ? editingInvoice?.servedByName : undefined),
       template: editingInvoice?.template || defaultTemplate || 'modern',
       accentColor: editingInvoice?.accentColor,
       customTheme: editingInvoice?.customTheme,
@@ -897,6 +910,27 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
                 className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
               />
             </div>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1">
+              <UserCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span>Served By (Optional)</span>
+            </label>
+            <select
+              id="select-invoice-served-by"
+              aria-label="Served By Staff"
+              value={servedByWorkerId}
+              onChange={(e) => setServedByWorkerId(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
+            >
+              <option value="">Not assigned (Optional)</option>
+              {workers.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}{w.role ? ` (${w.role})` : ''}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       </div>

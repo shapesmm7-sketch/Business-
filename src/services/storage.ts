@@ -928,6 +928,10 @@ export const StorageService = {
     }
     const success = writeToStorage(STORAGE_KEYS.RECEIPTS, updated);
 
+    if (success && receiptToSave.documentType !== 'quotation') {
+      this.syncStaffSaleForReceipt(receiptToSave);
+    }
+
     if (success && isNew) {
       const currencySymbol = receipt.businessSnapshot.currency || 'UGX';
       const isInvoiceDoc = receipt.documentType === 'invoice';
@@ -1028,6 +1032,7 @@ export const StorageService = {
 
     // Record persistent deletion tombstone
     this.recordDeletedReceipt(id, receiptNumber, customerName);
+    this.removeSyncedStaffSaleBySource('receipt', id);
 
     const filtered = receipts.filter((r) => r.id !== id);
     return writeToStorage(STORAGE_KEYS.RECEIPTS, filtered);
@@ -2747,9 +2752,16 @@ export const StorageService = {
       }
     }
 
+    const resolvedWorkerName =
+      saleData.servedByName ||
+      (saleData.servedByWorkerId
+        ? this.getWorkers().find((w) => w.id === saleData.servedByWorkerId)?.name
+        : undefined);
+
     const newSale: InventorySale = {
       ...saleData,
       id: saleId,
+      servedByName: resolvedWorkerName,
       unitName: saleData.unitName || (linkedProduct ? getProductBaseUnit(linkedProduct) : undefined),
       conversionToBase: conv,
       baseUnitsDeducted,
@@ -2762,6 +2774,8 @@ export const StorageService = {
     };
     sales.unshift(newSale);
     writeToStorage(STORAGE_KEYS.INVENTORY_SALES, sales);
+
+    this.syncStaffSaleForInventorySale(newSale);
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
@@ -2801,6 +2815,7 @@ export const StorageService = {
     }
     const filtered = sales.filter((s) => s.id !== id);
     writeToStorage(STORAGE_KEYS.INVENTORY_SALES, filtered);
+    this.removeSyncedStaffSaleBySource('sale', id);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
     }
@@ -2864,9 +2879,25 @@ export const StorageService = {
       }
     }
 
+    const resolvedWorkerName =
+      updates.servedByWorkerId === ''
+        ? undefined
+        : updates.servedByName ||
+          (updates.servedByWorkerId
+            ? this.getWorkers().find((w) => w.id === updates.servedByWorkerId)?.name
+            : oldSale.servedByName);
+    const resolvedWorkerId =
+      updates.servedByWorkerId === ''
+        ? undefined
+        : updates.servedByWorkerId !== undefined
+          ? updates.servedByWorkerId
+          : oldSale.servedByWorkerId;
+
     const updated: InventorySale = {
       ...oldSale,
       ...updates,
+      servedByWorkerId: resolvedWorkerId,
+      servedByName: resolvedWorkerName,
       conversionToBase: newConv,
       baseUnitsDeducted: newBase,
       costPerBaseUnit: costPerBase,
@@ -2878,6 +2909,7 @@ export const StorageService = {
 
     sales[index] = updated;
     writeToStorage(STORAGE_KEYS.INVENTORY_SALES, sales);
+    this.syncStaffSaleForInventorySale(updated);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
     }
@@ -3483,10 +3515,152 @@ export const StorageService = {
     return writeToStorage(STORAGE_KEYS.STAFF_SALES, records);
   },
 
+  syncStaffSaleForInventorySale(sale: InventorySale): void {
+    const records = this.getStaffSales();
+    const existingIdx = records.findIndex((r) => r.sourceSaleId === sale.id);
+
+    if (!sale.servedByWorkerId) {
+      if (existingIdx >= 0) {
+        const filtered = records.filter((r) => r.sourceSaleId !== sale.id);
+        writeToStorage(STORAGE_KEYS.STAFF_SALES, filtered);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+        }
+      }
+      return;
+    }
+
+    const itemLabel =
+      sale.quantity > 1
+        ? `${sale.quantity}${sale.unitName ? ` ${sale.unitName}` : 'x'} ${sale.productName}`
+        : sale.productName;
+    const saleDate = (sale.date || sale.createdAt || new Date().toISOString()).slice(0, 10);
+
+    if (existingIdx >= 0) {
+      records[existingIdx] = {
+        ...records[existingIdx],
+        workerId: sale.servedByWorkerId,
+        date: saleDate,
+        itemSold: itemLabel,
+        item: sale.productName,
+        amount: sale.totalPrice,
+        customerName: sale.customerName,
+      };
+      writeToStorage(STORAGE_KEYS.STAFF_SALES, records);
+    } else {
+      const newRecord: StaffSaleRecord = {
+        id: `ssale-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        workerId: sale.servedByWorkerId,
+        date: saleDate,
+        itemSold: itemLabel,
+        item: sale.productName,
+        amount: sale.totalPrice,
+        customerName: sale.customerName,
+        notes: 'Recorded via Sales',
+        sourceSaleId: sale.id,
+        createdAt: sale.createdAt || new Date().toISOString(),
+      };
+      records.unshift(newRecord);
+      writeToStorage(STORAGE_KEYS.STAFF_SALES, records);
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+    }
+  },
+
+  syncStaffSaleForReceipt(receipt: Receipt): void {
+    if (receipt.documentType === 'quotation') return;
+    const records = this.getStaffSales();
+    const existingIdx = records.findIndex((r) => r.sourceReceiptId === receipt.id);
+
+    if (!receipt.servedByWorkerId) {
+      if (existingIdx >= 0) {
+        const filtered = records.filter((r) => r.sourceReceiptId !== receipt.id);
+        writeToStorage(STORAGE_KEYS.STAFF_SALES, filtered);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+        }
+      }
+      return;
+    }
+
+    const docLabel = receipt.documentType === 'invoice' ? 'Invoice' : 'Receipt';
+    const itemSummary =
+      (receipt.items || [])
+        .map((it) => `${it.quantity}${it.unitName ? ` ${it.unitName}` : 'x'} ${it.name}`)
+        .filter(Boolean)
+        .join(', ') || `${docLabel} #${receipt.receiptNumber}`;
+    const saleDate = (receipt.createdAt || new Date().toISOString()).slice(0, 10);
+
+    if (existingIdx >= 0) {
+      records[existingIdx] = {
+        ...records[existingIdx],
+        workerId: receipt.servedByWorkerId,
+        date: saleDate,
+        itemSold: itemSummary,
+        item: itemSummary,
+        amount: receipt.total,
+        customerName: receipt.customerName,
+        notes: `${docLabel} #${receipt.receiptNumber}`,
+      };
+      writeToStorage(STORAGE_KEYS.STAFF_SALES, records);
+    } else {
+      const newRecord: StaffSaleRecord = {
+        id: `ssale-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        workerId: receipt.servedByWorkerId,
+        date: saleDate,
+        itemSold: itemSummary,
+        item: itemSummary,
+        amount: receipt.total,
+        customerName: receipt.customerName,
+        notes: `${docLabel} #${receipt.receiptNumber}`,
+        sourceReceiptId: receipt.id,
+        createdAt: receipt.createdAt || new Date().toISOString(),
+      };
+      records.unshift(newRecord);
+      writeToStorage(STORAGE_KEYS.STAFF_SALES, records);
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+    }
+  },
+
+  removeSyncedStaffSaleBySource(sourceType: 'sale' | 'receipt', sourceId: string): void {
+    const records = this.getStaffSales();
+    const filtered = records.filter((r) =>
+      sourceType === 'sale' ? r.sourceSaleId !== sourceId : r.sourceReceiptId !== sourceId
+    );
+    if (filtered.length !== records.length) {
+      writeToStorage(STORAGE_KEYS.STAFF_SALES, filtered);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+      }
+    }
+  },
+
   deleteStaffSale(id: string): boolean {
     const records = this.getStaffSales();
+    const target = records.find((r) => r.id === id);
     const filtered = records.filter((r) => r.id !== id);
-    return writeToStorage(STORAGE_KEYS.STAFF_SALES, filtered);
+    const ok = writeToStorage(STORAGE_KEYS.STAFF_SALES, filtered);
+    if (ok && target?.sourceSaleId) {
+      const sales = this.getInventorySales();
+      const sIdx = sales.findIndex((s) => s.id === target.sourceSaleId);
+      if (sIdx >= 0) {
+        sales[sIdx] = {
+          ...sales[sIdx],
+          servedByWorkerId: undefined,
+          servedByName: undefined,
+        };
+        writeToStorage(STORAGE_KEYS.INVENTORY_SALES, sales);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+        }
+      }
+    }
+    return ok;
   },
 
   // --- STAFF INCIDENTS & MISTAKES MANAGEMENT ---

@@ -169,6 +169,7 @@ export interface ReceiptRenderData {
   customerPhone?: string;
   customerEmail?: string;
   customerAddress?: string;
+  servedBy?: string;
   documentType?: 'receipt' | 'invoice' | 'quotation';
   dueDate?: string;
   paymentTerms?: string;
@@ -208,6 +209,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
     customerPhone,
     customerEmail,
     customerAddress,
+    servedBy,
     documentType = 'receipt',
     dueDate,
     paymentTerms,
@@ -562,6 +564,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
               {customerPhone && <div className={metaTextStyle ? 'text-[11px]' : 'text-[11px] text-slate-500'}>Phone: {customerPhone}</div>}
               {customerEmail && <div className={metaTextStyle ? 'text-[11px]' : 'text-[11px] text-slate-500'}>Email: {customerEmail}</div>}
               {customerAddress && <div className={metaTextStyle ? 'text-[11px]' : 'text-[11px] text-slate-500'}>Address: {customerAddress}</div>}
+              {servedBy && <div className={metaTextStyle ? 'text-[11px] font-semibold mt-0.5' : 'text-[11px] text-slate-700 dark:text-slate-300 font-semibold mt-0.5'}>Served by: {servedBy}</div>}
             </div>
             <span className="font-mono font-bold whitespace-nowrap" style={isCustomMetaText ? metaTextStyle : undefined}>
               {isQuotation ? 'Quotation No.' : isInvoice ? 'Invoice No.' : 'No.'} {receiptNumber}
@@ -670,15 +673,22 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
           </div>
         </div>
 
-        {(customerName || customerPhone || customerEmail) && (
+        {(customerName || customerPhone || customerEmail || servedBy) && (
           <div
-            className="py-2.5 text-xs text-slate-500 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center"
+            className="py-2.5 text-xs text-slate-500 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center gap-2 flex-wrap"
             style={{
               ...(metaTextStyle || {}),
               ...(paperDividerColor ? { borderColor: paperDividerColor } : {}),
             }}
           >
-            <span>Client: <strong className={metaTextStyle ? 'font-bold' : 'text-slate-700 dark:text-slate-300'}>{customerName || 'General Customer'}</strong>{[customerPhone, customerEmail].filter(Boolean).length > 0 ? ` (${[customerPhone, customerEmail].filter(Boolean).join(' • ')})` : ''}</span>
+            <div>
+              <span>Client: <strong className={metaTextStyle ? 'font-bold' : 'text-slate-700 dark:text-slate-300'}>{customerName || 'General Customer'}</strong>{[customerPhone, customerEmail].filter(Boolean).length > 0 ? ` (${[customerPhone, customerEmail].filter(Boolean).join(' • ')})` : ''}</span>
+              {servedBy && (
+                <div className="text-[11px] mt-0.5">
+                  Served by: <strong className={metaTextStyle ? 'font-bold' : 'text-slate-700 dark:text-slate-300'}>{servedBy}</strong>
+                </div>
+              )}
+            </div>
             <span>{formattedDate}</span>
           </div>
         )}
@@ -784,6 +794,7 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
           {customerPhone && <span className="text-slate-500 text-[11px] block">Tel: {customerPhone}</span>}
           {customerEmail && <span className="text-slate-500 text-[11px] block">Email: {customerEmail}</span>}
           {customerAddress && <span className="text-slate-500 text-[11px] block">Address: {customerAddress}</span>}
+          {servedBy && <span className="text-slate-700 dark:text-slate-300 text-[11px] font-semibold block mt-0.5">Served by: {servedBy}</span>}
         </div>
 
         <div
@@ -881,6 +892,11 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
               <div className="text-[10px] text-slate-500 pt-0.5 text-center" style={isCustomMetaText ? metaTextStyle : undefined}>
                 RC# {receiptNumber} • {formattedDate}
               </div>
+              {servedBy && (
+                <div className="text-[10px] font-bold text-slate-700 dark:text-slate-300 pt-0.5 text-center uppercase" style={isCustomMetaText ? metaTextStyle : undefined}>
+                  SERVED BY: {servedBy}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -990,6 +1006,9 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
               </span>
               <span className="font-bold text-white block mt-0.5">{customerName || 'Corporate Client'}</span>
               <span className="text-[11px] text-slate-400 block">{[customerPhone, customerEmail].filter(Boolean).join(' • ') || 'Verified Walk-in'}</span>
+              {servedBy && (
+                <span className="text-[11px] text-amber-200 font-semibold block mt-0.5">Served by: {servedBy}</span>
+              )}
             </div>
             <div className="text-right" style={isCustomMetaText ? metaTextStyle : undefined}>
               <span className="text-[10px] uppercase tracking-wider text-amber-300 font-bold block" style={isCustomMetaText ? metaTextStyle : undefined}>
@@ -1127,7 +1146,10 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
             </span>
           </div>
           <div className="flex justify-between text-[11px] text-slate-400 mt-2 px-1" style={paymentTextStyle}>
-            <span>{isBillStyle ? (isQuotation ? 'Quotation' : 'Invoice') : `Method: ${paymentMethod || 'Cash'}`}</span>
+            <span>
+              {isBillStyle ? (isQuotation ? 'Quotation' : 'Invoice') : `Method: ${paymentMethod || 'Cash'}`}
+              {servedBy ? ` • Served by: ${servedBy}` : ''}
+            </span>
             <span style={footerTextStyle}>Thank you for preserving nature!</span>
           </div>
           <div className="pt-2.5 flex flex-col items-center justify-center">
@@ -1173,13 +1195,14 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
         {/* Heavy Boxed Grid Table */}
         <div className="p-4 sm:p-5 space-y-3">
           <div
-            className="flex justify-between text-xs font-bold text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 pb-2"
+            className="flex justify-between items-center gap-2 flex-wrap text-xs font-bold text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 pb-2"
             style={{
               ...(metaTextStyle || {}),
               ...(paperDividerColor ? { borderColor: paperDividerColor } : {}),
             }}
           >
             <span>{isQuotation ? 'QUOTATION' : isInvoice ? 'INVOICE' : 'RECEIPT'}: #{receiptNumber}</span>
+            {servedBy && <span className="text-[11px] font-bold">Served by: {servedBy}</span>}
             <span>{formattedDate}</span>
           </div>
 
@@ -1262,6 +1285,11 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
               <div className="text-[10px] text-slate-400 mt-0.5 font-mono text-center" style={isCustomMetaText ? metaTextStyle : undefined}>
                 TX_HASH: 0x8F2A...{receiptNumber.slice(-4)}
               </div>
+              {servedBy && (
+                <div className="text-[10px] text-cyan-300 font-semibold mt-0.5 text-center" style={isCustomMetaText ? metaTextStyle : undefined}>
+                  Served by: {servedBy}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1360,13 +1388,14 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
 
         <div className="p-4 sm:p-5 space-y-3">
           <div
-            className="flex justify-between text-xs text-stone-500 pb-2 border-b border-stone-200 dark:border-stone-800"
+            className="flex justify-between items-center gap-2 flex-wrap text-xs text-stone-500 pb-2 border-b border-stone-200 dark:border-stone-800"
             style={{
               ...(metaTextStyle || {}),
               ...(paperDividerColor ? { borderColor: paperDividerColor } : {}),
             }}
           >
             <span>Date: {formattedDate}</span>
+            {servedBy && <span className="font-semibold">Served by: {servedBy}</span>}
             <span className={metaTextStyle ? 'font-bold' : 'font-bold text-amber-700 dark:text-amber-400'}>TABLE 04</span>
           </div>
 
@@ -1458,13 +1487,16 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
 
         <div className="p-4 sm:p-5 space-y-3">
           <div
-            className="flex justify-between text-xs text-slate-500 border-b border-slate-100 dark:border-slate-800 pb-2"
+            className="flex justify-between items-center gap-2 flex-wrap text-xs text-slate-500 border-b border-slate-100 dark:border-slate-800 pb-2"
             style={{
               ...(metaTextStyle || {}),
               ...(paperDividerColor ? { borderColor: paperDividerColor } : {}),
             }}
           >
-            <span>Customer: <strong>{customerName || 'Standard Client'}</strong></span>
+            <div>
+              <span>Customer: <strong>{customerName || 'Standard Client'}</strong></span>
+              {servedBy && <span className="block text-[11px] mt-0.5">Served by: <strong>{servedBy}</strong></span>}
+            </div>
             <span>{formattedDate}</span>
           </div>
 
@@ -1582,13 +1614,16 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
 
         {/* Swiss Barcode Block */}
         <div className="flex justify-between items-center text-[10px] font-mono pt-1" style={paymentTextStyle}>
-          <span>
-            {isQuotation
-              ? 'OFFICIAL QUOTATION'
-              : isInvoice
-                ? 'OFFICIAL INVOICE'
-                : `PAID VIA ${(paymentMethod || 'CASH').toUpperCase()}`}
-          </span>
+          <div>
+            <span>
+              {isQuotation
+                ? 'OFFICIAL QUOTATION'
+                : isInvoice
+                  ? 'OFFICIAL INVOICE'
+                  : `PAID VIA ${(paymentMethod || 'CASH').toUpperCase()}`}
+            </span>
+            {servedBy && <div className="text-[10px] font-bold mt-0.5">SERVED BY: {servedBy.toUpperCase()}</div>}
+          </div>
           <div className="tracking-[3px] font-bold select-none text-xs">
             ||| | || |||| | ||| |
           </div>
@@ -1637,13 +1672,16 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
         </div>
 
         <div
-          className="flex justify-between text-xs font-sans py-3 border-b border-rose-100 dark:border-rose-900/40 text-slate-600 dark:text-slate-400"
+          className="flex justify-between items-center gap-2 flex-wrap text-xs font-sans py-3 border-b border-rose-100 dark:border-rose-900/40 text-slate-600 dark:text-slate-400"
           style={{
             ...(metaTextStyle || {}),
             ...(paperDividerColor ? { borderColor: paperDividerColor } : {}),
           }}
         >
-          <span>Pour: <strong className={metaTextStyle ? 'font-serif italic' : 'font-serif italic text-rose-900 dark:text-rose-200'}>{customerName || 'Distinguished Guest'}</strong></span>
+          <div>
+            <span>Pour: <strong className={metaTextStyle ? 'font-serif italic' : 'font-serif italic text-rose-900 dark:text-rose-200'}>{customerName || 'Distinguished Guest'}</strong></span>
+            {servedBy && <div className="text-[11px] mt-0.5">Served by: <strong>{servedBy}</strong></div>}
+          </div>
           <span>Bordereau No. {receiptNumber}</span>
         </div>
 
@@ -1758,8 +1796,9 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
           </span>
         </div>
 
-        <div className="flex justify-between text-[11px] text-slate-400 mt-2 px-1" style={metaTextStyle}>
+        <div className="flex justify-between items-center gap-2 flex-wrap text-[11px] text-slate-400 mt-2 px-1" style={metaTextStyle}>
           <span>Ref: #{receiptNumber}</span>
+          {servedBy && <span className="font-semibold text-slate-600 dark:text-slate-300">Served by: {servedBy}</span>}
           <span>{formattedDate}</span>
         </div>
         <div className="pt-2.5 flex flex-col items-center justify-center">
@@ -1799,6 +1838,11 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
               <div className="text-[10px] font-mono text-[#795548] dark:text-[#bcaaa4] mt-0.5 text-center" style={isCustomMetaText ? metaTextStyle : undefined}>
                 RECORD NO. {receiptNumber} • {formattedDate}
               </div>
+              {servedBy && (
+                <div className="text-[10px] font-mono font-bold text-[#5d4037] dark:text-[#d7ccc8] mt-0.5 text-center" style={isCustomMetaText ? metaTextStyle : undefined}>
+                  SERVED BY: {servedBy.toUpperCase()}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1942,6 +1986,11 @@ export const ReceiptLayoutRenderer: React.FC<{ data: ReceiptRenderData }> = ({ d
           ) : (
             <div className="text-slate-600 dark:text-slate-300" style={isCustomPaymentText ? paymentTextStyle : undefined}>
               Payment: {paymentMethod || 'Cash'} ({statusNote})
+            </div>
+          )}
+          {servedBy && (
+            <div className="text-slate-700 dark:text-slate-200 font-semibold">
+              Served by: <span className="font-bold">{servedBy}</span>
             </div>
           )}
         </div>

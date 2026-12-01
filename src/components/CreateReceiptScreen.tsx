@@ -23,11 +23,13 @@ import {
   Boxes,
   Scan,
   Users,
+  UserCheck,
   Building2,
   MapPin,
 } from 'lucide-react';
 import {
   BusinessProfile,
+  BusinessWorker,
   InventoryProduct,
   PaymentMethod,
   PaymentStatus,
@@ -111,6 +113,8 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
   const [receiptDate, setReceiptDate] = useState<string>(
     getLocalDatetimeString(new Date())
   );
+  const [workers] = useState<BusinessWorker[]>(() => StorageService.getWorkers());
+  const [servedByWorkerId, setServedByWorkerId] = useState<string>('');
 
   // Customer information
   const [customerName, setCustomerName] = useState<string>('');
@@ -188,6 +192,7 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
       setNotes(editingReceipt.notes || '');
       setNonReturnable(editingReceipt.nonReturnable ?? true);
       setNonRefundable(Boolean(editingReceipt.nonRefundable));
+      setServedByWorkerId(editingReceipt.servedByWorkerId || '');
     } else if (duplicateFromReceipt) {
       // Duplicating: fresh receipt number, current timestamp, but copy over details
       setReceiptNumber(StorageService.generateReceiptNumber());
@@ -211,6 +216,7 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
       setNotes(duplicateFromReceipt.notes || '');
       setNonReturnable(duplicateFromReceipt.nonReturnable ?? true);
       setNonRefundable(Boolean(duplicateFromReceipt.nonRefundable));
+      setServedByWorkerId(duplicateFromReceipt.servedByWorkerId || '');
     } else {
       // Check if draft exists
       const draft = StorageService.getDraft();
@@ -231,11 +237,13 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
         setNotes(isDefaultOrEng ? defaultNotes : draft.notes);
         setNonReturnable(draft.nonReturnable ?? true);
         setNonRefundable(Boolean(draft.nonRefundable));
+        setServedByWorkerId(draft.servedByWorkerId || '');
       } else {
         setReceiptNumber(StorageService.generateReceiptNumber());
         setNotes(t('thank_you_business', business?.language));
         setNonReturnable(true);
         setNonRefundable(false);
+        setServedByWorkerId('');
       }
     }
   }, [editingReceipt, duplicateFromReceipt, defaultPaymentMethod, business?.language]);
@@ -273,6 +281,9 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
   // Auto-save draft on changes (when not editing an existing finalized receipt)
   useEffect(() => {
     if (!editingReceipt && items.some((i) => i.name.trim() !== '')) {
+      const assignedWorker = servedByWorkerId
+        ? workers.find((w) => w.id === servedByWorkerId)
+        : undefined;
       StorageService.saveDraft({
         receiptNumber,
         customerName,
@@ -287,6 +298,8 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
         notes,
         nonReturnable,
         nonRefundable,
+        servedByWorkerId: assignedWorker?.id || undefined,
+        servedByName: assignedWorker?.name || undefined,
       });
     }
   }, [
@@ -303,6 +316,8 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
     notes,
     nonReturnable,
     nonRefundable,
+    servedByWorkerId,
+    workers,
   ]);
 
   // Item change handler
@@ -533,6 +548,10 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
       createdAtIso = new Date().toISOString();
     }
 
+    const assignedWorker = servedByWorkerId
+      ? workers.find((w) => w.id === servedByWorkerId)
+      : undefined;
+
     const receipt: Receipt = {
       id: editingReceipt ? editingReceipt.id : `rec-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       receiptNumber: receiptNumber.trim() || StorageService.generateReceiptNumber(),
@@ -556,6 +575,8 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
       notes: notes.trim() || undefined,
       nonReturnable,
       nonRefundable,
+      servedByWorkerId: servedByWorkerId || undefined,
+      servedByName: assignedWorker?.name || (servedByWorkerId ? editingReceipt?.servedByName : undefined),
       template: editingReceipt ? editingReceipt.template : defaultTemplate,
       accentColor: editingReceipt?.accentColor,
       appliedStockDeductions: editingReceipt?.appliedStockDeductions,
@@ -747,6 +768,28 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
               />
             </div>
           </div>
+        </div>
+
+        {/* Served By Staff (Optional) */}
+        <div>
+          <label className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+            <UserCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>Served By (Optional)</span>
+          </label>
+          <select
+            id="select-receipt-served-by"
+            aria-label="Served By Staff"
+            value={servedByWorkerId}
+            onChange={(e) => setServedByWorkerId(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
+          >
+            <option value="">Not assigned (Optional)</option>
+            {workers.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}{w.role ? ` (${w.role})` : ''}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 

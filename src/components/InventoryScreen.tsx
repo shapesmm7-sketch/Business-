@@ -110,6 +110,7 @@ import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { CategoryPhotoIcon, CategoryPhotoKind } from './CategoryPhotoIcon';
 import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
 import { SchoolTermBar, useSchoolTerms, isDateInSchoolTerm } from './SchoolTermBar';
+import { SchoolClassesSection } from './SchoolClassesSection';
 import { YearFilterBar, YearFilterButton, getYearFilterOptions, matchesYearFilter } from './YearFilterButton';
 import {
   MULTI_UNIT_PRESETS,
@@ -170,7 +171,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   ): 'products' | 'money' | 'people' | null => {
     if (explicitCat !== undefined) return explicitCat;
     if (tab === 'expense' || tab === 'debts' || tab === 'report') return 'money';
-    if (tab === 'customers' || tab === 'agents' || tab === 'workers') return 'people';
+    if (tab === 'customers' || tab === 'agents' || tab === 'workers' || tab === 'classes') return 'people';
     if (tab === 'stock' || tab === 'sales' || tab === 'shoppingList') return 'products';
     return null;
   };
@@ -179,6 +180,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     resolveCategoryFromTab(initialTab, initialCategory)
   );
   const [localEntryOrigin, setLocalEntryOrigin] = useState<'home' | 'inventory'>(entryOrigin);
+  const [, setResetTick] = useState(0);
 
   useEffect(() => {
     onCategoryChange?.(currentCategory);
@@ -330,6 +332,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     window.addEventListener('brivu_data_restored', handleSync);
     window.addEventListener('brivu_data_refreshed', handleSync);
     window.addEventListener('brivu_inventory_changed', handleSync);
+    window.addEventListener('brivu_staff_changed', handleSync);
     window.addEventListener('storage', handleSync);
     return () => {
       window.removeEventListener('brivu_auth_changed', handleSync);
@@ -337,6 +340,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       window.removeEventListener('brivu_data_restored', handleSync);
       window.removeEventListener('brivu_data_refreshed', handleSync);
       window.removeEventListener('brivu_inventory_changed', handleSync);
+      window.removeEventListener('brivu_staff_changed', handleSync);
       window.removeEventListener('storage', handleSync);
     };
   }, []);
@@ -435,6 +439,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [editSalePrice, setEditSalePrice] = useState<number>(0);
   const [editSaleCustomer, setEditSaleCustomer] = useState<string>('');
   const [editSaleUnitId, setEditSaleUnitId] = useState<string>('');
+  const [editSaleServedByWorkerId, setEditSaleServedByWorkerId] = useState<string>('');
 
   const handleStartEditSale = (sale: InventorySale) => {
     setEditingSale(sale);
@@ -442,6 +447,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setEditSalePrice(sale.sellingPrice);
     setEditSaleCustomer(sale.customerName || '');
     setEditSaleUnitId(sale.unitId || '');
+    setEditSaleServedByWorkerId(sale.servedByWorkerId || '');
   };
 
   const handleSaveEditSale = () => {
@@ -471,10 +477,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       }
     }
 
+    const assignedWorker = editSaleServedByWorkerId
+      ? workers.find((w) => w.id === editSaleServedByWorkerId)
+      : undefined;
+
     const ok = StorageService.updateInventorySale(editingSale.id, {
       quantity: validQty,
       sellingPrice: editSalePrice,
       customerName: editSaleCustomer,
+      servedByWorkerId: editSaleServedByWorkerId,
+      servedByName: assignedWorker ? assignedWorker.name : '',
       ...unitUpdate,
     });
     if (!ok) {
@@ -1493,6 +1505,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [saleQuickCategoryName, setSaleQuickCategoryName] = useState<string>('');
   const [showAddCustomer, setShowAddCustomer] = useState<boolean>(false);
   const [customerName, setCustomerName] = useState<string>('');
+  const [saleServedByWorkerId, setSaleServedByWorkerId] = useState<string>('');
   const [saleSortOrder, setSaleSortOrder] = useState<'latest' | 'amount'>('latest');
   const [saleFilterQuery, setSaleFilterQuery] = useState<string>('');
   const [saleDateFilter, setSaleDateFilter] = useState<'today' | 'week' | 'month' | 'year' | 'custom-year' | 'custom' | 'all'>('all');
@@ -1736,6 +1749,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         );
         return;
       }
+      const servedWorker = saleServedByWorkerId
+        ? workers.find((w) => w.id === saleServedByWorkerId)
+        : undefined;
       StorageService.recordInventorySale({
         productName: saleRouteInput.trim(),
         quantity: 1,
@@ -1746,6 +1762,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         size: saleVehicleInput.trim() || undefined,
         itemId: saleWaybillInput.trim() || undefined,
         customerName: customerName.trim() || undefined,
+        servedByWorkerId: servedWorker?.id || undefined,
+        servedByName: servedWorker?.name || undefined,
         date: saleDate,
       });
       refreshData();
@@ -1756,6 +1774,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       setSaleWaybillInput('');
       setSaleFareInput('');
       setCustomerName('');
+      setSaleServedByWorkerId('');
       setShowSaleForm(false);
       return;
     }
@@ -1792,6 +1811,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ? roundStockQty(selectedProductForSale.quantity - baseUnitsDeducted)
       : undefined;
 
+    const servedWorker = saleServedByWorkerId
+      ? workers.find((w) => w.id === saleServedByWorkerId)
+      : undefined;
+
     StorageService.recordInventorySale({
       productId: selectedProductForSale?.id,
       itemId: saleItemId.trim() || selectedProductForSale?.itemId,
@@ -1809,6 +1832,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       totalPrice: roundCurrency(totalSold),
       profit,
       customerName: customerName.trim() || undefined,
+      servedByWorkerId: servedWorker?.id || undefined,
+      servedByName: servedWorker?.name || undefined,
       categoryId: saleCategoryId || selectedProductForSale?.categoryId || undefined,
       date: saleDate,
       remainingStock: remainingStockAfterSale,
@@ -1838,6 +1863,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setShowSaleCategoryInput(false);
     setSaleQuickCategoryName('');
     setCustomerName('');
+    setSaleServedByWorkerId('');
     setShowAddCustomer(false);
     setShowSaleForm(false);
   };
@@ -2485,6 +2511,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [sellQtyInput, setSellQtyInput] = useState<number>(1);
   const [sellUnitId, setSellUnitId] = useState<string>('');
   const [sellTotalPriceInput, setSellTotalPriceInput] = useState<string>('');
+  const [sellModalServedByWorkerId, setSellModalServedByWorkerId] = useState<string>('');
 
   // Adjust / Return / Damaged / Loss Modal
   const [adjustModalProduct, setAdjustModalProduct] = useState<InventoryProduct | null>(null);
@@ -2526,6 +2553,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSellUnitId(unit.id);
     setSellQtyInput(1);
     setSellTotalPriceInput(String(getUnitSellingPrice(prod, unit)));
+    setSellModalServedByWorkerId('');
   };
 
   const openAdjustModal = (prod: InventoryProduct) => {
@@ -2728,6 +2756,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     const baseUnitsDeducted = toBaseUnits(sellQtyInput, chosenUnit.conversionToBase);
     const profit = roundCurrency(effectiveTotal - baseUnitsDeducted * costPerBaseUnit);
 
+    const servedWorker = sellModalServedByWorkerId
+      ? workers.find((w) => w.id === sellModalServedByWorkerId)
+      : undefined;
+
     StorageService.recordInventorySale({
       productId: sellModalProduct.id,
       itemId: chosenUnit.barcode || sellModalProduct.itemId,
@@ -2742,11 +2774,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       sellingPrice: roundCurrency(effectiveTotal / sellQtyInput),
       totalPrice: effectiveTotal,
       profit,
+      servedByWorkerId: servedWorker?.id || undefined,
+      servedByName: servedWorker?.name || undefined,
       date: new Date().toISOString().split('T')[0],
     });
     refreshData();
     showToast(`${formatQtyNumber(sellQtyInput)} ${chosenUnit.unitName} of ${sellModalProduct.name} sold!`);
     setSellModalProduct(null);
+    setSellModalServedByWorkerId('');
   };
 
   const handleConfirmAdjustStock = () => {
@@ -3041,26 +3076,31 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     return { totalEstimated, checkedEstimated };
   }, [yearFilteredShoppingList]);
 
-  // Combined sales list: Merges inventory sales with staff sales records
+  // Combined sales list: Merges inventory sales with unlinked staff sales records (avoiding duplicates)
   const allSalesCombined = useMemo(() => {
-    const staffAsInventorySales: (InventorySale & { isStaffSale?: boolean; workerName?: string })[] = staffSales.map((ss) => {
-      const worker = workers.find((w) => w.id === ss.workerId);
-      const workerName = worker ? worker.name : 'Staff Member';
-      return {
-        id: `staff_${ss.id}`,
-        productName: `${ss.itemSold}`,
-        quantity: 1,
-        costPrice: 0,
-        sellingPrice: ss.amount,
-        totalPrice: ss.amount,
-        profit: Math.max(0, ss.amount - (ss.commission || 0)),
-        customerName: ss.customerName || `Staff: ${workerName}`,
-        date: ss.date ? ss.date.substring(0, 10) : (ss.createdAt ? ss.createdAt.substring(0, 10) : ''),
-        createdAt: ss.createdAt || new Date().toISOString(),
-        isStaffSale: true,
-        workerName: workerName,
-      };
-    });
+    const existingSaleIds = new Set(sales.map((s) => s.id));
+    const staffAsInventorySales: (InventorySale & { isStaffSale?: boolean; workerName?: string })[] = staffSales
+      .filter((ss) => !ss.sourceSaleId || !existingSaleIds.has(ss.sourceSaleId))
+      .map((ss) => {
+        const worker = workers.find((w) => w.id === ss.workerId);
+        const workerName = worker ? worker.name : 'Staff Member';
+        return {
+          id: `staff_${ss.id}`,
+          productName: `${ss.itemSold}`,
+          quantity: 1,
+          costPrice: 0,
+          sellingPrice: ss.amount,
+          totalPrice: ss.amount,
+          profit: Math.max(0, ss.amount - (ss.commission || 0)),
+          customerName: ss.customerName || undefined,
+          servedByWorkerId: ss.workerId,
+          servedByName: workerName,
+          date: ss.date ? ss.date.substring(0, 10) : (ss.createdAt ? ss.createdAt.substring(0, 10) : ''),
+          createdAt: ss.createdAt || new Date().toISOString(),
+          isStaffSale: true,
+          workerName: workerName,
+        };
+      });
 
     return [...sales, ...staffAsInventorySales];
   }, [sales, staffSales, workers]);
@@ -6823,7 +6863,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
                 {t('people_category', business?.language) || 'PEOPLE'}
               </h2>
-              <div className={`grid ${isSchoolMode || isTransportMode || isServicesMode ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 sm:gap-3`}>
+              <div className={`grid ${isSchoolMode ? 'grid-cols-3' : isTransportMode || isServicesMode ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 sm:gap-3`}>
                 <button
                   id="btn-inv-card-clients"
                   type="button"
@@ -6862,6 +6902,28 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     />
                     <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
                       Agent
+                    </span>
+                  </button>
+                )}
+
+                {isSchoolMode && (
+                  <button
+                    id="btn-inv-card-classes"
+                    type="button"
+                    onClick={() => {
+                      setLocalEntryOrigin('inventory');
+                      setCurrentCategory('people');
+                      setActiveTab('classes');
+                    }}
+                    className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <CategoryPhotoIcon
+                      kind="staff"
+                      className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                      alt="Classes & Teachers"
+                    />
+                    <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                      Classes & Teachers
                     </span>
                   </button>
                 )}
@@ -7079,6 +7141,26 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           }
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
                         />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                          Served By (Optional)
+                        </label>
+                        <select
+                          id="select-sale-served-by-alt"
+                          aria-label="Served By Staff"
+                          value={saleServedByWorkerId}
+                          onChange={(e) => setSaleServedByWorkerId(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                        >
+                          <option value="">Not assigned (Optional)</option>
+                          {workers.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.name}{w.role ? ` (${w.role})` : ''}
+                            </option>
+                          ))}
+                        </select>
                       </div>
 
                       <button
@@ -7749,6 +7831,27 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     )}
                   </div>
 
+                  {/* Served By Staff (Optional) */}
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                      Served By (Optional)
+                    </label>
+                    <select
+                      id="select-sale-served-by"
+                      aria-label="Served By Staff"
+                      value={saleServedByWorkerId}
+                      onChange={(e) => setSaleServedByWorkerId(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    >
+                      <option value="">Not assigned (Optional)</option>
+                      {workers.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}{w.role ? ` (${w.role})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   {/* SOLD BUTTON */}
                   <button
                     id="btn-record-sold"
@@ -7764,7 +7867,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             )}
 
             {/* Other sections shown only after sales have been added */}
-            {sales.length > 0 && (
+            {allSalesCombined.length > 0 && (
               <>
                 {/* Timeframe Filter Buttons: Today | This Week | This Month | This Year | Year | All Time */}
             <div className="bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex items-center gap-1 overflow-x-auto no-scrollbar">
@@ -7986,6 +8089,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             {sale.color && (
                               <span className="px-1.5 py-0.5 rounded-md bg-purple-100 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 font-extrabold text-[10px]">
                                 Color: {sale.color}
+                              </span>
+                            )}
+                            {sale.servedByName && !(sale as any).isStaffSale && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-teal-100 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 font-extrabold text-[10px] inline-flex items-center gap-1">
+                                <UserCheck className="w-3 h-3" />
+                                Served by: {sale.servedByName}
                               </span>
                             )}
                             {sale.remainingStock !== undefined && (() => {
@@ -13244,6 +13353,26 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         )}
 
         {/* ==================================================================== */}
+        {/* SECTION 8B: CLASSES & TEACHERS TAB (School Inventory People)       */}
+        {/* ==================================================================== */}
+        {currentCategory === 'people' && activeTab === 'classes' && isSchoolMode && (
+          <div className="space-y-3 animate-fadeIn pb-8">
+            <SchoolClassesSection
+              records={StorageService.getSectorRecords('school')}
+              allTabRecords={StorageService.getSectorRecords('school')}
+              yearFilter="all"
+              onResetYearFilter={() => {}}
+              activeSchoolTerm={'all'}
+              schoolTerms={StorageService.getSchoolTerms()}
+              onRecordsChanged={() => {
+                setResetTick((prev: number) => prev + 1);
+              }}
+              showToast={(msg) => showToast(msg)}
+            />
+          </div>
+        )}
+
+        {/* ==================================================================== */}
         {/* SECTION 8: CLIENTS TAB (Top-level Directory in Header)               */}
         {/* ==================================================================== */}
         {currentCategory === 'people' && activeTab === 'customers' && (
@@ -14689,6 +14818,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 )}
               </div>
 
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
+                  Served By (Optional)
+                </label>
+                <select
+                  aria-label="Served By Staff"
+                  value={sellModalServedByWorkerId}
+                  onChange={(e) => setSellModalServedByWorkerId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-xs text-slate-800 dark:text-white"
+                >
+                  <option value="">Not assigned (Optional)</option>
+                  {workers.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}{w.role ? ` (${w.role})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="flex gap-2 pt-1">
                 <button
                   type="button"
@@ -15353,6 +15501,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     placeholder="e.g. John Doe"
                     className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-sm text-slate-800 dark:text-white"
                   />
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                    Served By (Optional)
+                  </label>
+                  <select
+                    aria-label="Served By Staff"
+                    value={editSaleServedByWorkerId}
+                    onChange={(e) => setEditSaleServedByWorkerId(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-xs text-slate-800 dark:text-white"
+                  >
+                    <option value="">Not assigned (Optional)</option>
+                    {workers.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}{w.role ? ` (${w.role})` : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200">

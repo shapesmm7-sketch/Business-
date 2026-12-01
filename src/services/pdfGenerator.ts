@@ -541,7 +541,8 @@ export function calculateReceiptPageHeight(receipt: Receipt, template: ReceiptTe
   h += headerH + 7;
 
   // Info card / meta section
-  const infoCardH = Math.max(26, 16 + custContactCount * 4.5);
+  const extraServedLines = receipt.servedByName ? 1 : 0;
+  const infoCardH = Math.max(26, 16 + (custContactCount + extraServedLines) * 4.5);
   h += infoCardH + 7;
 
   // Table header + items
@@ -949,6 +950,7 @@ export const PdfGenerator = {
           customerPhone: receipt.customerPhone,
           customerEmail: receipt.customerEmail,
           customerAddress: receipt.customerAddress,
+          servedBy: receipt.servedByName,
           documentType: receipt.documentType || (isInvoice ? 'invoice' : 'receipt'),
           dueDate: receipt.dueDate,
           paymentTerms: receipt.paymentTerms,
@@ -1406,7 +1408,7 @@ export const PdfGenerator = {
     if (receipt.customerEmail) custContactLines.push(`Email: ${receipt.customerEmail}`);
     if (receipt.customerAddress) custContactLines.push(`Address: ${receipt.customerAddress}`);
 
-    const extraLinesCount = custContactLines.length;
+    const extraLinesCount = Math.max(custContactLines.length, receipt.servedByName ? 2 : 0);
     const infoCardHeight = Math.max(26, 16 + extraLinesCount * 4.5);
 
     doc.setFillColor(248, 250, 252);
@@ -1472,6 +1474,13 @@ export const PdfGenerator = {
       const statusNote = receipt.paymentStatus === 'paid' ? 'Paid' : receipt.paymentStatus === 'partial' ? 'Partial' : 'Pending';
       doc.setTextColor(cardPayRgb[0], cardPayRgb[1], cardPayRgb[2]);
       doc.text(`Payment: ${receipt.paymentMethod} (${statusNote})`, col2X, y + 17.5);
+    }
+
+    if (receipt.servedByName) {
+      doc.setFont(theme.pdf.font, 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(cardMetaValRgb[0], cardMetaValRgb[1], cardMetaValRgb[2]);
+      doc.text(`Served by: ${receipt.servedByName}`, col2X, y + 22.5);
     }
 
     y += infoCardHeight + 7;
@@ -1765,6 +1774,12 @@ export const PdfGenerator = {
       doc.text(`Address: ${receipt.customerAddress}`, margin, y);
       y += 4.5;
     }
+    if (receipt.servedByName) {
+      doc.setFont('helvetica', 'bold');
+      doc.text(`Served by: ${receipt.servedByName}`, margin, y);
+      doc.setFont('helvetica', 'normal');
+      y += 4.5;
+    }
 
     y += 4;
 
@@ -2026,7 +2041,19 @@ export const PdfGenerator = {
         doc.text(`Address: ${receipt.customerAddress}`, margin, y);
         y += 4.5;
       }
+      if (receipt.servedByName) {
+        doc.setFont('helvetica', 'bold');
+        doc.text(`Served by: ${receipt.servedByName}`, margin, y);
+        doc.setFont('helvetica', 'normal');
+        y += 4.5;
+      }
       y += 2;
+    } else if (receipt.servedByName) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(sc.bodySubRgb[0], sc.bodySubRgb[1], sc.bodySubRgb[2]);
+      doc.text(`Served by: ${receipt.servedByName}`, margin, y);
+      y += 5;
     } else {
       y += 4;
     }
@@ -2258,7 +2285,8 @@ export const PdfGenerator = {
     if (receipt.customerEmail) bizContactLines.push(`Email: ${receipt.customerEmail}`);
     if (receipt.customerAddress) bizContactLines.push(`Address: ${receipt.customerAddress}`);
 
-    const bizBoxH = Math.max(22, 14 + bizContactLines.length * 4.5);
+    const bizRightExtra = receipt.servedByName ? 2 : 0;
+    const bizBoxH = Math.max(22, 14 + Math.max(bizContactLines.length, bizRightExtra) * 4.5);
 
     doc.setFillColor(248, 250, 252);
     doc.roundedRect(margin, y, contentWidth, bizBoxH, 2, 2, 'F');
@@ -2308,6 +2336,11 @@ export const PdfGenerator = {
       doc.text(receipt.dueDate ? `Due Date: ${receipt.dueDate}` : `Terms: ${receipt.paymentTerms || 'Due on receipt'}`, col2X, y + 16);
     } else {
       doc.text(`Payment: ${receipt.paymentMethod}`, col2X, y + 16);
+    }
+    if (receipt.servedByName) {
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(15, 23, 42);
+      doc.text(`Served by: ${receipt.servedByName}`, col2X, y + 20.8);
     }
 
     y += bizBoxH + 5;
@@ -2530,6 +2563,12 @@ export const PdfGenerator = {
     } else {
       doc.text(`PAYMENT: ${receipt.paymentMethod.toUpperCase()}`, margin, y);
       y += 4;
+    }
+    if (receipt.servedByName) {
+      doc.setFont('courier', 'bold');
+      doc.text(`SERVED BY: ${receipt.servedByName.toUpperCase()}`, margin, y);
+      doc.setFont('courier', 'normal');
+      y += 3.8;
     }
 
     doc.text('------------------------------------------', rollWidth / 2, y, { align: 'center' });

@@ -656,6 +656,7 @@ export class BluetoothPrinterService {
             <div style="font-size: 11px; color: #64748b; margin-top: 3px;">Date: ${escapeHtml(dateStr)}${timeStr ? ` • ${escapeHtml(timeStr)}` : ''}</div>
             ${receipt.dueDate ? `<div style="font-size: 11px; color: #64748b;">Due: ${escapeHtml(receipt.dueDate)}</div>` : ''}
             ${receipt.paymentTerms ? `<div style="font-size: 11px; color: #64748b;">Terms: ${escapeHtml(receipt.paymentTerms)}</div>` : ''}
+            ${receipt.servedByName ? `<div style="font-size: 11px; font-weight: 700; color: #0f172a; margin-top: 2px;">Served by: ${escapeHtml(receipt.servedByName)}</div>` : ''}
           </div>
         </div>
 
@@ -828,6 +829,9 @@ export class BluetoothPrinterService {
     }
     if (receipt.customerPhone) {
       pushString(`Phone: ${receipt.customerPhone}\n`);
+    }
+    if (receipt.servedByName) {
+      pushString(`Served by: ${receipt.servedByName}\n`);
     }
 
     pushString('-'.repeat(cols) + '\n');
