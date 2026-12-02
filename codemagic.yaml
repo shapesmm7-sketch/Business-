@@ -32,7 +32,7 @@ workflows:
           # Generate icons if the source file is present
           if [ -f "assets/icon.png" ] || [ -f "assets/logo.png" ]; then
             echo "Generating Android adaptive and launcher icons..."
-            npx @capacitor/assets generate --android
+            npx --yes @capacitor/assets@^3.0.5 generate --android
           else
             echo "No icon.png found in root or assets directory. Skipping automatic icon generation."
           fi
@@ -106,7 +106,7 @@ workflows:
           # Generate icons if the source file is present
           if [ -f "assets/icon.png" ] || [ -f "assets/logo.png" ]; then
             echo "Generating Android adaptive and launcher icons..."
-            npx @capacitor/assets generate --android
+            npx --yes @capacitor/assets@^3.0.5 generate --android
           else
             echo "No icon.png found in root or assets directory. Skipping automatic icon generation."
           fi

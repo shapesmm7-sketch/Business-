@@ -88,7 +88,7 @@ export const BUSINESS_TYPE_LIST: BusinessTypeConfig[] = [
       stockSub: 'Manage kitchen, bar & room supplies',
       salesTitle: 'Sales',
       salesSub: 'Record & track daily sales',
-      shoppingTitle: 'List',
+      shoppingTitle: 'Shopping List',
       shoppingSub: 'Supplies to buy & budget',
       clientsTitle: 'Guests',
       clientsSub: 'Guest contacts & regulars',

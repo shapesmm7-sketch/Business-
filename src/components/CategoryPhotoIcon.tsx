@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Layers,
   TrendingUp,
@@ -37,8 +37,8 @@ import {
   DEBTS_DOCUMENT_PHOTO,
   STAFF_TEAM_PHOTO,
   HOTEL_ROOM_PHOTO,
+  FEES_DOCUMENT_PHOTO,
 } from '../assets/images/photoIconsData';
-import FEES_DOCUMENT_PHOTO from '../assets/images/icon_fees_document_1796033388757.jpg';
 
 export type CategoryPhotoKind =
   | 'stock'
@@ -736,6 +736,11 @@ export const CategoryPhotoIcon: React.FC<CategoryPhotoIconProps> = ({
   alt,
 }) => {
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [kind]);
+
   const photo = PHOTO_MAP[kind];
   const isContainPhoto = Boolean(photo && !imgError && photo.fit === 'contain');
 

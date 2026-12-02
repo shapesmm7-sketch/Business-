@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, Boxes, QrCode } from 'lucide-react';
+import { Home, QrCode } from 'lucide-react';
 import { ActiveScreen } from '../types';
 import { t } from '../utils/i18n';
 
@@ -22,8 +22,12 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         <button
           id="nav-btn-home"
           onClick={() => onNavigate('home')}
-          className={`flex flex-col items-center justify-center py-1.5 px-3 sm:px-4 rounded-xl transition cursor-pointer ${
-            currentScreen === 'home' || currentScreen === 'receipts-invoices' || currentScreen === 'hotel-menu'
+          className={`flex flex-col items-center justify-center py-1.5 px-5 sm:px-8 rounded-xl transition cursor-pointer ${
+            currentScreen === 'home' ||
+            currentScreen === 'receipts-invoices' ||
+            currentScreen === 'hotel-menu' ||
+            currentScreen === 'sector-workspace' ||
+            currentScreen === 'inventory'
               ? 'text-[#0E6A33] dark:text-emerald-400 font-semibold'
               : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
           }`}
@@ -34,29 +38,11 @@ export const BottomNav: React.FC<BottomNavProps> = ({
           </span>
         </button>
 
-        {/* Inventory */}
-        <button
-          id="nav-btn-inventory"
-          onClick={() => onNavigate('inventory')}
-          className={`relative flex flex-col items-center justify-center py-1.5 px-3 sm:px-4 rounded-xl transition cursor-pointer ${
-            currentScreen === 'inventory'
-              ? 'text-[#0E6A33] dark:text-emerald-400 font-semibold'
-              : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-          }`}
-        >
-          <div className="relative">
-            <Boxes className="w-5 h-5 mb-0.5" />
-          </div>
-          <span className="text-[10px] sm:text-[11px] truncate max-w-[72px]">
-            {t('inventory', lang)}
-          </span>
-        </button>
-
         {/* Host QR & Business Info */}
         <button
           id="nav-btn-qr-hosting"
           onClick={() => onNavigate('qr-hosting')}
-          className={`relative flex flex-col items-center justify-center py-1.5 px-3 sm:px-4 rounded-xl transition cursor-pointer ${
+          className={`relative flex flex-col items-center justify-center py-1.5 px-5 sm:px-8 rounded-xl transition cursor-pointer ${
             currentScreen === 'qr-hosting'
               ? 'text-[#0E6A33] dark:text-emerald-400 font-semibold'
               : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'

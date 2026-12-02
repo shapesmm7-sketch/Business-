@@ -211,6 +211,9 @@ export function App() {
       return 'profile';
     }
     const saved = StorageService.getDefaultStartPage();
+    if (saved?.screen === 'inventory' && !saved.inventoryTab) {
+      return 'home';
+    }
     return saved?.screen || 'home';
   });
   const [previousScreen, setPreviousScreen] = useState<ActiveScreen>('home');
@@ -231,7 +234,7 @@ export function App() {
       ? (startupDefaultPage.inventoryCategory ?? null)
       : null
   );
-  const [inventoryEntryOrigin, setInventoryEntryOrigin] = useState<'home' | 'inventory'>('inventory');
+  const [inventoryEntryOrigin, setInventoryEntryOrigin] = useState<'home' | 'inventory'>('home');
   const [inventoryNavKey, setInventoryNavKey] = useState<number>(0);
   const [qrInitialCategory, setQrInitialCategory] = useState<QrCategoryId | null>(() =>
     startupDefaultPage?.screen === 'qr-hosting'
@@ -1189,7 +1192,7 @@ export function App() {
         if (!url) return;
 
         if (url.includes('inventory')) {
-          handleNavigate('inventory');
+          handleNavigateToInventory('stock', false, 'products');
         } else if (url.includes('receipt') || url.includes('invoice')) {
           handleNavigate('receipts');
         } else if (url.includes('upgrade') || url.includes('pro') || url.includes('basic')) {
@@ -1416,41 +1419,34 @@ export function App() {
 
   // Handler to navigate
   const handleNavigate = (screen: ActiveScreen) => {
-    if (activeScreen !== screen && activeScreen !== 'upgrade') {
+    const resolvedScreen: ActiveScreen = screen === 'inventory' ? 'home' : screen;
+    if (activeScreen !== resolvedScreen && activeScreen !== 'upgrade') {
       setPreviousScreen(activeScreen);
     }
-    if (screen !== 'preview-receipt') {
+    if (resolvedScreen !== 'preview-receipt') {
       setSelectedReceipt(null);
       setDuplicateSeed(null);
     }
-    if (screen === 'inventory') {
-      setInventoryInitialTab('stock');
-      setInventoryShowAddInline(false);
-      setInventoryInitialCategory(null);
-      setInventoryCategory(null);
-      setInventoryEntryOrigin('inventory');
-      setInventoryNavKey((prev) => prev + 1);
-    }
-    if (screen === 'qr-hosting') {
+    if (resolvedScreen === 'qr-hosting') {
       setQrInitialCategory(null);
       setQrReturnToHotelMenu(false);
-    } else if (screen !== 'qr-customer-view') {
+    } else if (resolvedScreen !== 'qr-customer-view') {
       setQrReturnToHotelMenu(false);
     }
-    if (screen === 'create-receipt') {
+    if (resolvedScreen === 'create-receipt') {
       setReceiptTab('create');
-    } else if (screen === 'receipts') {
+    } else if (resolvedScreen === 'receipts') {
       setReceiptTab('list');
-    } else if (screen === 'create-invoice') {
+    } else if (resolvedScreen === 'create-invoice') {
       setInvoiceTab('create');
-    } else if (screen === 'invoices') {
+    } else if (resolvedScreen === 'invoices') {
       setInvoiceTab('list');
-    } else if (screen === 'create-quotation') {
+    } else if (resolvedScreen === 'create-quotation') {
       setQuotationTab('create');
-    } else if (screen === 'quotations') {
+    } else if (resolvedScreen === 'quotations') {
       setQuotationTab('list');
     }
-    setActiveScreen(screen);
+    setActiveScreen(resolvedScreen);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1463,7 +1459,7 @@ export function App() {
     setInventoryShowAddInline(showAddInline);
     setSelectedReceipt(null);
     setDuplicateSeed(null);
-    setInventoryEntryOrigin(activeScreen === 'home' ? 'home' : 'inventory');
+    setInventoryEntryOrigin('home');
     setInventoryNavKey((prev) => prev + 1);
     if (explicitCategory !== undefined) {
       setInventoryInitialCategory(explicitCategory);
@@ -1471,7 +1467,7 @@ export function App() {
     } else if (tab === 'expense' || tab === 'debts' || tab === 'report') {
       setInventoryInitialCategory('money');
       setInventoryCategory('money');
-    } else if (tab === 'customers' || tab === 'agents' || tab === 'workers') {
+    } else if (tab === 'customers' || tab === 'agents' || tab === 'workers' || tab === 'classes') {
       setInventoryInitialCategory('people');
       setInventoryCategory('people');
     } else if (tab === 'stock' || tab === 'sales' || tab === 'shoppingList') {

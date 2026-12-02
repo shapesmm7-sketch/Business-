@@ -37,6 +37,13 @@ interface HomeScreenProps {
   onOpenQrScanner?: () => void;
 }
 
+interface HomeGridButton {
+  id: string;
+  label: string;
+  iconKind: CategoryPhotoKind;
+  onClick: () => void;
+}
+
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   business,
   onNavigate,
@@ -47,6 +54,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 }) => {
   const lang = business?.language;
   const typeConfig = getBusinessTypeConfig(business?.businessType);
+  const hasCustomType = Boolean(business?.businessType);
+  const isSchoolMode = business?.businessType === 'school';
+  const isServicesMode = business?.businessType === 'services';
+  const isTransportMode = business?.businessType === 'transport-logistics';
+  const isHotelMode = business?.businessType === 'hotels-restaurant';
 
   const openQrCategory = (category: QrCategoryId) => {
     if (onNavigateToQrCategory) {
@@ -56,42 +68,173 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     }
   };
 
-  const quickShortcuts: Array<{
-    id: string;
-    label: string;
-    iconKind: CategoryPhotoKind;
-    onClick: () => void;
-  }> = typeConfig.homeShortcuts.map((spec) => {
-    let label = spec.label;
-    if (!business?.businessType) {
-      if (spec.id === 'btn-home-shortcut-stock') label = t('stock', lang) || 'Stock';
-      if (spec.id === 'btn-home-shortcut-events') label = t('events', lang) || 'Events';
+  const openInventoryTab = (
+    tab: InventoryTab,
+    category: 'products' | 'money' | 'people'
+  ) => {
+    if (onNavigateToInventory) {
+      onNavigateToInventory(tab, false, category);
+    } else {
+      onNavigate('inventory');
     }
-    return {
-      id: spec.id,
-      label,
-      iconKind: spec.iconKind,
-      onClick: () => {
-        if (spec.target.type === 'inventory') {
-          if (onNavigateToInventory) {
-            onNavigateToInventory(spec.target.tab, false, spec.target.category);
-          } else {
-            onNavigate('inventory');
-          }
-        } else if (spec.target.type === 'qr') {
-          openQrCategory(spec.target.category);
-        } else if (spec.target.screen === 'sector-workspace') {
-          if (onNavigateToSectorWorkspace) {
-            onNavigateToSectorWorkspace(spec.target.sectionKey);
-          } else {
-            onNavigate('sector-workspace');
-          }
-        } else {
-          onNavigate(spec.target.screen);
-        }
-      },
-    };
+  };
+
+  const openSectorScreen = (screen: ActiveScreen, sectionKey?: string) => {
+    if (screen === 'sector-workspace') {
+      if (onNavigateToSectorWorkspace) {
+        onNavigateToSectorWorkspace(sectionKey);
+      } else {
+        onNavigate('sector-workspace');
+      }
+    } else {
+      onNavigate(screen);
+    }
+  };
+
+  // Extra business-specific tools from homeShortcuts that are not standard inventory tabs
+  const extraProductShortcuts: HomeGridButton[] = [];
+  const extraPeopleShortcuts: HomeGridButton[] = [];
+
+  typeConfig.homeShortcuts.forEach((spec) => {
+    if (spec.target.type === 'screen') {
+      const targetScreen = spec.target.screen;
+      const targetSectionKey = spec.target.sectionKey;
+      const btn: HomeGridButton = {
+        id: spec.id,
+        label: spec.label,
+        iconKind: spec.iconKind,
+        onClick: () => openSectorScreen(targetScreen, targetSectionKey),
+      };
+      if (targetScreen === 'sector-workspace' && targetSectionKey === 'students') {
+        extraPeopleShortcuts.push(btn);
+      } else {
+        extraProductShortcuts.push(btn);
+      }
+    } else if (spec.target.type === 'qr') {
+      const qrCategory = spec.target.category;
+      const label = !hasCustomType && spec.id === 'btn-home-shortcut-events'
+        ? (t('events', lang) || 'Events')
+        : spec.label;
+      extraProductShortcuts.push({
+        id: spec.id,
+        label,
+        iconKind: spec.iconKind,
+        onClick: () => openQrCategory(qrCategory),
+      });
+    }
   });
+
+  // SECTION 1: PRODUCTS (All inventory products buttons + sector-specific product/operation/event tools)
+  const hotelMenuShortcut = isHotelMode
+    ? extraProductShortcuts.find((btn) => btn.id === 'btn-home-shortcut-hotel-menu')
+    : undefined;
+  const remainingProductShortcuts = hotelMenuShortcut
+    ? extraProductShortcuts.filter((btn) => btn.id !== hotelMenuShortcut.id)
+    : extraProductShortcuts;
+
+  const productsButtons: HomeGridButton[] = [
+    ...(hotelMenuShortcut ? [hotelMenuShortcut] : []),
+    {
+      id: 'btn-home-shortcut-stock',
+      label: hasCustomType ? typeConfig.inventoryLabels.stockTitle : (t('stock', lang) || 'Stock'),
+      iconKind: 'stock',
+      onClick: () => openInventoryTab('stock', 'products'),
+    },
+    {
+      id: 'btn-home-shortcut-sales',
+      label: hasCustomType ? typeConfig.inventoryLabels.salesTitle : 'Sales',
+      iconKind: 'sales',
+      onClick: () => openInventoryTab('sales', 'products'),
+    },
+    {
+      id: 'btn-home-shortcut-shopping',
+      label: hasCustomType ? typeConfig.inventoryLabels.shoppingTitle : 'List',
+      iconKind: 'shopping-list',
+      onClick: () => openInventoryTab('shoppingList', 'products'),
+    },
+    ...remainingProductShortcuts,
+  ];
+
+  // SECTION 2: MONEY (Expenses and Debts/Fees; Reports stays in the top featured card)
+  const moneyButtons: HomeGridButton[] = [
+    {
+      id: 'btn-home-shortcut-expenses',
+      label: hasCustomType ? typeConfig.inventoryLabels.expensesTitle : (t('expenses', lang) || 'Expenses'),
+      iconKind: 'expenses',
+      onClick: () => openInventoryTab('expense', 'money'),
+    },
+    {
+      id: 'btn-home-shortcut-debts',
+      label: hasCustomType ? typeConfig.inventoryLabels.debtsTitle : (t('debtors', lang) || 'Debts'),
+      iconKind: isSchoolMode ? 'fees' : 'debts',
+      onClick: () => openInventoryTab('debts', 'money'),
+    },
+  ];
+
+  // SECTION 3: PEOPLE (All inventory people buttons + Students for schools)
+  const peopleButtons: HomeGridButton[] = [
+    ...extraPeopleShortcuts,
+    {
+      id: 'btn-home-shortcut-clients',
+      label: hasCustomType ? typeConfig.inventoryLabels.clientsTitle : (t('clients', lang) || 'Clients'),
+      iconKind: 'clients',
+      onClick: () => openInventoryTab('customers', 'people'),
+    },
+    ...(isSchoolMode
+      ? [
+          {
+            id: 'btn-home-shortcut-classes',
+            label: 'Classes & Teachers',
+            iconKind: 'staff' as CategoryPhotoKind,
+            onClick: () => openInventoryTab('classes', 'people'),
+          },
+        ]
+      : []),
+    ...(!isSchoolMode && !isServicesMode && !isHotelMode
+      ? [
+          {
+            id: 'btn-home-shortcut-agents',
+            label: isTransportMode ? 'Agents' : 'Agent',
+            iconKind: 'agent' as CategoryPhotoKind,
+            onClick: () => openInventoryTab('agents', 'people'),
+          },
+        ]
+      : []),
+    {
+      id: 'btn-home-shortcut-staff',
+      label: hasCustomType ? typeConfig.inventoryLabels.staffTitle : 'Staff',
+      iconKind: 'staff',
+      onClick: () => openInventoryTab('workers', 'people'),
+    },
+  ];
+
+  const renderGridSection = (title: string, items: HomeGridButton[]) => (
+    <div className="space-y-2.5">
+      <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
+        {title}
+      </h3>
+      <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+        {items.map((item) => (
+          <button
+            key={item.id}
+            id={item.id}
+            type="button"
+            onClick={item.onClick}
+            className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+          >
+            <CategoryPhotoIcon
+              kind={item.iconKind}
+              className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+              alt={item.label}
+            />
+            <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+              {item.label}
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 
   return (
     <div className="space-y-4 pt-1 pb-36 sm:pb-40 animate-fadeIn max-w-2xl mx-auto">
@@ -121,14 +264,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </button>
 
       {/* QUICK ACTIONS HEADER */}
-      <div className="space-y-3 pt-1">
+      <div className="space-y-4 pt-1">
         <div className="flex items-center justify-between px-0.5">
           <h2 className="text-[17px] sm:text-lg font-extrabold text-slate-900 dark:text-white tracking-tight">
             {t('quick_actions', lang) || 'Quick actions'}
           </h2>
         </div>
 
-        {/* TWO FEATURED PRIMARY CARDS: RECEIPTS & INVOICES + INVENTORY */}
+        {/* TWO FEATURED PRIMARY CARDS: RECEIPTS & INVOICES + REPORTS */}
         <div className="grid grid-cols-2 gap-3">
           {/* RECEIPTS & INVOICES */}
           <button
@@ -153,50 +296,35 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
           </button>
 
-          {/* INVENTORY */}
+          {/* REPORTS (Replaces Inventory card at top of Home) */}
           <button
-            id="btn-main-inventory"
+            id="btn-main-reports"
             type="button"
-            onClick={() => onNavigate('inventory')}
+            onClick={() => openInventoryTab('report', 'money')}
             className="group flex flex-col justify-between p-4 rounded-2xl bg-[#E4F3E7] hover:bg-[#D7EDDC] dark:bg-emerald-950/70 dark:hover:bg-emerald-900/70 border border-[#CBE7D1] dark:border-emerald-800/70 active:scale-[0.985] transition-all text-left min-h-[126px] shadow-xs cursor-pointer"
           >
             <CategoryPhotoIcon
-              kind="inventory"
+              kind="report"
               className="w-14 h-11 rounded-xl border-[#BCE0C4] dark:border-emerald-700/70 group-hover:scale-105 transition-transform"
-              alt="Inventory"
+              alt="Reports"
             />
 
             <div className="mt-2.5">
               <div className="text-[15px] sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight">
-                {t('inventory', lang)}
+                Reports
               </div>
               <p className="text-[11px] sm:text-xs text-slate-600 dark:text-emerald-100/80 font-normal mt-1 leading-snug">
-                {typeConfig.inventoryLabels.stockTitle} &amp; records
+                Sales, profit &amp; analytics
               </p>
             </div>
           </button>
         </div>
 
-        {/* 3x3 QUICK SHORTCUT GRID */}
-        <div className="grid grid-cols-3 gap-2.5 sm:gap-3 pt-0.5">
-          {quickShortcuts.map((item) => (
-            <button
-              key={item.id}
-              id={item.id}
-              type="button"
-              onClick={item.onClick}
-              className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-            >
-              <CategoryPhotoIcon
-                kind={item.iconKind}
-                className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                alt={item.label}
-              />
-              <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                {item.label}
-              </span>
-            </button>
-          ))}
+        {/* ORGANIZED SECTIONS: PRODUCTS, MONEY, PEOPLE (3 per line) */}
+        <div className="space-y-4 pt-1">
+          {renderGridSection(t('products_category', lang) || 'PRODUCTS', productsButtons)}
+          {renderGridSection(t('money_category', lang) || 'MONEY', moneyButtons)}
+          {renderGridSection(t('people_category', lang) || 'PEOPLE', peopleButtons)}
         </div>
 
         {/* BOTTOM TEXT-ICON LINKS: QUOTATION & SCAN QR CODE */}

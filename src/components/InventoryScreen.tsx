@@ -190,14 +190,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const isSchoolMode = business?.businessType === 'school';
   const isTransportMode = business?.businessType === 'transport-logistics';
   const isServicesMode = business?.businessType === 'services';
+  const isHotelMode = business?.businessType === 'hotels-restaurant';
   const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
 
   useEffect(() => {
-    const safeTab = (isSchoolMode || isTransportMode || isServicesMode) && initialTab === 'agents' ? 'workers' : initialTab;
+    const safeTab = (isSchoolMode || isServicesMode || isHotelMode) && initialTab === 'agents' ? 'workers' : initialTab;
     setActiveTab(safeTab);
     setCurrentCategory(resolveCategoryFromTab(safeTab, initialCategory));
     setLocalEntryOrigin(entryOrigin);
-  }, [initialTab, initialCategory, entryOrigin, resetTick, isSchoolMode, isTransportMode, isServicesMode]);
+  }, [initialTab, initialCategory, entryOrigin, resetTick, isSchoolMode, isServicesMode, isHotelMode]);
 
   const getSectionMeta = (
     tab: InventoryTab
@@ -5401,7 +5402,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       y += 5;
       doc.text(`Stock Asset Value: ${currency} ${stockAnalytics.totalCostValue.toLocaleString()} (${stockAnalytics.totalItems} units available)`, margin, y);
       y += 5;
-      if (!isSchoolMode && !isTransportMode && !isServicesMode) {
+      if (!isSchoolMode && !isTransportMode && !isServicesMode && !isHotelMode) {
         doc.text(`Agent Owed Balance: ${currency} ${agentPeriodAnalytics.totalRemainingBalance.toLocaleString()} (${agentPeriodAnalytics.totalConsignmentTaken.toLocaleString()} taken)`, margin, y);
         y += 5;
       }
@@ -5504,7 +5505,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       });
 
       // Agent Consignment & Ledger Overview Table
-      if (!isSchoolMode && !isTransportMode && !isServicesMode) {
+      if (!isSchoolMode && !isTransportMode && !isServicesMode && !isHotelMode) {
         y += 8;
         if (y > 240) {
           doc.addPage();
@@ -6642,16 +6643,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <button
                 id="btn-inventory-section-back"
                 type="button"
-                onClick={() => {
-                  if (localEntryOrigin === 'home') {
-                    onNavigateHome();
-                  } else {
-                    setCurrentCategory(null);
-                  }
-                }}
+                onClick={onNavigateHome}
                 className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs text-slate-800 dark:text-slate-100 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-95 transition shrink-0 cursor-pointer"
-                title={localEntryOrigin === 'home' ? 'Back to Home' : 'Back to Inventory'}
-                aria-label={localEntryOrigin === 'home' ? 'Back to Home' : 'Back to Inventory'}
+                title="Back to Home"
+                aria-label="Back to Home"
               >
                 <ChevronLeft className="w-5 h-5 stroke-[2.2]" />
               </button>
@@ -6863,7 +6858,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
                 {t('people_category', business?.language) || 'PEOPLE'}
               </h2>
-              <div className={`grid ${isSchoolMode ? 'grid-cols-3' : isTransportMode || isServicesMode ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 sm:gap-3`}>
+              <div className={`grid ${isServicesMode || isHotelMode ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 sm:gap-3`}>
                 <button
                   id="btn-inv-card-clients"
                   type="button"
@@ -6884,7 +6879,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </span>
                 </button>
 
-                {!isSchoolMode && !isTransportMode && !isServicesMode && (
+                {!isSchoolMode && !isServicesMode && !isHotelMode && (
                   <button
                     id="btn-inv-card-agent"
                     type="button"
@@ -11791,7 +11786,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
 
               {/* Agent Consignment Balance Owed */}
-              {!isSchoolMode && !isTransportMode && !isServicesMode && (
+              {!isSchoolMode && !isTransportMode && !isServicesMode && !isHotelMode && (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-md border border-sky-100 dark:border-slate-800">
                   <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
                     Agent Owed Bal
@@ -11885,7 +11880,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </div>
 
             {/* AGENT CONSIGNMENT & AUDIT ANALYTICS CARD */}
-            {!isSchoolMode && !isTransportMode && !isServicesMode && (
+            {!isSchoolMode && !isTransportMode && !isServicesMode && !isHotelMode && (
               <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-lg border border-sky-100 dark:border-slate-800 space-y-3">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-2.5">
@@ -12078,7 +12073,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 7.5: AGENTS TAB (Directory in Header Row 2)                 */}
         {/* ==================================================================== */}
-        {currentCategory === 'people' && activeTab === 'agents' && !isSchoolMode && !isTransportMode && !isServicesMode && (
+        {currentCategory === 'people' && activeTab === 'agents' && !isSchoolMode && !isServicesMode && !isHotelMode && (
           <div className="space-y-3 animate-fadeIn pb-8">
             {/* Header Title & Actions Card */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-slate-900 rounded-2xl px-4 py-3.5 shadow-sm border border-sky-100 dark:border-slate-800">
