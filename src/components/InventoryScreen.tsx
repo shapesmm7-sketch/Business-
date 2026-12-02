@@ -6282,24 +6282,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </div>
                 </div>
 
-                {/* Quick Industry Templates */}
-                <div className="space-y-1.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                    Quick Industry Presets
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {MULTI_UNIT_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => applyMultiUnitPreset(preset.id)}
-                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-400 text-[10.5px] font-bold text-slate-700 dark:text-slate-200 transition"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+
 
                 {/* Purchase Unit Configuration */}
                 <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
