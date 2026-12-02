@@ -1,6 +1,7 @@
 import { AppBackupData, CloudflareConfig, CloudflareFileRecord, CloudflareSyncResponse, Receipt, BrivuUser, BrivuAuthConfig, BrivuActiveSessionInfo } from '../types';
 import { StorageService } from './storage';
 import { optimizeImageForR2 } from '../utils/imageCompressor';
+import { normalizeSubscriptionTier } from '../utils/planEntitlements';
 
 const DEFAULT_SESSION_INACTIVITY_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -24,6 +25,8 @@ export interface StorageQuotaInfo {
   limitBytes: number;
   usedMB: number;
   limitMB: number;
+  limitLabel?: string;
+  tierId?: string;
   percent: number;
   isExceeded: boolean;
   isUnlimited?: boolean;
@@ -39,13 +42,25 @@ export const ALLOWED_CLOUDFLARE_R2_FOLDERS = new Set([
   'manual_uploads',
 ]);
 
+export const EXPANDED_CLOUDFLARE_R2_FOLDERS = new Set([
+  ...ALLOWED_CLOUDFLARE_R2_FOLDERS,
+  'receipts',
+  'invoices',
+  'quotations',
+  'reports',
+  'documents',
+  'qr_posters',
+]);
+
 export function isAllowedCloudflareR2Upload(
   folder?: string,
   mimeType = '',
-  filename = ''
+  filename = '',
+  allowExpandedFiles = StorageService.getEntitlements().autoCloudSync
 ): boolean {
   const lowerFolder = String(folder || '').toLowerCase().trim();
-  if (!lowerFolder || !ALLOWED_CLOUDFLARE_R2_FOLDERS.has(lowerFolder)) {
+  const allowedFolders = allowExpandedFiles ? EXPANDED_CLOUDFLARE_R2_FOLDERS : ALLOWED_CLOUDFLARE_R2_FOLDERS;
+  if (!lowerFolder || !allowedFolders.has(lowerFolder)) {
     return false;
   }
 
@@ -55,6 +70,16 @@ export function isAllowedCloudflareR2Upload(
   const isImage =
     lowerMime.startsWith('image/') ||
     /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(lowerName);
+
+  if (allowExpandedFiles) {
+    return (
+      isImage ||
+      isPdf ||
+      lowerName.endsWith('.csv') ||
+      lowerName.endsWith('.txt') ||
+      lowerMime.startsWith('text/')
+    );
+  }
 
   if (
     isPdf ||
@@ -143,6 +168,7 @@ async function blobToBase64(blob: Blob): Promise<string> {
 
 function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
   if (!data || typeof data !== 'object') return data;
+  const syncAllBusinessRecords = StorageService.getEntitlements().autoCloudSync;
   const cleanProfile = data.profile
     ? (() => {
         const { logoBackupData, signatureBackupData, signature, ...rest } = data.profile as any;
@@ -155,23 +181,24 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
     brivuUserId: (data as any).brivuUserId,
     profile: cleanProfile,
     settings: data.settings,
-    // Inventory, receipts, invoices, and quotations remain strictly in localStorage / Google Drive
-    receipts: [],
-    deletedReceiptIds: [],
-    inventoryProducts: [],
-    inventorySales: [],
-    inventoryExpenses: [],
-    inventoryDebts: [],
-    shoppingListItems: [],
-    shoppingCategories: [],
-    productCategories: [],
-    customers: [],
-    agents: [],
-    workers: [],
-    staffAttendance: [],
-    staffLosses: [],
-    staffSales: [],
-    staffIncidents: [],
+    // Growth & Enterprise unlock full cloud sync (receipts, invoices, inventory, staff, clients);
+    // Free & Basic keep receipts/inventory local + Google Drive.
+    receipts: syncAllBusinessRecords ? (data.receipts || []) : [],
+    deletedReceiptIds: syncAllBusinessRecords ? ((data as any).deletedReceiptIds || []) : [],
+    inventoryProducts: syncAllBusinessRecords ? (data.inventoryProducts || []) : [],
+    inventorySales: syncAllBusinessRecords ? (data.inventorySales || []) : [],
+    inventoryExpenses: syncAllBusinessRecords ? (data.inventoryExpenses || []) : [],
+    inventoryDebts: syncAllBusinessRecords ? (data.inventoryDebts || []) : [],
+    shoppingListItems: syncAllBusinessRecords ? (data.shoppingListItems || []) : [],
+    shoppingCategories: syncAllBusinessRecords ? (data.shoppingCategories || []) : [],
+    productCategories: syncAllBusinessRecords ? (data.productCategories || []) : [],
+    customers: syncAllBusinessRecords ? (data.customers || []) : [],
+    agents: syncAllBusinessRecords ? (data.agents || []) : [],
+    workers: syncAllBusinessRecords ? (data.workers || []) : [],
+    staffAttendance: syncAllBusinessRecords ? (data.staffAttendance || []) : [],
+    staffLosses: syncAllBusinessRecords ? (data.staffLosses || []) : [],
+    staffSales: syncAllBusinessRecords ? (data.staffSales || []) : [],
+    staffIncidents: syncAllBusinessRecords ? (data.staffIncidents || []) : [],
     // Keep QR Code hosted pages, websites, socials, events, and QR gallery/menu photos synced as-is
     qrHostedPages: (data.qrHostedPages || []).map((page) => ({
       ...page,
@@ -328,14 +355,18 @@ export const CloudflareService = {
     const userEmail = this.getUserEmail();
     if (!userEmail) return false;
     const config = this.getConfig();
-    return Boolean(config.workerUrl && config.workerUrl.trim().length > 0 && config.autoSaveFiles !== false);
+    if (!config.workerUrl || config.workerUrl.trim().length === 0) return false;
+    if (StorageService.getEntitlements().autoCloudSync) return true;
+    return Boolean(config.autoSaveFiles !== false);
   },
 
   shouldAutoSyncData(): boolean {
     const userEmail = this.getUserEmail();
     if (!userEmail) return false;
     const config = this.getConfig();
-    return Boolean(config.workerUrl && config.workerUrl.trim().length > 0 && config.autoSyncData !== false);
+    if (!config.workerUrl || config.workerUrl.trim().length === 0) return false;
+    if (StorageService.getEntitlements().autoCloudSync) return true;
+    return Boolean(config.autoSyncData !== false);
   },
 
   getAuthHeaders(apiKey?: string): Record<string, string> {
@@ -894,9 +925,16 @@ export const CloudflareService = {
   },
 
   /**
-   * Receipts, invoices, and quotations are saved strictly in localStorage (and optional Google Drive backup).
+   * Receipts, invoices, and quotations sync to Cloudflare automatically on Growth & Enterprise plans.
    */
   async saveReceipt(_receipt: Receipt): Promise<{ success: boolean; message: string }> {
+    if (this.shouldAutoSyncData()) {
+      this.syncAllToCloudflare().catch(() => {});
+      return {
+        success: true,
+        message: 'Saved locally & queued for automatic cloud sync.',
+      };
+    }
     return {
       success: true,
       message: 'Saved locally on device storage.',
@@ -1010,28 +1048,29 @@ export const CloudflareService = {
 
       const trialStatus = StorageService.getTrialStatus();
       const blockExpiredQrRestore = trialStatus.isGracePeriodExpired && !trialStatus.subscribed;
+      const syncAllBusinessRecords = StorageService.getEntitlements().autoCloudSync;
 
       const qrOnlyBackup: AppBackupData = {
         version: rawBackupData.version || 1,
         exportedAt: rawBackupData.exportedAt || new Date().toISOString(),
         profile: safeIncomingProfile,
-        settings: undefined as any,
-        receipts: undefined as any,
-        deletedReceiptIds: undefined,
-        inventoryProducts: undefined as any,
-        inventorySales: undefined as any,
-        inventoryExpenses: undefined as any,
-        inventoryDebts: undefined as any,
-        shoppingListItems: undefined as any,
-        shoppingCategories: undefined,
-        productCategories: undefined,
-        customers: undefined,
-        agents: undefined,
-        workers: undefined,
-        staffAttendance: undefined,
-        staffLosses: undefined,
-        staffSales: undefined,
-        staffIncidents: undefined,
+        settings: syncAllBusinessRecords ? rawBackupData.settings : (undefined as any),
+        receipts: syncAllBusinessRecords ? rawBackupData.receipts : (undefined as any),
+        deletedReceiptIds: syncAllBusinessRecords ? rawBackupData.deletedReceiptIds : undefined,
+        inventoryProducts: syncAllBusinessRecords ? rawBackupData.inventoryProducts : (undefined as any),
+        inventorySales: syncAllBusinessRecords ? rawBackupData.inventorySales : (undefined as any),
+        inventoryExpenses: syncAllBusinessRecords ? rawBackupData.inventoryExpenses : (undefined as any),
+        inventoryDebts: syncAllBusinessRecords ? rawBackupData.inventoryDebts : (undefined as any),
+        shoppingListItems: syncAllBusinessRecords ? rawBackupData.shoppingListItems : (undefined as any),
+        shoppingCategories: syncAllBusinessRecords ? rawBackupData.shoppingCategories : undefined,
+        productCategories: syncAllBusinessRecords ? rawBackupData.productCategories : undefined,
+        customers: syncAllBusinessRecords ? rawBackupData.customers : undefined,
+        agents: syncAllBusinessRecords ? rawBackupData.agents : undefined,
+        workers: syncAllBusinessRecords ? rawBackupData.workers : undefined,
+        staffAttendance: syncAllBusinessRecords ? rawBackupData.staffAttendance : undefined,
+        staffLosses: syncAllBusinessRecords ? rawBackupData.staffLosses : undefined,
+        staffSales: syncAllBusinessRecords ? rawBackupData.staffSales : undefined,
+        staffIncidents: syncAllBusinessRecords ? rawBackupData.staffIncidents : undefined,
         qrHostedPages: blockExpiredQrRestore ? undefined : rawBackupData.qrHostedPages,
         websitesQrItems: blockExpiredQrRestore ? undefined : rawBackupData.websitesQrItems,
         socialsQrItems: blockExpiredQrRestore ? undefined : rawBackupData.socialsQrItems,
@@ -1239,7 +1278,7 @@ export const CloudflareService = {
           }
           continue;
         }
-        if (r2GalleryPhotos.length < 20 && isQrGalleryPhotoRecord(file) && !seenUrls.has(file.url)) {
+        if (r2GalleryPhotos.length < Math.max(30, StorageService.getEntitlements().maxWebsitePhotos || 0) && isQrGalleryPhotoRecord(file) && !seenUrls.has(file.url)) {
           seenUrls.add(file.url);
           r2GalleryPhotos.push({
             id: `photo-r2-${r2GalleryPhotos.length}-${String(file.key || '').slice(-10).replace(/[^a-zA-Z0-9]/g, '')}`,
@@ -1274,6 +1313,10 @@ export const CloudflareService = {
         return { recoveredCount: 0, updated: false };
       }
 
+      const entitlements = StorageService.getEntitlements();
+      const websitePhotoCap = entitlements.canUseWebsite ? entitlements.maxWebsitePhotos : 10;
+      const menuPhotoCap = entitlements.maxMenuImages;
+
       let totalRecovered = 0;
       let didUpdate = false;
 
@@ -1283,14 +1326,14 @@ export const CloudflareService = {
         let nextPhotos = existingPhotos;
 
         if (existingPhotos.length === 0 && r2GalleryPhotos.length > 0) {
-          nextPhotos = r2GalleryPhotos.slice(0, 10);
+          nextPhotos = r2GalleryPhotos.slice(0, websitePhotoCap);
           totalRecovered = nextPhotos.length;
           didUpdate = true;
         } else if (forceMergeMissing && r2GalleryPhotos.length > 0) {
           const existingUrlSet = new Set(existingPhotos.map((p) => p.url));
           const missing = r2GalleryPhotos.filter((p) => !existingUrlSet.has(p.url));
           if (missing.length > 0) {
-            nextPhotos = [...existingPhotos, ...missing].slice(0, 10);
+            nextPhotos = [...existingPhotos, ...missing].slice(0, websitePhotoCap);
             totalRecovered = Math.max(0, nextPhotos.length - existingPhotos.length);
             didUpdate = nextPhotos.length > existingPhotos.length;
           }
@@ -1299,7 +1342,7 @@ export const CloudflareService = {
         const existingMenuImgs = Array.isArray(page.menuImages) ? page.menuImages.filter((m) => Boolean(m && m.url)) : [];
         let nextMenuImages = existingMenuImgs;
         if (existingMenuImgs.length === 0 && finalizedR2MenuImages.length > 0) {
-          nextMenuImages = finalizedR2MenuImages.slice(0, 5);
+          nextMenuImages = finalizedR2MenuImages.slice(0, menuPhotoCap);
           totalRecovered += nextMenuImages.length;
           didUpdate = true;
         }
@@ -1374,16 +1417,19 @@ export const CloudflareService = {
   },
 
   /**
-   * Fetches the 200 MB user storage quota and current usage
+   * Fetches the user's tier-based storage quota and current usage (200 MB / 1 GB / 100 GB / Unlimited)
    */
   async getStorageQuota(): Promise<StorageQuotaInfo> {
     const isAdmin = StorageService.isCurrentUserAdmin();
+    const entitlements = StorageService.getEntitlements();
     const config = this.getConfig();
     const defaultQuota: StorageQuotaInfo = {
       usedBytes: 0,
-      limitBytes: isAdmin ? 0 : 200 * 1024 * 1024,
+      limitBytes: isAdmin ? 0 : entitlements.storageLimitBytes,
       usedMB: 0,
-      limitMB: isAdmin ? 0 : 200,
+      limitMB: isAdmin ? 0 : entitlements.storageLimitMB,
+      limitLabel: entitlements.storageLabel,
+      tierId: entitlements.tier,
       percent: 0,
       isExceeded: false,
       isUnlimited: isAdmin,
@@ -1411,11 +1457,15 @@ export const CloudflareService = {
 
       const data = parsed.data;
       const unlimited = Boolean(data.isUnlimited) || isAdmin;
+      const limitMB = unlimited ? 0 : Number(data.limitMB) || entitlements.storageLimitMB;
+      const fallbackLimitLabel = limitMB >= 1024 ? `${Math.round(limitMB / 1024)} GB` : `${limitMB} MB`;
       return {
         usedBytes: Number(data.usedBytes) || 0,
-        limitBytes: unlimited ? 0 : Number(data.limitBytes) || 200 * 1024 * 1024,
+        limitBytes: unlimited ? 0 : Number(data.limitBytes) || entitlements.storageLimitBytes,
         usedMB: typeof data.usedMB === 'number' ? data.usedMB : parseFloat(data.usedMB) || 0,
-        limitMB: unlimited ? 0 : Number(data.limitMB) || 200,
+        limitMB,
+        limitLabel: unlimited ? 'Unlimited' : (data.limitLabel || fallbackLimitLabel),
+        tierId: data.subscriptionTier || entitlements.tier,
         percent: unlimited ? 0 : Number(data.percent) || 0,
         isExceeded: unlimited ? false : Boolean(data.isExceeded),
         isUnlimited: unlimited,
@@ -1774,6 +1824,7 @@ export const CloudflareService = {
             installDate,
             subscriptionStatus: sub?.status || 'none',
             subscriptionExpiresAt: sub?.expiresAt || null,
+            tierId: sub?.tierId || (sub ? normalizeSubscriptionTier(sub.planName) : null),
             planId: sub?.planId || null,
             playVerifiedNoPurchase: Boolean(options?.playVerifiedNoPurchase),
           }),
@@ -1800,13 +1851,21 @@ export const CloudflareService = {
 
       const serverIsSubscribed = Boolean(data.isSubscribed || data.trialInfo?.isSubscribed);
       if (serverIsSubscribed) {
+        const serverTier = normalizeSubscriptionTier(data.trialInfo?.subscriptionTier);
+        const serverPlanName =
+          serverTier === 'enterprise'
+            ? 'Brivu Enterprise'
+            : serverTier === 'growth'
+            ? 'Brivu Growth'
+            : 'Brivu Basic';
+
         // Restore active subscription status locally (prevents wipe after reinstall, new device, or cleared cache)
         if (!StorageService.isSubscribed()) {
           const fallbackExp = new Date(Date.now() + 31 * 24 * 60 * 60 * 1000).toISOString();
           StorageService.saveSubscription({
-            tierId: 'basic',
+            tierId: serverTier,
             planId: '1-month',
-            planName: 'Brivu Basic',
+            planName: serverPlanName,
             status: 'active',
             startedAt: data.trialInfo?.trialStartedAt || new Date().toISOString(),
             expiresAt: data.trialInfo?.subscriptionExpiresAt || fallbackExp,
@@ -1814,6 +1873,9 @@ export const CloudflareService = {
             currency: 'USD',
             isGooglePlay: true,
           } as any);
+        }
+        if (serverTier === 'growth' || serverTier === 'enterprise') {
+          this.syncAllToCloudflare().catch(() => {});
         }
         return {
           success: true,
@@ -2489,3 +2551,11 @@ export const CloudflareService = {
     }
   },
 };
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('brivu_auto_cloud_sync_request', () => {
+    if (CloudflareService.shouldAutoSyncData()) {
+      CloudflareService.syncAllToCloudflare().catch(() => {});
+    }
+  });
+}

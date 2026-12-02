@@ -189,7 +189,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
             <p className="text-[11px] text-indigo-200/90 font-medium truncate mt-0.5">
               {StorageService.isCurrentUserAdmin()
-                ? 'Basic (Lifetime Unlimited & Cloud Storage)'
+                ? 'Enterprise (Lifetime Unlimited & Cloud Storage)'
                 : subscription && subscription.status === 'active'
                 ? `Expires on ${new Date(subscription.expiresAt).toLocaleDateString()}`
                 : 'Basic: 1 Month $5.6 • 6 Months $30.0 • 1 Year $55.9'}

@@ -23,6 +23,9 @@ import {
   HardDrive,
   ShieldAlert,
   RotateCcw,
+  Camera,
+  CalendarDays,
+  Database,
 } from 'lucide-react';
 import { SubscriptionPlanId, SubscriptionTierId, UserSubscription } from '../types';
 import { StorageService } from '../services/storage';
@@ -210,7 +213,11 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
   const [subscription, setSubscription] = useState<UserSubscription | null>(() =>
     StorageService.getSubscription()
   );
-  const [selectedTierId, setSelectedTierId] = useState<SubscriptionTierId>('basic');
+  const [selectedTierId, setSelectedTierId] = useState<SubscriptionTierId>(() => {
+    const sub = StorageService.getSubscription();
+    if (sub?.status === 'active' && sub.tierId) return sub.tierId;
+    return 'basic';
+  });
   const [selectedPlanId, setSelectedPlanId] = useState<SubscriptionPlanId>('1-year');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
@@ -470,7 +477,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
               <span>
                 <strong>Active Plan:</strong>{' '}
                 {isAdmin
-                  ? 'Basic (Lifetime Admin)'
+                  ? 'Enterprise (Lifetime Admin)'
                   : `${subscription?.planName}${subscription?.formattedPrice ? ` (${subscription.formattedPrice})` : ''}`}
               </span>
             </div>
@@ -546,34 +553,138 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
           {selectedTier.name} Plan — What's Included
         </h3>
         <ul className="space-y-2.5">
-          <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
-            <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <span>Remove ads</span>
-          </li>
-          <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
-            <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-              <Cloud className="w-4 h-4" />
-            </div>
-            <span>Unlock cloud sync for QR code info, events and business info</span>
-          </li>
-          <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
-            <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
-              <QrCode className="w-4 h-4" />
-            </div>
-            <span>200 MB cloud storage for QR code and business info hosting</span>
-          </li>
-          <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
-            <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-              <HardDrive className="w-4 h-4" />
-            </div>
-            <span>Unlock Google Drive sync for receipts, invoices and inventory</span>
-          </li>
+          {selectedTierId === 'basic' && (
+            <>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <span>Remove ads</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <Cloud className="w-4 h-4" />
+                </div>
+                <span>Unlock cloud sync for QR code info and business info</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                  <QrCode className="w-4 h-4" />
+                </div>
+                <span>200 MB cloud storage for QR code and business info hosting</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <HardDrive className="w-4 h-4" />
+                </div>
+                <span>Unlock Google Drive sync for receipts, invoices and inventory</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <Camera className="w-4 h-4" />
+                </div>
+                <span>QR Codes: Menu / Images (up to 5 photos), Rooms (up to 10 photos), Contacts, Socials, Location &amp; WiFi</span>
+              </li>
+            </>
+          )}
+
+          {selectedTierId === 'growth' && (
+            <>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <span>Remove ads</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <Cloud className="w-4 h-4" />
+                </div>
+                <span>Unlock cloud sync for all — all files saved to cloud automatically</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                  <Database className="w-4 h-4" />
+                </div>
+                <span>1 GB cloud storage</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <HardDrive className="w-4 h-4" />
+                </div>
+                <span>Unlock Google Drive sync</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <Camera className="w-4 h-4" />
+                </div>
+                <span>Upload 15 images for Menu / Images and 25 images for Rooms</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
+                  <CalendarDays className="w-4 h-4" />
+                </div>
+                <span>Create events &amp; unlock Events QR codes</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+                  <QrCode className="w-4 h-4" />
+                </div>
+                <span>Includes Menu, Rooms, Contacts, Socials, Location &amp; WiFi QR codes</span>
+              </li>
+            </>
+          )}
+
+          {selectedTierId === 'enterprise' && (
+            <>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <span>Remove ads</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <Cloud className="w-4 h-4" />
+                </div>
+                <span>Unlock cloud sync — all files saved to cloud automatically</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <HardDrive className="w-4 h-4" />
+                </div>
+                <span>Unlock Google Drive sync</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                  <Database className="w-4 h-4" />
+                </div>
+                <span>100 GB cloud storage</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <Globe2 className="w-4 h-4" />
+                </div>
+                <span>Get free business website (upload 30 website photos &amp; 50 item photos)</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <Camera className="w-4 h-4" />
+                </div>
+                <span>Upload up to 50 Menu / Images photos and 100 Rooms photos</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
+                  <CalendarDays className="w-4 h-4" />
+                </div>
+                <span>Create events + Menu, Rooms, Contacts, Socials, Location &amp; WiFi QR codes</span>
+              </li>
+            </>
+          )}
         </ul>
         <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800">
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            For free users, all data is saved locally on your phone. The QR Code section requires a subscription and cloud sync to host your information and open it online.
+            For free users, all data stays on your device, and Website &amp; Events sections require upgrading (Growth unlocks Events; Enterprise unlocks Business Website &amp; Events). Menu, Rooms, Contacts, Socials, Location &amp; WiFi QR codes are allowed across Basic, Growth &amp; Enterprise.
           </p>
         </div>
       </div>

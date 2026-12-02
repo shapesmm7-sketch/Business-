@@ -58,6 +58,12 @@ import {
   roundStockQty,
   toBaseUnits,
 } from '../utils/unitConversion';
+import {
+  getPlanEntitlements,
+  normalizeSubscriptionTier,
+  PlanEntitlements,
+  resolveEffectivePlanTier,
+} from '../utils/planEntitlements';
 
 const STORAGE_KEYS = {
   PROFILE: 'quickreceipt_business_profile_v1',
@@ -253,8 +259,60 @@ function sanitizeHostedPagesImages(pages: QRCodeHostedPage[], stripAllBase64 = f
   }));
 }
 
+let isImportingBackup = false;
+
+const AUTO_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
+  STORAGE_KEYS.PROFILE,
+  STORAGE_KEYS.SETTINGS,
+  STORAGE_KEYS.RECEIPTS,
+  STORAGE_KEYS.INVENTORY_PRODUCTS,
+  STORAGE_KEYS.INVENTORY_SALES,
+  STORAGE_KEYS.INVENTORY_EXPENSES,
+  STORAGE_KEYS.INVENTORY_DEBTS,
+  STORAGE_KEYS.SUPPLIERS,
+  STORAGE_KEYS.STOCK_PURCHASES,
+  STORAGE_KEYS.STOCK_MOVEMENTS,
+  STORAGE_KEYS.SHOPPING_LIST,
+  STORAGE_KEYS.SHOPPING_CATEGORIES,
+  STORAGE_KEYS.PRODUCT_CATEGORIES,
+  STORAGE_KEYS.CUSTOMERS,
+  STORAGE_KEYS.AGENTS,
+  STORAGE_KEYS.AGENT_LEDGER,
+  STORAGE_KEYS.WORKERS,
+  STORAGE_KEYS.STAFF_ATTENDANCE,
+  STORAGE_KEYS.STAFF_LOSSES,
+  STORAGE_KEYS.STAFF_SALES,
+  STORAGE_KEYS.STAFF_INCIDENTS,
+  STORAGE_KEYS.STAFF_DUTIES,
+  STORAGE_KEYS.STAFF_SALARY_PAYMENTS,
+  STORAGE_KEYS.SCHOOL_TERMS,
+  STORAGE_KEYS.SECTOR_RECORDS,
+]);
+
+function emitAutoCloudSyncIfNeeded(key: string): void {
+  if (isImportingBackup || typeof window === 'undefined') return;
+  if (!AUTO_CLOUD_SYNC_STORAGE_KEYS.has(key)) return;
+  try {
+    const sub = readFromStorage<UserSubscription | null>(STORAGE_KEYS.SUBSCRIPTION, null);
+    const authUser = readFromStorage<BrivuUser | null>(STORAGE_KEYS.AUTH_USER, null);
+    const isAdmin = isAdminLifetimeEmail(authUser?.email);
+    const tier = resolveEffectivePlanTier(sub, isAdmin);
+    if (getPlanEntitlements(tier, isAdmin).autoCloudSync) {
+      window.dispatchEvent(new CustomEvent('brivu_auto_cloud_sync_request'));
+    }
+  } catch {}
+}
+
 // Helper to safely write to localStorage with automatic quota recovery
 function writeToStorage<T>(key: string, value: T): boolean {
+  const wrote = writeRawToStorage(key, value);
+  if (wrote) {
+    emitAutoCloudSyncIfNeeded(key);
+  }
+  return wrote;
+}
+
+function writeRawToStorage<T>(key: string, value: T): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
     return true;
@@ -1359,6 +1417,7 @@ export const StorageService = {
       return { success: false, message: 'This backup file has 0 records (empty snapshot).' };
     }
 
+    isImportingBackup = true;
     try {
       if (backupData.profile && hasProfileContent) {
         const {
@@ -2199,6 +2258,8 @@ export const StorageService = {
         success: false,
         message: err instanceof Error ? err.message : 'Failed to import backup data',
       };
+    } finally {
+      isImportingBackup = false;
     }
   },
 
@@ -4521,26 +4582,30 @@ export const StorageService = {
       const rawName = String(item.planName || '').trim();
       let planName = rawName;
       if (rawName === 'Lifetime Admin Pro') {
-        planName = 'Basic (Lifetime Admin)';
+        planName = 'Enterprise (Lifetime Admin)';
       } else if (/^Brivu Pro\b/i.test(rawName)) {
         const suffix = rawName.replace(/^Brivu Pro\s*/i, '').trim();
         planName = suffix ? `Basic - ${suffix}` : 'Brivu Basic';
       }
       return {
         ...item,
-        tierId: item.tierId || 'basic',
+        tierId: normalizeSubscriptionTier(item.tierId || planName),
         planName,
       };
     };
 
     if (this.isCurrentUserAdmin()) {
       if (sub && sub.status === 'active') {
-        return normalizeSubDisplay(sub);
+        const normalized = normalizeSubDisplay(sub);
+        return {
+          ...normalized,
+          tierId: 'enterprise',
+        };
       }
       return {
-        tierId: 'basic',
+        tierId: 'enterprise',
         planId: '1-year',
-        planName: 'Basic (Lifetime Admin)',
+        planName: 'Enterprise (Lifetime Admin)',
         status: 'active',
         price: 0,
         formattedPrice: '$0',
@@ -4560,6 +4625,13 @@ export const StorageService = {
     return normalizeSubDisplay(sub);
   },
 
+  getEntitlements(): PlanEntitlements {
+    const isAdmin = this.isCurrentUserAdmin();
+    const sub = this.getSubscription();
+    const tier = resolveEffectivePlanTier(sub, isAdmin);
+    return getPlanEntitlements(tier, isAdmin);
+  },
+
   saveSubscription(subscription: UserSubscription): boolean {
     const saved = writeToStorage(STORAGE_KEYS.SUBSCRIPTION, subscription);
     if (saved) {
@@ -4568,6 +4640,17 @@ export const StorageService = {
           localStorage.removeItem('quickreceipt_cloud_wiped_v1');
           localStorage.removeItem('quickreceipt_grace_purged_notice_shown_v1');
         } catch {}
+        const tier = normalizeSubscriptionTier(subscription.tierId || subscription.planName);
+        if (tier === 'growth' || tier === 'enterprise') {
+          const cf = readFromStorage<CloudflareConfig | null>(STORAGE_KEYS.CLOUDFLARE, null);
+          if (cf && (cf.autoSaveFiles === false || cf.autoSyncData === false)) {
+            writeToStorage(STORAGE_KEYS.CLOUDFLARE, {
+              ...cf,
+              autoSaveFiles: true,
+              autoSyncData: true,
+            });
+          }
+        }
       }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('brivu_subscription_changed', { detail: subscription }));
@@ -4661,6 +4744,20 @@ export const StorageService = {
     if (authEmail && (!loaded.apiKey || loaded.apiKey.trim() === '')) {
       loaded.apiKey = authEmail;
       dirty = true;
+    }
+    const rawSub = readFromStorage<UserSubscription | null>(STORAGE_KEYS.SUBSCRIPTION, null);
+    const activeTier = rawSub && rawSub.status === 'active'
+      ? normalizeSubscriptionTier(rawSub.tierId || rawSub.planName)
+      : null;
+    if (this.isCurrentUserAdmin() || activeTier === 'growth' || activeTier === 'enterprise') {
+      if (loaded.autoSaveFiles === false) {
+        loaded.autoSaveFiles = true;
+        dirty = true;
+      }
+      if (loaded.autoSyncData === false) {
+        loaded.autoSyncData = true;
+        dirty = true;
+      }
     }
     if (dirty) {
       writeToStorage(STORAGE_KEYS.CLOUDFLARE, loaded);

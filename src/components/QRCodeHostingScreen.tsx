@@ -45,6 +45,7 @@ import {
   AlertTriangle,
   Crown,
   LogIn,
+  Lock,
 } from 'lucide-react';
 import { QRCodeHostedPage, QRMenuItem, QRBusinessPhoto, QRBusinessSocialLink, BusinessProfile, QrCategoryId } from '../types';
 import { StorageService } from '../services/storage';
@@ -230,6 +231,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     Boolean(StorageService.getAuthUser()?.email)
   );
   const [trialStatus, setTrialStatus] = useState(() => StorageService.getTrialStatus());
+  const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
   useEffect(() => {
     setRoomsCount(StorageService.getRoomsQrItems().length);
   }, [qrCategory]);
@@ -238,6 +240,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     const syncAuthAndSub = () => {
       setIsLoggedIn(Boolean(StorageService.getAuthUser()?.email));
       setTrialStatus(StorageService.getTrialStatus());
+      setEntitlements(StorageService.getEntitlements());
       setRoomsCount(StorageService.getRoomsQrItems().length);
     };
     syncAuthAndSub();
@@ -1337,8 +1340,8 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     }
   };
 
-  const MAX_PHOTOS = 10;
-  const MAX_ITEMS = 10;
+  const MAX_PHOTOS = entitlements.maxWebsitePhotos || 30;
+  const MAX_ITEMS = entitlements.maxWebsiteItems || 50;
 
   const handlePhotoUploadClick = () => {
     if (!requireLoggedInForBusinessQr()) return;
@@ -2116,7 +2119,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
             </button>
           )}
 
-          {qrCategory === 'business' && (
+          {qrCategory === 'business' && entitlements.canUseWebsite && (
             <>
               {isSaved && (
                 <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
@@ -2248,13 +2251,21 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               id="btn-main-qr-business"
               type="button"
               onClick={() => setQrCategory('business')}
-              className="group flex flex-col justify-between p-4 rounded-2xl bg-[#0B2817] hover:bg-[#10341F] dark:bg-[#0D2E1B] dark:hover:bg-[#133C24] border border-[#174128] text-white active:scale-[0.985] transition-all text-left min-h-[126px] shadow-xs cursor-pointer"
+              className="group relative flex flex-col justify-between p-4 rounded-2xl bg-[#0B2817] hover:bg-[#10341F] dark:bg-[#0D2E1B] dark:hover:bg-[#133C24] border border-[#174128] text-white active:scale-[0.985] transition-all text-left min-h-[126px] shadow-xs cursor-pointer"
             >
-              <CategoryPhotoIcon
-                kind="qr-host"
-                className="w-11 h-11 rounded-xl bg-white/10 border-white/15 group-hover:scale-105 transition-transform"
-                alt="Website"
-              />
+              <div className="flex items-start justify-between gap-2 w-full">
+                <CategoryPhotoIcon
+                  kind="qr-host"
+                  className="w-11 h-11 rounded-xl bg-white/10 border-white/15 group-hover:scale-105 transition-transform"
+                  alt="Website"
+                />
+                {!entitlements.canUseWebsite && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/30 text-amber-200 text-[10px] font-black uppercase tracking-wide shrink-0">
+                    <Lock className="w-2.5 h-2.5" />
+                    Enterprise
+                  </span>
+                )}
+              </div>
 
               <div className="mt-2.5">
                 <div className="text-[15px] sm:text-base font-extrabold tracking-tight text-white leading-tight">
@@ -2273,13 +2284,21 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               id="btn-main-qr-events"
               type="button"
               onClick={() => setQrCategory('events')}
-              className="group flex flex-col justify-between p-4 rounded-2xl bg-[#E4F3E7] hover:bg-[#D7EDDC] dark:bg-emerald-950/70 dark:hover:bg-emerald-900/70 border border-[#CBE7D1] dark:border-emerald-800/70 active:scale-[0.985] transition-all text-left min-h-[126px] shadow-xs cursor-pointer"
+              className="group relative flex flex-col justify-between p-4 rounded-2xl bg-[#E4F3E7] hover:bg-[#D7EDDC] dark:bg-emerald-950/70 dark:hover:bg-emerald-900/70 border border-[#CBE7D1] dark:border-emerald-800/70 active:scale-[0.985] transition-all text-left min-h-[126px] shadow-xs cursor-pointer"
             >
-              <CategoryPhotoIcon
-                kind="events"
-                className="w-14 h-11 rounded-xl border-[#BCE0C4] dark:border-emerald-700/70 group-hover:scale-105 transition-transform"
-                alt={t('host_events', business?.language)}
-              />
+              <div className="flex items-start justify-between gap-2 w-full">
+                <CategoryPhotoIcon
+                  kind="events"
+                  className="w-14 h-11 rounded-xl border-[#BCE0C4] dark:border-emerald-700/70 group-hover:scale-105 transition-transform"
+                  alt={t('host_events', business?.language)}
+                />
+                {!entitlements.canUseEvents && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-[10px] font-black uppercase tracking-wide shrink-0">
+                    <Lock className="w-2.5 h-2.5" />
+                    Growth+
+                  </span>
+                )}
+              </div>
 
               <div className="mt-2.5">
                 <div className="text-[15px] sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight">
@@ -2461,6 +2480,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
           hostedPageId={activePageId || activePage?.id}
           showToast={showToast}
           onOpenCustomerView={(page) => onOpenCustomerView(page)}
+          onNavigateUpgrade={onNavigateUpgrade}
         />
       )}
 
@@ -2474,8 +2494,45 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
         />
       )}
 
-      {/* BUSINESS QR SECTIONS */}
+      {/* BUSINESS QR SECTIONS (ENTERPRISE ONLY WEBSITE BUILDER) */}
       {qrCategory === 'business' && (
+        !entitlements.canUseWebsite ? (
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 border border-violet-200 dark:border-violet-800/70 shadow-sm text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-violet-100 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 flex items-center justify-center mx-auto">
+              <Lock className="w-7 h-7" />
+            </div>
+            <div className="space-y-2 max-w-md mx-auto">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-violet-100 dark:bg-violet-950/70 text-violet-800 dark:text-violet-300 text-[10px] font-black uppercase tracking-wider">
+                Enterprise Plan Exclusive
+              </span>
+              <h2 className="text-lg font-black text-slate-900 dark:text-white">
+                Business Website Requires Enterprise
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                Free, Basic, and Growth plans do not include the live Business Website builder. Upgrade to Enterprise to get your free business website, upload up to 30 website photos and 50 item photos, plus 100 GB automatic cloud storage, 50 menu/image photos, and 100 room photos.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setQrCategory(null)}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+              >
+                Back to QR Tools
+              </button>
+              {onNavigateUpgrade && (
+                <button
+                  type="button"
+                  onClick={onNavigateUpgrade}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black shadow-md shadow-violet-600/20 active:scale-95 transition cursor-pointer"
+                >
+                  <Crown className="w-4 h-4" />
+                  <span>Upgrade to Enterprise</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
         <>
       {/* Hero Banner Section */}
       <div className="relative rounded-2xl sm:rounded-3xl overflow-hidden bg-gradient-to-br from-emerald-600 via-teal-700 to-slate-900 p-5 sm:p-6 text-white shadow-md">
@@ -2566,7 +2623,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
           }`}
         >
           <Camera className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-          <span className="truncate">{t('photos', business?.language)} ({formatNumber(activePage.photos.length, business?.language)}/{formatNumber(20, business?.language)})</span>
+          <span className="truncate">{t('photos', business?.language)} ({formatNumber(activePage.photos.length, business?.language)}/{formatNumber(MAX_PHOTOS, business?.language)})</span>
         </button>
       </div>
 
@@ -3526,7 +3583,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               <Camera className="w-10 h-10 text-slate-300 mx-auto mb-2" />
               <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">No photos uploaded yet</h3>
               <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
-                Customers love seeing real photos of your venue, products, and services (Max 10 photos).
+                Customers love seeing real photos of your venue, products, and services (Max {formatNumber(MAX_PHOTOS, business?.language)} photos).
               </p>
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                 <button
@@ -5225,6 +5282,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
         onCancel={() => setPendingAssetDelete(null)}
       />
         </>
+        )
       )}
 
       {/* Bottom Native Advanced Ad */}

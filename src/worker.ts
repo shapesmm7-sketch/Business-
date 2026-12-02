@@ -735,11 +735,21 @@ async function verifySessionIfHeaderPresent(
   return { ok: true, session };
 }
 
+export type WorkerPlanTier = 'free' | 'basic' | 'growth' | 'enterprise';
+
+export function normalizeWorkerSubscriptionTier(rawTier?: unknown): 'basic' | 'growth' | 'enterprise' {
+  const clean = String(rawTier || '').toLowerCase().trim();
+  if (clean === 'enterprise' || clean.includes('enterprise')) return 'enterprise';
+  if (clean === 'growth' || clean.includes('growth')) return 'growth';
+  return 'basic';
+}
+
 export interface UserTrialState {
   userEmail: string;
   hasUserRow: boolean;
   isSubscribed: boolean;
   subscriptionStatus: string;
+  subscriptionTier: WorkerPlanTier;
   subscriptionExpiresAt: string | null;
   trialStartedAt: string | null;
   createdAt: string | null;
@@ -781,6 +791,7 @@ export function computeUserTrialState(
       hasUserRow: Boolean(row),
       isSubscribed: true,
       subscriptionStatus: 'active',
+      subscriptionTier: 'enterprise',
       subscriptionExpiresAt: '2099-12-31T23:59:59.000Z',
       trialStartedAt,
       createdAt,
@@ -868,11 +879,16 @@ export function computeUserTrialState(
     trialPhase = 'legacy_over_7_days';
   }
 
+  const subscriptionTier: WorkerPlanTier = isSubscribed
+    ? normalizeWorkerSubscriptionTier(row?.subscription_tier)
+    : 'free';
+
   return {
     userEmail: cleanEmail,
     hasUserRow: Boolean(row),
     isSubscribed,
     subscriptionStatus: effectiveStatus,
+    subscriptionTier,
     subscriptionExpiresAt: expiresAtRaw,
     trialStartedAt,
     createdAt,
@@ -903,7 +919,7 @@ async function getUserTrialState(
   try {
     await ensureD1Tables(db);
     const row: any = await db
-      .prepare('SELECT id, email, created_at, trial_started_at, subscription_status, subscription_expires_at, grace_purged_at FROM users WHERE LOWER(email) = ? OR id = ? LIMIT 1')
+      .prepare('SELECT id, email, created_at, trial_started_at, subscription_status, subscription_tier, subscription_expires_at, grace_purged_at FROM users WHERE LOWER(email) = ? OR id = ? LIMIT 1')
       .bind(cleanEmail, cleanEmail)
       .first()
       .catch(() => null);
@@ -960,6 +976,7 @@ function mapDbRowToBrivuUser(row: any, nowIso?: string) {
     provider,
     trialStartedAt: trialInfo.trialStartedAt || undefined,
     subscriptionStatus: trialInfo.subscriptionStatus,
+    subscriptionTier: trialInfo.subscriptionTier,
     subscriptionExpiresAt: trialInfo.subscriptionExpiresAt || undefined,
     gracePurgedAt: trialInfo.gracePurgedAt || undefined,
     daysSinceInstall: trialInfo.daysSinceTrialStart,
@@ -1573,6 +1590,9 @@ export async function ensureD1Tables(db: any): Promise<void> {
       } catch (_) {}
       try {
         await db.prepare(`ALTER TABLE users ADD COLUMN subscription_status TEXT`).run();
+      } catch (_) {}
+      try {
+        await db.prepare(`ALTER TABLE users ADD COLUMN subscription_tier TEXT`).run();
       } catch (_) {}
       try {
         await db.prepare(`ALTER TABLE users ADD COLUMN subscription_expires_at TEXT`).run();
@@ -2325,8 +2345,115 @@ async function runScheduledGracePurgeSweep(
   };
 }
 
-// 200 MB user cloud storage cap
-export const MAX_USER_STORAGE_BYTES = 200 * 1024 * 1024; // 200 MB (209,715,200 bytes)
+// Base 200 MB cap + tier-aware storage & feature quota resolver
+export const MAX_USER_STORAGE_BYTES = 200 * 1024 * 1024; // 200 MB
+const MB_BYTES = 1024 * 1024;
+const GB_BYTES = 1024 * MB_BYTES;
+
+export interface WorkerPlanEntitlements {
+  tier: WorkerPlanTier;
+  isUnlimited: boolean;
+  limitBytes: number;
+  limitMB: number;
+  limitLabel: string;
+  canUseWebsite: boolean;
+  canUseEvents: boolean;
+  maxMenuImages: number;
+  maxWebsitePhotos: number;
+  maxWebsiteItems: number;
+}
+
+export function getWorkerEntitlementsForTier(
+  tier: WorkerPlanTier,
+  isUnlimited = false
+): WorkerPlanEntitlements {
+  if (isUnlimited) {
+    return {
+      tier: 'enterprise',
+      isUnlimited: true,
+      limitBytes: 0,
+      limitMB: 0,
+      limitLabel: 'Unlimited',
+      canUseWebsite: true,
+      canUseEvents: true,
+      maxMenuImages: 50,
+      maxWebsitePhotos: 30,
+      maxWebsiteItems: 50,
+    };
+  }
+  if (tier === 'enterprise') {
+    return {
+      tier: 'enterprise',
+      isUnlimited: false,
+      limitBytes: 100 * GB_BYTES,
+      limitMB: 100 * 1024,
+      limitLabel: '100 GB',
+      canUseWebsite: true,
+      canUseEvents: true,
+      maxMenuImages: 50,
+      maxWebsitePhotos: 30,
+      maxWebsiteItems: 50,
+    };
+  }
+  if (tier === 'growth') {
+    return {
+      tier: 'growth',
+      isUnlimited: false,
+      limitBytes: 1 * GB_BYTES,
+      limitMB: 1024,
+      limitLabel: '1 GB',
+      canUseWebsite: false,
+      canUseEvents: true,
+      maxMenuImages: 15,
+      maxWebsitePhotos: 0,
+      maxWebsiteItems: 0,
+    };
+  }
+  return {
+    tier: tier === 'basic' ? 'basic' : 'free',
+    isUnlimited: false,
+    limitBytes: 200 * MB_BYTES,
+    limitMB: 200,
+    limitLabel: '200 MB',
+    canUseWebsite: false,
+    canUseEvents: false,
+    maxMenuImages: 5,
+    maxWebsitePhotos: 0,
+    maxWebsiteItems: 0,
+  };
+}
+
+export async function resolveUserWorkerEntitlements(
+  db: any,
+  userEmail: string
+): Promise<WorkerPlanEntitlements> {
+  const cleanEmail = (userEmail || '').toLowerCase().trim();
+  if (isAdminLifetimeEmail(cleanEmail)) {
+    return getWorkerEntitlementsForTier('enterprise', true);
+  }
+  const trialState = await getUserTrialState(db, cleanEmail);
+  return getWorkerEntitlementsForTier(trialState?.subscriptionTier || 'free', false);
+}
+
+function capMenuImagesForWorker(menuImages: any[], maxPhotos: number): any[] {
+  if (!Array.isArray(menuImages) || menuImages.length === 0) return [];
+  const result: any[] = [];
+  let usedPhotos = 0;
+  for (const img of menuImages) {
+    if (!img || !img.url) continue;
+    const count =
+      Array.isArray(img.pageUrls) && img.pageUrls.length > 0
+        ? img.pageUrls.length
+        : typeof img.pageCount === 'number' && img.pageCount > 1
+        ? img.pageCount
+        : 1;
+    if (usedPhotos + count > maxPhotos && result.length > 0) continue;
+    result.push(img);
+    usedPhotos += count;
+    if (usedPhotos >= maxPhotos) break;
+  }
+  return result;
+}
 
 /**
  * Calculates total cloud storage bytes consumed by a user using a fast D1 aggregate first, falling back to R2 listing.
@@ -4782,6 +4909,7 @@ export default {
         );
 
         let nextStatus = existingRow?.subscription_status || 'none';
+        let nextTier: string = existingRow?.subscription_tier || 'basic';
         let nextExpiresAt: string | null = existingRow?.subscription_expires_at || null;
         let nextGracePurgedAt: string | null = existingRow?.grace_purged_at || null;
 
@@ -4790,6 +4918,7 @@ export default {
             ? incomingExpiresAt
             : new Date(nowMs + 31 * DAY_MS).toISOString();
           nextStatus = 'active';
+          nextTier = normalizeWorkerSubscriptionTier(body?.tierId || body?.planTier || body?.planName);
           nextExpiresAt = validFutureExpiry;
           nextGracePurgedAt = null;
         } else if (existingRow) {
@@ -4811,6 +4940,7 @@ export default {
               UPDATE users
               SET trial_started_at = ?,
                   subscription_status = ?,
+                  subscription_tier = ?,
                   subscription_expires_at = ?,
                   grace_purged_at = ?,
                   updated_at = ?
@@ -4819,6 +4949,7 @@ export default {
             .bind(
               earliestTrialStart,
               nextStatus,
+              nextTier,
               nextExpiresAt,
               nextGracePurgedAt,
               nowIso,
@@ -4828,8 +4959,8 @@ export default {
         } else {
           await db
             .prepare(`
-              INSERT INTO users (id, email, name, provider, trial_started_at, subscription_status, subscription_expires_at, grace_purged_at, created_at, updated_at, last_login)
-              VALUES (?, ?, ?, 'google', ?, ?, ?, NULL, ?, ?, ?)
+              INSERT INTO users (id, email, name, provider, trial_started_at, subscription_status, subscription_tier, subscription_expires_at, grace_purged_at, created_at, updated_at, last_login)
+              VALUES (?, ?, ?, 'google', ?, ?, ?, ?, NULL, ?, ?, ?)
             `)
             .bind(
               userEmail,
@@ -4837,6 +4968,7 @@ export default {
               userEmail.split('@')[0],
               earliestTrialStart,
               nextStatus,
+              nextTier,
               nextExpiresAt,
               earliestTrialStart,
               nowIso,
@@ -4854,6 +4986,7 @@ export default {
             email: userEmail,
             trial_started_at: earliestTrialStart,
             subscription_status: nextStatus,
+            subscription_tier: nextTier,
             subscription_expires_at: nextExpiresAt,
             grace_purged_at: nextGracePurgedAt,
             created_at: existingRow?.created_at || earliestTrialStart,
@@ -5530,42 +5663,7 @@ export default {
           );
         }
 
-        const ALLOWED_R2_FOLDERS = new Set([
-          'photos',
-          'menu',
-          'events',
-          'signatures',
-          'avatars',
-          'manual_uploads',
-        ]);
-        const isPdfUpload = lowerMime === 'application/pdf' || lowerFilename.endsWith('.pdf');
-        const isImageUpload =
-          lowerMime.startsWith('image/') ||
-          /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(lowerFilename) ||
-          (typeof data === 'string' && data.startsWith('data:image/'));
-        const isDisallowedExt =
-          isPdfUpload ||
-          lowerFilename.endsWith('.json') ||
-          lowerFilename.endsWith('.csv') ||
-          lowerFilename.endsWith('.txt');
-        const isAllowedR2Upload =
-          !isDisallowedExt &&
-          ALLOWED_R2_FOLDERS.has(lowerFolder) &&
-          isImageUpload;
-
-        if (!isAllowedR2Upload) {
-          return new Response(
-            JSON.stringify({
-              ok: false,
-              success: false,
-              error:
-                'Only photos can be stored in Cloudflare R2. Receipts, invoices, quotations, reports, and generated QR PNG/PDF files are generated on demand locally.',
-            }),
-            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
-        }
-
-        // Server-side trial / grace period enforcement for QR uploads
+        // Server-side trial / grace period enforcement for QR & file uploads
         const ownerEmailForTrial = hasValidEmail
           ? userEmail
           : await resolveOwnerEmailFromAssetKey(db, cleanOwnerKey ? [`menu-public/${cleanOwnerKey}/menu_main.webp`] : []);
@@ -5589,6 +5687,61 @@ export default {
               { status: 402, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
             );
           }
+        }
+
+        const uploadEntitlements = ownerEmailForTrial
+          ? await resolveUserWorkerEntitlements(db, ownerEmailForTrial)
+          : getWorkerEntitlementsForTier('free', false);
+        const allowExpandedAutoFiles =
+          uploadEntitlements.isUnlimited ||
+          uploadEntitlements.tier === 'growth' ||
+          uploadEntitlements.tier === 'enterprise';
+
+        const ALLOWED_R2_FOLDERS = new Set([
+          'photos',
+          'menu',
+          'events',
+          'signatures',
+          'avatars',
+          'manual_uploads',
+        ]);
+        const EXPANDED_R2_FOLDERS = new Set([
+          ...ALLOWED_R2_FOLDERS,
+          'receipts',
+          'invoices',
+          'quotations',
+          'reports',
+          'documents',
+          'qr_posters',
+        ]);
+        const isPdfUpload = lowerMime === 'application/pdf' || lowerFilename.endsWith('.pdf');
+        const isImageUpload =
+          lowerMime.startsWith('image/') ||
+          /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(lowerFilename) ||
+          (typeof data === 'string' && data.startsWith('data:image/'));
+        const isTextOrCsv =
+          lowerMime.startsWith('text/') ||
+          lowerFilename.endsWith('.csv') ||
+          lowerFilename.endsWith('.txt');
+        const isDisallowedExt =
+          isPdfUpload ||
+          lowerFilename.endsWith('.json') ||
+          lowerFilename.endsWith('.csv') ||
+          lowerFilename.endsWith('.txt');
+        const isAllowedR2Upload = allowExpandedAutoFiles
+          ? EXPANDED_R2_FOLDERS.has(lowerFolder) && (isImageUpload || isPdfUpload || isTextOrCsv)
+          : !isDisallowedExt && ALLOWED_R2_FOLDERS.has(lowerFolder) && isImageUpload;
+
+        if (!isAllowedR2Upload) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              success: false,
+              error:
+                'Only photos can be stored in Cloudflare R2 on Basic/Free plans. Upgrade to Growth or Enterprise to save all receipts, reports, and PDF files automatically to cloud.',
+            }),
+            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
         }
 
         // Fixed key for logo, signature, and replaceable menu photos to preserve a single permanent link
@@ -5662,23 +5815,27 @@ export default {
           incomingBytes = (data as any).byteLength;
         }
 
-        // Enforce 200 MB limit per user account / email (unlimited for lifetime admin accounts)
+        // Enforce tier-based storage limit per user account / email (unlimited for lifetime admin accounts)
         if (userEmail && !isAdminLifetimeEmail(userEmail)) {
+          const entitlements = await resolveUserWorkerEntitlements(db, userEmail);
           const currentUsage = await getUserStorageUsageBytes(userEmail, env);
-          if (currentUsage + incomingBytes > MAX_USER_STORAGE_BYTES) {
-            const limitMB = 200;
+          if (!entitlements.isUnlimited && currentUsage + incomingBytes > entitlements.limitBytes) {
+            const limitMB = entitlements.limitMB;
             const usedMB = (currentUsage / (1024 * 1024)).toFixed(1);
+            const quotaMsg = `You have used up your ${entitlements.limitLabel} storage so delete some files that are no longer needed to save new files`;
             return new Response(
               JSON.stringify({
                 ok: false,
                 success: false,
                 storageLimitExceeded: true,
                 usedBytes: currentUsage,
-                limitBytes: MAX_USER_STORAGE_BYTES,
+                limitBytes: entitlements.limitBytes,
                 usedMB: Number(usedMB),
                 limitMB,
-                error: 'You have used up your 200mbs so delete some files that are nolonger needed to save new files',
-                message: 'You have used up your 200mbs so delete some files that are nolonger needed to save new files',
+                limitLabel: entitlements.limitLabel,
+                subscriptionTier: entitlements.tier,
+                error: quotaMsg,
+                message: quotaMsg,
               }),
               {
                 status: 400,
@@ -5800,15 +5957,28 @@ export default {
       const files: any[] = [];
       const seenKeys = new Set<string>();
 
+      const listEntitlements = userEmail
+        ? await resolveUserWorkerEntitlements(db, userEmail)
+        : getWorkerEntitlementsForTier('free', false);
+      const allowExpandedCloudFiles =
+        listEntitlements.isUnlimited ||
+        listEntitlements.tier === 'growth' ||
+        listEntitlements.tier === 'enterprise';
+
       const isSystemBackupFile = (k: string, mimeType = '') => {
         const lower = k.toLowerCase();
         const lowerMime = mimeType.toLowerCase();
-        return (
+        const isJsonMeta =
           lower.endsWith('backup.json') ||
           lower.endsWith('latest_backup.json') ||
           lower.endsWith('data.json') ||
           lower.endsWith('profile.json') ||
-          lower.endsWith('all_users.json') ||
+          lower.endsWith('all_users.json');
+        if (allowExpandedCloudFiles) {
+          return isJsonMeta;
+        }
+        return (
+          isJsonMeta ||
           lower.includes('/documents/') ||
           lower.startsWith('documents/') ||
           lower.includes('/receipts/') ||
@@ -5942,11 +6112,13 @@ export default {
       }
 
       const totalUsedBytes = files.reduce((acc, f) => acc + (f.size || 0), 0);
-      const isUnlimited = isAdminLifetimeEmail(userEmail);
-      const isExceeded = isUnlimited ? false : totalUsedBytes >= MAX_USER_STORAGE_BYTES;
+      const entitlements = await resolveUserWorkerEntitlements(db, userEmail);
+      const isUnlimited = entitlements.isUnlimited;
+      const limitBytes = entitlements.limitBytes;
+      const isExceeded = isUnlimited ? false : totalUsedBytes >= limitBytes;
       const percent = isUnlimited
         ? 0
-        : Math.min(100, Math.round((totalUsedBytes / MAX_USER_STORAGE_BYTES) * 100));
+        : Math.min(100, Math.round((totalUsedBytes / limitBytes) * 100));
 
       return new Response(
         JSON.stringify({
@@ -5955,14 +6127,16 @@ export default {
           files,
           total: files.length,
           usedBytes: totalUsedBytes,
-          limitBytes: isUnlimited ? 0 : MAX_USER_STORAGE_BYTES,
+          limitBytes,
           usedMB: Number((totalUsedBytes / (1024 * 1024)).toFixed(2)),
-          limitMB: isUnlimited ? 0 : 200,
+          limitMB: entitlements.limitMB,
+          limitLabel: entitlements.limitLabel,
+          subscriptionTier: entitlements.tier,
           percent,
           isExceeded,
           isUnlimited,
           warning: isExceeded
-            ? 'You have used up your 200mbs so delete some files that are nolonger needed to save new files'
+            ? `You have used up your ${entitlements.limitLabel} storage so delete some files that are no longer needed to save new files`
             : null,
           d1Bound: Boolean(db),
           r2Bound: Boolean(bucket),
@@ -5995,8 +6169,9 @@ export default {
         const userEmail = sessionCheck.session?.userEmail || requestedEmail;
 
         const usedBytes = await getUserStorageUsageBytes(userEmail, env);
-        const isUnlimited = isAdminLifetimeEmail(userEmail);
-        const limitBytes = isUnlimited ? 0 : MAX_USER_STORAGE_BYTES;
+        const entitlements = await resolveUserWorkerEntitlements(db, userEmail);
+        const isUnlimited = entitlements.isUnlimited;
+        const limitBytes = entitlements.limitBytes;
         const isExceeded = isUnlimited ? false : usedBytes >= limitBytes;
         const percent = isUnlimited ? 0 : Math.min(100, Math.round((usedBytes / limitBytes) * 100));
 
@@ -6008,12 +6183,14 @@ export default {
             usedBytes,
             limitBytes,
             usedMB: Number((usedBytes / (1024 * 1024)).toFixed(2)),
-            limitMB: isUnlimited ? 0 : 200,
+            limitMB: entitlements.limitMB,
+            limitLabel: entitlements.limitLabel,
+            subscriptionTier: entitlements.tier,
             percent,
             isExceeded,
             isUnlimited,
             warning: isExceeded
-              ? 'You have used up your 200mbs so delete some files that are nolonger needed to save new files'
+              ? `You have used up your ${entitlements.limitLabel} storage so delete some files that are no longer needed to save new files`
               : null,
           }),
           {
@@ -6359,6 +6536,20 @@ export default {
           }
         }
 
+        const workerEntitlements = await resolveUserWorkerEntitlements(db, userEmail);
+        if (category === 'events' && !workerEntitlements.canUseEvents) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              success: false,
+              requiresTierUpgrade: true,
+              requiredTier: 'growth',
+              error: 'Events QR hosting requires a Growth or Enterprise plan.',
+            }),
+            { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
         // Only skip empty template saves when creating a brand-new row; allow explicit updates to existing rows (e.g. deletions)
         const hasPageContent = hasRealQrPageContent(page);
         if (!hasPageContent && !existing) {
@@ -6408,6 +6599,30 @@ export default {
             eventsQrItems: Array.isArray(pageToSanitize.eventsQrItems) && pageToSanitize.eventsQrItems.length > 0 ? pageToSanitize.eventsQrItems : (existingParsedPage.eventsQrItems || []),
             roomsQrItems: Array.isArray(pageToSanitize.roomsQrItems) && pageToSanitize.roomsQrItems.length > 0 ? pageToSanitize.roomsQrItems : (existingParsedPage.roomsQrItems || []),
           };
+        }
+
+        // Enforce Website access gate & tier limits without blocking core QR sections (menuImages, wifi, contacts, location)
+        if (category === 'business') {
+          if (Array.isArray(pageToSanitize.menuImages)) {
+            pageToSanitize.menuImages = capMenuImagesForWorker(pageToSanitize.menuImages, workerEntitlements.maxMenuImages);
+          }
+          if (!workerEntitlements.canUseWebsite) {
+            const existingNonStockItems = Array.isArray(existingParsedPage?.menuItems)
+              ? existingParsedPage.menuItems.filter((i: any) => i && !String(i.id || '').startsWith('prod-'))
+              : [];
+            const existingPhotos = Array.isArray(existingParsedPage?.photos) ? existingParsedPage.photos : [];
+            pageToSanitize.menuItems = existingNonStockItems;
+            pageToSanitize.photos = existingPhotos;
+          } else {
+            if (Array.isArray(pageToSanitize.photos)) {
+              pageToSanitize.photos = pageToSanitize.photos.slice(0, workerEntitlements.maxWebsitePhotos);
+            }
+            if (Array.isArray(pageToSanitize.menuItems)) {
+              pageToSanitize.menuItems = pageToSanitize.menuItems
+                .filter((i: any) => i && !String(i.id || '').startsWith('prod-'))
+                .slice(0, workerEntitlements.maxWebsiteItems);
+            }
+          }
         }
 
         const sanitized = sanitizePublicQrPage(pageToSanitize);
@@ -7000,6 +7215,8 @@ export default {
             await saveCanonicalQrPage(db, userEmail, 'socials', socPage, { preserveExistingIfEmpty: true });
           }
 
+          const syncEntitlements = await resolveUserWorkerEntitlements(db, userEmail);
+
           const deletedEventSet = new Set<string>(
             Array.isArray(backupData.deletedEventIds)
               ? backupData.deletedEventIds.map((id: any) => String(id || '').trim()).filter(Boolean)
@@ -7010,9 +7227,11 @@ export default {
           const rawSyncEvtItems = hasAuthoritativeEventsArray
             ? backupData.eventsQrItems
             : (Array.isArray(incomingEvtHub?.eventsQrItems) ? incomingEvtHub.eventsQrItems : []);
-          const syncEvtItems = rawSyncEvtItems.filter((e: any) => e && e.id && !deletedEventSet.has(String(e.id).trim()));
+          const syncEvtItems = syncEntitlements.canUseEvents
+            ? rawSyncEvtItems.filter((e: any) => e && e.id && !deletedEventSet.has(String(e.id).trim()))
+            : [];
 
-          if (syncEvtItems.length > 0) {
+          if (syncEntitlements.canUseEvents && syncEvtItems.length > 0) {
             const evtPage = {
               ...(incomingEvtHub || {}),
               title: incomingEvtHub?.title || 'Our Events',
@@ -7145,16 +7364,38 @@ export default {
             !String(p.id || '').startsWith('websites-hub') &&
             !String(p.id || '').startsWith('socials-hub')
           );
+          let existingBizRow: any = null;
+          let existingBizParsed: any = null;
+          try {
+            existingBizRow = await db.prepare('SELECT id, page_json FROM qr_pages WHERE id = ? LIMIT 1').bind(`user_${userEmail}_business`).first();
+            if (existingBizRow?.page_json) {
+              existingBizParsed = JSON.parse(existingBizRow.page_json);
+            }
+          } catch (_) {}
+
           const incomingBizPage = bizCandidates.find(hasRealQrPageContent) || bizCandidates[0];
           const hasIncomingBizPage = Boolean(incomingBizPage);
-          const photos = hasIncomingBizPage
+          const rawPhotos = hasIncomingBizPage
             ? (Array.isArray(incomingBizPage.photos) ? incomingBizPage.photos : [])
             : (Array.isArray(backupData.photos) ? backupData.photos : []);
 
           // Strict Separation: Business QR Digital Items MUST NEVER copy stock/inventory products
-          const bizMenuItems = Array.isArray(incomingBizPage?.menuItems)
+          const rawBizMenuItems = Array.isArray(incomingBizPage?.menuItems)
             ? incomingBizPage.menuItems.filter((item: any) => item && !String(item.id || '').startsWith('prod-'))
             : [];
+
+          const photos = syncEntitlements.canUseWebsite
+            ? rawPhotos.slice(0, syncEntitlements.maxWebsitePhotos)
+            : (Array.isArray(existingBizParsed?.photos) ? existingBizParsed.photos : []);
+          const bizMenuItems = syncEntitlements.canUseWebsite
+            ? rawBizMenuItems.slice(0, syncEntitlements.maxWebsiteItems)
+            : (Array.isArray(existingBizParsed?.menuItems)
+                ? existingBizParsed.menuItems.filter((i: any) => i && !String(i.id || '').startsWith('prod-'))
+                : []);
+          const cappedMenuImages = capMenuImagesForWorker(
+            Array.isArray(incomingBizPage?.menuImages) ? incomingBizPage.menuImages : [],
+            syncEntitlements.maxMenuImages
+          );
 
           const bizPage = {
             ...(incomingBizPage || {}),
@@ -7176,16 +7417,12 @@ export default {
             openingHours: incomingBizPage?.openingHours || '',
             allowWhatsAppOrdering: incomingBizPage?.allowWhatsAppOrdering ?? true,
             photos,
+            menuImages: cappedMenuImages,
             menuCategories: Array.isArray(incomingBizPage?.menuCategories) && incomingBizPage.menuCategories.length > 0
               ? incomingBizPage.menuCategories
               : ['All'],
             menuItems: bizMenuItems,
           };
-
-          let existingBizRow: any = null;
-          try {
-            existingBizRow = await db.prepare('SELECT id FROM qr_pages WHERE id = ? LIMIT 1').bind(`user_${userEmail}_business`).first();
-          } catch (_) {}
 
           if (hasRealQrPageContent(bizPage) || (hasIncomingBizPage && existingBizRow)) {
             await saveCanonicalQrPage(

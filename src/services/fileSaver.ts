@@ -96,8 +96,7 @@ export interface SaveFileResult {
 import { CloudflareService, isAllowedCloudflareR2Upload } from './cloudflareService';
 
 /**
- * Asynchronously uploads a file to Cloudflare R2 ONLY if it is an allowed QR code file or photo.
- * Receipts, invoices, quotations, inventory reports, and backup JSONs are never uploaded to R2.
+ * Asynchronously uploads a file to Cloudflare R2 when allowed by the user's subscription tier.
  */
 export async function tryUploadToCloudflare(
   data: Blob | ArrayBuffer | string,
@@ -107,11 +106,13 @@ export async function tryUploadToCloudflare(
 ): Promise<{ url?: string; key?: string } | null> {
   try {
     const lowerFolder = (folder || '').toLowerCase().trim();
-    if (!isAllowedCloudflareR2Upload(lowerFolder, mimeType, filename)) {
+    const entitlements = StorageService.getEntitlements();
+    if (!isAllowedCloudflareR2Upload(lowerFolder, mimeType, filename, entitlements.autoCloudSync)) {
       return null;
     }
     const config = CloudflareService.getConfig();
-    if (!config.workerUrl || config.autoSaveFiles === false) return null;
+    if (!config.workerUrl) return null;
+    if (!entitlements.autoCloudSync && config.autoSaveFiles === false) return null;
     const uploadRes = await CloudflareService.uploadFile({
       data,
       filename,
@@ -239,7 +240,8 @@ export async function saveFile(options: SaveFileOptions): Promise<SaveFileResult
         mimeType.startsWith('image/') ||
         /\.(png|jpg|jpeg|webp|svg)$/i.test(filename);
       const destType: 'documents' | 'photos' = isPhoto ? 'photos' : 'documents';
-      const targetR2Folder = folder;
+      const autoCloudSync = StorageService.getEntitlements().autoCloudSync;
+      const targetR2Folder = folder || (autoCloudSync ? (isPhoto ? 'photos' : 'documents') : undefined);
 
       // 2. Primary native storage route: Save directly to Android phone storage via MediaStore API
       try {
@@ -361,7 +363,12 @@ export async function saveFile(options: SaveFileOptions): Promise<SaveFileResult
   } else {
     // Web Browser fallback (direct file download without opening any share sheet)
     const webRes = fallbackWebDownload(data, filename, mimeType);
-    return attachCloudflareUpload(webRes, data, filename, mimeType, folder);
+    const isWebPhoto =
+      destination === 'photos' ||
+      mimeType.startsWith('image/') ||
+      /\.(png|jpg|jpeg|webp|svg)$/i.test(filename);
+    const webTargetFolder = folder || (StorageService.getEntitlements().autoCloudSync ? (isWebPhoto ? 'photos' : 'documents') : undefined);
+    return attachCloudflareUpload(webRes, data, filename, mimeType, webTargetFolder);
   }
 }
 

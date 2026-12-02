@@ -6,6 +6,7 @@ import {
   MapPin,
   Mail,
   Globe,
+  Lock,
 } from 'lucide-react';
 import { BusinessProfile, QRCodeHostedPage, QrCategoryId } from '../types';
 import { StorageService } from '../services/storage';
@@ -34,17 +35,23 @@ export const HotelMenuScreen: React.FC<HotelMenuScreenProps> = ({
   const [roomsCount, setRoomsCount] = useState<number>(() =>
     StorageService.getRoomsQrItems().length
   );
+  const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
 
   useEffect(() => {
     const syncData = () => {
       setHostedPage(StorageService.getHostedQRPages()[0]);
       setRoomsCount(StorageService.getRoomsQrItems().length);
+      setEntitlements(StorageService.getEntitlements());
     };
     syncData();
     window.addEventListener('brivu_data_refreshed', syncData);
+    window.addEventListener('brivu_subscription_changed', syncData);
+    window.addEventListener('brivu_auth_changed', syncData);
     window.addEventListener('storage', syncData);
     return () => {
       window.removeEventListener('brivu_data_refreshed', syncData);
+      window.removeEventListener('brivu_subscription_changed', syncData);
+      window.removeEventListener('brivu_auth_changed', syncData);
       window.removeEventListener('storage', syncData);
     };
   }, []);
@@ -212,8 +219,16 @@ export const HotelMenuScreen: React.FC<HotelMenuScreenProps> = ({
                 <Globe className="w-6 h-6 text-amber-700 dark:text-amber-400 stroke-[2.2]" />
               </div>
               <div className="min-w-0">
-                <div className="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug">
-                  Website
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                    Website
+                  </div>
+                  {!entitlements.canUseWebsite && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-100 dark:bg-violet-950/70 text-violet-700 dark:text-violet-300 text-[10px] font-black uppercase tracking-wide">
+                      <Lock className="w-2.5 h-2.5" />
+                      Enterprise
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
                   Create items or add your photos and files here to turn them into a full live website accessible online by link or QR code

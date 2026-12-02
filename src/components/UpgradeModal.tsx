@@ -282,7 +282,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
                 <span>
                   <strong>Active Plan:</strong>{' '}
                   {StorageService.isCurrentUserAdmin()
-                    ? 'Basic (Lifetime Admin)'
+                    ? 'Enterprise (Lifetime Admin)'
                     : `${currentSubscription?.planName} (Expires: ${
                         currentSubscription?.expiresAt
                           ? new Date(currentSubscription.expiresAt).toLocaleDateString()
@@ -369,23 +369,40 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
                 })}
               </div>
 
-              {/* Data Loss Warning & Cloud Sync Notice */}
+              {/* Tier Benefits & Cloud Sync Notice */}
               <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/80 space-y-2 text-xs">
                 <div className="flex items-center gap-2 text-amber-900 dark:text-amber-300 font-black">
                   <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                  <span>{selectedTier.name} Plan Benefits &amp; Notice</span>
+                  <span>{selectedTier.name} Plan Benefits &amp; Limits</span>
                 </div>
-                <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[11px]">
-                  ⚠️ <strong>Without subscription:</strong> All receipts, inventory, and ledger records remain <strong>only on your local phone storage</strong> and can be lost if browser cache or apps are cleared.
-                </p>
-                <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[11px]">
-                  ☁️ <strong>Cloud Sync & Backup:</strong> Safe real-time backup to the cloud with instant restoration on any phone.
-                </p>
-                <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[11px]">
-                  🌐 <strong>Live QR Hosting:</strong> Enables 24/7 public online hosting for your business QR pages, menus, events &amp; flyers.
-                </p>
-                <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[11px] font-bold text-purple-700 dark:text-purple-300">
-                  🚫 <strong>100% Ad-Free:</strong> All AdMob banners, interstitial popups, and ads disappear completely.
+                {selectedTierId === 'basic' && (
+                  <ul className="space-y-1 text-slate-700 dark:text-slate-300 text-[11px] list-disc pl-4">
+                    <li>Remove all ads &amp; unlock Google Drive sync</li>
+                    <li>Unlock cloud sync for QR hosting &amp; <strong>200 MB</strong> cloud storage</li>
+                    <li>Menu / Images (up to 5 photos), Rooms (up to 10 photos), Contacts, Socials, Location &amp; WiFi QR codes</li>
+                    <li className="text-slate-500 dark:text-slate-400">Website &amp; Events sections require Growth / Enterprise</li>
+                  </ul>
+                )}
+                {selectedTierId === 'growth' && (
+                  <ul className="space-y-1 text-slate-700 dark:text-slate-300 text-[11px] list-disc pl-4">
+                    <li>Remove ads &amp; unlock Google Drive sync</li>
+                    <li>Unlock cloud sync for all — all files saved to cloud automatically</li>
+                    <li><strong>1 GB</strong> cloud storage</li>
+                    <li>Upload up to <strong>15 Menu / Images</strong> &amp; <strong>25 Rooms</strong> photos</li>
+                    <li><strong>Create Events</strong> + Menu, Rooms, Contacts, Socials, Location &amp; WiFi QR codes</li>
+                  </ul>
+                )}
+                {selectedTierId === 'enterprise' && (
+                  <ul className="space-y-1 text-slate-700 dark:text-slate-300 text-[11px] list-disc pl-4">
+                    <li>Remove ads, unlock cloud sync (auto-save for all files) &amp; Google Drive sync</li>
+                    <li><strong>100 GB</strong> cloud storage</li>
+                    <li><strong>Free Business Website</strong>: upload up to <strong>30 website photos</strong> &amp; <strong>50 item photos</strong></li>
+                    <li>Upload up to <strong>50 Menu / Images</strong> &amp; <strong>100 Rooms</strong> photos</li>
+                    <li><strong>Create Events</strong> + Menu, Rooms, Contacts, Socials, Location &amp; WiFi QR codes</li>
+                  </ul>
+                )}
+                <p className="text-slate-600 dark:text-slate-400 leading-relaxed text-[11px] pt-1 border-t border-amber-200/70 dark:border-amber-800/50">
+                  Without an active subscription, records stay local on your phone and Website &amp; Events sections remain locked.
                 </p>
               </div>
 

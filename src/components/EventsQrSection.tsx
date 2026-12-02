@@ -28,6 +28,8 @@ import {
   Layers,
   Eye,
   Globe,
+  Lock,
+  Crown,
 } from 'lucide-react';
 import { BusinessProfile, EventQrItem, QRCodeHostedPage } from '../types';
 import { QRHostingService } from '../services/qrHostingService';
@@ -51,6 +53,7 @@ interface EventsQrSectionProps {
   hostedPageId?: string;
   showToast: (msg: string) => void;
   onOpenCustomerView?: (page: QRCodeHostedPage) => void;
+  onNavigateUpgrade?: () => void;
 }
 
 export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
@@ -58,7 +61,23 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
   hostedPageId,
   showToast,
   onOpenCustomerView,
+  onNavigateUpgrade,
 }) => {
+  const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
+  useEffect(() => {
+    const syncEntitlements = () => setEntitlements(StorageService.getEntitlements());
+    window.addEventListener('brivu_subscription_changed', syncEntitlements);
+    window.addEventListener('brivu_auth_changed', syncEntitlements);
+    window.addEventListener('brivu_data_refreshed', syncEntitlements);
+    window.addEventListener('storage', syncEntitlements);
+    return () => {
+      window.removeEventListener('brivu_subscription_changed', syncEntitlements);
+      window.removeEventListener('brivu_auth_changed', syncEntitlements);
+      window.removeEventListener('brivu_data_refreshed', syncEntitlements);
+      window.removeEventListener('storage', syncEntitlements);
+    };
+  }, []);
+
   const isSchoolMode = business?.businessType === 'school';
   const { terms: schoolTerms, activeTerm: activeSchoolTerm } = useSchoolTerms();
   const [items, setItems] = useState<EventQrItem[]>(() => {
@@ -662,6 +681,37 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
         }}
         onBack={() => setIsEditingQrColors(false)}
       />
+    );
+  }
+
+  if (!entitlements.canUseEvents) {
+    return (
+      <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 border border-amber-200 dark:border-amber-800/70 shadow-sm text-center space-y-4">
+        <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+          <Lock className="w-7 h-7" />
+        </div>
+        <div className="space-y-1.5 max-w-md mx-auto">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10px] font-black uppercase tracking-wider">
+            Growth &amp; Enterprise Feature
+          </span>
+          <h2 className="text-lg font-black text-slate-900 dark:text-white">
+            Events Requires Growth or Enterprise
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            Free and Basic plans do not include creating Events QR codes. Upgrade to Growth or Enterprise to unlock Events, automatic cloud &amp; Google Drive sync, 1 GB–100 GB storage, and higher Menu/Image and Rooms photo limits.
+          </p>
+        </div>
+        {onNavigateUpgrade && (
+          <button
+            type="button"
+            onClick={onNavigateUpgrade}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black shadow-md shadow-amber-500/20 active:scale-95 transition cursor-pointer"
+          >
+            <Crown className="w-4 h-4" />
+            <span>Upgrade to Growth</span>
+          </button>
+        )}
+      </div>
     );
   }
 

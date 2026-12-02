@@ -58,6 +58,12 @@ export function CloudBackupScreen({ onBack, onDataRestored }: CloudBackupScreenP
 
   const [quota, setQuota] = useState<StorageQuotaInfo | null>(null);
   const currentLang = StorageService.getProfile()?.language || 'en';
+  const entitlements = StorageService.getEntitlements();
+  const effectiveLimitLabel =
+    quota?.limitLabel ||
+    (quota?.limitMB && quota.limitMB >= 1024
+      ? `${Math.round(quota.limitMB / 1024)} GB`
+      : entitlements.storageLabel);
 
   const [healthStatus, setHealthStatus] = useState<{
     loading: boolean;
@@ -129,6 +135,12 @@ export function CloudBackupScreen({ onBack, onDataRestored }: CloudBackupScreenP
   };
 
   const handleToggleAutoFiles = () => {
+    if (entitlements.autoCloudSync) {
+      const updated = CloudflareService.saveConfig({ autoSaveFiles: true });
+      setCfConfig(updated);
+      showToast('Automatic cloud file saving is always active on Growth & Enterprise plans.');
+      return;
+    }
     const nextVal = cfConfig.autoSaveFiles === false;
     const updated = CloudflareService.saveConfig({ autoSaveFiles: nextVal });
     setCfConfig(updated);
@@ -136,6 +148,12 @@ export function CloudBackupScreen({ onBack, onDataRestored }: CloudBackupScreenP
   };
 
   const handleToggleAutoSync = () => {
+    if (entitlements.autoCloudSync) {
+      const updated = CloudflareService.saveConfig({ autoSyncData: true });
+      setCfConfig(updated);
+      showToast('Automatic cloud sync is always active on Growth & Enterprise plans.');
+      return;
+    }
     const nextVal = cfConfig.autoSyncData === false;
     const updated = CloudflareService.saveConfig({ autoSyncData: nextVal });
     setCfConfig(updated);
@@ -283,7 +301,9 @@ export function CloudBackupScreen({ onBack, onDataRestored }: CloudBackupScreenP
           <div>
             <h2 className="text-lg font-black tracking-tight">Cloud Backup & Storage</h2>
             <p className="text-xs text-orange-100 mt-1 leading-relaxed">
-              Your QR code pages, business hosting info, and QR images sync securely to the cloud (200 MB storage). Receipts, invoices, quotations, and inventory are saved locally on your device and can be backed up to Google Drive.
+              {entitlements.autoCloudSync
+                ? `All your files, receipts, invoices, inventory, customers, and QR data save and sync automatically to cloud storage (${quota?.isUnlimited || StorageService.isCurrentUserAdmin() ? 'Unlimited' : `${effectiveLimitLabel} storage`}) and Google Drive.`
+                : `Your QR code pages, business hosting info, and QR images sync securely to the cloud (${quota?.isUnlimited || StorageService.isCurrentUserAdmin() ? 'Unlimited' : `${effectiveLimitLabel} storage`}). Receipts, invoices, quotations, and inventory are saved locally on your device and can be backed up to Google Drive.`}
             </p>
           </div>
 
@@ -304,21 +324,21 @@ export function CloudBackupScreen({ onBack, onDataRestored }: CloudBackupScreenP
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">
               {quota?.isUnlimited || StorageService.isCurrentUserAdmin()
                 ? 'Cloud Storage (Unlimited)'
-                : t('storage_quota', currentLang) || 'Cloud Storage Quota (200 MB)'}
+                : `Cloud Storage Quota (${effectiveLimitLabel})`}
             </h3>
           </div>
           <span className={`text-xs font-mono font-bold ${quota?.isExceeded && !quota?.isUnlimited ? 'text-rose-600 dark:text-rose-400 font-black' : 'text-slate-500 dark:text-slate-400'}`}>
             {quota
               ? quota.isUnlimited || StorageService.isCurrentUserAdmin()
                 ? `${quota.usedMB} MB / Unlimited`
-                : `${quota.usedMB} MB / 200 MB (${quota.percent}%)`
+                : `${quota.usedMB} MB / ${effectiveLimitLabel} (${quota.percent}%)`
               : 'Calculating...'}
           </span>
         </div>
 
         {quota?.isUnlimited || StorageService.isCurrentUserAdmin() ? (
           <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-            Lifetime admin account active — unlimited cloud storage and QR hosting enabled.
+            Lifetime admin account active — unlimited cloud storage and Enterprise QR hosting enabled.
           </p>
         ) : (
           <>
@@ -340,16 +360,16 @@ export function CloudBackupScreen({ onBack, onDataRestored }: CloudBackupScreenP
                 <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                 <div className="space-y-0.5">
                   <div className="font-black text-rose-900 dark:text-rose-100">
-                    {t('storage_limit_reached', currentLang) || 'Storage Limit Reached (200 MB)'}
+                    Storage Limit Reached ({effectiveLimitLabel})
                   </div>
                   <div className="font-semibold text-rose-800 dark:text-rose-200 leading-relaxed">
-                    {t('storage_limit_warning', currentLang) || 'You have used up your 200mbs so delete some files that are nolonger needed to save new files'}
+                    {quota.warning || `You have used up your ${effectiveLimitLabel} storage so delete some files that are no longer needed to save new files.`}
                   </div>
                 </div>
               </div>
             ) : (
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {t('storage_limit_full_notice', currentLang) || 'Each account has a limit of 200 MB. If your account reaches 200 MB, delete unneeded files to save new files.'}
+                {`Your current plan includes ${effectiveLimitLabel} of cloud storage for QR code photos and hosting assets.`}
               </p>
             )}
           </>
@@ -422,11 +442,18 @@ export function CloudBackupScreen({ onBack, onDataRestored }: CloudBackupScreenP
 
       {/* Automatic Sync Options Card */}
       <div className="bg-white dark:bg-slate-800/90 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
-        <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-700/60">
-          <Sparkles className="w-4 h-4 text-orange-500" />
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">
-            Automatic Sync Options
-          </h3>
+        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-700/60">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-orange-500" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">
+              Automatic Sync Options
+            </h3>
+          </div>
+          {entitlements.autoCloudSync && (
+            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300">
+              Auto-enabled ({entitlements.label})
+            </span>
+          )}
         </div>
 
         <div className="space-y-3.5">
@@ -437,14 +464,16 @@ export function CloudBackupScreen({ onBack, onDataRestored }: CloudBackupScreenP
                 Auto-save Photos & Images
               </span>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Automatically upload business logos and QR hosting photos to cloud storage
+                {entitlements.autoCloudSync
+                  ? `Required & always active on ${entitlements.label} — all files save to cloud automatically`
+                  : 'Automatically upload business logos and QR hosting photos to cloud storage'}
               </span>
             </div>
             <button
               type="button"
               onClick={handleToggleAutoFiles}
               className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors duration-300 cursor-pointer shrink-0 ${
-                cfConfig.autoSaveFiles !== false
+                entitlements.autoCloudSync || cfConfig.autoSaveFiles !== false
                   ? 'bg-orange-500 justify-end'
                   : 'bg-slate-300 dark:bg-slate-600 justify-start'
               }`}
@@ -461,14 +490,16 @@ export function CloudBackupScreen({ onBack, onDataRestored }: CloudBackupScreenP
                 Auto-sync QR & Business Hosting Info
               </span>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Automatically sync QR code pages and business hosting profile to cloud database
+                {entitlements.autoCloudSync
+                  ? `Required & always active on ${entitlements.label} — all changes sync to cloud automatically`
+                  : 'Automatically sync QR code pages and business hosting profile to cloud database'}
               </span>
             </div>
             <button
               type="button"
               onClick={handleToggleAutoSync}
               className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors duration-300 cursor-pointer shrink-0 ${
-                cfConfig.autoSyncData !== false
+                entitlements.autoCloudSync || cfConfig.autoSyncData !== false
                   ? 'bg-orange-500 justify-end'
                   : 'bg-slate-300 dark:bg-slate-600 justify-start'
               }`}

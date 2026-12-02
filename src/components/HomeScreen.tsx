@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   FileText,
   ChevronRight,
   Scan,
+  Lock,
 } from 'lucide-react';
 import { ActiveScreen, BusinessProfile, Receipt, InventoryTab, QrCategoryId } from '../types';
 import { t } from '../utils/i18n';
@@ -10,6 +11,7 @@ import { AdMobNativeAd } from './AdMobNativeAd';
 import { ADMOB_UNITS } from '../services/admobService';
 import { CategoryPhotoIcon, CategoryPhotoKind } from './CategoryPhotoIcon';
 import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
+import { StorageService } from '../services/storage';
 
 interface HomeScreenProps {
   business: BusinessProfile;
@@ -59,6 +61,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const isServicesMode = business?.businessType === 'services';
   const isTransportMode = business?.businessType === 'transport-logistics';
   const isHotelMode = business?.businessType === 'hotels-restaurant';
+
+  const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
+  useEffect(() => {
+    const syncEntitlements = () => setEntitlements(StorageService.getEntitlements());
+    window.addEventListener('brivu_subscription_changed', syncEntitlements);
+    window.addEventListener('brivu_auth_changed', syncEntitlements);
+    window.addEventListener('brivu_data_refreshed', syncEntitlements);
+    window.addEventListener('storage', syncEntitlements);
+    return () => {
+      window.removeEventListener('brivu_subscription_changed', syncEntitlements);
+      window.removeEventListener('brivu_auth_changed', syncEntitlements);
+      window.removeEventListener('brivu_data_refreshed', syncEntitlements);
+      window.removeEventListener('storage', syncEntitlements);
+    };
+  }, []);
 
   const openQrCategory = (category: QrCategoryId) => {
     if (onNavigateToQrCategory) {
@@ -300,24 +317,36 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {/* UNIFIED 3-PER-LINE GRID (No separate Products, Money, or People section gaps) */}
         <div className="grid grid-cols-3 gap-2.5 sm:gap-3 pt-1">
-          {allHomeButtons.map((item) => (
-            <button
-              key={item.id}
-              id={item.id}
-              type="button"
-              onClick={item.onClick}
-              className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-            >
-              <CategoryPhotoIcon
-                kind={item.iconKind}
-                className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                alt={item.label}
-              />
-              <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                {item.label}
-              </span>
-            </button>
-          ))}
+          {allHomeButtons.map((item) => {
+            const isLockedEvents = item.id === 'btn-home-shortcut-events' && !entitlements.canUseEvents;
+            return (
+              <button
+                key={item.id}
+                id={item.id}
+                type="button"
+                onClick={item.onClick}
+                className="relative group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                {isLockedEvents && (
+                  <span
+                    title="Available on Growth & Enterprise plans"
+                    className="absolute top-1.5 right-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 text-[9px] font-black uppercase tracking-tight"
+                  >
+                    <Lock className="w-2.5 h-2.5" />
+                    <span>Growth+</span>
+                  </span>
+                )}
+                <CategoryPhotoIcon
+                  kind={item.iconKind}
+                  className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                  alt={item.label}
+                />
+                <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         {/* BOTTOM TEXT-ICON LINKS: QUOTATION & SCAN QR CODE */}

@@ -38,7 +38,6 @@ import {
   stitchMenuImagesToSingleWebP,
 } from '../utils/imageCompressor';
 import {
-  MAX_MENU_IMAGES,
   getMenuImagePhotoCount,
   countMenuImagePhotos,
 } from '../utils/menuPhotoUtils';
@@ -168,21 +167,38 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     [activePage.menuImages]
   );
 
+  const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
+  useEffect(() => {
+    const refreshPlan = () => setEntitlements(StorageService.getEntitlements());
+    window.addEventListener('brivu_subscription_changed', refreshPlan);
+    window.addEventListener('brivu_auth_changed', refreshPlan);
+    window.addEventListener('brivu_data_refreshed', refreshPlan);
+    window.addEventListener('storage', refreshPlan);
+    return () => {
+      window.removeEventListener('brivu_subscription_changed', refreshPlan);
+      window.removeEventListener('brivu_auth_changed', refreshPlan);
+      window.removeEventListener('brivu_data_refreshed', refreshPlan);
+      window.removeEventListener('storage', refreshPlan);
+    };
+  }, []);
+  const maxMenuImages = entitlements.maxMenuImages;
+
   const totalMenuPhotoCount = useMemo(
     () => countMenuImagePhotos(menuImages),
     [menuImages]
   );
-  const remainingMenuSlots = Math.max(0, MAX_MENU_IMAGES - totalMenuPhotoCount);
+  const remainingMenuSlots = Math.max(0, maxMenuImages - totalMenuPhotoCount);
+  const maxStitchBatch = Math.min(5, remainingMenuSlots);
 
   useEffect(() => {
-    if (stagedStitchPages.length > remainingMenuSlots) {
+    if (stagedStitchPages.length > maxStitchBatch) {
       setStagedStitchPages((prev) => {
-        if (prev.length <= remainingMenuSlots) return prev;
-        prev.slice(remainingMenuSlots).forEach((p) => URL.revokeObjectURL(p.previewUrl));
-        return prev.slice(0, remainingMenuSlots);
+        if (prev.length <= maxStitchBatch) return prev;
+        prev.slice(maxStitchBatch).forEach((p) => URL.revokeObjectURL(p.previewUrl));
+        return prev.slice(0, maxStitchBatch);
       });
     }
-  }, [remainingMenuSlots, stagedStitchPages.length]);
+  }, [maxStitchBatch, stagedStitchPages.length]);
 
   const activeMenuImage: QRBusinessPhoto | undefined = useMemo(() => {
     if (menuImages.length === 0) return undefined;
@@ -431,12 +447,12 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     const files = Array.from(e.target.files || []) as File[];
     if (files.length === 0) return;
 
-    const remainingSlots = MAX_MENU_IMAGES - totalMenuPhotoCount;
+    const remainingSlots = maxMenuImages - totalMenuPhotoCount;
     if (remainingSlots <= 0) {
       showToast(
         isHotelMenuMode
-          ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu photos allowed. Delete or replace an existing menu photo.`
-          : `Limit reached: Maximum ${MAX_MENU_IMAGES} images allowed. Delete or replace an existing image.`
+          ? `Limit reached: Maximum ${maxMenuImages} menu photos allowed on your plan. Delete or replace an existing menu photo.`
+          : `Limit reached: Maximum ${maxMenuImages} images allowed on your plan. Delete or replace an existing image.`
       );
       e.target.value = '';
       return;
@@ -446,8 +462,8 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     if (files.length > remainingSlots) {
       showToast(
         isHotelMenuMode
-          ? `Only ${remainingSlots} more menu photo${remainingSlots === 1 ? '' : 's'} allowed (Max ${MAX_MENU_IMAGES}).`
-          : `Only ${remainingSlots} more image${remainingSlots === 1 ? '' : 's'} allowed (Max ${MAX_MENU_IMAGES}).`
+          ? `Only ${remainingSlots} more menu photo${remainingSlots === 1 ? '' : 's'} allowed (Max ${maxMenuImages}).`
+          : `Only ${remainingSlots} more image${remainingSlots === 1 ? '' : 's'} allowed (Max ${maxMenuImages}).`
       );
     }
 
@@ -571,23 +587,23 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     if (remainingMenuSlots <= 0) {
       showToast(
         isHotelMenuMode
-          ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu photos allowed. Delete or replace an existing menu photo below.`
-          : `Limit reached: Maximum ${MAX_MENU_IMAGES} images allowed. Delete or replace an existing image below.`
+          ? `Limit reached: Maximum ${maxMenuImages} menu photos allowed on your plan. Delete or replace an existing menu photo below.`
+          : `Limit reached: Maximum ${maxMenuImages} images allowed on your plan. Delete or replace an existing image below.`
       );
       return;
     }
 
-    const remaining = Math.max(0, remainingMenuSlots - stagedStitchPages.length);
+    const remaining = Math.max(0, maxStitchBatch - stagedStitchPages.length);
     if (remaining <= 0) {
       showToast(
-        `Maximum ${MAX_MENU_IMAGES} total ${isHotelMenuMode ? 'menu ' : ''}photos allowed (${totalMenuPhotoCount} already uploaded).`
+        `Up to ${maxStitchBatch} photos can be combined on 1 page (${totalMenuPhotoCount}/${maxMenuImages} used).`
       );
       return;
     }
 
     const accepted = files.slice(0, remaining);
     if (files.length > remaining) {
-      showToast(`Only ${remaining} more photo${remaining === 1 ? '' : 's'} allowed (Max ${MAX_MENU_IMAGES} total).`);
+      showToast(`Only ${remaining} more photo${remaining === 1 ? '' : 's'} can be added to this stitched page.`);
     }
 
     const baseTs = Date.now();
@@ -597,7 +613,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
       previewUrl: URL.createObjectURL(file),
       name: file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim() || `Page ${stagedStitchPages.length + idx + 1}`,
     }));
-    setStagedStitchPages((prev) => [...prev, ...added].slice(0, remainingMenuSlots));
+    setStagedStitchPages((prev) => [...prev, ...added].slice(0, maxStitchBatch));
   };
 
   const handleMoveStagedPage = (index: number, direction: -1 | 1) => {
@@ -669,17 +685,17 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
   const handleStitchAndUploadMenu = async () => {
     if (stagedStitchPages.length === 0) {
-      showToast(`Select 2 to ${MAX_MENU_IMAGES} ${isHotelMenuMode ? 'menu ' : ''}photos first.`);
+      showToast(`Select 2 to ${maxStitchBatch} ${isHotelMenuMode ? 'menu ' : ''}photos first.`);
       return;
     }
     const pageCount = stagedStitchPages.length;
-    if (totalMenuPhotoCount >= MAX_MENU_IMAGES || pageCount > remainingMenuSlots) {
+    if (totalMenuPhotoCount >= maxMenuImages || pageCount > remainingMenuSlots) {
       showToast(
-        totalMenuPhotoCount >= MAX_MENU_IMAGES
+        totalMenuPhotoCount >= maxMenuImages
           ? (isHotelMenuMode
-              ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu photos allowed. Delete or replace an existing menu photo below.`
-              : `Limit reached: Maximum ${MAX_MENU_IMAGES} images allowed. Delete or replace an existing image below.`)
-          : `Only ${remainingMenuSlots} photo slot${remainingMenuSlots === 1 ? '' : 's'} remaining (Max ${MAX_MENU_IMAGES} total).`
+              ? `Limit reached: Maximum ${maxMenuImages} menu photos allowed. Delete or replace an existing menu photo below.`
+              : `Limit reached: Maximum ${maxMenuImages} images allowed. Delete or replace an existing image below.`)
+          : `Only ${remainingMenuSlots} photo slot${remainingMenuSlots === 1 ? '' : 's'} remaining (Max ${maxMenuImages} total).`
       );
       return;
     }
@@ -1564,13 +1580,13 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                   {isHotelMenuMode ? 'Menu' : 'Image'}
                 </h2>
                 <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                  {totalMenuPhotoCount}/{MAX_MENU_IMAGES} Max
+                  {totalMenuPhotoCount}/{maxMenuImages} Max
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isHotelMenuMode
-                  ? `Upload up to ${MAX_MENU_IMAGES} menu photos total (one by one, or combined onto 1 scrollable QR page)`
-                  : `Upload up to ${MAX_MENU_IMAGES} images total (one by one, or combined onto 1 scrollable QR page)`}
+                  ? `Upload up to ${maxMenuImages} menu photos total (one by one, or combined onto scrollable QR pages)`
+                  : `Upload up to ${maxMenuImages} images total (one by one, or combined onto scrollable QR pages)`}
               </p>
             </div>
           </div>
@@ -1607,25 +1623,25 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (totalMenuPhotoCount >= MAX_MENU_IMAGES) {
+                if (totalMenuPhotoCount >= maxMenuImages) {
                   showToast(
                     isHotelMenuMode
-                      ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu photos allowed. Delete or replace a menu photo below.`
-                      : `Limit reached: Maximum ${MAX_MENU_IMAGES} images allowed. Delete or replace an image below.`
+                      ? `Limit reached: Maximum ${maxMenuImages} menu photos allowed. Delete or replace a menu photo below.`
+                      : `Limit reached: Maximum ${maxMenuImages} images allowed. Delete or replace an image below.`
                   );
                   return;
                 }
                 menuFileInputRef.current?.click();
               }}
-              disabled={isUploadingMenu || totalMenuPhotoCount >= MAX_MENU_IMAGES}
+              disabled={isUploadingMenu || totalMenuPhotoCount >= maxMenuImages}
               className={`w-full p-6 rounded-2xl border-2 border-dashed transition flex flex-col items-center justify-center gap-2 text-center ${
-                totalMenuPhotoCount >= MAX_MENU_IMAGES
+                totalMenuPhotoCount >= maxMenuImages
                   ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 opacity-70 cursor-not-allowed'
                   : 'border-amber-300 dark:border-amber-800/80 bg-amber-50/50 dark:bg-amber-950/20 hover:bg-amber-50 dark:hover:bg-amber-950/35 hover:border-amber-500 cursor-pointer disabled:opacity-60'
               }`}
             >
               <div className={`w-12 h-12 rounded-2xl text-white flex items-center justify-center shadow-md ${
-                totalMenuPhotoCount >= MAX_MENU_IMAGES
+                totalMenuPhotoCount >= maxMenuImages
                   ? 'bg-slate-400 dark:bg-slate-700 shadow-none'
                   : 'bg-amber-500 shadow-amber-500/20'
               }`}>
@@ -1638,20 +1654,20 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
               <span className="text-sm font-black text-slate-900 dark:text-white">
                 {isUploadingMenu
                   ? (isHotelMenuMode ? 'Uploading menu image...' : 'Uploading image...')
-                  : totalMenuPhotoCount >= MAX_MENU_IMAGES
-                    ? `${isHotelMenuMode ? 'Menu' : 'Image'} Limit Reached (${MAX_MENU_IMAGES}/${MAX_MENU_IMAGES})`
+                  : totalMenuPhotoCount >= maxMenuImages
+                    ? `${isHotelMenuMode ? 'Menu' : 'Image'} Limit Reached (${maxMenuImages}/${maxMenuImages})`
                     : totalMenuPhotoCount > 0
                       ? `Upload Another ${isHotelMenuMode ? 'Menu ' : ''}Image (${remainingMenuSlots} left)`
                       : (isHotelMenuMode ? 'Click to Upload Hotel Menu Image' : 'Click to Upload Image')}
               </span>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {totalMenuPhotoCount >= MAX_MENU_IMAGES
+                {totalMenuPhotoCount >= maxMenuImages
                   ? (isHotelMenuMode
-                      ? `Maximum ${MAX_MENU_IMAGES} menu photos reached. Delete or replace an existing menu photo below.`
-                      : `Maximum ${MAX_MENU_IMAGES} images reached. Delete or replace an existing image below.`)
+                      ? `Maximum ${maxMenuImages} menu photos reached. Delete or replace an existing menu photo below.`
+                      : `Maximum ${maxMenuImages} images reached. Delete or replace an existing image below.`)
                   : (isHotelMenuMode
-                      ? `Supports PNG, JPG or WEBP · Upload up to ${MAX_MENU_IMAGES} menu photos`
-                      : `Supports PNG, JPG or WEBP · Upload up to ${MAX_MENU_IMAGES} images`)}
+                      ? `Supports PNG, JPG or WEBP · Upload up to ${maxMenuImages} menu photos`
+                      : `Supports PNG, JPG or WEBP · Upload up to ${maxMenuImages} images`)}
               </span>
             </button>
           ) : (
@@ -1669,8 +1685,8 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 </div>
                 <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 shrink-0">
                   {remainingMenuSlots === 0
-                    ? `${totalMenuPhotoCount}/${MAX_MENU_IMAGES} Max`
-                    : `${stagedStitchPages.length}/${remainingMenuSlots}`}
+                    ? `${totalMenuPhotoCount}/${maxMenuImages} Max`
+                    : `${stagedStitchPages.length}/${maxStitchBatch}`}
                 </span>
               </div>
 
@@ -1678,14 +1694,14 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 <div className="w-full py-4 px-4 rounded-xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-center space-y-1">
                   <p className="text-xs font-black text-slate-700 dark:text-slate-200">
                     {isHotelMenuMode
-                      ? `Menu Limit Reached (${totalMenuPhotoCount}/${MAX_MENU_IMAGES})`
-                      : `Image Limit Reached (${totalMenuPhotoCount}/${MAX_MENU_IMAGES})`}
+                      ? `Menu Limit Reached (${totalMenuPhotoCount}/${maxMenuImages})`
+                      : `Image Limit Reached (${totalMenuPhotoCount}/${maxMenuImages})`}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Delete a photo card or replace individual pages below to update prices or photos.
                   </p>
                 </div>
-              ) : stagedStitchPages.length < remainingMenuSlots && (
+              ) : stagedStitchPages.length < maxStitchBatch && (
                 <button
                   type="button"
                   onClick={() => stitchFileInputRef.current?.click()}
@@ -1697,10 +1713,10 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                   </div>
                   <span>
                     {stagedStitchPages.length === 0
-                      ? remainingMenuSlots === 1
+                      ? maxStitchBatch === 1
                         ? `Select 1 ${isHotelMenuMode ? 'Menu ' : ''}Photo (1 slot left)`
-                        : `Select 2–${remainingMenuSlots} ${isHotelMenuMode ? 'Menu ' : ''}Photos at Once (or Add Page by Page)`
-                      : `Add More Pages (${remainingMenuSlots - stagedStitchPages.length} left)`}
+                        : `Select 2–${maxStitchBatch} ${isHotelMenuMode ? 'Menu ' : ''}Photos at Once (or Add Page by Page)`
+                      : `Add More Pages (${maxStitchBatch - stagedStitchPages.length} left on this sheet · ${remainingMenuSlots - stagedStitchPages.length} total)`}
                   </span>
                 </button>
               )}
@@ -1814,7 +1830,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
-                  {isHotelMenuMode ? 'Uploaded Menu' : 'Uploaded Images'} ({totalMenuPhotoCount}/{MAX_MENU_IMAGES})
+                  {isHotelMenuMode ? 'Uploaded Menu' : 'Uploaded Images'} ({totalMenuPhotoCount}/{maxMenuImages})
                 </span>
                 <button
                   type="button"

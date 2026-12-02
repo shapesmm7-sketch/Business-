@@ -303,6 +303,9 @@ export class PlayBillingService {
 
       StorageService.saveSubscription(subscription);
       CloudflareService.syncSubscriptionStatusToCloud().catch(() => {});
+      if (tierId === 'growth' || tierId === 'enterprise') {
+        CloudflareService.syncAllToCloudflare().catch(() => {});
+      }
 
       return {
         success: true,
@@ -386,6 +389,9 @@ export class PlayBillingService {
 
         StorageService.saveSubscription(restoredSubscription);
         CloudflareService.syncSubscriptionStatusToCloud().catch(() => {});
+        if (matchedTierId === 'growth' || matchedTierId === 'enterprise') {
+          CloudflareService.syncAllToCloudflare().catch(() => {});
+        }
 
         return {
           restored: true,

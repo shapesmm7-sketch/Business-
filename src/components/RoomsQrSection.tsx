@@ -240,11 +240,47 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
       .catch((err) => console.error(err));
   }, [activeUrl, activeDarkColor, activeLightColor, activeEyeColor]);
 
-  const MAX_ROOMS = 10;
+  const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
+  const MAX_ROOMS = entitlements.maxRooms;
+  const maxRoomPhotos = entitlements.maxRoomPhotos;
+  const maxPhotosPerRoom = entitlements.maxPhotosPerRoom;
+
+  const totalUsedRoomPhotos = useMemo(
+    () => rooms.reduce((sum, r) => sum + (Array.isArray(r.photos) ? r.photos.length : 0), 0),
+    [rooms]
+  );
+
+  const otherRoomsPhotosCount = useMemo(
+    () =>
+      rooms.reduce(
+        (sum, r) =>
+          editingRoom && r.id === editingRoom.id
+            ? sum
+            : sum + (Array.isArray(r.photos) ? r.photos.length : 0),
+        0
+      ),
+    [rooms, editingRoom]
+  );
+  const totalRoomPhotosWithDraft = otherRoomsPhotosCount + formPhotos.length;
+  const remainingTotalRoomPhotoSlots = Math.max(0, maxRoomPhotos - totalRoomPhotosWithDraft);
+
+  useEffect(() => {
+    const syncEntitlements = () => setEntitlements(StorageService.getEntitlements());
+    window.addEventListener('brivu_subscription_changed', syncEntitlements);
+    window.addEventListener('brivu_auth_changed', syncEntitlements);
+    window.addEventListener('brivu_data_refreshed', syncEntitlements);
+    window.addEventListener('storage', syncEntitlements);
+    return () => {
+      window.removeEventListener('brivu_subscription_changed', syncEntitlements);
+      window.removeEventListener('brivu_auth_changed', syncEntitlements);
+      window.removeEventListener('brivu_data_refreshed', syncEntitlements);
+      window.removeEventListener('storage', syncEntitlements);
+    };
+  }, []);
 
   const handleOpenCreateModal = () => {
     if (rooms.length >= MAX_ROOMS) {
-      showToast(`Limit reached: Maximum ${MAX_ROOMS} rooms allowed. Please delete a room to add a new one.`);
+      showToast(`Limit reached: Maximum ${MAX_ROOMS} rooms allowed on your plan. Please delete a room to add a new one.`);
       return;
     }
     setEditingRoom(null);
@@ -295,9 +331,15 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
     const files = Array.from(e.target.files || []) as File[];
     if (files.length === 0) return;
 
-    const availableSlots = 3 - formPhotos.length;
+    const perRoomSlots = maxPhotosPerRoom - formPhotos.length;
+    const totalPlanSlots = maxRoomPhotos - (otherRoomsPhotosCount + formPhotos.length);
+    const availableSlots = Math.min(perRoomSlots, totalPlanSlots);
     if (availableSlots <= 0) {
-      showToast('Maximum of 3 photos per room allowed.');
+      if (totalPlanSlots <= 0) {
+        showToast(`Limit reached: Maximum ${maxRoomPhotos} total room photos allowed on your plan. Delete an existing photo or upgrade.`);
+      } else {
+        showToast(`Maximum of ${maxPhotosPerRoom} photos per room allowed on your plan.`);
+      }
       return;
     }
 
@@ -347,7 +389,8 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
       }
 
       if (uploadedUrls.length > 0) {
-        setFormPhotos((prev) => [...prev, ...uploadedUrls].slice(0, 3));
+        const maxAllowedForRoom = Math.min(maxPhotosPerRoom, Math.max(0, maxRoomPhotos - otherRoomsPhotosCount));
+        setFormPhotos((prev) => [...prev, ...uploadedUrls].slice(0, maxAllowedForRoom));
         showToast(
           cloudUploadedCount > 0
             ? `${uploadedUrls.length} room photo(s) uploaded online!`
@@ -392,6 +435,8 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
         : formAmenities;
     const finalOccupancy = formOccupancy.trim() || '2';
 
+    const maxAllowedForRoom = Math.min(maxPhotosPerRoom, Math.max(0, maxRoomPhotos - otherRoomsPhotosCount));
+
     if (editingRoom) {
       const updatedRoom: RoomQrItem = {
         ...editingRoom,
@@ -402,7 +447,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
         bedType: formBedType.trim() || undefined,
         amenities: finalAmenities,
         description: formDescription.trim() || undefined,
-        photos: formPhotos.slice(0, 3),
+        photos: formPhotos.slice(0, maxAllowedForRoom),
         isAvailable: formIsAvailable,
         whatsappPhone: cleanWaPhone || undefined,
       };
@@ -431,7 +476,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
         bedType: formBedType.trim() || undefined,
         amenities: finalAmenities,
         description: formDescription.trim() || undefined,
-        photos: formPhotos.slice(0, 3),
+        photos: formPhotos.slice(0, maxAllowedForRoom),
         isAvailable: formIsAvailable,
         whatsappPhone: cleanWaPhone || undefined,
         ctaText: 'Book',
@@ -964,7 +1009,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
                 <BedDouble className="w-4 h-4 text-emerald-600" />
-                <span>Your Rooms ({rooms.length}/{MAX_ROOMS})</span>
+                <span>Your Rooms ({rooms.length}/{MAX_ROOMS} · {totalUsedRoomPhotos}/{maxRoomPhotos} photos)</span>
               </h3>
               <button
                 type="button"
@@ -1198,14 +1243,16 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                   </div>
                 </div>
 
-                {/* Room Photos Upload (Up to 3) */}
+                {/* Room Photos Upload (Per-room + Total Plan Limit) */}
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <label className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                       <ImageIcon className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>Room Photos (Up to 3)</span>
+                      <span>Room Photos (Up to {maxPhotosPerRoom}/room)</span>
                     </label>
-                    <span className="text-[11px] font-bold text-slate-400">{formPhotos.length} / 3</span>
+                    <span className="text-[11px] font-bold text-slate-400">
+                      {formPhotos.length}/{maxPhotosPerRoom} · Total {totalRoomPhotosWithDraft}/{maxRoomPhotos}
+                    </span>
                   </div>
 
                   {formPhotos.length > 0 && (
@@ -1229,7 +1276,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                     </div>
                   )}
 
-                  {formPhotos.length < 3 && (
+                  {formPhotos.length < maxPhotosPerRoom && remainingTotalRoomPhotoSlots > 0 ? (
                     <label className="flex items-center justify-center gap-2 p-3.5 rounded-xl border-2 border-dashed border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold cursor-pointer transition">
                       {isUploadingPhoto ? (
                         <>
@@ -1239,7 +1286,9 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                       ) : (
                         <>
                           <Upload className="w-4 h-4" />
-                          <span>Upload Room Photos ({3 - formPhotos.length} left)</span>
+                          <span>
+                            Upload Room Photos ({Math.min(maxPhotosPerRoom - formPhotos.length, remainingTotalRoomPhotoSlots)} left)
+                          </span>
                         </>
                       )}
                       <input
@@ -1251,6 +1300,12 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                         className="hidden"
                       />
                     </label>
+                  ) : (
+                    <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-xl px-3 py-2">
+                      {remainingTotalRoomPhotoSlots <= 0
+                        ? `Total room photo limit reached (${totalRoomPhotosWithDraft}/${maxRoomPhotos}). Delete a photo or upgrade for more room photos.`
+                        : `Room limit reached (${maxPhotosPerRoom}/${maxPhotosPerRoom} photos for this room).`}
+                    </p>
                   )}
                 </div>
 
