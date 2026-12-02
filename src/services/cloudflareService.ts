@@ -586,12 +586,11 @@ export const CloudflareService = {
     }
 
     const userEmail = this.getUserEmail();
-    const isMenuUpload = (options.folder || '').toLowerCase() === 'menu' && Boolean(options.force);
     const fallbackOwnerKey = (options.ownerKey || '').trim();
-    if (!userEmail && !(isMenuUpload && fallbackOwnerKey)) {
+    if (!userEmail) {
       return {
         success: false,
-        message: 'Please sign in with Google to host your menu photo online.',
+        message: 'Please sign in first before uploading QR code or menu photos to cloud.',
       };
     }
 

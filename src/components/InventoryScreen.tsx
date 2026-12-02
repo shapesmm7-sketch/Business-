@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { saveJsPdf, saveFile, ensureStoragePermission } from '../services/fileSaver';
 import { t } from '../utils/i18n';
 import {
+  Printer,
   PlusCircle,
   Tag,
   LayoutGrid,
@@ -96,6 +97,7 @@ import {
   AppSettings,
   SectorRecord,
   AdditionalFeeItem,
+  Receipt,
 } from '../types';
 import { StorageService } from '../services/storage';
 import { AdMobService, ADMOB_UNITS } from '../services/admobService';
@@ -106,6 +108,8 @@ import { StaffManageModal } from './StaffManageModal';
 import { AgentManageModal } from './AgentManageModal';
 import { PhoneInputField } from './PhoneInputField';
 import { jsPDF } from 'jspdf';
+import { BluetoothPrinterService } from '../services/bluetoothPrinterService';
+import { PdfGenerator } from '../services/pdfGenerator';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { CategoryPhotoIcon, CategoryPhotoKind } from './CategoryPhotoIcon';
 import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
@@ -441,6 +445,93 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [editSaleCustomer, setEditSaleCustomer] = useState<string>('');
   const [editSaleUnitId, setEditSaleUnitId] = useState<string>('');
   const [editSaleServedByWorkerId, setEditSaleServedByWorkerId] = useState<string>('');
+
+  const convertSaleToReceipt = (sale: InventorySale): Receipt => {
+    const currency = business?.currency || 'UGX';
+    const receiptNumber = sale.itemId ? (sale.itemId.startsWith('#') ? sale.itemId : `#${sale.itemId}`) : `#${sale.id.slice(-5)}`;
+    return {
+      id: sale.id,
+      documentType: 'receipt',
+      receiptNumber,
+      createdAt: sale.createdAt || `${sale.date}T00:00:00.000Z`,
+      customerName: sale.customerName || undefined,
+      items: [
+        {
+          id: `item-${sale.id}`,
+          name: sale.productName,
+          quantity: sale.quantity,
+          unitPrice: sale.sellingPrice,
+          subtotal: sale.totalPrice,
+          unitName: sale.unitName,
+          conversionToBase: sale.conversionToBase,
+          baseUnitsDeducted: sale.baseUnitsDeducted,
+        },
+      ],
+      total: sale.totalPrice,
+      subtotal: sale.totalPrice,
+      amountPaid: sale.totalPrice,
+      balance: 0,
+      paymentStatus: 'paid',
+      paymentMethod: 'Cash',
+      discount: 0,
+      discountType: 'fixed',
+      discountAmount: 0,
+      template: 'modern',
+      servedByName: sale.servedByName || undefined,
+      servedByWorkerId: sale.servedByWorkerId || undefined,
+      businessSnapshot: {
+        name: business?.name || 'Brivu Business',
+        phone: business?.phone || '',
+        email: business?.email || '',
+        address: business?.address || '',
+        currency,
+      },
+    };
+  };
+
+  const handlePrintSaleRecord = async (sale: InventorySale) => {
+    const receipt = convertSaleToReceipt(sale);
+    const rawPrinter = StorageService.getSavedThermalPrinter();
+    const savedPrinter =
+      rawPrinter && rawPrinter.id && rawPrinter.id !== 'system-default' ? rawPrinter : undefined;
+
+    if (savedPrinter) {
+      showToast(`Sending to ${savedPrinter.name}...`);
+      try {
+        const res = await BluetoothPrinterService.printReceipt(savedPrinter, receipt);
+        if (res.success) {
+          showToast(res.message || `Printed successfully to ${savedPrinter.name}!`);
+          return;
+        }
+      } catch {}
+    }
+    const resSys = await BluetoothPrinterService.printWithSystemDialog(receipt);
+    if (!resSys.success) {
+      showToast(resSys.message || 'Unable to open print dialog.');
+    }
+  };
+
+  const handleDownloadSaleRecord = async (sale: InventorySale) => {
+    const receipt = convertSaleToReceipt(sale);
+    try {
+      const res = await PdfGenerator.downloadPdf(receipt);
+      showToast(res.message);
+    } catch (err: any) {
+      showToast(err?.message || 'Error generating PDF download');
+    }
+  };
+
+  const handleShareSaleRecord = async (sale: InventorySale) => {
+    const receipt = convertSaleToReceipt(sale);
+    try {
+      const res = await PdfGenerator.shareReceiptPdf(receipt);
+      if (!res.shared) {
+        showToast(res.message || 'Share dismissed');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Error sharing sale receipt');
+    }
+  };
 
   const handleStartEditSale = (sale: InventorySale) => {
     setEditingSale(sale);
@@ -8113,10 +8204,34 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5 sm:gap-2">
-                          <span className="font-extrabold text-sm font-mono text-slate-900 dark:text-white">
+                        <div className="flex items-center gap-1 sm:gap-1.5">
+                          <span className="font-extrabold text-sm font-mono text-slate-900 dark:text-white mr-1">
                             {currency} {sale.totalPrice.toLocaleString()}
                           </span>
+                          <button
+                            type="button"
+                            onClick={() => handlePrintSaleRecord(sale)}
+                            className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition rounded-lg"
+                            title="Print receipt"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadSaleRecord(sale)}
+                            className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition rounded-lg"
+                            title="Download PDF receipt"
+                          >
+                            <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleShareSaleRecord(sale)}
+                            className="p-1.5 text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 transition rounded-lg"
+                            title="Share PDF receipt"
+                          >
+                            <Share2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleStartEditSale(sale)}
