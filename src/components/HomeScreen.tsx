@@ -208,33 +208,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     },
   ];
 
-  const renderGridSection = (title: string, items: HomeGridButton[]) => (
-    <div className="space-y-2.5">
-      <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
-        {title}
-      </h3>
-      <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-        {items.map((item) => (
-          <button
-            key={item.id}
-            id={item.id}
-            type="button"
-            onClick={item.onClick}
-            className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-          >
-            <CategoryPhotoIcon
-              kind={item.iconKind}
-              className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-              alt={item.label}
-            />
-            <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-              {item.label}
-            </span>
-          </button>
-        ))}
-      </div>
-    </div>
-  );
+  const allHomeButtons: HomeGridButton[] = [
+    ...productsButtons,
+    ...moneyButtons,
+    ...peopleButtons,
+  ];
 
   return (
     <div className="space-y-4 pt-1 pb-36 sm:pb-40 animate-fadeIn max-w-2xl mx-auto">
@@ -320,11 +298,26 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </button>
         </div>
 
-        {/* ORGANIZED SECTIONS: PRODUCTS, MONEY, PEOPLE (3 per line) */}
-        <div className="space-y-4 pt-1">
-          {renderGridSection(t('products_category', lang) || 'PRODUCTS', productsButtons)}
-          {renderGridSection(t('money_category', lang) || 'MONEY', moneyButtons)}
-          {renderGridSection(t('people_category', lang) || 'PEOPLE', peopleButtons)}
+        {/* UNIFIED 3-PER-LINE GRID (No separate Products, Money, or People section gaps) */}
+        <div className="grid grid-cols-3 gap-2.5 sm:gap-3 pt-1">
+          {allHomeButtons.map((item) => (
+            <button
+              key={item.id}
+              id={item.id}
+              type="button"
+              onClick={item.onClick}
+              className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <CategoryPhotoIcon
+                kind={item.iconKind}
+                className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                alt={item.label}
+              />
+              <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                {item.label}
+              </span>
+            </button>
+          ))}
         </div>
 
         {/* BOTTOM TEXT-ICON LINKS: QUOTATION & SCAN QR CODE */}

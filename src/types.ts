@@ -809,6 +809,8 @@ export interface QRBusinessPhoto {
   category?: string;
   badge?: string;
   version?: number;
+  pageCount?: number;
+  pageUrls?: string[];
 }
 
 export interface QRBusinessSocialLink {

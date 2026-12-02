@@ -31,7 +31,17 @@ import {
 import { BusinessProfile, QRBusinessPhoto, QRCodeHostedPage } from '../types';
 import { QRHostingService } from '../services/qrHostingService';
 import { CloudflareService } from '../services/cloudflareService';
-import { compressImageFile, stitchMenuImagesToSingleWebP } from '../utils/imageCompressor';
+import {
+  compressImageFile,
+  compressImageToWebP,
+  splitStitchedMenuImage,
+  stitchMenuImagesToSingleWebP,
+} from '../utils/imageCompressor';
+import {
+  MAX_MENU_IMAGES,
+  getMenuImagePhotoCount,
+  countMenuImagePhotos,
+} from '../utils/menuPhotoUtils';
 import { saveFile, shareContent } from '../services/fileSaver';
 import { StorageService } from '../services/storage';
 import { QRCodeColorEditorScreen } from './QRCodeColorEditorScreen';
@@ -72,6 +82,9 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
   const stitchFileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceFileInputRef = useRef<HTMLInputElement | null>(null);
   const replacingTargetRef = useRef<QRBusinessPhoto | null>(null);
+  const replacePageFileInputRef = useRef<HTMLInputElement | null>(null);
+  const replacingPageTargetRef = useRef<{ photo: QRBusinessPhoto; pageIndex: number } | null>(null);
+  const recoveredLegacyIdsRef = useRef<Set<string>>(new Set());
 
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [qrLabel, setQrLabel] = useState<string>('');
@@ -84,7 +97,9 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
   >([]);
   const [stitchMenuTitle, setStitchMenuTitle] = useState<string>('');
   const [reuploadingId, setReuploadingId] = useState<string | null>(null);
+  const [reuploadingPageKey, setReuploadingPageKey] = useState<string | null>(null);
   const [previewCacheBust, setPreviewCacheBust] = useState<Record<string, number>>({});
+  const [pageCacheBust, setPageCacheBust] = useState<Record<string, number>>({});
   const [isEditingColors, setIsEditingColors] = useState<boolean>(false);
   const [isGettingGps, setIsGettingGps] = useState<boolean>(false);
   const [lightboxImg, setLightboxImg] = useState<{ url: string; title: string } | null>(null);
@@ -152,6 +167,22 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     () => (Array.isArray(activePage.menuImages) ? activePage.menuImages : []),
     [activePage.menuImages]
   );
+
+  const totalMenuPhotoCount = useMemo(
+    () => countMenuImagePhotos(menuImages),
+    [menuImages]
+  );
+  const remainingMenuSlots = Math.max(0, MAX_MENU_IMAGES - totalMenuPhotoCount);
+
+  useEffect(() => {
+    if (stagedStitchPages.length > remainingMenuSlots) {
+      setStagedStitchPages((prev) => {
+        if (prev.length <= remainingMenuSlots) return prev;
+        prev.slice(remainingMenuSlots).forEach((p) => URL.revokeObjectURL(p.previewUrl));
+        return prev.slice(0, remainingMenuSlots);
+      });
+    }
+  }, [remainingMenuSlots, stagedStitchPages.length]);
 
   const activeMenuImage: QRBusinessPhoto | undefined = useMemo(() => {
     if (menuImages.length === 0) return undefined;
@@ -342,6 +373,48 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     return `${img.url}${img.url.includes('?') ? '&' : '?'}v=${bust}`;
   };
 
+  const getMenuPageThumbSrc = (img: QRBusinessPhoto, pageUrl: string, pageIndex: number): string => {
+    const bust = pageCacheBust[`${img.id}:${pageIndex}`] || previewCacheBust[img.id] || img.version;
+    if (!bust || !/^https?:\/\//i.test(pageUrl)) return pageUrl;
+    return `${pageUrl}${pageUrl.includes('?') ? '&' : '?'}v=${bust}`;
+  };
+
+  // Lazily recover individual pages from already-uploaded legacy combined ("N-in-1 Page") entries
+  useEffect(() => {
+    if (mode !== 'menu' || menuImages.length === 0) return;
+    let cancelled = false;
+
+    const recoverLegacyPages = async () => {
+      for (const img of menuImages) {
+        const expectedCount = getMenuImagePhotoCount(img);
+        if (
+          expectedCount >= 2 &&
+          (!Array.isArray(img.pageUrls) || img.pageUrls.length === 0) &&
+          !recoveredLegacyIdsRef.current.has(img.id)
+        ) {
+          recoveredLegacyIdsRef.current.add(img.id);
+          const srcUrl = img.version && /^https?:\/\//i.test(img.url)
+            ? `${img.url}${img.url.includes('?') ? '&' : '?'}v=${img.version}`
+            : img.url;
+          const pages = await splitStitchedMenuImage(srcUrl, expectedCount);
+          if (cancelled) return;
+          if (pages && pages.length === expectedCount) {
+            const currentList = Array.isArray(activePage.menuImages) ? activePage.menuImages : menuImages;
+            const nextList = currentList.map((m) =>
+              m.id === img.id ? { ...m, pageCount: expectedCount, pageUrls: pages } : m
+            );
+            onUpdatePage({ menuImages: nextList }, false, true);
+          }
+        }
+      }
+    };
+
+    recoverLegacyPages();
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, menuImages, activePage.menuImages, onUpdatePage]);
+
   const handleSelectActiveMenuImage = (imgId: string) => {
     setSelectedMenuImgId(imgId);
     if (menuImages.length > 1) {
@@ -353,14 +426,12 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     }
   };
 
-  const MAX_MENU_IMAGES = 5;
-
   // Upload one or more Hotel Menu Images directly to online image hosting so QR encodes the image URL itself
   const handleMenuImagesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []) as File[];
     if (files.length === 0) return;
 
-    const remainingSlots = MAX_MENU_IMAGES - menuImages.length;
+    const remainingSlots = MAX_MENU_IMAGES - totalMenuPhotoCount;
     if (remainingSlots <= 0) {
       showToast(
         isHotelMenuMode
@@ -445,7 +516,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
       if (newlyUploaded.length > 0) {
         newlyUploaded.forEach((img) => img.url && StorageService.unmarkQrAssetDeleted(img.url));
         const lastUploadedId = newlyUploaded[newlyUploaded.length - 1].id;
-        const updatedList = [...menuImages, ...newlyUploaded].slice(0, MAX_MENU_IMAGES).map((m) => ({
+        const updatedList = [...menuImages, ...newlyUploaded].map((m) => ({
           ...m,
           badge: m.id === lastUploadedId ? 'active' : undefined,
         }));
@@ -497,15 +568,26 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     e.target.value = '';
     if (files.length === 0) return;
 
-    const remaining = MAX_MENU_IMAGES - stagedStitchPages.length;
+    if (remainingMenuSlots <= 0) {
+      showToast(
+        isHotelMenuMode
+          ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu photos allowed. Delete or replace an existing menu photo below.`
+          : `Limit reached: Maximum ${MAX_MENU_IMAGES} images allowed. Delete or replace an existing image below.`
+      );
+      return;
+    }
+
+    const remaining = Math.max(0, remainingMenuSlots - stagedStitchPages.length);
     if (remaining <= 0) {
-      showToast(`Maximum ${MAX_MENU_IMAGES} photos can be combined onto 1 ${isHotelMenuMode ? 'menu ' : ''}page.`);
+      showToast(
+        `Maximum ${MAX_MENU_IMAGES} total ${isHotelMenuMode ? 'menu ' : ''}photos allowed (${totalMenuPhotoCount} already uploaded).`
+      );
       return;
     }
 
     const accepted = files.slice(0, remaining);
     if (files.length > remaining) {
-      showToast(`Only ${remaining} more photo${remaining === 1 ? '' : 's'} can fit on this page (Max ${MAX_MENU_IMAGES}).`);
+      showToast(`Only ${remaining} more photo${remaining === 1 ? '' : 's'} allowed (Max ${MAX_MENU_IMAGES} total).`);
     }
 
     const baseTs = Date.now();
@@ -515,7 +597,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
       previewUrl: URL.createObjectURL(file),
       name: file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim() || `Page ${stagedStitchPages.length + idx + 1}`,
     }));
-    setStagedStitchPages((prev) => [...prev, ...added].slice(0, MAX_MENU_IMAGES));
+    setStagedStitchPages((prev) => [...prev, ...added].slice(0, remainingMenuSlots));
   };
 
   const handleMoveStagedPage = (index: number, direction: -1 | 1) => {
@@ -543,23 +625,67 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     setStitchMenuTitle('');
   };
 
+  const fetchImageAsBlob = async (src: string): Promise<Blob> => {
+    if (!src) throw new Error('Missing page image');
+    if (src.startsWith('data:')) {
+      const res = await fetch(src);
+      return res.blob();
+    }
+    const sep = src.includes('?') ? '&' : '?';
+    const bustedUrl = `${src}${sep}v=${Date.now()}`;
+    try {
+      const res = await fetch(bustedUrl, { mode: 'cors', cache: 'no-store' });
+      if (res.ok) {
+        return await res.blob();
+      }
+    } catch {
+      // Fallback to canvas load below
+    }
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, w);
+        canvas.height = Math.max(1, h);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas unavailable'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        canvas.toBlob(
+          (blob) => (blob ? resolve(blob) : reject(new Error('Failed to encode image'))),
+          'image/webp',
+          0.9
+        );
+      };
+      img.onerror = () => reject(new Error('Could not load existing page image'));
+      img.src = bustedUrl;
+    });
+  };
+
   const handleStitchAndUploadMenu = async () => {
     if (stagedStitchPages.length === 0) {
-      showToast(`Select 2 to 5 ${isHotelMenuMode ? 'menu ' : ''}photos first.`);
+      showToast(`Select 2 to ${MAX_MENU_IMAGES} ${isHotelMenuMode ? 'menu ' : ''}photos first.`);
       return;
     }
-    if (menuImages.length >= MAX_MENU_IMAGES) {
+    const pageCount = stagedStitchPages.length;
+    if (totalMenuPhotoCount >= MAX_MENU_IMAGES || pageCount > remainingMenuSlots) {
       showToast(
-        isHotelMenuMode
-          ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu entries allowed. Delete an existing menu card first.`
-          : `Limit reached: Maximum ${MAX_MENU_IMAGES} image entries allowed. Delete an existing image card first.`
+        totalMenuPhotoCount >= MAX_MENU_IMAGES
+          ? (isHotelMenuMode
+              ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu photos allowed. Delete or replace an existing menu photo below.`
+              : `Limit reached: Maximum ${MAX_MENU_IMAGES} images allowed. Delete or replace an existing image below.`)
+          : `Only ${remainingMenuSlots} photo slot${remainingMenuSlots === 1 ? '' : 's'} remaining (Max ${MAX_MENU_IMAGES} total).`
       );
       return;
     }
 
     setIsUploadingMenu(true);
     const uploadTs = Date.now();
-    const pageCount = stagedStitchPages.length;
     const isCombined = pageCount >= 2;
 
     try {
@@ -572,10 +698,21 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
       let uploadMime = stagedStitchPages[0].file.type || 'image/jpeg';
       let fallbackDataUri = '';
       let sizeKb = 0;
+      let compressedPages: Array<{ dataUri: string; blob: Blob; mimeType: string }> = [];
 
       if (isCombined) {
+        compressedPages = await Promise.all(
+          stagedStitchPages.map((p) =>
+            compressImageToWebP(p.file, {
+              maxDimension: 1100,
+              quality: 0.84,
+              mimeType: 'image/webp',
+              maxBytes: 220 * 1024,
+            })
+          )
+        );
         const stitched = await stitchMenuImagesToSingleWebP(
-          stagedStitchPages.map((p) => p.file)
+          compressedPages.map((p) => p.blob)
         );
         uploadData = stitched.blob;
         uploadMime = stitched.mimeType;
@@ -615,6 +752,40 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
         lastUploadError = err?.message || 'Upload failed';
       }
 
+      let pageUrls: string[] | undefined;
+      if (isCombined && compressedPages.length === pageCount) {
+        if (imageUrl && /^https?:\/\//i.test(imageUrl)) {
+          const uploadedPages = await Promise.all(
+            compressedPages.map(async (cp, idx) => {
+              try {
+                const pageSlotId = `${slotId}_p${idx}`;
+                const pRes = await CloudflareService.uploadFile({
+                  data: cp.blob,
+                  filename: `${pageSlotId}.webp`,
+                  mimeType: cp.mimeType || 'image/webp',
+                  folder: 'menu',
+                  force: true,
+                  slotId: pageSlotId,
+                  ownerKey: activePage.id,
+                  skipOptimization: true,
+                });
+                if (pRes.success && pRes.url) {
+                  const resolvedPageUrl = resolvePublicImageUrl(pRes.url) || pRes.url;
+                  StorageService.unmarkQrAssetDeleted(resolvedPageUrl);
+                  return resolvedPageUrl;
+                }
+              } catch {
+                // Keep compressed dataUri fallback so per-page replace still works offline
+              }
+              return cp.dataUri;
+            })
+          );
+          pageUrls = uploadedPages;
+        } else {
+          pageUrls = compressedPages.map((cp) => cp.dataUri);
+        }
+      }
+
       if (!imageUrl) {
         if (fallbackDataUri) {
           imageUrl = fallbackDataUri;
@@ -638,13 +809,15 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           url: imageUrl,
           title: stitchMenuTitle.trim() || defaultTitle,
           category: isCombined ? `${pageCount}-in-1 Page` : undefined,
+          pageCount: isCombined ? pageCount : undefined,
+          pageUrls,
           version: uploadTs,
           badge: 'active',
         };
         const updatedList = [
           ...menuImages.map((m) => ({ ...m, badge: undefined })),
           newEntry,
-        ].slice(0, MAX_MENU_IMAGES);
+        ];
 
         const updatedPage: QRCodeHostedPage = {
           ...activePage,
@@ -687,6 +860,168 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     }
   };
 
+  // Replace ONE individual page inside a combined multi-page card, re-stitch, and keep the exact same QR link
+  const handleReplaceStitchedPageSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetInfo = replacingPageTargetRef.current;
+    e.target.value = '';
+    if (!file || !targetInfo) return;
+
+    const { photo: targetImg, pageIndex } = targetInfo;
+    const currentPages = Array.isArray(targetImg.pageUrls) ? targetImg.pageUrls : [];
+    if (pageIndex < 0 || pageIndex >= currentPages.length) {
+      replacingPageTargetRef.current = null;
+      return;
+    }
+
+    const pageOpKey = `${targetImg.id}:${pageIndex}`;
+    setReuploadingPageKey(pageOpKey);
+    setReuploadingId(targetImg.id);
+
+    try {
+      const compressedNew = await compressImageToWebP(file, {
+        maxDimension: 1100,
+        quality: 0.84,
+        mimeType: 'image/webp',
+        maxBytes: 220 * 1024,
+      });
+
+      const pageBlobs = await Promise.all(
+        currentPages.map((pUrl, idx) =>
+          idx === pageIndex ? Promise.resolve(compressedNew.blob) : fetchImageAsBlob(pUrl)
+        )
+      );
+
+      const reStitched = await stitchMenuImagesToSingleWebP(pageBlobs);
+      const replaceTs = Date.now();
+      const isHostedMain =
+        Boolean(targetImg.url) &&
+        (/^https?:\/\//i.test(targetImg.url) || targetImg.url.includes('/api/files/'));
+
+      let nextMainUrl = reStitched.dataUri;
+      const nextPageUrls = [...currentPages];
+      nextPageUrls[pageIndex] = compressedNew.dataUri;
+      let sameKey = true;
+
+      if (isHostedMain) {
+        const existingMainKey = extractR2KeyFromUrl(targetImg.url);
+        const mainSlotId = extractMenuSlotIdFromKey(existingMainKey) || targetImg.id || 'menu_main';
+        const existingPageUrl = currentPages[pageIndex] || '';
+        const existingPageKey = extractR2KeyFromUrl(existingPageUrl);
+        const pageSlotId = extractMenuSlotIdFromKey(existingPageKey) || `${mainSlotId}_p${pageIndex}`;
+
+        const [mainRes, pageRes] = await Promise.all([
+          CloudflareService.uploadFile({
+            data: reStitched.blob,
+            filename: `${mainSlotId}.webp`,
+            mimeType: reStitched.mimeType || 'image/webp',
+            folder: 'menu',
+            force: true,
+            customKey: existingMainKey,
+            slotId: mainSlotId,
+            ownerKey: activePage.id,
+            skipOptimization: true,
+          }),
+          CloudflareService.uploadFile({
+            data: compressedNew.blob,
+            filename: `${pageSlotId}.webp`,
+            mimeType: compressedNew.mimeType || 'image/webp',
+            folder: 'menu',
+            force: true,
+            customKey: existingPageKey,
+            slotId: pageSlotId,
+            ownerKey: activePage.id,
+            skipOptimization: true,
+          }),
+        ]);
+
+        if (!mainRes.success || !mainRes.url) {
+          const isAuthErr = /auth|sign in|logged/i.test(mainRes.message || '');
+          showToast(
+            isAuthErr
+              ? `Sign in with Google at the top bar to replace Page ${pageIndex + 1} on your live QR.`
+              : mainRes.message || `Could not replace Page ${pageIndex + 1}. Check internet connection.`
+          );
+          return;
+        }
+
+        const returnedUrl = resolvePublicImageUrl(mainRes.url) || mainRes.url;
+        const returnedKey = mainRes.key || extractR2KeyFromUrl(returnedUrl);
+        sameKey =
+          Boolean(existingMainKey && returnedKey) &&
+          normalizeR2KeyForCompare(existingMainKey) === normalizeR2KeyForCompare(returnedKey);
+
+        if (!sameKey && targetImg.url && (/^https?:\/\//i.test(targetImg.url) || targetImg.url.includes('/api/files/'))) {
+          StorageService.markQrAssetDeleted(targetImg.url);
+          await CloudflareService.deleteFile(targetImg.url).catch(() => {});
+        }
+
+        nextMainUrl = sameKey ? targetImg.url : returnedUrl;
+        StorageService.unmarkQrAssetDeleted(nextMainUrl);
+
+        if (pageRes.success && pageRes.url) {
+          const resolvedPageUrl = resolvePublicImageUrl(pageRes.url) || pageRes.url;
+          const returnedPageKey = pageRes.key || extractR2KeyFromUrl(resolvedPageUrl);
+          const samePageKey =
+            Boolean(existingPageKey && returnedPageKey) &&
+            normalizeR2KeyForCompare(existingPageKey) === normalizeR2KeyForCompare(returnedPageKey);
+          nextPageUrls[pageIndex] = samePageKey && existingPageUrl ? existingPageUrl : resolvedPageUrl;
+          StorageService.unmarkQrAssetDeleted(nextPageUrls[pageIndex]);
+        }
+      }
+
+      const updated = menuImages.map((m) =>
+        m.id === targetImg.id
+          ? {
+              ...m,
+              url: nextMainUrl,
+              pageCount: nextPageUrls.length,
+              pageUrls: nextPageUrls,
+              version: replaceTs,
+              badge: 'active',
+            }
+          : {
+              ...m,
+              badge: undefined,
+            }
+      );
+
+      const updatedPage: QRCodeHostedPage = {
+        ...activePage,
+        menuImages: updated,
+        email: resolvedAuthEmail || activePage.email,
+        userEmail: resolvedAuthEmail || activePage.userEmail,
+        updatedAt: new Date().toISOString(),
+      };
+
+      onUpdatePage({ menuImages: updated }, false, true);
+      setSelectedMenuImgId(targetImg.id);
+      setPreviewCacheBust((prev) => ({ ...prev, [targetImg.id]: replaceTs }));
+      setPageCacheBust((prev) => ({ ...prev, [pageOpKey]: replaceTs }));
+
+      if (isHostedMain) {
+        await Promise.allSettled([
+          CloudflareService.saveSingleQrPage(updatedPage, resolvedAuthEmail || undefined, { immediate: true }),
+          CloudflareService.syncAllToCloudflare(undefined, { immediate: true }),
+        ]);
+        showToast(
+          sameKey
+            ? `Page ${pageIndex + 1} replaced! Your QR code & link stayed the same.`
+            : `Page ${pageIndex + 1} replaced & menu updated!`
+        );
+      } else {
+        showToast(`Page ${pageIndex + 1} replaced locally!`);
+      }
+    } catch (err) {
+      console.error('Replace individual page failed:', err);
+      showToast(`Could not replace Page ${pageIndex + 1}. Please check internet connection and try again.`);
+    } finally {
+      setReuploadingPageKey(null);
+      setReuploadingId(null);
+      replacingPageTargetRef.current = null;
+    }
+  };
+
   // Replace an existing menu photo: deletes old photo (or overwrites exact slot) & shows new photo immediately
   const handleReplaceMenuImageSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -723,6 +1058,18 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           await CloudflareService.deleteFile(targetImg.url).catch(() => {});
         }
 
+        // Clean up any individual sub-pages if a combined multi-page entry was replaced with a single photo
+        if (Array.isArray(targetImg.pageUrls)) {
+          await Promise.allSettled(
+            targetImg.pageUrls.map(async (pUrl) => {
+              if (pUrl && (/^https?:\/\//i.test(pUrl) || pUrl.includes('/api/files/'))) {
+                StorageService.markQrAssetDeleted(pUrl);
+                await CloudflareService.deleteFile(pUrl).catch(() => {});
+              }
+            })
+          );
+        }
+
         const newPublicUrl = sameKey ? targetImg.url : returnedUrl;
         StorageService.unmarkQrAssetDeleted(newPublicUrl);
         const replaceTs = Date.now();
@@ -731,6 +1078,9 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
             ? {
                 ...m,
                 url: newPublicUrl,
+                category: undefined,
+                pageCount: undefined,
+                pageUrls: undefined,
                 version: replaceTs,
                 badge: 'active',
               }
@@ -779,23 +1129,57 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     if (!img.url || /^https?:\/\//i.test(img.url)) return;
     setReuploadingId(img.id);
     try {
-      const isStitchedLocal = Boolean(img.category && img.category.includes('in-1'));
+      const isStitchedLocal = getMenuImagePhotoCount(img) >= 2 || Boolean(img.category && img.category.includes('in-1'));
+      const slotId = img.id || 'menu_main';
       const uploadRes = await CloudflareService.uploadFile({
         data: img.url,
         filename: `${(img.title || 'menu').replace(/[^a-zA-Z0-9]/g, '_')}.webp`,
         mimeType: 'image/webp',
         folder: 'menu',
         force: true,
-        slotId: img.id || 'menu_main',
+        slotId,
         ownerKey: activePage.id,
         skipOptimization: isStitchedLocal,
       });
       if (uploadRes.success && uploadRes.url) {
         const publicUrl = resolvePublicImageUrl(uploadRes.url) || uploadRes.url;
         StorageService.unmarkQrAssetDeleted(publicUrl);
+
+        let hostedPageUrls = img.pageUrls;
+        if (Array.isArray(img.pageUrls) && img.pageUrls.length > 0) {
+          hostedPageUrls = await Promise.all(
+            img.pageUrls.map(async (pUrl, idx) => {
+              if (/^https?:\/\//i.test(pUrl)) return pUrl;
+              try {
+                const pageSlotId = `${slotId}_p${idx}`;
+                const pRes = await CloudflareService.uploadFile({
+                  data: pUrl,
+                  filename: `${pageSlotId}.webp`,
+                  mimeType: 'image/webp',
+                  folder: 'menu',
+                  force: true,
+                  slotId: pageSlotId,
+                  ownerKey: activePage.id,
+                  skipOptimization: true,
+                });
+                if (pRes.success && pRes.url) {
+                  const resolved = resolvePublicImageUrl(pRes.url) || pRes.url;
+                  StorageService.unmarkQrAssetDeleted(resolved);
+                  return resolved;
+                }
+              } catch {
+                // Keep local URI fallback
+              }
+              return pUrl;
+            })
+          );
+        }
+
         const hostTs = Date.now();
         const updated = menuImages.map((m) =>
-          m.id === img.id ? { ...m, url: publicUrl, version: hostTs, badge: 'active' } : { ...m, badge: undefined }
+          m.id === img.id
+            ? { ...m, url: publicUrl, pageUrls: hostedPageUrls, version: hostTs, badge: 'active' }
+            : { ...m, badge: undefined }
         );
         const updatedPage: QRCodeHostedPage = {
           ...activePage,
@@ -852,13 +1236,21 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     const target = menuImageToDelete;
     const id = target.id;
     const targetUrl = target.url || '';
-    if (targetUrl) {
-      const stillUsedElsewhere = menuImages.some((img) => img.id !== id && img.url === targetUrl);
-      if (!stillUsedElsewhere) {
-        StorageService.markQrAssetDeleted(targetUrl);
-      }
-    }
+    const urlsToClean = [
+      ...(targetUrl ? [targetUrl] : []),
+      ...(Array.isArray(target.pageUrls) ? target.pageUrls : []),
+    ].filter(Boolean);
+
     const remaining = menuImages.filter((img) => img.id !== id);
+    urlsToClean.forEach((u) => {
+      const stillUsedElsewhere = remaining.some(
+        (img) => img.url === u || (Array.isArray(img.pageUrls) && img.pageUrls.includes(u))
+      );
+      if (!stillUsedElsewhere) {
+        StorageService.markQrAssetDeleted(u);
+      }
+    });
+
     const updated = remaining.map((m, idx) => ({
       ...m,
       badge: idx === 0 ? 'active' : m.badge === 'active' ? undefined : m.badge,
@@ -877,12 +1269,18 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     setMenuImageToDelete(null);
     showToast(isHotelMenuMode ? 'Menu image deleted' : 'Image deleted');
 
-    if (targetUrl && (/^https?:\/\//i.test(targetUrl) || targetUrl.includes('/api/files/'))) {
-      const stillUsedElsewhere = remaining.some((img) => img.url === targetUrl);
-      if (!stillUsedElsewhere) {
-        await CloudflareService.deleteFile(targetUrl).catch(() => {});
-      }
-    }
+    await Promise.allSettled(
+      urlsToClean.map(async (u) => {
+        if (/^https?:\/\//i.test(u) || u.includes('/api/files/')) {
+          const stillUsedElsewhere = remaining.some(
+            (img) => img.url === u || (Array.isArray(img.pageUrls) && img.pageUrls.includes(u))
+          );
+          if (!stillUsedElsewhere) {
+            await CloudflareService.deleteFile(u).catch(() => {});
+          }
+        }
+      })
+    );
     await Promise.allSettled([
       CloudflareService.saveSingleQrPage(updatedPage, resolvedAuthEmail || undefined, { immediate: true }),
       CloudflareService.syncAllToCloudflare(undefined, { immediate: true }),
@@ -1145,6 +1543,13 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
         className="hidden"
         onChange={handleReplaceMenuImageSelected}
       />
+      <input
+        ref={replacePageFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleReplaceStitchedPageSelected}
+      />
 
       {/* MENU / IMAGE SECTION: Upload Hosted Photo */}
       {mode === 'menu' && (
@@ -1159,13 +1564,13 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                   {isHotelMenuMode ? 'Menu' : 'Image'}
                 </h2>
                 <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                  {menuImages.length}/{MAX_MENU_IMAGES} Max
+                  {totalMenuPhotoCount}/{MAX_MENU_IMAGES} Max
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isHotelMenuMode
-                  ? `Upload up to ${MAX_MENU_IMAGES} menu photos one by one, or combine up to ${MAX_MENU_IMAGES} pages onto 1 scrollable QR page`
-                  : `Upload up to ${MAX_MENU_IMAGES} photos one by one, or combine up to ${MAX_MENU_IMAGES} images onto 1 scrollable QR page`}
+                  ? `Upload up to ${MAX_MENU_IMAGES} menu photos total (one by one, or combined onto 1 scrollable QR page)`
+                  : `Upload up to ${MAX_MENU_IMAGES} images total (one by one, or combined onto 1 scrollable QR page)`}
               </p>
             </div>
           </div>
@@ -1202,7 +1607,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (menuImages.length >= MAX_MENU_IMAGES) {
+                if (totalMenuPhotoCount >= MAX_MENU_IMAGES) {
                   showToast(
                     isHotelMenuMode
                       ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu photos allowed. Delete or replace a menu photo below.`
@@ -1212,15 +1617,15 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 }
                 menuFileInputRef.current?.click();
               }}
-              disabled={isUploadingMenu || menuImages.length >= MAX_MENU_IMAGES}
+              disabled={isUploadingMenu || totalMenuPhotoCount >= MAX_MENU_IMAGES}
               className={`w-full p-6 rounded-2xl border-2 border-dashed transition flex flex-col items-center justify-center gap-2 text-center ${
-                menuImages.length >= MAX_MENU_IMAGES
+                totalMenuPhotoCount >= MAX_MENU_IMAGES
                   ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 opacity-70 cursor-not-allowed'
                   : 'border-amber-300 dark:border-amber-800/80 bg-amber-50/50 dark:bg-amber-950/20 hover:bg-amber-50 dark:hover:bg-amber-950/35 hover:border-amber-500 cursor-pointer disabled:opacity-60'
               }`}
             >
               <div className={`w-12 h-12 rounded-2xl text-white flex items-center justify-center shadow-md ${
-                menuImages.length >= MAX_MENU_IMAGES
+                totalMenuPhotoCount >= MAX_MENU_IMAGES
                   ? 'bg-slate-400 dark:bg-slate-700 shadow-none'
                   : 'bg-amber-500 shadow-amber-500/20'
               }`}>
@@ -1233,14 +1638,14 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
               <span className="text-sm font-black text-slate-900 dark:text-white">
                 {isUploadingMenu
                   ? (isHotelMenuMode ? 'Uploading menu image...' : 'Uploading image...')
-                  : menuImages.length >= MAX_MENU_IMAGES
+                  : totalMenuPhotoCount >= MAX_MENU_IMAGES
                     ? `${isHotelMenuMode ? 'Menu' : 'Image'} Limit Reached (${MAX_MENU_IMAGES}/${MAX_MENU_IMAGES})`
-                    : menuImages.length > 0
-                      ? `Upload Another ${isHotelMenuMode ? 'Menu ' : ''}Image (${MAX_MENU_IMAGES - menuImages.length} left)`
+                    : totalMenuPhotoCount > 0
+                      ? `Upload Another ${isHotelMenuMode ? 'Menu ' : ''}Image (${remainingMenuSlots} left)`
                       : (isHotelMenuMode ? 'Click to Upload Hotel Menu Image' : 'Click to Upload Image')}
               </span>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {menuImages.length >= MAX_MENU_IMAGES
+                {totalMenuPhotoCount >= MAX_MENU_IMAGES
                   ? (isHotelMenuMode
                       ? `Maximum ${MAX_MENU_IMAGES} menu photos reached. Delete or replace an existing menu photo below.`
                       : `Maximum ${MAX_MENU_IMAGES} images reached. Delete or replace an existing image below.`)
@@ -1259,29 +1664,32 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                       : 'Combine 2–5 Images into 1 Scrollable Page'}
                   </p>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    Stitched on your device into 1 compact image &amp; 1 QR link — customers scroll smoothly to view all pages without logging in.
+                    Stitched on your device into 1 compact image &amp; 1 QR link — and you can replace any individual page anytime.
                   </p>
                 </div>
                 <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 shrink-0">
-                  {stagedStitchPages.length}/{MAX_MENU_IMAGES}
+                  {remainingMenuSlots === 0
+                    ? `${totalMenuPhotoCount}/${MAX_MENU_IMAGES} Max`
+                    : `${stagedStitchPages.length}/${remainingMenuSlots}`}
                 </span>
               </div>
 
-              {stagedStitchPages.length < MAX_MENU_IMAGES && (
+              {remainingMenuSlots <= 0 ? (
+                <div className="w-full py-4 px-4 rounded-xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-center space-y-1">
+                  <p className="text-xs font-black text-slate-700 dark:text-slate-200">
+                    {isHotelMenuMode
+                      ? `Menu Limit Reached (${totalMenuPhotoCount}/${MAX_MENU_IMAGES})`
+                      : `Image Limit Reached (${totalMenuPhotoCount}/${MAX_MENU_IMAGES})`}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Delete a photo card or replace individual pages below to update prices or photos.
+                  </p>
+                </div>
+              ) : stagedStitchPages.length < remainingMenuSlots && (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (menuImages.length >= MAX_MENU_IMAGES) {
-                      showToast(
-                        isHotelMenuMode
-                          ? `Limit reached: Maximum ${MAX_MENU_IMAGES} menu entries allowed. Delete an existing menu below first.`
-                          : `Limit reached: Maximum ${MAX_MENU_IMAGES} image entries allowed. Delete an existing image below first.`
-                      );
-                      return;
-                    }
-                    stitchFileInputRef.current?.click();
-                  }}
-                  disabled={isUploadingMenu || menuImages.length >= MAX_MENU_IMAGES}
+                  onClick={() => stitchFileInputRef.current?.click()}
+                  disabled={isUploadingMenu || remainingMenuSlots <= 0}
                   className="w-full py-4 px-4 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 hover:bg-amber-50 dark:hover:bg-amber-950/30 text-slate-900 dark:text-white font-bold text-xs flex flex-col items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                 >
                   <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-xs">
@@ -1289,8 +1697,10 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                   </div>
                   <span>
                     {stagedStitchPages.length === 0
-                      ? `Select 2–${MAX_MENU_IMAGES} ${isHotelMenuMode ? 'Menu ' : ''}Photos at Once (or Add Page by Page)`
-                      : `Add More Pages (${MAX_MENU_IMAGES - stagedStitchPages.length} left)`}
+                      ? remainingMenuSlots === 1
+                        ? `Select 1 ${isHotelMenuMode ? 'Menu ' : ''}Photo (1 slot left)`
+                        : `Select 2–${remainingMenuSlots} ${isHotelMenuMode ? 'Menu ' : ''}Photos at Once (or Add Page by Page)`
+                      : `Add More Pages (${remainingMenuSlots - stagedStitchPages.length} left)`}
                   </span>
                 </button>
               )}
@@ -1404,7 +1814,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
-                  {isHotelMenuMode ? 'Uploaded Menu' : 'Uploaded Images'} ({menuImages.length}/{MAX_MENU_IMAGES})
+                  {isHotelMenuMode ? 'Uploaded Menu' : 'Uploaded Images'} ({totalMenuPhotoCount}/{MAX_MENU_IMAGES})
                 </span>
                 <button
                   type="button"
@@ -1420,11 +1830,16 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 {menuImages.map((img, idx) => {
                   const isSelectedForQr = activeMenuImage?.id === img.id;
                   const isHostedLink = /^https?:\/\//i.test(img.url || '');
+                  const photoCount = getMenuImagePhotoCount(img);
+                  const isCombinedEntry = photoCount >= 2;
+                  const hasIndividualPages = Array.isArray(img.pageUrls) && img.pageUrls.length >= 2;
                   return (
                     <div
                       key={img.id}
                       onClick={() => handleSelectActiveMenuImage(img.id)}
                       className={`p-2.5 rounded-2xl border space-y-2 transition cursor-pointer ${
+                        isCombinedEntry ? 'sm:col-span-2' : ''
+                      } ${
                         isSelectedForQr
                           ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-400 dark:border-amber-600 ring-2 ring-amber-400/30'
                           : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
@@ -1441,9 +1856,9 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                             Active QR
                           </span>
                         )}
-                        {img.category && (
+                        {(img.category || isCombinedEntry) && (
                           <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/70 text-white text-[10px] font-bold backdrop-blur-xs">
-                            {img.category}
+                            {img.category || `${photoCount}-in-1 Page`} · {photoCount} photos
                           </span>
                         )}
                         <button
@@ -1481,6 +1896,76 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                         </button>
                       </div>
 
+                      {/* Replace individual pages inside a combined multi-page upload one by one */}
+                      {isCombinedEntry && hasIndividualPages && (
+                        <div
+                          className="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-amber-200/80 dark:border-amber-800/60 space-y-2"
+                          onClick={(ev) => ev.stopPropagation()}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-black text-amber-800 dark:text-amber-300">
+                              Replace Individual Pages ({img.pageUrls!.length} Pages)
+                            </span>
+                            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                              Keeps same QR link
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+                            {img.pageUrls!.map((pUrl, pIdx) => {
+                              const pKey = `${img.id}:${pIdx}`;
+                              const isReplacingThisPage = reuploadingPageKey === pKey;
+                              const thumbSrc = getMenuPageThumbSrc(img, pUrl, pIdx);
+                              return (
+                                <div
+                                  key={pKey}
+                                  className="p-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-1.5"
+                                >
+                                  <div className="relative aspect-[3/4] rounded-lg overflow-hidden bg-slate-200 dark:bg-slate-900">
+                                    <img
+                                      src={thumbSrc}
+                                      alt={`Page ${pIdx + 1}`}
+                                      className="w-full h-full object-cover object-top"
+                                    />
+                                    <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-black">
+                                      P{pIdx + 1}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLightboxImg({
+                                          url: thumbSrc,
+                                          title: `${img.title || 'Menu'} - Page ${pIdx + 1}`,
+                                        })
+                                      }
+                                      className="absolute top-1 right-1 p-1 rounded bg-black/60 text-white cursor-pointer"
+                                      title={`Zoom Page ${pIdx + 1}`}
+                                    >
+                                      <Maximize2 className="w-2.5 h-2.5" />
+                                    </button>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      replacingPageTargetRef.current = { photo: img, pageIndex: pIdx };
+                                      replacePageFileInputRef.current?.click();
+                                    }}
+                                    disabled={reuploadingId === img.id || Boolean(reuploadingPageKey)}
+                                    className="w-full py-1 px-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-50"
+                                  >
+                                    {isReplacingThisPage ? (
+                                      <Loader2 className="w-3 h-3 animate-spin text-amber-600" />
+                                    ) : (
+                                      <RefreshCw className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                                    )}
+                                    <span>Replace P{pIdx + 1}</span>
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Replace photo while keeping the same single QR link */}
                       <div className="flex flex-col gap-1.5" onClick={(ev) => ev.stopPropagation()}>
                         {!isHostedLink && (
@@ -1507,13 +1992,15 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                           disabled={reuploadingId === img.id}
                           className="w-full py-1.5 px-2.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60"
                         >
-                          {reuploadingId === img.id ? (
+                          {reuploadingId === img.id && !reuploadingPageKey ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
                             <RefreshCw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                           )}
                           <span>
-                            {isHostedLink ? 'Replace Photo (Keep Same Link)' : 'Replace Photo'}
+                            {isCombinedEntry
+                              ? (isHostedLink ? 'Replace All with 1 Photo (Keep Same Link)' : 'Replace All with 1 Photo')
+                              : (isHostedLink ? 'Replace Photo (Keep Same Link)' : 'Replace Photo')}
                           </span>
                         </button>
                       </div>

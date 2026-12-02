@@ -14,6 +14,7 @@ import { CategoryPhotoIcon } from './CategoryPhotoIcon';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { AdMobNativeAd } from './AdMobNativeAd';
 import { ADMOB_UNITS } from '../services/admobService';
+import { countMenuImagePhotos } from '../utils/menuPhotoUtils';
 
 interface HotelMenuScreenProps {
   business: BusinessProfile;
@@ -48,7 +49,7 @@ export const HotelMenuScreen: React.FC<HotelMenuScreenProps> = ({
     };
   }, []);
 
-  const menuPhotosCount = hostedPage?.menuImages?.length || 0;
+  const menuPhotosCount = countMenuImagePhotos(hostedPage?.menuImages);
   const menuItemsCount = hostedPage?.menuItems?.length || 0;
   const businessPhotosCount = hostedPage?.photos?.length || 0;
   const wifiName = (hostedPage?.wifiName || '').trim();

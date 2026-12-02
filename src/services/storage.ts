@@ -4116,7 +4116,12 @@ export const StorageService = {
         updatedPage.photos.forEach((ph) => ph?.url && this.unmarkQrAssetDeleted(ph.url));
       }
       if (Array.isArray(updatedPage.menuImages)) {
-        updatedPage.menuImages.forEach((mi) => mi?.url && this.unmarkQrAssetDeleted(mi.url));
+        updatedPage.menuImages.forEach((mi) => {
+          if (mi?.url) this.unmarkQrAssetDeleted(mi.url);
+          if (Array.isArray(mi?.pageUrls)) {
+            mi.pageUrls.forEach((pu) => pu && this.unmarkQrAssetDeleted(pu));
+          }
+        });
       }
       if (Array.isArray(updatedPage.menuItems)) {
         updatedPage.menuItems.forEach((it) => it?.photoUrl && this.unmarkQrAssetDeleted(it.photoUrl));
@@ -4868,7 +4873,14 @@ export const StorageService = {
         collectQrUrl(p?.coverImage);
         if (p?.logo && p.logo.toLowerCase().includes('qr_logo')) collectQrUrl(p.logo);
         if (Array.isArray(p?.photos)) p.photos.forEach((ph) => collectQrUrl(ph?.url));
-        if (Array.isArray(p?.menuImages)) p.menuImages.forEach((mi) => collectQrUrl(mi?.url));
+        if (Array.isArray(p?.menuImages)) {
+          p.menuImages.forEach((mi) => {
+            collectQrUrl(mi?.url);
+            if (Array.isArray(mi?.pageUrls)) {
+              mi.pageUrls.forEach((pu) => collectQrUrl(pu));
+            }
+          });
+        }
         if (Array.isArray(p?.menuItems)) p.menuItems.forEach((it) => collectQrUrl(it?.photoUrl));
       }
       for (const ev of localEvents) {

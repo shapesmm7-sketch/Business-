@@ -1865,6 +1865,9 @@ function collectQrAssetKeysAndPageIds(
   if (Array.isArray(obj.menuImages)) {
     for (const m of obj.menuImages) {
       addIfQrUrl(typeof m === 'string' ? m : m?.url, true);
+      if (m && Array.isArray(m.pageUrls)) {
+        for (const pu of m.pageUrls) addIfQrUrl(pu, true);
+      }
     }
   }
   if (Array.isArray(obj.menuItems)) {
@@ -2475,6 +2478,11 @@ export function sanitizePublicQrPage(rawPage: any): any {
         badge: p?.badge || undefined,
         caption: p?.caption || undefined,
         version: typeof p?.version === 'number' ? p.version : undefined,
+        pageCount: typeof p?.pageCount === 'number' && p.pageCount > 1 ? p.pageCount : undefined,
+        pageUrls:
+          Array.isArray(p?.pageUrls) && p.pageUrls.length > 0
+            ? p.pageUrls.filter((u: any) => typeof u === 'string' && u.trim() !== '')
+            : undefined,
       };
     });
 

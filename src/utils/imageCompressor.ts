@@ -375,3 +375,138 @@ export async function stitchMenuImagesToSingleWebP(
   };
 }
 
+/**
+ * Recovers individual pages from a stitched multi-page WebP image by detecting
+ * the #F5F1EB gap bands between stacked pages. Returns null if the segment
+ * count does not match expectedCount so partial/inaccurate splits never occur.
+ */
+export async function splitStitchedMenuImage(
+  srcUrl: string,
+  expectedCount: number
+): Promise<string[] | null> {
+  if (!srcUrl || expectedCount < 2) return null;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(null);
+          return;
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const imgData = ctx.getImageData(0, 0, w, h).data;
+        // Estimate horizontal padding (top row #F5F1EB margins)
+        const sampleXStart = Math.min(w - 1, Math.max(4, Math.round(w * 0.04)));
+        const sampleXEnd = Math.max(sampleXStart + 1, w - sampleXStart);
+        const stepX = Math.max(1, Math.floor((sampleXEnd - sampleXStart) / 48));
+
+        const isBgPixel = (r: number, g: number, b: number) =>
+          Math.abs(r - 245) <= 10 && Math.abs(g - 241) <= 10 && Math.abs(b - 235) <= 10;
+
+        const rowIsGap: boolean[] = new Array(h);
+        for (let y = 0; y < h; y++) {
+          let bgHits = 0;
+          let total = 0;
+          const rowOffset = y * w * 4;
+          for (let x = sampleXStart; x < sampleXEnd; x += stepX) {
+            const idx = rowOffset + x * 4;
+            if (isBgPixel(imgData[idx], imgData[idx + 1], imgData[idx + 2])) {
+              bgHits++;
+            }
+            total++;
+          }
+          rowIsGap[y] = total > 0 && bgHits / total >= 0.94;
+        }
+
+        const segments: Array<{ y1: number; y2: number }> = [];
+        let inSeg = false;
+        let segStart = 0;
+        for (let y = 0; y < h; y++) {
+          if (!rowIsGap[y] && !inSeg) {
+            inSeg = true;
+            segStart = y;
+          } else if (rowIsGap[y] && inSeg) {
+            if (y - segStart >= 40) {
+              segments.push({ y1: segStart, y2: y - 1 });
+            }
+            inSeg = false;
+          }
+        }
+        if (inSeg && h - segStart >= 40) {
+          segments.push({ y1: segStart, y2: h - 1 });
+        }
+
+        if (segments.length !== expectedCount) {
+          resolve(null);
+          return;
+        }
+
+        // Detect horizontal left/right padding around the middle of the first segment
+        const midY = Math.round((segments[0].y1 + segments[0].y2) / 2);
+        const midOffset = midY * w * 4;
+        let leftPad = 0;
+        while (
+          leftPad < Math.round(w * 0.1) &&
+          isBgPixel(imgData[midOffset + leftPad * 4], imgData[midOffset + leftPad * 4 + 1], imgData[midOffset + leftPad * 4 + 2])
+        ) {
+          leftPad++;
+        }
+        let rightPad = 0;
+        while (
+          rightPad < Math.round(w * 0.1) &&
+          isBgPixel(
+            imgData[midOffset + (w - 1 - rightPad) * 4],
+            imgData[midOffset + (w - 1 - rightPad) * 4 + 1],
+            imgData[midOffset + (w - 1 - rightPad) * 4 + 2]
+          )
+        ) {
+          rightPad++;
+        }
+
+        const cropX = Math.max(0, leftPad);
+        const cropW = Math.max(1, w - cropX - rightPad);
+
+        const pages: string[] = [];
+        for (const seg of segments) {
+          const segH = Math.max(1, seg.y2 - seg.y1 + 1);
+          const pageCanvas = document.createElement('canvas');
+          pageCanvas.width = cropW;
+          pageCanvas.height = segH;
+          const pCtx = pageCanvas.getContext('2d');
+          if (!pCtx) {
+            resolve(null);
+            return;
+          }
+          pCtx.drawImage(canvas, cropX, seg.y1, cropW, segH, 0, 0, cropW, segH);
+          let uri = pageCanvas.toDataURL('image/webp', 0.86);
+          if (!uri.startsWith('data:image/webp')) {
+            uri = pageCanvas.toDataURL('image/jpeg', 0.86);
+          }
+          pages.push(uri);
+        }
+
+        resolve(pages);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = srcUrl;
+  });
+}
+
+

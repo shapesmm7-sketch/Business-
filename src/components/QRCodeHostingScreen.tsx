@@ -53,6 +53,7 @@ import { QRHostingService } from '../services/qrHostingService';
 import { PlayBillingService } from '../services/playBillingService';
 import { AdMobService, ADMOB_UNITS } from '../services/admobService';
 import { AdMobNativeAd } from './AdMobNativeAd';
+import { countMenuImagePhotos } from '../utils/menuPhotoUtils';
 import { compressImageFile } from '../utils/imageCompressor';
 import { QRCodeColorEditorScreen } from './QRCodeColorEditorScreen';
 import { PhoneInputField } from './PhoneInputField';
@@ -2361,7 +2362,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                     alt="Menu"
                   />
                   <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                    Menu{(activePage?.menuImages?.length || 0) > 0 ? ` (${activePage.menuImages!.length})` : ''}
+                    Menu{countMenuImagePhotos(activePage?.menuImages) > 0 ? ` (${countMenuImagePhotos(activePage?.menuImages)})` : ''}
                   </span>
                 </button>
               </>
@@ -2378,7 +2379,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   alt="Image"
                 />
                 <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                  Image{(activePage?.menuImages?.length || 0) > 0 ? ` (${activePage.menuImages!.length})` : ''}
+                  Image{countMenuImagePhotos(activePage?.menuImages) > 0 ? ` (${countMenuImagePhotos(activePage?.menuImages)})` : ''}
                 </span>
               </button>
             )}

@@ -1176,7 +1176,18 @@ export const CloudflareService = {
       let recoveredCoverUrl: string | undefined;
       let recoveredLogoUrl: string | undefined;
       const r2GalleryPhotos: Array<{ id: string; url: string; title: string; description: string }> = [];
-      const r2MenuImages: Array<{ id: string; url: string; title: string; badge?: string; version?: number }> = [];
+      const r2MenuImages: Array<{
+        id: string;
+        url: string;
+        title: string;
+        badge?: string;
+        version?: number;
+        category?: string;
+        pageCount?: number;
+        pageUrls?: string[];
+        _slotBase?: string;
+      }> = [];
+      const r2MenuSubPages = new Map<string, Array<{ idx: number; url: string }>>();
       const seenUrls = new Set<string>();
       const seenMenuUrls = new Set<string>();
 
@@ -1202,6 +1213,19 @@ export const CloudflareService = {
             seenMenuUrls.add(file.url);
             seenMenuUrls.add(publicMenuUrl);
             StorageService.unmarkQrAssetDeleted(publicMenuUrl);
+
+            const leafName = (keyLower.split('/').pop() || fname).split('?')[0];
+            const subPageMatch = leafName.match(/^(.+?)_p(\d+)\.(webp|png|jpe?g|gif)$/i);
+            if (subPageMatch) {
+              const parentSlot = subPageMatch[1];
+              const pageIdx = Number(subPageMatch[2]);
+              const list = r2MenuSubPages.get(parentSlot) || [];
+              list.push({ idx: pageIdx, url: publicMenuUrl });
+              r2MenuSubPages.set(parentSlot, list);
+              continue;
+            }
+
+            const slotBase = leafName.replace(/\.(webp|png|jpe?g|gif)$/i, '');
             const isMain = fname.includes('menu_main') || r2MenuImages.length === 0;
             const upTs = file.uploadedAt ? new Date(file.uploadedAt).getTime() || Date.now() : Date.now();
             r2MenuImages.push({
@@ -1210,6 +1234,7 @@ export const CloudflareService = {
               title: isMain ? 'Menu Photo' : `Menu Page ${r2MenuImages.length + 1}`,
               badge: isMain ? 'active' : undefined,
               version: upTs,
+              _slotBase: slotBase,
             });
           }
           continue;
@@ -1225,7 +1250,22 @@ export const CloudflareService = {
         }
       }
 
-      if (r2GalleryPhotos.length === 0 && r2MenuImages.length === 0 && !recoveredCoverUrl && !recoveredLogoUrl) {
+      // Attach any recovered individual sub-pages back onto their parent stitched menu entry
+      const finalizedR2MenuImages = r2MenuImages.map(({ _slotBase, ...rest }) => {
+        const subPages = _slotBase ? r2MenuSubPages.get(_slotBase) : undefined;
+        if (subPages && subPages.length >= 2) {
+          const orderedUrls = [...subPages].sort((a, b) => a.idx - b.idx).map((s) => s.url);
+          return {
+            ...rest,
+            category: `${orderedUrls.length}-in-1 Page`,
+            pageCount: orderedUrls.length,
+            pageUrls: orderedUrls,
+          };
+        }
+        return rest;
+      });
+
+      if (r2GalleryPhotos.length === 0 && finalizedR2MenuImages.length === 0 && !recoveredCoverUrl && !recoveredLogoUrl) {
         return { recoveredCount: 0, updated: false };
       }
 
@@ -1258,8 +1298,8 @@ export const CloudflareService = {
 
         const existingMenuImgs = Array.isArray(page.menuImages) ? page.menuImages.filter((m) => Boolean(m && m.url)) : [];
         let nextMenuImages = existingMenuImgs;
-        if (existingMenuImgs.length === 0 && r2MenuImages.length > 0) {
-          nextMenuImages = r2MenuImages.slice(0, 5);
+        if (existingMenuImgs.length === 0 && finalizedR2MenuImages.length > 0) {
+          nextMenuImages = finalizedR2MenuImages.slice(0, 5);
           totalRecovered += nextMenuImages.length;
           didUpdate = true;
         }
