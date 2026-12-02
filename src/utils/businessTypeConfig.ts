@@ -76,9 +76,9 @@ export interface BusinessTypeConfig {
 export const BUSINESS_TYPE_LIST: BusinessTypeConfig[] = [
   {
     id: 'hotels-restaurant',
-    label: 'Hotels & Restaurant',
+    label: 'Hotels/Restaurants & Bar',
     shortDesc: 'Hotels, restaurants, bars, lodges, apartments & Airbnb',
-    headerSubtitle: 'Hotels & Restaurant',
+    headerSubtitle: 'Hotels/Restaurants & Bar',
     showHotelMenu: true,
     qrBannerSubtitle: 'Photos, menu, rooms & guest WiFi QR',
     qrWebsiteDesc: 'Create menu items or add photos & files to launch a live website via link or QR code',
