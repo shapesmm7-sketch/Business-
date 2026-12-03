@@ -110,6 +110,19 @@ const STATUS_BADGE_MAP: Record<GuestVisit['status'], string> = {
   'No Show': 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700',
 };
 
+const QUICK_AMENITY_PRESETS = [
+  'Extra towels',
+  'Extra pillows',
+  'Blankets',
+  'Toiletries',
+  'Drinking water',
+  'Room cleaning',
+  'Laundry',
+  'Wi-Fi assistance',
+  'Air conditioning',
+  'Room service',
+];
+
 export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
   business,
   currency,
@@ -181,19 +194,6 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
     performedByName: activeOperator?.name || 'Owner',
   });
 
-  // Venue Switcher
-  const handleSelectVenue = (nextVenue: HospitalityVenueType) => {
-    const updated: BusinessProfile = {
-      ...business,
-      hospitalityVenueType: nextVenue,
-    };
-    StorageService.saveProfile(updated);
-    onBusinessUpdated(updated);
-    const label =
-      HOSPITALITY_VENUES.find((v) => v.id === nextVenue)?.shortLabel || nextVenue;
-    showToast(`Switched Guests workspace to ${label} mode`);
-  };
-
   // Dashboard Filters & Search
   const [activeFilter, setActiveFilter] = useState<GuestDashboardFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -250,6 +250,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
   const [regRequestTitle, setRegRequestTitle] = useState<string>('');
   const [regRequestPriority, setRegRequestPriority] = useState<GuestRequestPriority>('Normal');
   const [regSelectedAmenities, setRegSelectedAmenities] = useState<string[]>([]);
+  const [manualAmenityInput, setManualAmenityInput] = useState<string>('');
 
   // Active Modals
   const [viewingGuest, setViewingGuest] = useState<Customer | null>(null);
@@ -1480,29 +1481,9 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
           </div>
         </div>
 
-        {/* Venue Mode Switcher & Acting Staff Desk Selector */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
-          <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-            {HOSPITALITY_VENUES.map((v) => {
-              const active = venueType === v.id;
-              return (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => handleSelectVenue(v.id)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
-                    active
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {v.shortLabel}
-                </button>
-              );
-            })}
-          </div>
-
-          {workers.length > 0 && (
+        {/* Acting Staff Desk Selector */}
+        {workers.length > 0 && (
+          <div className="flex items-center justify-end pt-2.5 border-t border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-1.5">
               <UserCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" />
               <select
@@ -1520,8 +1501,8 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                 ))}
               </select>
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* Prominent Guest Management Action Button */}
         <div className="flex items-center pt-1">
@@ -2388,22 +2369,22 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                   </div>
 
                   {isHotel && (
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
                       <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block">
                         Quick Amenities to Include
                       </span>
                       <div className="flex flex-wrap gap-1.5">
-                        {amenityCatalog.slice(0, 10).map((item) => {
-                          const picked = regSelectedAmenities.includes(item.name);
+                        {QUICK_AMENITY_PRESETS.map((amenityName) => {
+                          const picked = regSelectedAmenities.includes(amenityName);
                           return (
                             <button
-                              key={item.id}
+                              key={amenityName}
                               type="button"
                               onClick={() =>
                                 setRegSelectedAmenities((prev) =>
                                   picked
-                                    ? prev.filter((n) => n !== item.name)
-                                    : [...prev, item.name]
+                                    ? prev.filter((n) => n !== amenityName)
+                                    : [...prev, amenityName]
                                 )
                               }
                               className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
@@ -2413,11 +2394,72 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                               }`}
                             >
                               {picked ? '✓ ' : '+ '}
-                              {item.name}
+                              {amenityName}
                             </button>
                           );
                         })}
                       </div>
+
+                      {/* Manual Amenity Input */}
+                      <div className="pt-1.5 flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={manualAmenityInput}
+                          onChange={(e) => setManualAmenityInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (manualAmenityInput.trim()) {
+                                const val = manualAmenityInput.trim();
+                                if (!regSelectedAmenities.includes(val)) {
+                                  setRegSelectedAmenities((prev) => [...prev, val]);
+                                }
+                                setManualAmenityInput('');
+                              }
+                            }
+                          }}
+                          placeholder="Type custom amenity and press Add..."
+                          className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (manualAmenityInput.trim()) {
+                              const val = manualAmenityInput.trim();
+                              if (!regSelectedAmenities.includes(val)) {
+                                setRegSelectedAmenities((prev) => [...prev, val]);
+                              }
+                              setManualAmenityInput('');
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shrink-0"
+                        >
+                          Add Amenity
+                        </button>
+                      </div>
+
+                      {/* Selected Custom / Manual Amenities Badge List */}
+                      {regSelectedAmenities.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {regSelectedAmenities.map((item) => (
+                            <span
+                              key={item}
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold"
+                            >
+                              <span>{item}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRegSelectedAmenities((prev) => prev.filter((n) => n !== item))
+                                }
+                                className="hover:text-rose-600"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

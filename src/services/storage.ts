@@ -4911,40 +4911,8 @@ export const StorageService = {
   },
 
   getGuestAmenityCatalog(): GuestAmenityCatalogItem[] {
-    const defaultNames = [
-      'Extra towels',
-      'Extra pillows',
-      'Blankets',
-      'Toiletries',
-      'Drinking water',
-      'Room cleaning',
-      'Laundry',
-      'Wi-Fi assistance',
-      'Air conditioning',
-      'Room service',
-      'Baby cot',
-      'Extra bed',
-      'Airport pickup',
-    ];
     const stored = readFromStorage<GuestAmenityCatalogItem[]>(STORAGE_KEYS.GUEST_AMENITY_CATALOG, []);
-    const existingList = Array.isArray(stored) ? stored : [];
-    const byName = new Map<string, GuestAmenityCatalogItem>();
-    existingList.forEach((item) => {
-      if (item && item.name) byName.set(item.name.trim().toLowerCase(), item);
-    });
-    const now = new Date(0).toISOString();
-    defaultNames.forEach((name, idx) => {
-      const key = name.toLowerCase();
-      if (!byName.has(key)) {
-        byName.set(key, {
-          id: `amenity-def-${idx + 1}`,
-          name,
-          isCustom: false,
-          createdAt: now,
-        });
-      }
-    });
-    return Array.from(byName.values());
+    return Array.isArray(stored) ? stored : [];
   },
 
   saveGuestAmenityCatalogItem(item: GuestAmenityCatalogItem): boolean {
