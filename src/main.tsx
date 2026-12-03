@@ -8,6 +8,13 @@ import './index.css';
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator && !window.location.protocol.startsWith('capacitor')) {
   window.addEventListener('load', () => {
     try {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' })
+        .then((reg) => {
+          console.log('PWA ServiceWorker registered with scope:', reg.scope);
+        })
+        .catch((err) => {
+          console.warn('PWA ServiceWorker registration note:', err);
+        });
       navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' })
         .then((reg) => {
           console.log('Background ServiceWorker registered with scope:', reg.scope);

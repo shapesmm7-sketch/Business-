@@ -1,21 +1,26 @@
 {
+  "id": "/",
   "name": "Brivu",
   "short_name": "Brivu",
   "description": "Brivu is a free business app for business owners",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#0d47a1",
   "theme_color": "#0d47a1",
   "icons": [
     {
       "src": "/icon.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     },
     {
       "src": "/icon.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }
