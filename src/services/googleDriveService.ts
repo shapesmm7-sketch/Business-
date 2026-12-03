@@ -72,7 +72,7 @@ let autoSyncListenerAttached = false;
 
 // Google Cloud Console OAuth 2.0 Web Client ID
 export const GOOGLE_OAUTH_CLIENT_ID =
-  '97897075021-nm7g3g62r1hluqo2gc19k95fa32083k7.apps.googleusercontent.com';
+  '97897075021-g672moeae0a7i2834ipcjpot5u7fur8e.apps.googleusercontent.com';
 
 // Required Google Drive and User profile scopes (drive.file for minimum app permissions)
 const OAUTH_SCOPES = [
