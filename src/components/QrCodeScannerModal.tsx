@@ -131,8 +131,11 @@ export const QrCodeScannerModal: React.FC<QrCodeScannerModalProps> = ({
         { facingMode: 'environment' },
         {
           fps: 12,
-          qrbox: { width: 250, height: 250 },
-          aspectRatio: 1.0,
+          videoConstraints: {
+            facingMode: 'environment',
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
         },
         (decodedText) => {
           handleDecodedText(decodedText);
@@ -141,6 +144,23 @@ export const QrCodeScannerModal: React.FC<QrCodeScannerModalProps> = ({
           // ignore frame errors
         }
       );
+
+      // Apply continuous autofocus on active camera video tracks where supported
+      try {
+        const videoEl = document.querySelector(`#${containerId} video`) as HTMLVideoElement | null;
+        const stream = videoEl?.srcObject as MediaStream | null;
+        const tracks = stream?.getVideoTracks() || [];
+        for (const track of tracks) {
+          const caps = track.getCapabilities?.() as { focusMode?: string[] } | undefined;
+          if (!caps?.focusMode || caps.focusMode.includes('continuous')) {
+            await track.applyConstraints({
+              advanced: [{ focusMode: 'continuous' } as unknown as MediaTrackConstraintSet],
+            });
+          }
+        }
+      } catch {
+        // Ignore if continuous autofocus constraint is unsupported on this device
+      }
 
       // Probe torch capability on track start
       try {
@@ -285,20 +305,11 @@ export const QrCodeScannerModal: React.FC<QrCodeScannerModalProps> = ({
           {!scanResult ? (
             <>
               {/* LIVE VIEWFINDER CONTAINER */}
-              <div className="relative w-full aspect-square max-w-[320px] mx-auto rounded-3xl overflow-hidden bg-slate-950 border-2 border-dashed border-teal-500/50 shadow-inner flex items-center justify-center">
-                <div id={containerId} className="w-full h-full object-cover" />
-
-                {/* Scanning reticle overlay */}
-                <div className="absolute inset-8 pointer-events-none border-2 border-teal-400/80 rounded-2xl shadow-[0_0_15px_rgba(20,184,166,0.3)]">
-                  <div className="absolute top-0 left-0 w-4 h-4 border-t-4 border-l-4 border-teal-400 -mt-1 -ml-1 rounded-tl-md" />
-                  <div className="absolute top-0 right-0 w-4 h-4 border-t-4 border-r-4 border-teal-400 -mt-1 -mr-1 rounded-tr-md" />
-                  <div className="absolute bottom-0 left-0 w-4 h-4 border-b-4 border-l-4 border-teal-400 -mb-1 -ml-1 rounded-bl-md" />
-                  <div className="absolute bottom-0 right-0 w-4 h-4 border-b-4 border-r-4 border-teal-400 -mb-1 -mr-1 rounded-br-md" />
-
-                  {isScanning && !cameraError && (
-                    <div className="w-full h-0.5 bg-gradient-to-r from-transparent via-teal-400 to-transparent animate-pulse absolute top-1/2 -translate-y-1/2" />
-                  )}
-                </div>
+              <div className="relative w-full aspect-square max-w-[320px] mx-auto rounded-3xl overflow-hidden bg-slate-950 border border-slate-800 shadow-inner flex items-center justify-center">
+                <div
+                  id={containerId}
+                  className="w-full h-full object-cover [&_video]:w-full [&_video]:h-full [&_video]:object-cover [&_#qr-shaded-region]:hidden"
+                />
 
                 {/* Torch button overlay (always accessible in viewfinder) */}
                 {!cameraError && (

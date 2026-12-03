@@ -128,6 +128,7 @@ export const BUSINESS_TYPE_LIST: BusinessTypeConfig[] = [
     homeShortcuts: [
       { id: 'btn-home-shortcut-stock', label: 'Stock', iconKind: 'stock', target: { type: 'inventory', tab: 'stock', category: 'products' } },
       { id: 'btn-home-shortcut-sales', label: 'Sales', iconKind: 'sales', target: { type: 'inventory', tab: 'sales', category: 'products' } },
+      { id: 'btn-home-shortcut-orders', label: 'Orders', iconKind: 'orders', target: { type: 'inventory', tab: 'orders', category: 'products' } },
       { id: 'btn-home-shortcut-clients', label: 'Clients', iconKind: 'clients', target: { type: 'inventory', tab: 'customers', category: 'people' } },
       { id: 'btn-home-shortcut-shopping', label: 'Shopping list', iconKind: 'shopping-list', target: { type: 'inventory', tab: 'shoppingList', category: 'products' } },
       { id: 'btn-home-shortcut-events', label: 'Events', iconKind: 'events', target: { type: 'qr', category: 'events' } },

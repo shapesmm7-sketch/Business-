@@ -25,6 +25,7 @@ import {
   Store,
   Image as ImageIcon,
   Bike,
+  ClipboardList,
 } from 'lucide-react';
 
 import {
@@ -44,6 +45,7 @@ export type CategoryPhotoKind =
   | 'stock'
   | 'inventory'
   | 'sales'
+  | 'orders'
   | 'clients'
   | 'shopping-list'
   | 'events'
@@ -101,6 +103,8 @@ const FallbackLucide: React.FC<{ kind: CategoryPhotoKind }> = ({ kind }) => {
       return <Layers className={cls} />;
     case 'sales':
       return <TrendingUp className={cls} />;
+    case 'orders':
+      return <ClipboardList className={cls} />;
     case 'clients':
       return <Users className={cls} />;
     case 'shopping-list':
@@ -157,6 +161,38 @@ const FallbackLucide: React.FC<{ kind: CategoryPhotoKind }> = ({ kind }) => {
 
 const renderDimensionalObjectSvg = (kind: CategoryPhotoKind): React.ReactElement | null => {
   switch (kind) {
+    case 'orders':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <defs>
+            <linearGradient id="cphiOrderBoard" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#FFFFFF" />
+              <stop offset="100%" stopColor="#E6ECF0" />
+            </linearGradient>
+            <linearGradient id="cphiOrderHeader" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#128341" />
+              <stop offset="100%" stopColor="#0B592B" />
+            </linearGradient>
+            <filter id="cphiOrderShadow" x="-15%" y="-15%" width="130%" height="140%">
+              <feDropShadow dx="0" dy="4" stdDeviation="3" floodColor="#0F172A" floodOpacity="0.18" />
+            </filter>
+          </defs>
+          <g filter="url(#cphiOrderShadow)">
+            <rect x="16" y="16" width="48" height="52" rx="8" fill="url(#cphiOrderBoard)" stroke="#CBD5E1" strokeWidth="1.2" />
+            <rect x="28" y="10" width="24" height="10" rx="4" fill="url(#cphiOrderHeader)" />
+            <circle cx="40" cy="15" r="2" fill="#ECFDF5" />
+            <rect x="24" y="29" width="7" height="7" rx="2" fill="#0E6A33" />
+            <path d="M25.8 32.5L27 33.8L29.5 31.2" fill="none" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            <rect x="35" y="31" width="20" height="3.2" rx="1.6" fill="#1E293B" />
+            <rect x="24" y="42" width="7" height="7" rx="2" fill="#0E6A33" />
+            <path d="M25.8 45.5L27 46.8L29.5 44.2" fill="none" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            <rect x="35" y="44" width="16" height="3.2" rx="1.6" fill="#475569" />
+            <rect x="24" y="55" width="7" height="7" rx="2" fill="#DCFCE7" stroke="#0E6A33" strokeWidth="1.2" />
+            <rect x="35" y="57" width="19" height="3.2" rx="1.6" fill="#94A3B8" />
+          </g>
+        </svg>
+      );
+
     case 'events':
       return (
         <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">

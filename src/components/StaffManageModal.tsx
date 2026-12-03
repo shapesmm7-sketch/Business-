@@ -40,6 +40,7 @@ import {
   Package,
   Scan,
   BookOpen,
+  ClipboardList,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { YearFilterButton, getYearFilterOptions } from './YearFilterButton';
@@ -56,8 +57,12 @@ import {
   StaffDutyRecord,
   StaffSalaryPaymentRecord,
   BusinessProfile,
+  StaffGuestPermissions,
+  StaffOrderPermissions,
 } from '../types';
 import { StorageService } from '../services/storage';
+import { GUEST_PERMISSION_OPTIONS, DEFAULT_STAFF_GUEST_PERMISSIONS } from '../utils/guestHelpers';
+import { ORDER_PERMISSION_OPTIONS, DEFAULT_STAFF_ORDER_PERMISSIONS } from '../utils/orderHelpers';
 import { AdMobService } from '../services/admobService';
 import { StockProductPickerModal, SelectedStockItem } from './StockProductPickerModal';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
@@ -72,23 +77,43 @@ interface StaffManageModalProps {
   initialTab?: ManageTab;
 }
 
-type ManageTab = 'sales' | 'losses' | 'incidents' | 'payroll' | 'duties' | 'analytics' | 'manage_attendance';
+type ManageTab = 'sales' | 'losses' | 'incidents' | 'payroll' | 'duties' | 'analytics' | 'manage_attendance' | 'guest_access' | 'order_access';
 
 export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   worker,
   currency,
   businessProfile,
   onClose,
+  onWorkerUpdated,
   initialTab = 'sales',
 }) => {
   const isSchoolMode = businessProfile?.businessType === 'school';
   const isServicesMode = businessProfile?.businessType === 'services';
+  const isHospitalityMode = businessProfile?.businessType === 'hotels-restaurant';
   const defaultMainTab: ManageTab = isSchoolMode ? 'duties' : isServicesMode ? 'losses' : 'sales';
   const [activeTab, setActiveTab] = useState<ManageTab>(() => {
     if (isSchoolMode && (initialTab === 'sales' || initialTab === 'losses')) return 'duties';
     if (isServicesMode && initialTab === 'sales') return 'losses';
     return initialTab;
   });
+  const [guestPermissionsDraft, setGuestPermissionsDraft] = useState<StaffGuestPermissions>(() => ({
+    ...DEFAULT_STAFF_GUEST_PERMISSIONS,
+    ...(worker.guestPermissions || {}),
+  }));
+  const [orderPermissionsDraft, setOrderPermissionsDraft] = useState<StaffOrderPermissions>(() => ({
+    ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+    ...(worker.orderPermissions || {}),
+  }));
+  useEffect(() => {
+    setGuestPermissionsDraft({
+      ...DEFAULT_STAFF_GUEST_PERMISSIONS,
+      ...(worker.guestPermissions || {}),
+    });
+    setOrderPermissionsDraft({
+      ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+      ...(worker.orderPermissions || {}),
+    });
+  }, [worker.id, worker.guestPermissions, worker.orderPermissions]);
   const { terms: schoolTerms } = useSchoolTerms();
 
   // Staff Records State
@@ -2244,6 +2269,35 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                 <Coins className="w-3.5 h-3.5 text-emerald-500" />
                 <span>Salary & Due Pay</span>
               </button>
+
+              {isHospitalityMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('guest_access')}
+                    className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
+                      activeTab === 'guest_access'
+                        ? 'border-sky-600 text-sky-600 dark:text-sky-400 bg-sky-50/50 dark:bg-sky-950/20'
+                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    <UserCheck className="w-3.5 h-3.5 text-sky-500" />
+                    <span>Guest Permissions</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('order_access')}
+                    className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
+                      activeTab === 'order_access'
+                        ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
+                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    <ClipboardList className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Order Permissions</span>
+                  </button>
+                </>
+              )}
             </div>
           </>
         )}
@@ -4366,6 +4420,204 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                         ? `${worker.name} worked ${totalDaysPresent} days (Attendance rate: ${attendanceRate}%), and incurred ${currency} ${totalLossesIncurred.toLocaleString()} in losses (${currency} ${totalLossesDeducted.toLocaleString()} deducted).`
                         : `${worker.name} worked ${totalDaysPresent} days (Attendance rate: ${attendanceRate}%), generated ${currency} ${totalSalesAmount.toLocaleString()} in sales, and incurred ${currency} ${totalLossesIncurred.toLocaleString()} in losses (${currency} ${totalLossesDeducted.toLocaleString()} deducted).`}
                   </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'guest_access' && isHospitalityMode && (
+            <div className="space-y-4 animate-fadeIn">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                  <div>
+                    <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <UserCheck className="w-4 h-4 text-sky-600" />
+                      <span>Guest Management Permissions</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Control which guest operations {worker.name} can perform on the Guests desk.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const allOn = { ...DEFAULT_STAFF_GUEST_PERMISSIONS };
+                        setGuestPermissionsDraft(allOn);
+                        StorageService.updateWorker(worker.id, { guestPermissions: allOn });
+                        onWorkerUpdated?.({ ...worker, guestPermissions: allOn });
+                        showToast('Granted full guest desk access');
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 transition cursor-pointer"
+                    >
+                      Allow All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const viewOnly: StaffGuestPermissions = {
+                          registerGuests: false,
+                          checkInGuests: false,
+                          checkOutGuests: false,
+                          assignRooms: false,
+                          manageRequests: false,
+                          manageAmenities: false,
+                          viewGuestRecords: true,
+                        };
+                        setGuestPermissionsDraft(viewOnly);
+                        StorageService.updateWorker(worker.id, { guestPermissions: viewOnly });
+                        onWorkerUpdated?.({ ...worker, guestPermissions: viewOnly });
+                        showToast('Set to View-Only access');
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold hover:bg-slate-200 transition cursor-pointer"
+                    >
+                      View Only
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {GUEST_PERMISSION_OPTIONS.map((opt) => {
+                    const enabled = Boolean(guestPermissionsDraft[opt.key]);
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => {
+                          const updatedPerms: StaffGuestPermissions = {
+                            ...guestPermissionsDraft,
+                            [opt.key]: !enabled,
+                          };
+                          setGuestPermissionsDraft(updatedPerms);
+                          StorageService.updateWorker(worker.id, { guestPermissions: updatedPerms });
+                          onWorkerUpdated?.({ ...worker, guestPermissions: updatedPerms });
+                          showToast(`${opt.label}: ${!enabled ? 'Allowed' : 'Restricted'}`);
+                        }}
+                        className={`p-3 rounded-2xl border text-left transition flex items-start justify-between gap-2.5 cursor-pointer ${
+                          enabled
+                            ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+                            : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/60 opacity-80'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white">
+                            {opt.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                            {opt.description}
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold shrink-0 ${
+                            enabled
+                              ? 'bg-[#0E6A33] text-white'
+                              : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {enabled ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'order_access' && isHospitalityMode && (
+            <div className="space-y-4 animate-fadeIn">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                  <div>
+                    <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <ClipboardList className="w-4 h-4 text-emerald-600" />
+                      <span>Orders Management Permissions</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Control which order, preparation, payment, and ticket printing actions {worker.name} can perform.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const allOn = { ...DEFAULT_STAFF_ORDER_PERMISSIONS };
+                        setOrderPermissionsDraft(allOn);
+                        StorageService.updateWorker(worker.id, { orderPermissions: allOn });
+                        onWorkerUpdated?.({ ...worker, orderPermissions: allOn });
+                        showToast('Granted full orders access');
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 transition cursor-pointer"
+                    >
+                      Allow All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const viewOnly: StaffOrderPermissions = {
+                          createOrders: false,
+                          viewOrders: true,
+                          acceptOrders: false,
+                          updateOrderStatus: false,
+                          cancelOrders: false,
+                          completePayments: false,
+                          printTicketsAndReceipts: false,
+                        };
+                        setOrderPermissionsDraft(viewOnly);
+                        StorageService.updateWorker(worker.id, { orderPermissions: viewOnly });
+                        onWorkerUpdated?.({ ...worker, orderPermissions: viewOnly });
+                        showToast('Set to View-Only orders access');
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold hover:bg-slate-200 transition cursor-pointer"
+                    >
+                      View Only
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {ORDER_PERMISSION_OPTIONS.map((opt) => {
+                    const enabled = Boolean(orderPermissionsDraft[opt.key]);
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => {
+                          const updatedPerms: StaffOrderPermissions = {
+                            ...orderPermissionsDraft,
+                            [opt.key]: !enabled,
+                          };
+                          setOrderPermissionsDraft(updatedPerms);
+                          StorageService.updateWorker(worker.id, { orderPermissions: updatedPerms });
+                          onWorkerUpdated?.({ ...worker, orderPermissions: updatedPerms });
+                          showToast(`${opt.label}: ${!enabled ? 'Allowed' : 'Restricted'}`);
+                        }}
+                        className={`p-3 rounded-2xl border text-left transition flex items-start justify-between gap-2.5 cursor-pointer ${
+                          enabled
+                            ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+                            : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/60 opacity-80'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white">
+                            {opt.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                            {opt.description}
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold shrink-0 ${
+                            enabled
+                              ? 'bg-[#0E6A33] text-white'
+                              : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {enabled ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>

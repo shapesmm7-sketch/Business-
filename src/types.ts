@@ -177,9 +177,12 @@ export interface SectorRecord {
   updatedAt: string;
 }
 
+export type HospitalityVenueType = 'hotel' | 'restaurant' | 'bar';
+
 export interface BusinessProfile {
   name: string;
   businessType?: BusinessTypeId;
+  hospitalityVenueType?: HospitalityVenueType;
   country?: string;
   countryCode?: string; // ISO 2-letter country code e.g. 'UG', 'KE', 'NG', 'US'
   dialCode?: string; // Dialing code e.g. '+256', '+254', '+234', '+1'
@@ -354,6 +357,8 @@ export interface InventorySale {
   date: string; // YYYY-MM-DD
   createdAt: string;
   remainingStock?: number; // Stock balance remaining (in base units) right after this sale
+  sourceOrderId?: string;
+  sourceOrderNumber?: string;
 }
 
 export interface Supplier {
@@ -397,7 +402,9 @@ export type StockMovementType =
   | 'sale_edit'
   | 'sale_delete'
   | 'receipt_edit'
-  | 'receipt_delete';
+  | 'receipt_delete'
+  | 'order_fulfilment'
+  | 'order_cancel_restore';
 
 export interface StockMovement {
   id: string;
@@ -438,6 +445,10 @@ export interface InventoryDebt {
   id: string;
   customerName: string; // name of the debtor / person demanded
   productTaken: string; // product/item taken
+  productId?: string;
+  unitId?: string;
+  unitName?: string;
+  conversionToBase?: number;
   quantity?: number;
   size?: string;
   color?: string;
@@ -454,6 +465,8 @@ export interface InventoryDebt {
   payments?: DebtPayment[]; // History of payments made
   createdAt: string;
   settledAt?: string;
+  sourceOrderId?: string;
+  sourceOrderNumber?: string;
 }
 
 export interface ProductCategory {
@@ -523,6 +536,237 @@ export interface AgentLedgerRecord {
   createdAt: string;
 }
 
+export interface StaffGuestPermissions {
+  registerGuests: boolean;
+  checkInGuests: boolean;
+  checkOutGuests: boolean;
+  assignRooms: boolean;
+  manageRequests: boolean;
+  manageAmenities: boolean;
+  viewGuestRecords: boolean;
+}
+
+export type GuestPermissionKey = keyof StaffGuestPermissions;
+
+export type GuestVisitStatus = 'Expected' | 'Checked In' | 'Checked Out' | 'Cancelled' | 'No Show';
+
+export type BedPreferenceType =
+  | 'Single bed'
+  | 'Double bed'
+  | 'Twin beds'
+  | 'Queen bed'
+  | 'King bed'
+  | 'Extra bed'
+  | 'Baby cot';
+
+export type GuestAmenityStatus = 'Requested' | 'Approved' | 'In Progress' | 'Completed' | 'Declined';
+
+export type GuestRequestPriority = 'Normal' | 'High' | 'Urgent';
+export type GuestRequestStatus = 'Pending' | 'In Progress' | 'Completed' | 'Cancelled';
+
+export interface GuestVisit {
+  id: string;
+  guestId: string;
+  guestNameSnapshot: string;
+  guestPhoneSnapshot: string;
+  reservationNumber: string;
+  venueType: HospitalityVenueType;
+  isGroupBooking: boolean;
+  adultsCount: number;
+  childrenCount: number;
+  accompanyingCount: number;
+  visitType: string;
+  arrivalDate: string; // YYYY-MM-DD
+  expectedDepartureDate?: string; // YYYY-MM-DD
+  actualCheckInAt?: string; // ISO string
+  actualCheckOutAt?: string; // ISO string
+  status: GuestVisitStatus;
+  tablePreference?: string; // Restaurant & Bar seating / table note
+  specialNotes?: string;
+  outstandingCharges?: number;
+  chargeNotes?: string;
+  checkedInByWorkerId?: string;
+  checkedInByName?: string;
+  checkedOutByWorkerId?: string;
+  checkedOutByName?: string;
+  createdByWorkerId?: string;
+  createdByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GuestRoomAssignment {
+  id: string;
+  visitId: string;
+  guestId: string;
+  roomNumber: string;
+  roomType?: string;
+  assignedRoom?: string;
+  roomsBooked: number;
+  occupantsCount: number;
+  bedPreference?: BedPreferenceType | string;
+  bedPreferenceRequired: 'mandatory' | 'optional';
+  checkInDate: string; // YYYY-MM-DD
+  expectedCheckoutDate?: string; // YYYY-MM-DD
+  status: 'Reserved' | 'Occupied' | 'Released' | 'Cancelled';
+  assignedByWorkerId?: string;
+  assignedByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GuestAmenityCatalogItem {
+  id: string;
+  name: string;
+  defaultPrice?: number;
+  isCustom?: boolean;
+  createdAt: string;
+}
+
+export interface GuestAmenityRequest {
+  id: string;
+  visitId: string;
+  guestId: string;
+  amenityName: string;
+  quantity: number;
+  unitPrice?: number;
+  totalCharge?: number;
+  requestedAt: string;
+  assignedWorkerId?: string;
+  assignedWorkerName?: string;
+  performedByWorkerId?: string;
+  performedByName?: string;
+  status: GuestAmenityStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GuestSpecialRequest {
+  id: string;
+  visitId: string;
+  guestId: string;
+  title: string;
+  description?: string;
+  category: string;
+  priority: GuestRequestPriority;
+  assignedWorkerId?: string;
+  assignedWorkerName?: string;
+  performedByWorkerId?: string;
+  performedByName?: string;
+  requestedAt: string;
+  status: GuestRequestStatus;
+  completionNotes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StaffOrderPermissions {
+  createOrders: boolean;
+  viewOrders: boolean;
+  acceptOrders: boolean;
+  updateOrderStatus: boolean;
+  cancelOrders: boolean;
+  completePayments: boolean;
+  printTicketsAndReceipts: boolean;
+}
+
+export type OrderPermissionKey = keyof StaffOrderPermissions;
+
+export type OrderType = 'dine_in' | 'takeaway' | 'delivery' | 'room_service' | 'bar_counter';
+
+export type OrderStatus =
+  | 'Pending'
+  | 'Accepted'
+  | 'Preparing'
+  | 'Ready'
+  | 'Served'
+  | 'Completed'
+  | 'Cancelled';
+
+export type OrderPaymentStatus = 'unpaid' | 'partial' | 'paid';
+
+export interface OrderItem {
+  id: string;
+  orderId?: string;
+  productId?: string; // Linked InventoryProduct.id
+  menuItemId?: string; // Linked QRMenuItem.id
+  itemName: string;
+  quantity: number;
+  unitId?: string;
+  unitName?: string;
+  conversionToBase?: number;
+  unitPrice: number;
+  costPerBase?: number;
+  variant?: string;
+  specialInstructions?: string;
+  subtotal: number;
+  isCustom?: boolean;
+  stockDeducted?: boolean;
+  baseUnitsDeducted?: number;
+}
+
+export interface OrderStatusHistoryEntry {
+  status: OrderStatus;
+  at: string; // ISO timestamp
+  staffId?: string;
+  staffName?: string;
+  note?: string;
+}
+
+export interface OrderAppliedStockDeduction {
+  productId: string;
+  productName: string;
+  unitId?: string;
+  unitName?: string;
+  unitQuantity: number;
+  conversionToBase: number;
+  baseUnitsDeducted: number;
+}
+
+export interface BusinessOrder {
+  id: string;
+  orderNumber: string;
+  venueType: HospitalityVenueType;
+  orderType: OrderType;
+  status: OrderStatus;
+  customerId?: string;
+  customerName?: string;
+  customerPhone?: string;
+  tableNumber?: string;
+  roomNumber?: string;
+  deliveryAddress?: string;
+  staffId?: string;
+  staffName?: string;
+  items: OrderItem[];
+  subtotal: number;
+  discountAmount: number;
+  additionalCharges: number;
+  deliveryFee: number;
+  totalAmount: number;
+  amountPaid: number;
+  balanceDue: number;
+  paymentMethod?: string;
+  paymentStatus: OrderPaymentStatus;
+  notes?: string;
+  cancellationReason?: string;
+  stockDeducted: boolean;
+  appliedStockDeductions?: OrderAppliedStockDeduction[];
+  salesRecorded: boolean;
+  salesTransactionIds?: string[];
+  receiptId?: string;
+  debtId?: string;
+  statusHistory: OrderStatusHistoryEntry[];
+  acceptedAt?: string;
+  preparingAt?: string;
+  readyAt?: string;
+  servedAt?: string;
+  completedAt?: string;
+  cancelledAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BusinessWorker {
   id: string;
   name: string;
@@ -538,6 +782,8 @@ export interface BusinessWorker {
   workHours?: string; // e.g. "8:00 AM - 5:00 PM"
   role?: string; // e.g. "Cashier", "Store Keeper", "Sales Assistant"
   notes?: string;
+  guestPermissions?: StaffGuestPermissions;
+  orderPermissions?: StaffOrderPermissions;
   createdAt: string;
 }
 
@@ -630,7 +876,7 @@ export interface SchoolTermConfig {
   endDate: string; // YYYY-MM-DD or ''
 }
 
-export type InventoryTab = 'add' | 'sales' | 'stock' | 'expense' | 'debts' | 'shoppingList' | 'report' | 'customers' | 'agents' | 'workers' | 'classes';
+export type InventoryTab = 'add' | 'sales' | 'orders' | 'stock' | 'expense' | 'debts' | 'shoppingList' | 'report' | 'customers' | 'agents' | 'workers' | 'classes';
 
 export interface AppBackupData {
   version: number;
@@ -668,6 +914,13 @@ export interface AppBackupData {
   deletedEventIds?: string[];
   roomsQrItems?: RoomQrItem[];
   sectorRecords?: SectorRecord[];
+  guestVisits?: GuestVisit[];
+  guestRoomAssignments?: GuestRoomAssignment[];
+  guestAmenities?: GuestAmenityRequest[];
+  guestAmenityCatalog?: GuestAmenityCatalogItem[];
+  guestRequests?: GuestSpecialRequest[];
+  orders?: BusinessOrder[];
+  deletedOrderIds?: string[];
 }
 
 export type SocialPlatform =
@@ -872,6 +1125,7 @@ export interface QRCodeHostedPage {
 
 export type ActiveScreen =
   | 'home'
+  | 'onboarding-business-type'
   | 'onboarding-preferences'
   | 'receipts-invoices'
   | 'create-receipt'

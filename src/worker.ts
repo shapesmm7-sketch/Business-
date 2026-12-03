@@ -1197,6 +1197,11 @@ export function hasRealUserContent(data: any): boolean {
   if (Array.isArray(backup.inventoryExpenses) && backup.inventoryExpenses.length > 0) return true;
   if (Array.isArray(backup.inventoryDebts) && backup.inventoryDebts.length > 0) return true;
   if (Array.isArray(backup.customers) && backup.customers.length > 0) return true;
+  if (Array.isArray(backup.guestVisits) && backup.guestVisits.length > 0) return true;
+  if (Array.isArray(backup.guestRoomAssignments) && backup.guestRoomAssignments.length > 0) return true;
+  if (Array.isArray(backup.guestAmenities) && backup.guestAmenities.length > 0) return true;
+  if (Array.isArray(backup.guestRequests) && backup.guestRequests.length > 0) return true;
+  if (Array.isArray(backup.orders) && backup.orders.length > 0) return true;
   if (Array.isArray(backup.agents) && backup.agents.length > 0) return true;
   if (Array.isArray(backup.workers) && backup.workers.length > 0) return true;
   if (Array.isArray(backup.shoppingListItems) && backup.shoppingListItems.length > 0) return true;
@@ -1572,6 +1577,68 @@ export async function ensureD1Tables(db: any): Promise<void> {
             updated_at TEXT
           )
         `),
+        db.prepare(`
+          CREATE TABLE IF NOT EXISTS orders (
+            id TEXT PRIMARY KEY,
+            user_email TEXT NOT NULL,
+            order_number TEXT NOT NULL,
+            venue_type TEXT NOT NULL,
+            order_type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            customer_id TEXT,
+            customer_name TEXT,
+            customer_phone TEXT,
+            table_number TEXT,
+            room_number TEXT,
+            delivery_address TEXT,
+            staff_id TEXT,
+            staff_name TEXT,
+            subtotal REAL DEFAULT 0,
+            discount_amount REAL DEFAULT 0,
+            additional_charges REAL DEFAULT 0,
+            delivery_fee REAL DEFAULT 0,
+            total_amount REAL DEFAULT 0,
+            amount_paid REAL DEFAULT 0,
+            balance_due REAL DEFAULT 0,
+            payment_method TEXT,
+            payment_status TEXT DEFAULT 'unpaid',
+            stock_deducted INTEGER DEFAULT 0,
+            sales_recorded INTEGER DEFAULT 0,
+            receipt_id TEXT,
+            cancellation_reason TEXT,
+            notes TEXT,
+            order_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_orders_user_email ON orders(user_email)`),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_orders_user_status ON orders(user_email, status)`),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_orders_number ON orders(order_number)`),
+        db.prepare(`
+          CREATE TABLE IF NOT EXISTS order_items (
+            id TEXT PRIMARY KEY,
+            order_id TEXT NOT NULL,
+            user_email TEXT NOT NULL,
+            product_id TEXT,
+            menu_item_id TEXT,
+            item_name TEXT NOT NULL,
+            quantity REAL NOT NULL,
+            unit_id TEXT,
+            unit_name TEXT,
+            conversion_to_base REAL DEFAULT 1,
+            unit_price REAL NOT NULL,
+            cost_per_base REAL DEFAULT 0,
+            variant TEXT,
+            special_instructions TEXT,
+            subtotal REAL NOT NULL,
+            is_custom INTEGER DEFAULT 0,
+            stock_deducted INTEGER DEFAULT 0,
+            base_units_deducted REAL DEFAULT 0
+          )
+        `),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id)`),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_order_items_user ON order_items(user_email)`),
       ];
 
       await executeD1Batch(db, ddlStatements, 35);
@@ -6827,6 +6894,345 @@ export default {
       );
     }
 
+    // 6B. Hospitality Orders API (/api/orders, /api/orders/:id, /api/orders/:id/status, /api/orders/:id/complete-payment)
+    if (url.pathname === '/api/orders' || url.pathname.startsWith('/api/orders/')) {
+      const db = getD1Database(env);
+      if (!db) {
+        return new Response(
+          JSON.stringify({ ok: false, error: 'Database not bound on server.' }),
+          { status: 503, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+      await ensureD1Tables(db);
+      const session = await resolveAuthenticatedSession(request, db, ctx);
+      if (!session) {
+        return new Response(
+          JSON.stringify({ ok: false, expired: true, error: 'Authentication required to access orders.' }),
+          { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+      const ownerEmail = session.userEmail.toLowerCase().trim();
+
+      const validOrderTransitions: Record<string, string[]> = {
+        Pending: ['Accepted', 'Cancelled'],
+        Accepted: ['Preparing', 'Ready', 'Cancelled'],
+        Preparing: ['Ready', 'Cancelled'],
+        Ready: ['Served', 'Completed', 'Cancelled'],
+        Served: ['Completed', 'Cancelled'],
+        Completed: [],
+        Cancelled: [],
+      };
+
+      const upsertOrderToD1 = async (ord: any) => {
+        const now = new Date().toISOString();
+        const oid = String(ord.id || '').trim();
+        if (!oid) return;
+        const orderJson = JSON.stringify(ord);
+        await db.prepare(`
+          INSERT INTO orders (
+            id, user_email, order_number, venue_type, order_type, status,
+            customer_id, customer_name, customer_phone, table_number, room_number, delivery_address,
+            staff_id, staff_name, subtotal, discount_amount, additional_charges, delivery_fee,
+            total_amount, amount_paid, balance_due, payment_method, payment_status,
+            stock_deducted, sales_recorded, receipt_id, cancellation_reason, notes,
+            order_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            order_number = excluded.order_number,
+            venue_type = excluded.venue_type,
+            order_type = excluded.order_type,
+            status = excluded.status,
+            customer_id = excluded.customer_id,
+            customer_name = excluded.customer_name,
+            customer_phone = excluded.customer_phone,
+            table_number = excluded.table_number,
+            room_number = excluded.room_number,
+            delivery_address = excluded.delivery_address,
+            staff_id = excluded.staff_id,
+            staff_name = excluded.staff_name,
+            subtotal = excluded.subtotal,
+            discount_amount = excluded.discount_amount,
+            additional_charges = excluded.additional_charges,
+            delivery_fee = excluded.delivery_fee,
+            total_amount = excluded.total_amount,
+            amount_paid = excluded.amount_paid,
+            balance_due = excluded.balance_due,
+            payment_method = excluded.payment_method,
+            payment_status = excluded.payment_status,
+            stock_deducted = excluded.stock_deducted,
+            sales_recorded = excluded.sales_recorded,
+            receipt_id = excluded.receipt_id,
+            cancellation_reason = excluded.cancellation_reason,
+            notes = excluded.notes,
+            order_json = excluded.order_json,
+            updated_at = excluded.updated_at
+        `).bind(
+          oid,
+          ownerEmail,
+          String(ord.orderNumber || oid),
+          String(ord.venueType || 'hotel'),
+          String(ord.orderType || 'dine_in'),
+          String(ord.status || 'Pending'),
+          ord.customerId || null,
+          ord.customerName || null,
+          ord.customerPhone || null,
+          ord.tableNumber || null,
+          ord.roomNumber || null,
+          ord.deliveryAddress || null,
+          ord.staffId || null,
+          ord.staffName || null,
+          Number(ord.subtotal || 0),
+          Number(ord.discountAmount || 0),
+          Number(ord.additionalCharges || 0),
+          Number(ord.deliveryFee || 0),
+          Number(ord.totalAmount || 0),
+          Number(ord.amountPaid || 0),
+          Number(ord.balanceDue || 0),
+          ord.paymentMethod || null,
+          String(ord.paymentStatus || 'unpaid'),
+          ord.stockDeducted ? 1 : 0,
+          ord.salesRecorded ? 1 : 0,
+          ord.receiptId || null,
+          ord.cancellationReason || null,
+          ord.notes || null,
+          orderJson,
+          String(ord.createdAt || now),
+          String(ord.updatedAt || now)
+        ).run();
+
+        await db.prepare('DELETE FROM order_items WHERE order_id = ? AND LOWER(user_email) = ?').bind(oid, ownerEmail).run();
+        const items = Array.isArray(ord.items) ? ord.items : [];
+        if (items.length > 0) {
+          const itemStmts = items.map((it: any, idx: number) =>
+            db.prepare(`
+              INSERT INTO order_items (
+                id, order_id, user_email, product_id, menu_item_id, item_name,
+                quantity, unit_id, unit_name, conversion_to_base, unit_price, cost_per_base,
+                variant, special_instructions, subtotal, is_custom, stock_deducted, base_units_deducted
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).bind(
+              String(it.id || `${oid}_item_${idx}`),
+              oid,
+              ownerEmail,
+              it.productId || null,
+              it.menuItemId || null,
+              String(it.itemName || 'Item'),
+              Number(it.quantity || 1),
+              it.unitId || null,
+              it.unitName || null,
+              Number(it.conversionToBase || 1),
+              Number(it.unitPrice || 0),
+              Number(it.costPerBase || 0),
+              it.variant || null,
+              it.specialInstructions || null,
+              Number(it.subtotal || 0),
+              it.isCustom ? 1 : 0,
+              it.stockDeducted ? 1 : 0,
+              Number(it.baseUnitsDeducted || 0)
+            )
+          );
+          await executeD1Batch(db, itemStmts, 35);
+        }
+      };
+
+      try {
+        if (url.pathname === '/api/orders' && request.method === 'GET') {
+          const statusFilter = (url.searchParams.get('status') || '').trim();
+          const orderTypeFilter = (url.searchParams.get('orderType') || '').trim();
+          const venueTypeFilter = (url.searchParams.get('venueType') || '').trim();
+          const dateFilter = (url.searchParams.get('date') || '').trim();
+          const searchFilter = (url.searchParams.get('search') || '').toLowerCase().trim();
+
+          let sql = 'SELECT order_json FROM orders WHERE LOWER(user_email) = ?';
+          const binds: any[] = [ownerEmail];
+          if (statusFilter && statusFilter !== 'All') {
+            sql += ' AND status = ?';
+            binds.push(statusFilter);
+          }
+          if (orderTypeFilter && orderTypeFilter !== 'all') {
+            sql += ' AND order_type = ?';
+            binds.push(orderTypeFilter);
+          }
+          if (venueTypeFilter && venueTypeFilter !== 'all') {
+            sql += ' AND venue_type = ?';
+            binds.push(venueTypeFilter);
+          }
+          if (dateFilter) {
+            sql += ' AND created_at LIKE ?';
+            binds.push(`${dateFilter}%`);
+          }
+          sql += ' ORDER BY created_at DESC LIMIT 500';
+          const rows: any = await db.prepare(sql).bind(...binds).all();
+          let orders = (rows?.results || [])
+            .map((r: any) => {
+              try {
+                return r?.order_json ? JSON.parse(r.order_json) : null;
+              } catch {
+                return null;
+              }
+            })
+            .filter(Boolean);
+          if (searchFilter) {
+            orders = orders.filter((o: any) =>
+              String(o.orderNumber || '').toLowerCase().includes(searchFilter) ||
+              String(o.customerName || '').toLowerCase().includes(searchFilter) ||
+              String(o.tableNumber || '').toLowerCase().includes(searchFilter) ||
+              String(o.roomNumber || '').toLowerCase().includes(searchFilter)
+            );
+          }
+          return new Response(
+            JSON.stringify({ ok: true, success: true, orders }),
+            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        if (url.pathname === '/api/orders' && request.method === 'POST') {
+          const body: any = await request.json().catch(() => ({}));
+          const incoming = body?.order || body;
+          if (!incoming || !incoming.id || !incoming.orderNumber) {
+            return new Response(
+              JSON.stringify({ ok: false, error: 'Invalid order payload.' }),
+              { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+          const existingRow: any = await db
+            .prepare('SELECT status, sales_recorded FROM orders WHERE id = ? AND LOWER(user_email) = ?')
+            .bind(String(incoming.id), ownerEmail)
+            .first();
+          if (existingRow && (existingRow.sales_recorded === 1 || existingRow.status === 'Completed')) {
+            return new Response(
+              JSON.stringify({ ok: false, duplicate: true, error: 'Order is already completed and recorded.' }),
+              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+          await upsertOrderToD1(incoming);
+          return new Response(
+            JSON.stringify({ ok: true, success: true, order: incoming }),
+            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        const subPath = url.pathname.replace('/api/orders/', '');
+        const parts = subPath.split('/').filter(Boolean);
+        const orderId = decodeURIComponent(parts[0] || '').trim();
+        const action = parts[1] || '';
+
+        if (!orderId) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Order ID is required.' }),
+            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        const existingRow: any = await db
+          .prepare('SELECT id, status, stock_deducted, sales_recorded, order_json FROM orders WHERE id = ? AND LOWER(user_email) = ?')
+          .bind(orderId, ownerEmail)
+          .first();
+
+        if (!existingRow && request.method !== 'PUT') {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Order not found.' }),
+            { status: 404, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        if (request.method === 'PUT' && !action) {
+          const body: any = await request.json().catch(() => ({}));
+          const incoming = body?.order || body;
+          if (existingRow && (existingRow.status === 'Completed' || existingRow.status === 'Cancelled')) {
+            return new Response(
+              JSON.stringify({ ok: false, error: `Cannot edit an order in ${existingRow.status} status.` }),
+              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+          await upsertOrderToD1({ ...incoming, id: orderId });
+          return new Response(
+            JSON.stringify({ ok: true, success: true, order: { ...incoming, id: orderId } }),
+            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        if (request.method === 'POST' && action === 'status') {
+          const body: any = await request.json().catch(() => ({}));
+          const nextStatus = String(body?.status || '').trim();
+          const currentOrder = existingRow?.order_json ? JSON.parse(existingRow.order_json) : null;
+          if (!currentOrder) {
+            return new Response(
+              JSON.stringify({ ok: false, error: 'Order payload missing.' }),
+              { status: 404, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+          const allowed = validOrderTransitions[String(existingRow.status)] || [];
+          if (!allowed.includes(nextStatus)) {
+            return new Response(
+              JSON.stringify({ ok: false, error: `Invalid transition from ${existingRow.status} to ${nextStatus}.` }),
+              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+          if (nextStatus === 'Cancelled' && !String(body?.reason || '').trim()) {
+            return new Response(
+              JSON.stringify({ ok: false, error: 'Cancellation reason is required.' }),
+              { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+          const mergedOrder = body?.order
+            ? { ...body.order, id: orderId }
+            : {
+                ...currentOrder,
+                status: nextStatus,
+                cancellationReason: nextStatus === 'Cancelled' ? String(body.reason).trim() : currentOrder.cancellationReason,
+                updatedAt: new Date().toISOString(),
+              };
+          await upsertOrderToD1(mergedOrder);
+          return new Response(
+            JSON.stringify({ ok: true, success: true, order: mergedOrder }),
+            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        if (request.method === 'POST' && action === 'complete-payment') {
+          const body: any = await request.json().catch(() => ({}));
+          if (existingRow.sales_recorded === 1 || existingRow.status === 'Completed') {
+            return new Response(
+              JSON.stringify({ ok: false, duplicate: true, error: 'Order payment has already been completed.' }),
+              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+          if (existingRow.status === 'Cancelled') {
+            return new Response(
+              JSON.stringify({ ok: false, error: 'Cancelled orders cannot be completed.' }),
+              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+          const currentOrder = existingRow.order_json ? JSON.parse(existingRow.order_json) : {};
+          const finalizedOrder = body?.order
+            ? { ...body.order, id: orderId, status: 'Completed', salesRecorded: true, stockDeducted: true }
+            : {
+                ...currentOrder,
+                status: 'Completed',
+                salesRecorded: true,
+                stockDeducted: true,
+                updatedAt: new Date().toISOString(),
+              };
+          await upsertOrderToD1(finalizedOrder);
+          return new Response(
+            JSON.stringify({ ok: true, success: true, order: finalizedOrder }),
+            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        return new Response(
+          JSON.stringify({ ok: false, error: 'Unsupported orders action.' }),
+          { status: 405, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ ok: false, error: String(err?.message || err) }),
+          { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
     // 7. Data Sync Push endpoint (/api/sync/push)
     if (url.pathname === '/api/sync/push' && request.method === 'POST') {
       try {
@@ -7045,7 +7451,7 @@ export default {
                   Number(p.sellingPrice || p.price || 0),
                   Number(p.costPrice || 0),
                   Number(p.quantity ?? p.stockQuantity ?? p.stock ?? 0),
-                  p.image || null,
+                  typeof p.image === 'string' && p.image.trim().startsWith('data:') ? null : (p.image || null),
                   now
                 )
               );
@@ -7132,6 +7538,86 @@ export default {
                   c.address || null,
                   c.notes || null,
                   now
+                )
+              );
+            }
+          }
+
+          // 7B. Batch Hospitality Orders & Items
+          const ordersList = Array.isArray(backupData.orders) ? backupData.orders : [];
+          for (const ord of ordersList) {
+            if (ord && ord.id) {
+              batchStatements.push(
+                db.prepare(`
+                  INSERT INTO orders (
+                    id, user_email, order_number, venue_type, order_type, status,
+                    customer_id, customer_name, customer_phone, table_number, room_number, delivery_address,
+                    staff_id, staff_name, subtotal, discount_amount, additional_charges, delivery_fee,
+                    total_amount, amount_paid, balance_due, payment_method, payment_status,
+                    stock_deducted, sales_recorded, receipt_id, cancellation_reason, notes,
+                    order_json, created_at, updated_at
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(id) DO UPDATE SET
+                    order_number = excluded.order_number,
+                    venue_type = excluded.venue_type,
+                    order_type = excluded.order_type,
+                    status = excluded.status,
+                    customer_id = excluded.customer_id,
+                    customer_name = excluded.customer_name,
+                    customer_phone = excluded.customer_phone,
+                    table_number = excluded.table_number,
+                    room_number = excluded.room_number,
+                    delivery_address = excluded.delivery_address,
+                    staff_id = excluded.staff_id,
+                    staff_name = excluded.staff_name,
+                    subtotal = excluded.subtotal,
+                    discount_amount = excluded.discount_amount,
+                    additional_charges = excluded.additional_charges,
+                    delivery_fee = excluded.delivery_fee,
+                    total_amount = excluded.total_amount,
+                    amount_paid = excluded.amount_paid,
+                    balance_due = excluded.balance_due,
+                    payment_method = excluded.payment_method,
+                    payment_status = excluded.payment_status,
+                    stock_deducted = excluded.stock_deducted,
+                    sales_recorded = excluded.sales_recorded,
+                    receipt_id = excluded.receipt_id,
+                    cancellation_reason = excluded.cancellation_reason,
+                    notes = excluded.notes,
+                    order_json = excluded.order_json,
+                    updated_at = excluded.updated_at
+                `).bind(
+                  String(ord.id),
+                  userEmail,
+                  String(ord.orderNumber || ord.id),
+                  String(ord.venueType || 'hotel'),
+                  String(ord.orderType || 'dine_in'),
+                  String(ord.status || 'Pending'),
+                  ord.customerId || null,
+                  ord.customerName || null,
+                  ord.customerPhone || null,
+                  ord.tableNumber || null,
+                  ord.roomNumber || null,
+                  ord.deliveryAddress || null,
+                  ord.staffId || null,
+                  ord.staffName || null,
+                  Number(ord.subtotal || 0),
+                  Number(ord.discountAmount || 0),
+                  Number(ord.additionalCharges || 0),
+                  Number(ord.deliveryFee || 0),
+                  Number(ord.totalAmount || 0),
+                  Number(ord.amountPaid || 0),
+                  Number(ord.balanceDue || 0),
+                  ord.paymentMethod || null,
+                  String(ord.paymentStatus || 'unpaid'),
+                  ord.stockDeducted ? 1 : 0,
+                  ord.salesRecorded ? 1 : 0,
+                  ord.receiptId || null,
+                  ord.cancellationReason || null,
+                  ord.notes || null,
+                  JSON.stringify(ord),
+                  String(ord.createdAt || now),
+                  String(ord.updatedAt || now)
                 )
               );
             }
@@ -7805,6 +8291,35 @@ export default {
                 }
               }
               backupData.inventoryProducts = Array.from(productMap.values());
+            }
+
+            // C2. Hospitality Orders
+            const orderRows = await db
+              .prepare('SELECT id, order_json, updated_at FROM orders WHERE LOWER(user_email) = ? ORDER BY created_at DESC LIMIT 500')
+              .bind(userEmail)
+              .all();
+            if (orderRows?.results && orderRows.results.length > 0) {
+              const existingOrders = Array.isArray(backupData.orders) ? backupData.orders : [];
+              const orderMap = new Map<string, any>();
+              for (const o of existingOrders) {
+                if (o?.id) orderMap.set(o.id, o);
+              }
+              for (const row of orderRows.results as any[]) {
+                if (row?.order_json) {
+                  try {
+                    const parsedOrd = JSON.parse(row.order_json);
+                    if (parsedOrd?.id) {
+                      const prevOrd = orderMap.get(parsedOrd.id);
+                      const prevTs = prevOrd?.updatedAt ? new Date(prevOrd.updatedAt).getTime() : 0;
+                      const rowTs = parsedOrd?.updatedAt ? new Date(parsedOrd.updatedAt).getTime() : 0;
+                      if (!prevOrd || rowTs >= prevTs) {
+                        orderMap.set(parsedOrd.id, parsedOrd);
+                      }
+                    }
+                  } catch (_) {}
+                }
+              }
+              backupData.orders = Array.from(orderMap.values());
             }
 
             // D. Uploaded Files & Photos (strictly from live D1 files + live R2 bucket so deleted files never resurrect)

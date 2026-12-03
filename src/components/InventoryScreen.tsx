@@ -98,14 +98,21 @@ import {
   SectorRecord,
   AdditionalFeeItem,
   Receipt,
+  StaffGuestPermissions,
+  StaffOrderPermissions,
 } from '../types';
+import { GUEST_PERMISSION_OPTIONS, DEFAULT_STAFF_GUEST_PERMISSIONS } from '../utils/guestHelpers';
+import { DEFAULT_STAFF_ORDER_PERMISSIONS, ORDER_PERMISSION_OPTIONS } from '../utils/orderHelpers';
 import { StorageService } from '../services/storage';
+import { GoogleDriveService } from '../services/googleDriveService';
 import { AdMobService, ADMOB_UNITS } from '../services/admobService';
 import { AdMobNativeAd } from './AdMobNativeAd';
 import { compressImageFile } from '../utils/imageCompressor';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { StaffManageModal } from './StaffManageModal';
 import { AgentManageModal } from './AgentManageModal';
+import { GuestManagementSection } from './GuestManagementSection';
+import { OrdersManagementSection } from './OrdersManagementSection';
 import { PhoneInputField } from './PhoneInputField';
 import { jsPDF } from 'jspdf';
 import { BluetoothPrinterService } from '../services/bluetoothPrinterService';
@@ -167,7 +174,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   onCreateInvoiceWithItem,
 }) => {
   const [activeTab, setActiveTab] = useState<InventoryTab>(initialTab);
-  const currency = business.currency || 'UGX';
+  const [activeBusiness, setActiveBusiness] = useState<BusinessProfile>(business);
+  useEffect(() => {
+    setActiveBusiness(business);
+  }, [business]);
+  const currency = activeBusiness.currency || business.currency || 'UGX';
 
   const resolveCategoryFromTab = (
     tab: InventoryTab,
@@ -176,7 +187,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     if (explicitCat !== undefined) return explicitCat;
     if (tab === 'expense' || tab === 'debts' || tab === 'report') return 'money';
     if (tab === 'customers' || tab === 'agents' || tab === 'workers' || tab === 'classes') return 'people';
-    if (tab === 'stock' || tab === 'sales' || tab === 'shoppingList') return 'products';
+    if (tab === 'stock' || tab === 'sales' || tab === 'orders' || tab === 'shoppingList') return 'products';
     return null;
   };
 
@@ -222,6 +233,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           title: hasCustomType ? invLabels.salesTitle : (t('sales_record', lang) || invLabels.salesTitle),
           subtitle: invLabels.salesSub,
           photoKind: 'sales',
+        };
+      case 'orders':
+        return {
+          title: 'Orders',
+          subtitle: 'Kitchen, bar, table & room service orders',
+          photoKind: 'orders',
         };
       case 'shoppingList':
         return {
@@ -641,6 +658,70 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setTimeout(() => setToastMessage(null), 3000);
   };
 
+  // Compulsory Google Drive gate for Stock, Client, Agent & Staff photo uploads
+  const [isDriveConnected, setIsDriveConnected] = useState<boolean>(() => GoogleDriveService.isConnected());
+  const [isConnectingDrive, setIsConnectingDrive] = useState<boolean>(false);
+  const [drivePhotoPromptReason, setDrivePhotoPromptReason] = useState<string | null>(null);
+  const [pendingPhotoTarget, setPendingPhotoTarget] = useState<'product' | 'customer' | 'agent' | 'worker' | null>(null);
+
+  useEffect(() => {
+    const syncDriveState = () => setIsDriveConnected(GoogleDriveService.isConnected());
+    window.addEventListener('brivu_google_drive_changed', syncDriveState);
+    window.addEventListener('brivu_data_restored', syncDriveState);
+    window.addEventListener('focus', syncDriveState);
+    return () => {
+      window.removeEventListener('brivu_google_drive_changed', syncDriveState);
+      window.removeEventListener('brivu_data_restored', syncDriveState);
+      window.removeEventListener('focus', syncDriveState);
+    };
+  }, []);
+
+  const triggerPhotoPickerForTarget = (target: 'product' | 'customer' | 'agent' | 'worker') => {
+    if (target === 'product') fileInputRef.current?.click();
+    else if (target === 'customer') custFileInputRef.current?.click();
+    else if (target === 'agent') agentFileInputRef.current?.click();
+    else if (target === 'worker') workerFileInputRef.current?.click();
+  };
+
+  const handleOpenGatedPhotoPicker = (
+    label: string,
+    target: 'product' | 'customer' | 'agent' | 'worker'
+  ) => {
+    const connected = GoogleDriveService.isConnected();
+    setIsDriveConnected(connected);
+    if (!connected) {
+      setDrivePhotoPromptReason(label);
+      setPendingPhotoTarget(target);
+      showToast(`Connect Google Drive first to upload ${label} photos.`);
+      return;
+    }
+    triggerPhotoPickerForTarget(target);
+  };
+
+  const handleConnectDriveFromPhotoPrompt = async () => {
+    if (isConnectingDrive) return;
+    setIsConnectingDrive(true);
+    try {
+      const account = await GoogleDriveService.connectGoogleDrive();
+      const connected = Boolean(account?.connected || GoogleDriveService.isConnected());
+      setIsDriveConnected(connected);
+      if (connected) {
+        const nextTarget = pendingPhotoTarget;
+        setDrivePhotoPromptReason(null);
+        setPendingPhotoTarget(null);
+        showToast(`Google Drive connected (${account?.email || 'Ready'}). Photos will be saved to your Drive!`);
+        GoogleDriveService.scheduleStockAutoSync(400);
+        if (nextTarget) {
+          setTimeout(() => triggerPhotoPickerForTarget(nextTarget), 150);
+        }
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Could not connect Google Drive. Please try again.');
+    } finally {
+      setIsConnectingDrive(false);
+    }
+  };
+
   // Customer Directory States (rendered below stock section)
   const [customers, setCustomers] = useState<Customer[]>(() => StorageService.getCustomers());
   const [customerSearchQuery, setCustomerSearchQuery] = useState<string>('');
@@ -691,6 +772,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [workerWorkHoursInput, setWorkerWorkHoursInput] = useState<string>('');
   const [workerRoleInput, setWorkerRoleInput] = useState<string>('');
   const [workerNotesInput, setWorkerNotesInput] = useState<string>('');
+  const [workerGuestPermissions, setWorkerGuestPermissions] = useState<StaffGuestPermissions>(() => ({
+    ...DEFAULT_STAFF_GUEST_PERMISSIONS,
+  }));
+  const [workerOrderPermissions, setWorkerOrderPermissions] = useState<StaffOrderPermissions>(() => ({
+    ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+  }));
   const [workerProfilePic, setWorkerProfilePic] = useState<string | undefined>(undefined);
   const [isUploadingWorkerPic, setIsUploadingWorkerPic] = useState<boolean>(false);
   const workerFileInputRef = useRef<HTMLInputElement>(null);
@@ -705,15 +792,27 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }));
   };
 
-  // Profile Picture Upload Handlers (saved locally in localStorage)
+  // Profile Picture Upload Handlers (compressed to WebP & synced to Google Drive)
   const handleCustPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!GoogleDriveService.isConnected()) {
+      setDrivePhotoPromptReason(isSchoolMode ? 'parent' : 'client / guest');
+      setPendingPhotoTarget('customer');
+      showToast('Please connect Google Drive first to upload photos.');
+      if (custFileInputRef.current) custFileInputRef.current.value = '';
+      return;
+    }
     try {
       setIsUploadingCustPic(true);
-      const compressed = await compressImageFile(file, { maxDimension: 360, quality: 0.75 });
+      const compressed = await compressImageFile(file, {
+        maxDimension: 600,
+        quality: 0.72,
+        mimeType: 'image/webp',
+        maxBytes: 90 * 1024,
+      });
       setCustProfilePic(compressed);
-      showToast('Customer photo saved locally!');
+      showToast('Compressed photo ready — saves to Google Drive!');
     } catch (err) {
       console.warn('Failed to compress client photo:', err);
       showToast('Could not process photo');
@@ -728,11 +827,23 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleAgentPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!GoogleDriveService.isConnected()) {
+      setDrivePhotoPromptReason('agent');
+      setPendingPhotoTarget('agent');
+      showToast('Please connect Google Drive first to upload photos.');
+      if (agentFileInputRef.current) agentFileInputRef.current.value = '';
+      return;
+    }
     try {
       setIsUploadingAgentPic(true);
-      const compressed = await compressImageFile(file, { maxDimension: 360, quality: 0.75 });
+      const compressed = await compressImageFile(file, {
+        maxDimension: 600,
+        quality: 0.72,
+        mimeType: 'image/webp',
+        maxBytes: 90 * 1024,
+      });
       setAgentProfilePic(compressed);
-      showToast('Agent photo saved locally!');
+      showToast('Compressed agent photo ready — saves to Google Drive!');
     } catch (err) {
       console.warn('Failed to compress agent photo:', err);
       showToast('Could not process photo');
@@ -747,11 +858,23 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleWorkerPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!GoogleDriveService.isConnected()) {
+      setDrivePhotoPromptReason('staff member');
+      setPendingPhotoTarget('worker');
+      showToast('Please connect Google Drive first to upload photos.');
+      if (workerFileInputRef.current) workerFileInputRef.current.value = '';
+      return;
+    }
     try {
       setIsUploadingWorkerPic(true);
-      const compressed = await compressImageFile(file, { maxDimension: 360, quality: 0.75 });
+      const compressed = await compressImageFile(file, {
+        maxDimension: 600,
+        quality: 0.72,
+        mimeType: 'image/webp',
+        maxBytes: 90 * 1024,
+      });
       setWorkerProfilePic(compressed);
-      showToast('Staff photo saved locally!');
+      showToast('Compressed staff photo ready — saves to Google Drive!');
     } catch (err) {
       console.warn('Failed to compress worker photo:', err);
       showToast('Could not process photo');
@@ -806,10 +929,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         profilePic: custProfilePic,
         notes: customerNotes.trim() || undefined,
       });
+      if (custProfilePic && GoogleDriveService.isConnected()) {
+        GoogleDriveService.syncStockQuietly().catch(() => {});
+      }
       showToast(
         isSchoolMode
-          ? 'Parent details updated & saved to Cloud Storage!'
-          : 'Client details updated & saved to Cloud Storage!'
+          ? (custProfilePic ? 'Parent saved to Cloud & photo backed up to Google Drive!' : 'Parent details updated!')
+          : (custProfilePic ? 'Client saved to Cloud & photo backed up to Google Drive!' : 'Client details updated!')
       );
     } else {
       StorageService.addCustomer({
@@ -820,10 +946,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         profilePic: custProfilePic,
         notes: customerNotes.trim() || undefined,
       });
+      if (custProfilePic && GoogleDriveService.isConnected()) {
+        GoogleDriveService.syncStockQuietly().catch(() => {});
+      }
       showToast(
         isSchoolMode
-          ? 'Parent added to directory & saved to Cloud Storage!'
-          : 'Client added to directory & saved to Cloud Storage!'
+          ? (custProfilePic ? 'Parent added to Cloud & photo saved to Google Drive!' : 'Parent added to directory!')
+          : (custProfilePic ? 'Client added to Cloud & photo saved to Google Drive!' : 'Client added to directory!')
       );
     }
     AdMobService.showInterstitial('customer_saved');
@@ -950,7 +1079,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         profilePic: agentProfilePic,
         notes: agentNotesInput.trim() || undefined,
       });
-      showToast('Agent details updated & saved to Cloud Storage!');
+      if (agentProfilePic && GoogleDriveService.isConnected()) {
+        GoogleDriveService.syncStockQuietly().catch(() => {});
+      }
+      showToast(agentProfilePic ? 'Agent details saved & photo backed up to Google Drive!' : 'Agent details updated!');
     } else {
       StorageService.addAgent({
         agentName: agentNameInput.trim(),
@@ -961,7 +1093,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         profilePic: agentProfilePic,
         notes: agentNotesInput.trim() || undefined,
       });
-      showToast('Agent added to directory & saved to Cloud Storage!');
+      if (agentProfilePic && GoogleDriveService.isConnected()) {
+        GoogleDriveService.syncStockQuietly().catch(() => {});
+      }
+      showToast(agentProfilePic ? 'Agent added & photo saved to Google Drive!' : 'Agent added to directory!');
     }
     AdMobService.showInterstitial('agent_saved');
 
@@ -1061,8 +1196,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         workHours: workerWorkHoursInput.trim() || undefined,
         role: workerRoleInput.trim() || undefined,
         notes: workerNotesInput.trim() || undefined,
+        guestPermissions: isHotelMode ? workerGuestPermissions : undefined,
+        orderPermissions: isHotelMode ? workerOrderPermissions : undefined,
       });
-      showToast('Staff details updated & saved to Cloud Storage!');
+      if (workerProfilePic && GoogleDriveService.isConnected()) {
+        GoogleDriveService.syncStockQuietly().catch(() => {});
+      }
+      showToast(workerProfilePic ? 'Staff updated & photo backed up to Google Drive!' : 'Staff details updated!');
     } else {
       StorageService.addWorker({
         name: workerNameInput.trim(),
@@ -1078,8 +1218,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         workHours: workerWorkHoursInput.trim() || undefined,
         role: workerRoleInput.trim() || undefined,
         notes: workerNotesInput.trim() || undefined,
+        guestPermissions: isHotelMode ? workerGuestPermissions : undefined,
+        orderPermissions: isHotelMode ? workerOrderPermissions : undefined,
       });
-      showToast('Staff member added & saved to Cloud Storage!');
+      if (workerProfilePic && GoogleDriveService.isConnected()) {
+        GoogleDriveService.syncStockQuietly().catch(() => {});
+      }
+      showToast(workerProfilePic ? 'Staff added & photo saved to Google Drive!' : 'Staff member added!');
     }
     AdMobService.showInterstitial('staff_saved');
 
@@ -1097,6 +1242,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setWorkerWorkHoursInput('');
     setWorkerRoleInput('');
     setWorkerNotesInput('');
+    setWorkerGuestPermissions({ ...DEFAULT_STAFF_GUEST_PERMISSIONS });
+    setWorkerOrderPermissions({ ...DEFAULT_STAFF_ORDER_PERMISSIONS });
     setShowAddWorkerForm(false);
     refreshData();
   };
@@ -1116,6 +1263,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setWorkerWorkHoursInput(w.workHours || '');
     setWorkerRoleInput(w.role || '');
     setWorkerNotesInput(w.notes || '');
+    setWorkerGuestPermissions({
+      ...DEFAULT_STAFF_GUEST_PERMISSIONS,
+      ...(w.guestPermissions || {}),
+    });
+    setWorkerOrderPermissions({
+      ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+      ...(w.orderPermissions || {}),
+    });
     setShowAddWorkerForm(true);
   };
 
@@ -1142,6 +1297,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setWorkerWorkHoursInput('');
     setWorkerRoleInput('');
     setWorkerNotesInput('');
+    setWorkerGuestPermissions({ ...DEFAULT_STAFF_GUEST_PERMISSIONS });
+    setWorkerOrderPermissions({ ...DEFAULT_STAFF_ORDER_PERMISSIONS });
     setShowAddWorkerForm(false);
   };
 
@@ -1291,11 +1448,23 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!GoogleDriveService.isConnected()) {
+      setDrivePhotoPromptReason('stock product');
+      setPendingPhotoTarget('product');
+      showToast('Please connect Google Drive first to upload product photos.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
     try {
       setIsCompressingImage(true);
-      const compressed = await compressImageFile(file, { maxDimension: 320, quality: 0.68 });
+      const compressed = await compressImageFile(file, {
+        maxDimension: 600,
+        quality: 0.72,
+        mimeType: 'image/webp',
+        maxBytes: 90 * 1024,
+      });
       setImage(compressed);
-      showToast('Product photo saved locally!');
+      showToast('Compressed photo ready — saves to Google Drive!');
     } catch (err) {
       console.warn('Failed to compress image:', err);
       showToast('Could not process photo');
@@ -1485,7 +1654,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     refreshData();
 
     if (saved) {
-      showToast(editingProductId ? 'Product updated in local storage!' : 'Product saved to local storage & inventory!');
+      if (image && GoogleDriveService.isConnected()) {
+        GoogleDriveService.syncStockQuietly().catch(() => {});
+      }
+      showToast(
+        editingProductId
+          ? (image ? 'Product details saved to Cloud & photo updated on Google Drive!' : 'Product details updated!')
+          : (image ? 'Product details saved to Cloud & photo backed up to Google Drive!' : 'Product saved to inventory!')
+      );
       AdMobService.showInterstitial('product_saved');
     } else {
       showToast(`Could not save: Product with ID "${targetItemId}" already exists.`);
@@ -1586,6 +1762,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [saleFareInput, setSaleFareInput] = useState<string>('');
   const [selectedProductForSale, setSelectedProductForSale] = useState<InventoryProduct | null>(null);
   const [saleUnitId, setSaleUnitId] = useState<string>('');
+  const [showSaleUnitsSection, setShowSaleUnitsSection] = useState<boolean>(false);
+  const [saleBaseUnit, setSaleBaseUnit] = useState<string>('pcs');
+  const [saleMultiUnitEnabled, setSaleMultiUnitEnabled] = useState<boolean>(false);
+  const [salePurchaseUnit, setSalePurchaseUnit] = useState<string>('');
+  const [salePurchaseConversion, setSalePurchaseConversion] = useState<string>('1');
+  const [salePurchaseUnitCost, setSalePurchaseUnitCost] = useState<string>('');
+  const [saleBaseSellingPrice, setSaleBaseSellingPrice] = useState<string>('');
+  const [saleUnitConfigs, setSaleUnitConfigs] = useState<ProductUnitConfig[]>([]);
+  const [saleUnitBarcodeScanTargetId, setSaleUnitBarcodeScanTargetId] = useState<string | null>(null);
   const [saleItemId, setSaleItemId] = useState<string>('');
   const [saleSearchQuery, setSaleSearchQuery] = useState<string>('');
   const [saleSelectedSize, setSaleSelectedSize] = useState<string>('');
@@ -1761,16 +1946,123 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     showToast(`Category "${created.name}" created and selected!`);
   };
 
+  const resetSaleUnitState = () => {
+    setSaleUnitId('');
+    setShowSaleUnitsSection(false);
+    setSaleBaseUnit('pcs');
+    setSaleMultiUnitEnabled(false);
+    setSalePurchaseUnit('');
+    setSalePurchaseConversion('1');
+    setSalePurchaseUnitCost('');
+    setSaleBaseSellingPrice('');
+    setSaleUnitConfigs([]);
+    setSaleUnitBarcodeScanTargetId(null);
+  };
+
+  const saleSellableUnits = useMemo<ProductUnitConfig[]>(() => {
+    const trimmedBase = saleBaseUnit.trim() || (selectedProductForSale ? getProductBaseUnit(selectedProductForSale) : 'pcs');
+    const baseSellingVal =
+      saleBaseSellingPrice !== ''
+        ? Math.max(0, parseFloat(saleBaseSellingPrice) || 0)
+        : selectedProductForSale
+          ? normalizeProductUnits(selectedProductForSale).baseSellingPrice
+          : 0;
+    const baseCostVal = selectedProductForSale ? getCostPerBaseUnit(selectedProductForSale) : 0;
+
+    const units: ProductUnitConfig[] = [
+      {
+        id: 'unit-base',
+        unitName: trimmedBase,
+        conversionToBase: 1,
+        purchasePrice: baseCostVal,
+        sellingPrice: baseSellingVal,
+        barcode: selectedProductForSale?.barcode || selectedProductForSale?.itemId,
+        isBase: true,
+        isSellable: true,
+      },
+    ];
+
+    for (const uc of saleUnitConfigs) {
+      if (!uc.unitName.trim() || !Number.isFinite(uc.conversionToBase) || uc.conversionToBase <= 0) continue;
+      if (units.some((u) => u.unitName.toLowerCase() === uc.unitName.trim().toLowerCase())) continue;
+      units.push({
+        ...uc,
+        unitName: uc.unitName.trim(),
+        conversionToBase: roundStockQty(uc.conversionToBase),
+        sellingPrice: Math.max(0, Number(uc.sellingPrice) || 0),
+        isBase: false,
+        isSellable: uc.isSellable !== false,
+      });
+    }
+
+    const trimmedPurch = salePurchaseUnit.trim();
+    const purchConvNum = parseFloat(salePurchaseConversion) || 1;
+    if (
+      trimmedPurch &&
+      trimmedPurch.toLowerCase() !== trimmedBase.toLowerCase() &&
+      purchConvNum > 1 &&
+      !units.some((u) => u.unitName.toLowerCase() === trimmedPurch.toLowerCase())
+    ) {
+      const purchCostNum = parseFloat(salePurchaseUnitCost) || 0;
+      units.push({
+        id: `unit-purch-${trimmedPurch.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        unitName: trimmedPurch,
+        conversionToBase: roundStockQty(purchConvNum),
+        purchasePrice: purchCostNum > 0 ? purchCostNum : roundCurrency(baseCostVal * purchConvNum),
+        sellingPrice: baseSellingVal > 0 ? roundCurrency(baseSellingVal * purchConvNum) : 0,
+        isBase: false,
+        isPurchaseDefault: true,
+        isSellable: true,
+      });
+    }
+
+    return units;
+  }, [
+    selectedProductForSale,
+    saleBaseUnit,
+    saleBaseSellingPrice,
+    saleUnitConfigs,
+    salePurchaseUnit,
+    salePurchaseConversion,
+    salePurchaseUnitCost,
+  ]);
+
   const activeSaleUnit = useMemo(() => {
-    if (!selectedProductForSale) return undefined;
-    const units = getSellableUnits(selectedProductForSale);
-    return units.find((u) => u.id === saleUnitId) || getDefaultSellingUnit(selectedProductForSale);
-  }, [selectedProductForSale, saleUnitId]);
+    if (saleSellableUnits.length === 0) return undefined;
+    const found = saleSellableUnits.find((u) => u.id === saleUnitId);
+    if (found) return found;
+    if (selectedProductForSale) {
+      const def = getDefaultSellingUnit(selectedProductForSale);
+      return saleSellableUnits.find((u) => u.id === def.id || u.unitName.toLowerCase() === def.unitName.toLowerCase()) || saleSellableUnits[0];
+    }
+    return saleSellableUnits[0];
+  }, [saleSellableUnits, saleUnitId, selectedProductForSale]);
+
+  const getActiveSaleUnitPrice = (unit?: ProductUnitConfig): number => {
+    const baseSellingVal =
+      saleBaseSellingPrice !== ''
+        ? Math.max(0, parseFloat(saleBaseSellingPrice) || 0)
+        : selectedProductForSale
+          ? normalizeProductUnits(selectedProductForSale).baseSellingPrice
+          : 0;
+    if (!unit) return baseSellingVal;
+    if (unit.sellingPrice > 0) return roundCurrency(unit.sellingPrice);
+    if (baseSellingVal > 0) return roundCurrency(baseSellingVal * unit.conversionToBase);
+    return selectedProductForSale ? getUnitSellingPrice(selectedProductForSale, unit) : 0;
+  };
 
   // Handle product selection in sale form
   const handleSelectProductForSale = (prod: InventoryProduct, preferredUnit?: ProductUnitConfig) => {
+    const norm = normalizeProductUnits(prod);
     const unit = preferredUnit || getDefaultSellingUnit(prod);
     setSelectedProductForSale(prod);
+    setSaleBaseUnit(norm.baseUnit);
+    setSaleMultiUnitEnabled(norm.multiUnitEnabled);
+    setSalePurchaseUnit(norm.purchaseUnit !== norm.baseUnit ? norm.purchaseUnit : '');
+    setSalePurchaseConversion(String(norm.purchaseConversion));
+    setSalePurchaseUnitCost(norm.purchaseUnitCost > 0 && norm.purchaseConversion > 1 ? String(norm.purchaseUnitCost) : '');
+    setSaleBaseSellingPrice(String(norm.baseSellingPrice || prod.sellingPrice || 0));
+    setSaleUnitConfigs(norm.unitConfigs.filter((u) => !u.isBase));
     setSaleUnitId(unit.id);
     setSaleItemId(unit.barcode || prod.itemId);
     setSaleSearchQuery(prod.name);
@@ -1784,14 +2076,132 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setShowSaleForm(true);
   };
 
+  const handleAddSaleSellingUnit = () => {
+    const baseSell = parseFloat(saleBaseSellingPrice) || selectedProductForSale?.sellingPrice || 0;
+    const newRow: ProductUnitConfig = {
+      id: `unit-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      unitName: '',
+      conversionToBase: 1,
+      sellingPrice: baseSell,
+      isBase: false,
+      isSellable: true,
+    };
+    setSaleMultiUnitEnabled(true);
+    setShowSaleUnitsSection(true);
+    setSaleUnitConfigs((prev) => [...prev, newRow]);
+  };
+
+  const handleSaveSaleUnitsToProduct = () => {
+    if (!selectedProductForSale) return;
+    const trimmedBase = saleBaseUnit.trim() || 'pcs';
+    const purchConvNum = parseFloat(salePurchaseConversion) || 1;
+    const purchCostNum = parseFloat(salePurchaseUnitCost) || 0;
+    const trimmedPurchaseUnit = salePurchaseUnit.trim() || trimmedBase;
+    const baseSellingNum = Math.max(0, parseFloat(saleBaseSellingPrice) || selectedProductForSale.sellingPrice || 0);
+    const costPerBase =
+      purchCostNum > 0 && purchConvNum > 0
+        ? roundCurrency(purchCostNum / purchConvNum)
+        : getCostPerBaseUnit(selectedProductForSale);
+
+    if (purchConvNum <= 0 || !Number.isFinite(purchConvNum)) {
+      showToast('Purchase unit conversion quantity must be greater than 0.');
+      return;
+    }
+
+    const assembled: ProductUnitConfig[] = [
+      {
+        id: 'unit-base',
+        unitName: trimmedBase,
+        conversionToBase: 1,
+        purchasePrice: costPerBase,
+        sellingPrice: baseSellingNum,
+        barcode: selectedProductForSale.barcode || selectedProductForSale.itemId,
+        isBase: true,
+        isSellable: true,
+      },
+    ];
+
+    for (const uc of saleUnitConfigs) {
+      if (!uc.unitName.trim() && saleUnitConfigs.length === 1 && !saleMultiUnitEnabled) continue;
+      assembled.push({
+        ...uc,
+        unitName: uc.unitName.trim(),
+        conversionToBase: Number(uc.conversionToBase),
+        sellingPrice: Math.max(0, Number(uc.sellingPrice) || 0),
+        purchasePrice: uc.purchasePrice !== undefined ? Math.max(0, Number(uc.purchasePrice) || 0) : undefined,
+        barcode: uc.barcode?.trim() || undefined,
+        isBase: false,
+        isSellable: uc.isSellable !== false,
+      });
+    }
+
+    if (
+      trimmedPurchaseUnit.toLowerCase() !== trimmedBase.toLowerCase() &&
+      !assembled.some((u) => u.unitName.toLowerCase() === trimmedPurchaseUnit.toLowerCase())
+    ) {
+      assembled.push({
+        id: `unit-purch-${Date.now()}`,
+        unitName: trimmedPurchaseUnit,
+        conversionToBase: roundStockQty(purchConvNum),
+        purchasePrice: purchCostNum > 0 ? purchCostNum : roundCurrency(costPerBase * purchConvNum),
+        sellingPrice: baseSellingNum > 0 ? roundCurrency(baseSellingNum * purchConvNum) : 0,
+        isBase: false,
+        isPurchaseDefault: true,
+        isSellable: true,
+      });
+    }
+
+    const validation = validateUnitConfigs(trimmedBase, assembled);
+    if (!validation.valid) {
+      showToast(validation.error || 'Please check your unit configuration.');
+      return;
+    }
+
+    for (const u of assembled) {
+      if (!u.barcode) continue;
+      const matched = findProductAndUnitByBarcode(
+        products.filter((p) => p.id !== selectedProductForSale.id),
+        u.barcode
+      );
+      if (matched) {
+        showToast(`Barcode "${u.barcode}" on unit "${u.unitName}" is already used by "${matched.product.name}".`);
+        return;
+      }
+    }
+
+    const updatedProduct: InventoryProduct = {
+      ...selectedProductForSale,
+      unit: trimmedBase,
+      baseUnit: trimmedBase,
+      purchaseUnit: trimmedPurchaseUnit,
+      purchaseConversion: purchConvNum > 0 ? roundStockQty(purchConvNum) : 1,
+      purchaseUnitCost: purchCostNum > 0 ? purchCostNum : roundCurrency(costPerBase * (purchConvNum > 0 ? purchConvNum : 1)),
+      costPrice: costPerBase,
+      sellingPrice: baseSellingNum,
+      unitConfigs: assembled,
+      multiUnitEnabled: assembled.length > 1,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const ok = StorageService.saveInventoryProduct(updatedProduct);
+    if (ok) {
+      setSelectedProductForSale(updatedProduct);
+      refreshData();
+      showToast(`Units & conversion saved to "${updatedProduct.name}"!`);
+    } else {
+      showToast('Could not save unit changes to product.');
+    }
+  };
+
   // Handle selling unit selection change in sale form
   const handleSaleUnitChange = (newUnitId: string) => {
     setSaleUnitId(newUnitId);
-    if (!selectedProductForSale) return;
-    const units = getSellableUnits(selectedProductForSale);
-    const unit = units.find((u) => u.id === newUnitId) || getDefaultSellingUnit(selectedProductForSale);
+    const unit = saleSellableUnits.find((u) => u.id === newUnitId) || activeSaleUnit;
     const qty = saleQuantity > 0 ? saleQuantity : 1;
-    setSaleSoldPrice(String(roundCurrency(getUnitSellingPrice(selectedProductForSale, unit) * qty)));
+    const unitPrice = getActiveSaleUnitPrice(unit);
+    if (unitPrice > 0 || selectedProductForSale) {
+      setSaleSoldPrice(String(roundCurrency(unitPrice * qty)));
+    }
   };
 
   // Handle direct Product ID or unit barcode input
@@ -1801,7 +2211,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     if (!trimmed) {
       if (selectedProductForSale) {
         setSelectedProductForSale(null);
-        setSaleUnitId('');
+        resetSaleUnitState();
       }
       return;
     }
@@ -1815,8 +2225,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleSaleQuantityChange = (newQty: number) => {
     const validQty = Number.isFinite(newQty) && newQty > 0 ? roundStockQty(newQty) : 1;
     setSaleQuantity(validQty);
-    if (selectedProductForSale) {
-      const unitPrice = getUnitSellingPrice(selectedProductForSale, activeSaleUnit);
+    const unitPrice = getActiveSaleUnitPrice(activeSaleUnit);
+    if (selectedProductForSale || unitPrice > 0) {
       setSaleSoldPrice(String(roundCurrency(unitPrice * validQty)));
     }
   };
@@ -1881,7 +2291,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }
 
     const conv = activeSaleUnit?.conversionToBase && activeSaleUnit.conversionToBase > 0 ? activeSaleUnit.conversionToBase : 1;
-    const unitName = activeSaleUnit?.unitName || (selectedProductForSale ? getProductBaseUnit(selectedProductForSale) : undefined);
+    const unitName =
+      activeSaleUnit?.unitName ||
+      (selectedProductForSale ? getProductBaseUnit(selectedProductForSale) : saleBaseUnit.trim() || undefined);
     const baseUnitsDeducted = toBaseUnits(saleQuantity, conv);
 
     if (selectedProductForSale) {
@@ -1944,7 +2356,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
     // Reset sale form
     setSelectedProductForSale(null);
-    setSaleUnitId('');
+    resetSaleUnitState();
     setSaleItemId('');
     setSaleSearchQuery('');
     setSaleSelectedSize('');
@@ -2069,6 +2481,64 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [debtStockPickerOpen, setDebtStockPickerOpen] = useState<boolean>(false);
   const [debtStockSearchQuery, setDebtStockSearchQuery] = useState<string>('');
   const [studentPickerOpen, setStudentPickerOpen] = useState<boolean>(false);
+  const [selectedProductForDebt, setSelectedProductForDebt] = useState<InventoryProduct | null>(null);
+  const [debtUnitId, setDebtUnitId] = useState<string>('');
+  const [showDebtUnitsSection, setShowDebtUnitsSection] = useState<boolean>(false);
+
+  const debtSellableUnits = useMemo<ProductUnitConfig[]>(() => {
+    if (!selectedProductForDebt) return [];
+    return getSellableUnits(selectedProductForDebt);
+  }, [selectedProductForDebt]);
+
+  const activeDebtUnit = useMemo(() => {
+    if (!selectedProductForDebt) return undefined;
+    return debtSellableUnits.find((u) => u.id === debtUnitId) || getDefaultSellingUnit(selectedProductForDebt);
+  }, [selectedProductForDebt, debtSellableUnits, debtUnitId]);
+
+  const handleSelectProductForDebt = (prod: InventoryProduct, preferredUnit?: ProductUnitConfig) => {
+    const unit = preferredUnit || getDefaultSellingUnit(prod);
+    setSelectedProductForDebt(prod);
+    setDebtUnitId(unit.id);
+    setShowDebtUnitsSection(true);
+    setDebtProductTaken(prod.name);
+    if (prod.categoryId) {
+      setDebtCategoryId(prod.categoryId);
+    }
+    if (prod.sizes?.length && !debtSize) {
+      setDebtSize(prod.sizes[0]);
+    }
+    if (prod.color && !debtColor) {
+      setDebtColor(prod.color);
+    }
+    const qty = debtQuantity > 0 ? debtQuantity : 1;
+    const unitPrice = getUnitSellingPrice(prod, unit);
+    if (unitPrice > 0) {
+      setDebtAmount(String(roundCurrency(unitPrice * qty)));
+    }
+  };
+
+  const handleDebtUnitChange = (newUnitId: string) => {
+    setDebtUnitId(newUnitId);
+    if (!selectedProductForDebt) return;
+    const units = getSellableUnits(selectedProductForDebt);
+    const unit = units.find((u) => u.id === newUnitId) || getDefaultSellingUnit(selectedProductForDebt);
+    const qty = debtQuantity > 0 ? debtQuantity : 1;
+    const unitPrice = getUnitSellingPrice(selectedProductForDebt, unit);
+    if (unitPrice > 0) {
+      setDebtAmount(String(roundCurrency(unitPrice * qty)));
+    }
+  };
+
+  const handleDebtQuantityChange = (newQty: number) => {
+    const validQty = Number.isFinite(newQty) && newQty > 0 ? roundStockQty(newQty) : 1;
+    setDebtQuantity(validQty);
+    if (selectedProductForDebt) {
+      const unitPrice = getUnitSellingPrice(selectedProductForDebt, activeDebtUnit);
+      if (unitPrice > 0) {
+        setDebtAmount(String(roundCurrency(unitPrice * validQty)));
+      }
+    }
+  };
 
   const timeFilteredDebts = useMemo(() => {
     const now = new Date();
@@ -2336,8 +2806,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       StorageService.updateInventoryDebt(editingDebtId, {
         customerName: debtCustomerName.trim(),
         phone: debtPhone.trim(),
+        productId: !isSchoolMode && !isServicesMode ? selectedProductForDebt?.id : undefined,
         productTaken: debtProductTaken.trim(),
         quantity: isServicesMode ? 1 : (debtQuantity || 1),
+        unitId: !isSchoolMode && !isServicesMode ? activeDebtUnit?.id : undefined,
+        unitName:
+          !isSchoolMode && !isServicesMode
+            ? activeDebtUnit?.unitName || (selectedProductForDebt ? getProductBaseUnit(selectedProductForDebt) : undefined)
+            : undefined,
+        conversionToBase:
+          !isSchoolMode && !isServicesMode
+            ? activeDebtUnit?.conversionToBase || (selectedProductForDebt ? 1 : undefined)
+            : undefined,
         size: isServicesMode ? undefined : (debtSize.trim() || undefined),
         color: isServicesMode ? undefined : (debtColor.trim() || undefined),
         amount,
@@ -2360,8 +2840,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       StorageService.recordInventoryDebt({
         customerName: debtCustomerName.trim(),
         phone: debtPhone.trim(),
+        productId: !isSchoolMode && !isServicesMode ? selectedProductForDebt?.id : undefined,
         productTaken: debtProductTaken.trim(),
         quantity: isServicesMode ? 1 : (debtQuantity || 1),
+        unitId: !isSchoolMode && !isServicesMode ? activeDebtUnit?.id : undefined,
+        unitName:
+          !isSchoolMode && !isServicesMode
+            ? activeDebtUnit?.unitName || (selectedProductForDebt ? getProductBaseUnit(selectedProductForDebt) : undefined)
+            : undefined,
+        conversionToBase:
+          !isSchoolMode && !isServicesMode
+            ? activeDebtUnit?.conversionToBase || (selectedProductForDebt ? 1 : undefined)
+            : undefined,
         size: isServicesMode ? undefined : (debtSize.trim() || undefined),
         color: isServicesMode ? undefined : (debtColor.trim() || undefined),
         amount,
@@ -2388,6 +2878,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setDebtCustomerName('');
     setDebtPhone('');
     setDebtProductTaken('');
+    setSelectedProductForDebt(null);
+    setDebtUnitId('');
+    setShowDebtUnitsSection(false);
     setDebtQuantity(1);
     setDebtSize('');
     setDebtColor('');
@@ -2411,12 +2904,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }));
     const extrasSum = (debt.additionalFees || []).reduce((sum, f) => sum + (Number(f.amount) || 0), 0);
     const baseAmt = Math.max(0, (Number(debt.amount) || 0) - extrasSum);
+    const linkedProd =
+      (debt.productId ? products.find((p) => p.id === debt.productId) : undefined) ||
+      products.find((p) => p.name.toLowerCase() === (debt.productTaken || '').trim().toLowerCase()) ||
+      null;
 
     setEditingDebtId(debt.id);
     setShowDebtForm(true);
     setDebtCustomerName(debt.customerName);
     setDebtPhone(debt.phone || '');
     setDebtProductTaken(debt.productTaken || '');
+    setSelectedProductForDebt(linkedProd);
+    setDebtUnitId(debt.unitId || '');
+    setShowDebtUnitsSection(Boolean(linkedProd));
     setDebtQuantity(debt.quantity || 1);
     setDebtSize(debt.size || '');
     setDebtColor(debt.color || '');
@@ -2438,6 +2938,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setDebtCustomerName('');
     setDebtPhone('');
     setDebtProductTaken('');
+    setSelectedProductForDebt(null);
+    setDebtUnitId('');
+    setShowDebtUnitsSection(false);
     setDebtQuantity(1);
     setDebtSize('');
     setDebtColor('');
@@ -5738,7 +6241,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         )}
 
         <form onSubmit={handleSaveProduct} className="space-y-4">
-          {/* Product Photo Upload - Circular Aperture Icon */}
+          {/* Product Photo Upload - Google Drive Required */}
           <div className="flex flex-col items-center justify-center pt-1 pb-3">
             <input
               ref={fileInputRef}
@@ -5750,14 +6253,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             <button
               type="button"
               disabled={isCompressingImage}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => handleOpenGatedPhotoPicker('stock product', 'product')}
               className="w-24 h-24 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition flex items-center justify-center border-2 border-dashed border-slate-300 dark:border-slate-600 relative overflow-hidden group shadow-inner"
-              title="Upload product photo"
+              title="Upload product photo (saved to Google Drive)"
             >
               {isCompressingImage ? (
                 <div className="flex flex-col items-center justify-center text-sky-600 dark:text-sky-400 p-1">
                   <Loader2 className="w-6 h-6 animate-spin mb-1" />
-                  <span className="text-[9px] font-bold">Optimizing...</span>
+                  <span className="text-[9px] font-bold">Compressing...</span>
                 </div>
               ) : image ? (
                 <img src={image} alt="Product" className="w-full h-full object-cover" />
@@ -5769,11 +6272,31 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
               )}
             </button>
+            {!isDriveConnected ? (
+              <div className="mt-2 flex flex-col items-center gap-1.5 text-center">
+                <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                  Connect Google Drive to upload &amp; save product photos
+                </span>
+                <button
+                  type="button"
+                  disabled={isConnectingDrive}
+                  onClick={() => handleConnectDriveFromPhotoPrompt()}
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-95 shadow-xs"
+                >
+                  {isConnectingDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+                  <span>{isConnectingDrive ? 'Connecting...' : 'Connect Google Drive'}</span>
+                </button>
+              </div>
+            ) : (
+              <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 mt-1.5">
+                Auto-compressed WebP • Saved to Google Drive
+              </span>
+            )}
             {image && (
               <button
                 type="button"
                 onClick={() => setImage(undefined)}
-                className="text-[11px] text-rose-500 font-semibold mt-1.5 hover:underline"
+                className="text-[11px] text-rose-500 font-semibold mt-1 hover:underline"
               >
                 Remove Photo
               </button>
@@ -6837,6 +7360,28 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </span>
                 </button>
 
+                {isHotelMode && (
+                  <button
+                    id="btn-inv-card-orders"
+                    type="button"
+                    onClick={() => {
+                      setLocalEntryOrigin('inventory');
+                      setCurrentCategory('products');
+                      setActiveTab('orders');
+                    }}
+                    className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <CategoryPhotoIcon
+                      kind="orders"
+                      className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                      alt="Orders"
+                    />
+                    <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                      Orders
+                    </span>
+                  </button>
+                )}
+
                 <button
                   id="btn-inv-card-list"
                   type="button"
@@ -7297,6 +7842,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             type="button"
                             onClick={() => {
                               setSelectedProductForSale(null);
+                              resetSaleUnitState();
                               setSaleItemId('');
                               setSaleSearchQuery('');
                               setSaleSelectedSize('');
@@ -7366,7 +7912,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           type="button"
                           onClick={() => {
                             setSelectedProductForSale(null);
-                            setSaleUnitId('');
+                            resetSaleUnitState();
                             setSaleItemId('');
                             setSaleSearchQuery('');
                             setSaleSelectedSize('');
@@ -7625,13 +8171,312 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     )}
                   </div>
 
+                  {/* BASE UNIT, UNITS & CONVERSION (Matched with Stock Form) */}
+                  <div className="space-y-2 pt-0.5">
+                    {!showSaleUnitsSection ? (
+                      <button
+                        type="button"
+                        id="btn-toggle-sale-units-conversion"
+                        onClick={() => {
+                          setShowSaleUnitsSection(true);
+                          setSaleMultiUnitEnabled(true);
+                        }}
+                        className="w-full p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 border border-emerald-200/80 dark:border-emerald-800/70 flex items-center justify-between text-left transition"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                            <ArrowRightLeft className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200 block">
+                              Base, Units & Conversion
+                            </span>
+                            <span className="text-[11px] text-emerald-700/80 dark:text-emerald-400/80 block truncate">
+                              {saleUnitConfigs.length > 0 || salePurchaseUnit
+                                ? `Base: ${saleBaseUnit || 'pcs'} • ${salePurchaseUnit ? `Purchase: ${salePurchaseUnit} (${salePurchaseConversion} ${saleBaseUnit || 'pcs'})` : `${saleSellableUnits.length} selling units`}`
+                                : `Base: ${saleBaseUnit || 'pcs'} • Add selling units or box/crate conversions`}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 shrink-0 ml-2">
+                          Configure →
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="space-y-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-emerald-200 dark:border-emerald-800/60 animate-fadeIn">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <ArrowRightLeft className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                            <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                              Base, Units & Conversion
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {saleMultiUnitEnabled && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSaleMultiUnitEnabled(false);
+                                  setSalePurchaseUnit('');
+                                  setSalePurchaseConversion('1');
+                                  setSalePurchaseUnitCost('');
+                                  setSaleUnitConfigs([]);
+                                  setSaleUnitId('unit-base');
+                                  setShowSaleUnitsSection(false);
+                                }}
+                                className="px-2 py-1 rounded-lg text-[10px] font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              >
+                                Single Unit Only
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setShowSaleUnitsSection(false)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                            >
+                              Done
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Base Unit & Base Selling Price */}
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">
+                              Base Unit
+                            </label>
+                            <input
+                              id="input-sale-base-unit"
+                              type="text"
+                              value={saleBaseUnit}
+                              onChange={(e) => setSaleBaseUnit(e.target.value)}
+                              placeholder="pcs, bottle, kg"
+                              className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">
+                              Sell / {saleBaseUnit.trim() || 'Unit'} ({currency})
+                            </label>
+                            <input
+                              id="input-sale-base-selling-price"
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={saleBaseSellingPrice}
+                              onChange={(e) => {
+                                const valStr = e.target.value;
+                                setSaleBaseSellingPrice(valStr);
+                                const sp = parseFloat(valStr) || 0;
+                                if ((!activeSaleUnit || activeSaleUnit.isBase) && saleQuantity > 0 && sp >= 0) {
+                                  setSaleSoldPrice(String(roundCurrency(sp * saleQuantity)));
+                                }
+                              }}
+                              placeholder="0"
+                              className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Purchase Unit & Conversion */}
+                        <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 space-y-2">
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 block">
+                            Purchase Unit & Conversion
+                          </span>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
+                                Purchase Unit
+                              </label>
+                              <input
+                                type="text"
+                                value={salePurchaseUnit}
+                                onChange={(e) => setSalePurchaseUnit(e.target.value)}
+                                placeholder="e.g. Box, Crate, Sack"
+                                className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
+                                1 {salePurchaseUnit.trim() || 'Unit'} = ? {saleBaseUnit.trim() || 'pcs'}
+                              </label>
+                              <input
+                                type="number"
+                                step="any"
+                                min="0.0001"
+                                value={salePurchaseConversion}
+                                onChange={(e) => setSalePurchaseConversion(e.target.value)}
+                                placeholder="e.g. 24"
+                                className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
+                              Cost per {salePurchaseUnit.trim() || 'Purchase Unit'} ({currency})
+                            </label>
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={salePurchaseUnitCost}
+                              onChange={(e) => setSalePurchaseUnitCost(e.target.value)}
+                              placeholder="Optional bulk cost"
+                              className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Selling Units & Barcodes */}
+                        <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400">
+                              Selling Units & Barcodes
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleAddSaleSellingUnit}
+                              className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-[11px] font-extrabold flex items-center gap-1"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Add Unit</span>
+                            </button>
+                          </div>
+
+                          <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 text-[11px]">
+                            <span className="font-bold text-slate-700 dark:text-slate-200">
+                              1. Base: <span className="text-emerald-600 dark:text-emerald-400">{saleBaseUnit.trim() || 'pcs'}</span> (= 1)
+                            </span>
+                            <span className="font-mono font-bold text-slate-600 dark:text-slate-300">
+                              Sell: {currency} {getActiveSaleUnitPrice(saleSellableUnits[0]).toLocaleString()}
+                            </span>
+                          </div>
+
+                          {saleUnitConfigs.map((uc, idx) => (
+                            <div
+                              key={uc.id}
+                              className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                  Unit #{idx + 2}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setSaleUnitConfigs((prev) => prev.filter((item) => item.id !== uc.id))}
+                                  className="text-rose-500 hover:text-rose-600 p-0.5"
+                                  title="Remove unit"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <div>
+                                  <label className="text-[9.5px] font-bold text-slate-400 block">Unit Name</label>
+                                  <input
+                                    type="text"
+                                    value={uc.unitName}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setSaleUnitConfigs((prev) =>
+                                        prev.map((item) => (item.id === uc.id ? { ...item, unitName: val } : item))
+                                      );
+                                    }}
+                                    placeholder="Box / Crate"
+                                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[9.5px] font-bold text-slate-400 block">
+                                    = {saleBaseUnit.trim() || 'base'}
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0.0001"
+                                    value={uc.conversionToBase}
+                                    onChange={(e) => {
+                                      const conv = parseFloat(e.target.value) || 0;
+                                      setSaleUnitConfigs((prev) =>
+                                        prev.map((item) => (item.id === uc.id ? { ...item, conversionToBase: conv } : item))
+                                      );
+                                    }}
+                                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[9.5px] font-bold text-slate-400 block">
+                                    Sell ({currency})
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    value={uc.sellingPrice}
+                                    onChange={(e) => {
+                                      const sp = parseFloat(e.target.value) || 0;
+                                      setSaleUnitConfigs((prev) =>
+                                        prev.map((item) => (item.id === uc.id ? { ...item, sellingPrice: sp } : item))
+                                      );
+                                      if (activeSaleUnit?.id === uc.id && saleQuantity > 0) {
+                                        setSaleSoldPrice(String(roundCurrency(sp * saleQuantity)));
+                                      }
+                                    }}
+                                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                                  />
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={uc.barcode || ''}
+                                  onChange={(e) => {
+                                    const bc = e.target.value;
+                                    setSaleUnitConfigs((prev) =>
+                                      prev.map((item) => (item.id === uc.id ? { ...item, barcode: bc } : item))
+                                    );
+                                  }}
+                                  placeholder={`Optional barcode for ${uc.unitName || 'unit'}`}
+                                  className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-mono"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSaleUnitBarcodeScanTargetId(uc.id);
+                                    setIsSaleBarcodeScannerOpen(true);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                                >
+                                  <Scan className="w-3.5 h-3.5" />
+                                  <span>Scan</span>
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        {selectedProductForSale && (
+                          <button
+                            type="button"
+                            id="btn-save-sale-units-to-product"
+                            onClick={handleSaveSaleUnitsToProduct}
+                            className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs transition active:scale-[0.99]"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Save Units & Conversion to Stock Product</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Quantity Sold, Selling Unit Selector & Stock Balance Tracker */}
                   {(() => {
-                    const sellableUnits = selectedProductForSale ? getSellableUnits(selectedProductForSale) : [];
+                    const sellableUnits = saleSellableUnits;
                     const saleConv = activeSaleUnit?.conversionToBase && activeSaleUnit.conversionToBase > 0 ? activeSaleUnit.conversionToBase : 1;
-                    const saleUnitName = activeSaleUnit?.unitName || (selectedProductForSale ? getProductBaseUnit(selectedProductForSale) : 'unit');
+                    const saleUnitName = activeSaleUnit?.unitName || (selectedProductForSale ? getProductBaseUnit(selectedProductForSale) : saleBaseUnit.trim() || 'unit');
                     const deductedBase = toBaseUnits(saleQuantity, saleConv);
-                    const unitSellingPrice = selectedProductForSale ? getUnitSellingPrice(selectedProductForSale, activeSaleUnit) : 0;
+                    const unitSellingPrice = getActiveSaleUnitPrice(activeSaleUnit);
                     const costPerBase = selectedProductForSale ? getCostPerBaseUnit(selectedProductForSale) : 0;
                     const expectedTotal = roundCurrency(unitSellingPrice * saleQuantity);
                     const projectedBalance = selectedProductForSale
@@ -7641,7 +8486,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                     return (
                       <>
-                        {selectedProductForSale && sellableUnits.length > 1 && (
+                        {sellableUnits.length > 1 && (
                           <div className="space-y-1.5">
                             <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
                               Selling Unit
@@ -7649,6 +8494,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             <div className="flex flex-wrap gap-1.5">
                               {sellableUnits.map((u) => {
                                 const isActive = activeSaleUnit?.id === u.id;
+                                const uPrice = getActiveSaleUnitPrice(u);
                                 return (
                                   <button
                                     key={u.id}
@@ -7663,11 +8509,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     <span>{u.unitName}</span>
                                     {u.conversionToBase > 1 && (
                                       <span className={`text-[10px] ${isActive ? 'text-emerald-100' : 'text-slate-400'}`}>
-                                        (={formatQtyNumber(u.conversionToBase)} {getProductBaseUnit(selectedProductForSale)})
+                                        (={formatQtyNumber(u.conversionToBase)} {saleBaseUnit.trim() || 'pcs'})
                                       </span>
                                     )}
                                     <span className={`font-mono text-[10px] ${isActive ? 'text-white' : 'text-sky-600 dark:text-sky-400'}`}>
-                                      • {currency} {u.sellingPrice.toLocaleString()}
+                                      • {currency} {uPrice.toLocaleString()}
                                     </span>
                                   </button>
                                 );
@@ -8262,6 +9108,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </>
             )}
           </div>
+        )}
+
+        {/* ==================================================================== */}
+        {/* SECTION 2B: UNIVERSAL ORDERS TAB (Hotels, Restaurants & Bars)       */}
+        {/* ==================================================================== */}
+        {currentCategory === 'products' && activeTab === 'orders' && (
+          <OrdersManagementSection
+            business={activeBusiness}
+            currency={currency}
+            products={products}
+            customers={customers}
+            workers={workers}
+            onBusinessUpdated={(updated) => {
+              setActiveBusiness(updated);
+              window.dispatchEvent(new CustomEvent('brivu_data_restored'));
+            }}
+            onDataChanged={refreshData}
+            showToast={showToast}
+          />
         )}
 
         {/* ==================================================================== */}
@@ -9613,7 +10478,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         type="text"
                         required
                         value={debtProductTaken}
-                        onChange={(e) => setDebtProductTaken(e.target.value)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDebtProductTaken(val);
+                          if (selectedProductForDebt && selectedProductForDebt.name !== val) {
+                            setSelectedProductForDebt(null);
+                            setDebtUnitId('');
+                            setShowDebtUnitsSection(false);
+                          }
+                        }}
                         placeholder={
                           isSchoolMode
                             ? 'e.g. Term 2 Tuition, Uniform, Exam Fees'
@@ -9638,15 +10511,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           {products.length > 0 ? (
                             <select
                               aria-label="Quick pick product from stock"
-                              value=""
+                              value={selectedProductForDebt?.id || ''}
                               onChange={(e) => {
                                 const found = products.find((p) => p.id === e.target.value);
                                 if (found) {
-                                  setDebtProductTaken(found.name);
-                                  setDebtAmount(String(found.sellingPrice || ''));
-                                  if (found.categoryId) {
-                                    setDebtCategoryId(found.categoryId);
-                                  }
+                                  handleSelectProductForDebt(found);
                                 }
                               }}
                               className="text-[10px] font-bold py-1 px-1.5 rounded-md bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-slate-600 cursor-pointer focus:outline-none"
@@ -9672,6 +10541,136 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         </div>
                       )}
                     </div>
+
+                    {/* Linked Stock Product Base, Units & Conversion Panel for Debts */}
+                    {!isSchoolMode && !isServicesMode && selectedProductForDebt && (() => {
+                      const norm = normalizeProductUnits(selectedProductForDebt);
+                      const activeConv = activeDebtUnit?.conversionToBase && activeDebtUnit.conversionToBase > 0 ? activeDebtUnit.conversionToBase : 1;
+                      const activeUnitName = activeDebtUnit?.unitName || norm.baseUnit;
+                      const unitPrice = getUnitSellingPrice(selectedProductForDebt, activeDebtUnit);
+                      const baseEquivQty = toBaseUnits(debtQuantity, activeConv);
+                      const calculatedAmt = roundCurrency(unitPrice * (debtQuantity || 1));
+
+                      return (
+                        <div className="mt-2 p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 space-y-2.5 animate-fadeIn">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              <span className="text-[11px] font-extrabold text-emerald-900 dark:text-emerald-200 truncate">
+                                #{selectedProductForDebt.itemId} · Base: {norm.baseUnit}
+                                {norm.purchaseUnit.toLowerCase() !== norm.baseUnit.toLowerCase() || norm.purchaseConversion > 1
+                                  ? ` • Buy: ${norm.purchaseUnit} (${formatQtyNumber(norm.purchaseConversion)} ${norm.baseUnit})`
+                                  : ''}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setShowDebtUnitsSection((v) => !v)}
+                                className="text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:underline"
+                              >
+                                {showDebtUnitsSection ? 'Hide' : 'Units'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedProductForDebt(null);
+                                  setDebtUnitId('');
+                                  setShowDebtUnitsSection(false);
+                                }}
+                                className="text-[10px] font-bold text-rose-500 hover:underline"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          </div>
+
+                          {showDebtUnitsSection && (
+                            <div className="space-y-2">
+                              {debtSellableUnits.length > 0 && (
+                                <div className="space-y-1">
+                                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
+                                    Units & Conversion ({formatInventoryStockLabel(selectedProductForDebt, stockDisplayMode)})
+                                  </span>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {debtSellableUnits.map((u) => {
+                                      const isSelected = activeDebtUnit?.id === u.id;
+                                      const uPrice = getUnitSellingPrice(selectedProductForDebt, u);
+                                      return (
+                                        <button
+                                          key={u.id}
+                                          type="button"
+                                          onClick={() => handleDebtUnitChange(u.id)}
+                                          className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition flex items-center gap-1 ${
+                                            isSelected
+                                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                                          }`}
+                                        >
+                                          <span>{u.unitName}</span>
+                                          {u.conversionToBase > 1 && (
+                                            <span className={`text-[9.5px] ${isSelected ? 'text-emerald-100' : 'text-slate-400'}`}>
+                                              (={formatQtyNumber(u.conversionToBase)} {norm.baseUnit})
+                                            </span>
+                                          )}
+                                          <span className={`font-mono text-[10px] ${isSelected ? 'text-white' : 'text-sky-600 dark:text-sky-400'}`}>
+                                            • {currency} {uPrice.toLocaleString()}
+                                          </span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center pt-0.5">
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDebtQuantityChange(Math.max(0.01, roundStockQty(debtQuantity - 1)))}
+                                    disabled={debtQuantity <= 0.01}
+                                    className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center font-bold disabled:opacity-40"
+                                  >
+                                    <Minus className="w-3.5 h-3.5" />
+                                  </button>
+                                  <div className="flex-1 relative">
+                                    <input
+                                      id="input-debt-quantity"
+                                      type="number"
+                                      step="any"
+                                      min="0.01"
+                                      value={debtQuantity}
+                                      onChange={(e) => handleDebtQuantityChange(parseFloat(e.target.value))}
+                                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-extrabold text-slate-900 dark:text-white pr-14 text-center"
+                                    />
+                                    <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 pointer-events-none truncate max-w-[48px]">
+                                      {activeUnitName}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDebtQuantityChange(roundStockQty(debtQuantity + 1))}
+                                    className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center font-bold"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+
+                                <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 rounded-lg border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2">
+                                  <span>
+                                    {formatQtyNumber(debtQuantity)} {activeUnitName}
+                                    {activeConv > 1 ? ` = ${formatQtyNumber(baseEquivQty)} ${norm.baseUnit}` : ''}
+                                  </span>
+                                  <span className="font-mono font-extrabold text-emerald-700 dark:text-emerald-300">
+                                    {currency} {calculatedAmt.toLocaleString()}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Category (Optional - Hidden in School and Services modes) */}
@@ -10550,9 +11549,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     +{extra.label}: {currency} {extra.amount.toLocaleString()}
                                   </span>
                                 ))}
-                                {debt.quantity && debt.quantity > 1 && (
+                                {debt.quantity && (debt.quantity > 1 || debt.unitName) && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 font-extrabold text-[9px] shrink-0">
-                                    Qty: {debt.quantity}
+                                    Qty: {formatQtyNumber(debt.quantity)}{debt.unitName ? ` ${debt.unitName}` : ''}
                                   </span>
                                 )}
                                 {debt.size && (
@@ -12298,10 +13297,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <span>Agent Profile Picture</span>
                     </div>
                     <p className="text-[10px] text-slate-400">
-                      Upload agent photo or outlet banner / logo
+                      {isDriveConnected
+                        ? 'Compressed automatically and backed up to your Google Drive'
+                        : 'Connect Google Drive first to upload & save agent photos'}
                     </p>
 
-                    <div className="flex items-center justify-center sm:justify-start gap-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
                       <input
                         ref={agentFileInputRef}
                         type="file"
@@ -12311,13 +13312,28 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={() => agentFileInputRef.current?.click()}
+                        onClick={() => handleOpenGatedPhotoPicker('agent', 'agent')}
                         disabled={isUploadingAgentPic}
                         className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.98] shadow-2xs"
                       >
                         <Upload className="w-3.5 h-3.5" />
                         <span>{agentProfilePic ? 'Change Photo' : 'Upload Photo'}</span>
                       </button>
+
+                      {!isDriveConnected && (
+                        <button
+                          type="button"
+                          disabled={isConnectingDrive}
+                          onClick={() => {
+                            setPendingPhotoTarget('agent');
+                            handleConnectDriveFromPhotoPrompt();
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.98] shadow-2xs"
+                        >
+                          {isConnectingDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+                          <span>Connect Google Drive</span>
+                        </button>
+                      )}
 
                       {agentProfilePic && (
                         <button
@@ -12830,10 +13846,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <span>Staff Profile Picture</span>
                     </div>
                     <p className="text-[10px] text-slate-400">
-                      Upload staff headshot or ID photo (JPG, PNG, WebP)
+                      {isDriveConnected
+                        ? 'Compressed automatically and backed up to your Google Drive'
+                        : 'Connect Google Drive first to upload & save staff photos'}
                     </p>
 
-                    <div className="flex items-center justify-center sm:justify-start gap-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
                       <input
                         ref={workerFileInputRef}
                         type="file"
@@ -12843,13 +13861,28 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={() => workerFileInputRef.current?.click()}
+                        onClick={() => handleOpenGatedPhotoPicker('staff member', 'worker')}
                         disabled={isUploadingWorkerPic}
                         className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.98] shadow-2xs"
                       >
                         <Upload className="w-3.5 h-3.5" />
                         <span>{workerProfilePic ? 'Change Photo' : 'Upload Photo'}</span>
                       </button>
+
+                      {!isDriveConnected && (
+                        <button
+                          type="button"
+                          disabled={isConnectingDrive}
+                          onClick={() => {
+                            setPendingPhotoTarget('worker');
+                            handleConnectDriveFromPhotoPrompt();
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.98] shadow-2xs"
+                        >
+                          {isConnectingDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+                          <span>Connect Google Drive</span>
+                        </button>
+                      )}
 
                       {workerProfilePic && (
                         <button
@@ -13089,6 +14122,102 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500 resize-none"
                     />
                   </div>
+
+                  {/* Hospitality Guest Management Permissions */}
+                  {isHotelMode && (
+                    <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                          <UserCheck className="w-3.5 h-3.5 text-sky-600" />
+                          <span>Guest Management Permissions</span>
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Tap to allow or restrict
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {GUEST_PERMISSION_OPTIONS.map((opt) => {
+                          const enabled = Boolean(workerGuestPermissions[opt.key]);
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              onClick={() =>
+                                setWorkerGuestPermissions((prev) => ({
+                                  ...prev,
+                                  [opt.key]: !prev[opt.key],
+                                }))
+                              }
+                              className={`px-2.5 py-2 rounded-xl border text-left transition flex items-center justify-between gap-2 ${
+                                enabled
+                                  ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-slate-900 dark:text-white'
+                                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              <span className="text-[11px] font-bold truncate">{opt.label}</span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 ${
+                                  enabled
+                                    ? 'bg-[#0E6A33] text-white'
+                                    : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {enabled ? 'ALLOW' : 'OFF'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Hospitality Orders Management Permissions */}
+                  {isHotelMode && (
+                    <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                          <ClipboardList className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Orders Management Permissions</span>
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Tap to allow or restrict
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {ORDER_PERMISSION_OPTIONS.map((opt) => {
+                          const enabled = Boolean(workerOrderPermissions[opt.key]);
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              onClick={() =>
+                                setWorkerOrderPermissions((prev) => ({
+                                  ...prev,
+                                  [opt.key]: !prev[opt.key],
+                                }))
+                              }
+                              className={`px-2.5 py-2 rounded-xl border text-left transition flex items-center justify-between gap-2 ${
+                                enabled
+                                  ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-slate-900 dark:text-white'
+                                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              <span className="text-[11px] font-bold truncate">{opt.label}</span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 ${
+                                  enabled
+                                    ? 'bg-[#0E6A33] text-white'
+                                    : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {enabled ? 'ALLOW' : 'OFF'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -13469,6 +14598,32 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* SECTION 8: CLIENTS TAB (Top-level Directory in Header)               */}
         {/* ==================================================================== */}
         {currentCategory === 'people' && activeTab === 'customers' && (
+          isHotelMode ? (
+            <GuestManagementSection
+              business={activeBusiness}
+              currency={currency}
+              customers={customers}
+              workers={workers}
+              availableYears={availableInventoryYears}
+              yearFilter={customerYearFilter}
+              onYearFilterChange={handleGlobalYearChange}
+              isDriveConnected={isDriveConnected}
+              isConnectingDrive={isConnectingDrive}
+              onOpenDrivePrompt={() => {
+                setDrivePhotoPromptReason('guest');
+                setPendingPhotoTarget(null);
+              }}
+              onBusinessUpdated={(updated) => {
+                setActiveBusiness(updated);
+                window.dispatchEvent(new CustomEvent('brivu_data_restored'));
+              }}
+              onDataChanged={refreshData}
+              onExportPdf={() => handleExportReport('customers')}
+              onExportPhoto={() => handleSaveReportPhoto('customers')}
+              showToast={showToast}
+              showConfirm={showConfirm}
+            />
+          ) : (
           <div className="space-y-3 animate-fadeIn pb-8">
             {/* Header Title & Actions Card */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-slate-900 rounded-2xl px-4 py-3.5 shadow-sm border border-sky-100 dark:border-slate-800">
@@ -13603,12 +14758,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <span>{isSchoolMode ? 'Parent Profile Picture' : 'Client Profile Picture'}</span>
                     </div>
                     <p className="text-[10px] text-slate-400">
-                      {isSchoolMode
-                        ? 'Upload parent or guardian portrait photo (JPG, PNG, WebP)'
-                        : 'Upload client portrait or shop photo (JPG, PNG, WebP)'}
+                      {isDriveConnected
+                        ? 'Compressed automatically and backed up to your Google Drive'
+                        : 'Connect Google Drive first to upload & save photos'}
                     </p>
 
-                    <div className="flex items-center justify-center sm:justify-start gap-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
                       <input
                         ref={custFileInputRef}
                         type="file"
@@ -13618,13 +14773,30 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={() => custFileInputRef.current?.click()}
+                        onClick={() =>
+                          handleOpenGatedPhotoPicker(isSchoolMode ? 'parent' : 'client / guest', 'customer')
+                        }
                         disabled={isUploadingCustPic}
                         className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.98] shadow-2xs"
                       >
                         <Upload className="w-3.5 h-3.5" />
                         <span>{custProfilePic ? 'Change Photo' : 'Upload Photo'}</span>
                       </button>
+
+                      {!isDriveConnected && (
+                        <button
+                          type="button"
+                          disabled={isConnectingDrive}
+                          onClick={() => {
+                            setPendingPhotoTarget('customer');
+                            handleConnectDriveFromPhotoPrompt();
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.98] shadow-2xs"
+                        >
+                          {isConnectingDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+                          <span>Connect Google Drive</span>
+                        </button>
+                      )}
 
                       {custProfilePic && (
                         <button
@@ -13955,6 +15127,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
             )}
           </div>
+          )
         )}
       </div>
 
@@ -14680,13 +15853,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     key={product.id}
                     type="button"
                     onClick={() => {
-                      setDebtProductTaken(product.name);
-                      if (!debtAmount || debtAmount === '0') {
-                        setDebtAmount(String(product.sellingPrice || ''));
-                      }
-                      if (product.categoryId) {
-                        setDebtCategoryId(product.categoryId);
-                      }
+                      handleSelectProductForDebt(product);
                       setDebtStockPickerOpen(false);
                     }}
                     className="w-full p-2.5 text-left rounded-xl hover:bg-sky-50/70 dark:hover:bg-slate-800 flex items-center justify-between gap-3 transition group"
@@ -14696,13 +15863,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         {product.name}
                       </span>
                       <div className="flex items-center gap-2 text-[10px] text-slate-400 mt-0.5">
-                        <span>In stock: <strong className="text-slate-600 dark:text-slate-300">{product.quantity}</strong></span>
+                        <span>In stock: <strong className="text-slate-600 dark:text-slate-300">{formatInventoryStockLabel(product, stockDisplayMode)}</strong></span>
                         {product.category && <span>• {product.category}</span>}
                       </div>
                     </div>
                     <div className="text-right shrink-0">
                       <span className="font-extrabold text-xs text-sky-600 dark:text-sky-400 block font-mono">
-                        {currency} {product.sellingPrice?.toLocaleString() || 0}
+                        {currency} {product.sellingPrice?.toLocaleString() || 0} / {getProductBaseUnit(product)}
                       </span>
                       <span className="text-[10px] text-slate-400 font-semibold">Select →</span>
                     </div>
@@ -15415,8 +16582,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       <BarcodeScannerModal
         isOpen={isSaleBarcodeScannerOpen}
         currency={currency}
-        onClose={() => setIsSaleBarcodeScannerOpen(false)}
+        instantScan={Boolean(saleUnitBarcodeScanTargetId)}
+        onClose={() => {
+          setIsSaleBarcodeScannerOpen(false);
+          setSaleUnitBarcodeScanTargetId(null);
+        }}
         onScanResult={({ scannedCode, matchedProduct, matchedUnit }) => {
+          if (saleUnitBarcodeScanTargetId) {
+            setSaleUnitConfigs((prev) =>
+              prev.map((u) => (u.id === saleUnitBarcodeScanTargetId ? { ...u, barcode: scannedCode } : u))
+            );
+            setSaleUnitBarcodeScanTargetId(null);
+            showToast(`Barcode ${scannedCode} assigned to selling unit.`);
+            setIsSaleBarcodeScannerOpen(false);
+            return;
+          }
           if (matchedProduct) {
             handleSelectProductForSale(matchedProduct, matchedUnit);
             setToastMessage(
@@ -15424,7 +16604,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             );
           } else if (scannedCode) {
             setSelectedProductForSale(null);
-            setSaleUnitId('');
+            resetSaleUnitState();
             setSaleItemId(scannedCode);
             setSaleSearchQuery((prev) => (prev.trim() ? prev : `Barcode Item #${scannedCode}`));
             setShowSaleForm(true);
@@ -15438,25 +16618,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         isOpen={isDebtBarcodeScannerOpen}
         currency={currency}
         onClose={() => setIsDebtBarcodeScannerOpen(false)}
-        onScanResult={({ scannedCode, matchedProduct }) => {
+        onScanResult={({ scannedCode, matchedProduct, matchedUnit }) => {
           setShowDebtForm(true);
           if (matchedProduct) {
-            const qty = debtQuantity > 0 ? debtQuantity : 1;
-            setDebtProductTaken(matchedProduct.name);
-            if (matchedProduct.sellingPrice > 0) {
-              setDebtAmount(String(matchedProduct.sellingPrice * qty));
-            }
-            if (matchedProduct.categoryId) {
-              setDebtCategoryId(matchedProduct.categoryId);
-            }
-            if (matchedProduct.sizes?.length && !debtSize) {
-              setDebtSize(matchedProduct.sizes[0]);
-            }
-            if (matchedProduct.color && !debtColor) {
-              setDebtColor(matchedProduct.color);
-            }
-            setToastMessage(`Scanned "${matchedProduct.name}" (#${matchedProduct.itemId}) for debt record`);
+            handleSelectProductForDebt(matchedProduct, matchedUnit);
+            setToastMessage(
+              `Scanned "${matchedProduct.name}" (${matchedUnit?.unitName || getProductBaseUnit(matchedProduct)}) for debt record`
+            );
           } else if (scannedCode) {
+            setSelectedProductForDebt(null);
+            setDebtUnitId('');
+            setShowDebtUnitsSection(false);
             setDebtProductTaken((prev) => (prev.trim() ? prev : `Barcode Item #${scannedCode}`));
             setToastMessage(`Scanned barcode #${scannedCode} added to debt`);
           }
@@ -15643,6 +16815,78 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           </div>
         );
       })()}
+
+      {/* Compulsory Google Drive Photo Gate Modal */}
+      {drivePhotoPromptReason &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-sm w-full p-5 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                    <Cloud className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                      Connect Google Drive First
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Required for {drivePhotoPromptReason} photos
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrivePhotoPromptReason(null);
+                    setPendingPhotoTarget(null);
+                  }}
+                  className="p-1.5 rounded-full text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 leading-relaxed space-y-1.5">
+                <p>
+                  Brivu saves your inventory product, client/guest, agent, and staff photos directly to your personal{' '}
+                  <strong className="text-slate-900 dark:text-white">Google Drive</strong> (not Brivu Cloud Storage), while keeping your inventory details synced to the cloud.
+                </p>
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                  Photos are automatically compressed to lightweight WebP before saving so they use minimal Google Drive space.
+                </p>
+              </div>
+
+              <div className="flex gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrivePhotoPromptReason(null);
+                    setPendingPhotoTarget(null);
+                  }}
+                  className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isConnectingDrive}
+                  onClick={handleConnectDriveFromPhotoPrompt}
+                  className="flex-[1.5] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-md transition active:scale-[0.98]"
+                >
+                  {isConnectingDrive ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Cloud className="w-4 h-4" />
+                  )}
+                  <span>{isConnectingDrive ? 'Connecting...' : 'Connect Google Drive'}</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Bottom Native Advanced Ad when inside inventory category tabs */}
       {currentCategory !== null && (

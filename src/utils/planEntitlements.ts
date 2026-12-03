@@ -17,6 +17,7 @@ export interface PlanEntitlements {
   canUseWebsite: boolean;
   canUseEvents: boolean;
   autoCloudSync: boolean;
+  autoInventoryCloudSync: boolean;
   canUseGoogleDrive: boolean;
   removeAds: boolean;
   allowCoreQrSections: boolean;
@@ -42,6 +43,7 @@ export const PLAN_ENTITLEMENTS: Record<EffectivePlanTier, PlanEntitlements> = {
     canUseWebsite: false,
     canUseEvents: false,
     autoCloudSync: false,
+    autoInventoryCloudSync: false,
     canUseGoogleDrive: false,
     removeAds: false,
     allowCoreQrSections: false,
@@ -62,6 +64,7 @@ export const PLAN_ENTITLEMENTS: Record<EffectivePlanTier, PlanEntitlements> = {
     canUseWebsite: false,
     canUseEvents: false,
     autoCloudSync: false,
+    autoInventoryCloudSync: true,
     canUseGoogleDrive: true,
     removeAds: true,
     allowCoreQrSections: true,
@@ -82,6 +85,7 @@ export const PLAN_ENTITLEMENTS: Record<EffectivePlanTier, PlanEntitlements> = {
     canUseWebsite: false,
     canUseEvents: true,
     autoCloudSync: true,
+    autoInventoryCloudSync: true,
     canUseGoogleDrive: true,
     removeAds: true,
     allowCoreQrSections: true,
@@ -102,6 +106,7 @@ export const PLAN_ENTITLEMENTS: Record<EffectivePlanTier, PlanEntitlements> = {
     canUseWebsite: true,
     canUseEvents: true,
     autoCloudSync: true,
+    autoInventoryCloudSync: true,
     canUseGoogleDrive: true,
     removeAds: true,
     allowCoreQrSections: true,

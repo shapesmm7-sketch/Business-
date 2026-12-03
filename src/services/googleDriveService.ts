@@ -208,6 +208,11 @@ export const GoogleDriveService = {
     }
   },
 
+  isConnected(): boolean {
+    const acc = this.getStoredAccount();
+    return Boolean(acc && acc.connected);
+  },
+
   /**
    * Calculate total photos available for backup across Inventory, Clients, Agents, and Staff
    */
@@ -295,6 +300,9 @@ export const GoogleDriveService = {
         };
 
         localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(account));
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_google_drive_changed', { detail: { connected: true, email: account.email } }));
+        }
         return account;
       } catch (nativeErr: any) {
         console.error('Native Android Google Drive authorization error:', nativeErr);
@@ -369,6 +377,9 @@ export const GoogleDriveService = {
               };
 
               localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(account));
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('brivu_google_drive_changed', { detail: { connected: true, email: account.email } }));
+              }
               resolve(account);
             } catch (profileErr: any) {
               console.error('Failed to fetch userinfo:', profileErr);
@@ -424,6 +435,9 @@ export const GoogleDriveService = {
         };
 
         localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(account));
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_google_drive_changed', { detail: { connected: true, email: account.email } }));
+        }
         return account;
       } catch (nativeErr: any) {
         console.error('Native Android Google Drive account switch error:', nativeErr);
@@ -575,6 +589,9 @@ export const GoogleDriveService = {
     }
 
     localStorage.removeItem(STORAGE_ACCOUNT_KEY);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_google_drive_changed', { detail: { connected: false } }));
+    }
   },
 
   /**

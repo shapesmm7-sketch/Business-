@@ -163,6 +163,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       iconKind: 'sales',
       onClick: () => openInventoryTab('sales', 'products'),
     },
+    ...(isHotelMode
+      ? [
+          {
+            id: 'btn-home-shortcut-orders',
+            label: 'Orders',
+            iconKind: 'orders' as CategoryPhotoKind,
+            onClick: () => openInventoryTab('orders', 'products'),
+          },
+        ]
+      : []),
     {
       id: 'btn-home-shortcut-shopping',
       label: hasCustomType ? typeConfig.inventoryLabels.shoppingTitle : 'List',

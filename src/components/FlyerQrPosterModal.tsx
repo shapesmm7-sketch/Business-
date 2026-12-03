@@ -218,8 +218,83 @@ export interface FlyerQrPosterModalProps {
 }
 
 type FrameStyle = 'rounded' | 'square' | 'none';
-type FitMode = 'cover' | 'contain';
-type OrientationMode = 'auto' | 'portrait' | 'landscape';
+
+let badgeMeasureCtx: CanvasRenderingContext2D | null = null;
+function measureBadgeTextWidth(text: string, fontPx: number): number {
+  if (typeof document === 'undefined') {
+    return text.length * fontPx * 0.65;
+  }
+  if (!badgeMeasureCtx) {
+    const c = document.createElement('canvas');
+    badgeMeasureCtx = c.getContext('2d');
+  }
+  if (!badgeMeasureCtx) return text.length * fontPx * 0.65;
+  badgeMeasureCtx.font = `900 ${fontPx}px system-ui, -apple-system, sans-serif`;
+  return badgeMeasureCtx.measureText(text).width;
+}
+
+function fitQrBadgeLayout(
+  rawLabel: string,
+  maxTextWidthPx: number,
+  maxFontPx: number,
+  minFontPx: number
+): { lines: string[]; fontPx: number; widestLinePx: number } {
+  const upper = rawLabel.trim().toUpperCase();
+  if (!upper) return { lines: [], fontPx: maxFontPx, widestLinePx: 0 };
+  const safeMaxW = Math.max(20, maxTextWidthPx);
+  const step = Math.max(0.5, (maxFontPx - minFontPx) / 14);
+
+  for (let f = maxFontPx; f >= minFontPx - 0.01; f -= step) {
+    const clampedF = Math.max(minFontPx, f);
+    const w = measureBadgeTextWidth(upper, clampedF);
+    if (w <= safeMaxW) {
+      return { lines: [upper], fontPx: clampedF, widestLinePx: w };
+    }
+  }
+
+  // Wrap long labels cleanly onto 2 lines instead of truncating characters
+  const words = upper.split(/\s+/).filter(Boolean);
+  let line1 = upper;
+  let line2 = '';
+  if (words.length >= 2) {
+    let bestDiff = Infinity;
+    for (let i = 1; i < words.length; i++) {
+      const a = words.slice(0, i).join(' ');
+      const b = words.slice(i).join(' ');
+      const diff = Math.abs(a.length - b.length);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        line1 = a;
+        line2 = b;
+      }
+    }
+  } else {
+    const mid = Math.ceil(upper.length / 2);
+    line1 = upper.slice(0, mid);
+    line2 = upper.slice(mid);
+  }
+
+  const twoLineMinFont = Math.max(5.5, minFontPx * 0.72);
+  for (let f = minFontPx; f >= twoLineMinFont - 0.01; f -= 0.5) {
+    const clampedF = Math.max(twoLineMinFont, f);
+    const w1 = measureBadgeTextWidth(line1, clampedF);
+    const w2 = measureBadgeTextWidth(line2, clampedF);
+    const widest = Math.max(w1, w2);
+    if (widest <= safeMaxW) {
+      return { lines: line2 ? [line1, line2] : [line1], fontPx: clampedF, widestLinePx: widest };
+    }
+  }
+
+  const fallbackW = Math.max(
+    measureBadgeTextWidth(line1, twoLineMinFont),
+    measureBadgeTextWidth(line2, twoLineMinFont)
+  );
+  return {
+    lines: line2 ? [line1, line2] : [line1],
+    fontPx: twoLineMinFont,
+    widestLinePx: fallbackW,
+  };
+}
 
 function drawRoundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -270,8 +345,8 @@ export const FlyerQrPosterModal: React.FC<FlyerQrPosterModalProps> = ({
   const [flyerDims, setFlyerDims] = useState<{ w: number; h: number }>({ w: 1000, h: 1414 });
   const [sizeCategory, setSizeCategory] = useState<'wall' | 'table' | 'sheet'>('wall');
   const [selectedSizeId, setSelectedSizeId] = useState<string>('a4');
-  const [orientation, setOrientation] = useState<OrientationMode>('auto');
-  const [fitMode, setFitMode] = useState<FitMode>('cover');
+  const orientation = 'auto' as const;
+  const fitMode = 'contain' as const;
 
   // QR position as center percentages (0..100) relative to single poster canvas
   const [qrPosX, setQrPosX] = useState<number>(50);
@@ -279,6 +354,7 @@ export const FlyerQrPosterModal: React.FC<FlyerQrPosterModalProps> = ({
   const [qrScalePct, setQrScalePct] = useState<number>(44); // % of poster shorter side
   const [frameStyle, setFrameStyle] = useState<FrameStyle>('rounded');
   const [badgeLabel, setBadgeLabel] = useState<string>(defaultLabel);
+  const [previewSlotSize, setPreviewSlotSize] = useState<{ w: number; h: number }>({ w: 280, h: 340 });
 
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -298,6 +374,21 @@ export const FlyerQrPosterModal: React.FC<FlyerQrPosterModalProps> = ({
     }
   }, [isOpen, defaultLabel]);
 
+  useEffect(() => {
+    const el = previewContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setPreviewSlotSize({ w: rect.width, h: rect.height });
+      }
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [flyerDataUrl, selectedSizeId, flyerDims.w, flyerDims.h]);
+
   const selectedPreset = useMemo(
     () => POSTER_SIZE_PRESETS.find((p) => p.id === selectedSizeId) || POSTER_SIZE_PRESETS[0],
     [selectedSizeId]
@@ -316,11 +407,9 @@ export const FlyerQrPosterModal: React.FC<FlyerQrPosterModalProps> = ({
     if (selectedPreset.widthMm === selectedPreset.heightMm) {
       return { widthMm: baseW, heightMm: baseH };
     }
-    const useLandscape =
-      orientation === 'landscape' ||
-      (orientation === 'auto' && flyerDataUrl && flyerDims.w > flyerDims.h * 1.05);
+    const useLandscape = Boolean(flyerDataUrl && flyerDims.w > flyerDims.h * 1.05);
     return useLandscape ? { widthMm: baseH, heightMm: baseW } : { widthMm: baseW, heightMm: baseH };
-  }, [selectedPreset, orientation, flyerDataUrl, flyerDims]);
+  }, [selectedPreset, flyerDataUrl, flyerDims]);
 
   // Dimensions of the output PDF page
   const effectivePageMm = useMemo(() => {
@@ -443,22 +532,12 @@ export const FlyerQrPosterModal: React.FC<FlyerQrPosterModalProps> = ({
 
     let drawW: number;
     let drawH: number;
-    if (fitMode === 'cover') {
-      if (imgAspect > canvasAspect) {
-        drawH = canvasH;
-        drawW = canvasH * imgAspect;
-      } else {
-        drawW = canvasW;
-        drawH = canvasW / imgAspect;
-      }
+    if (imgAspect > canvasAspect) {
+      drawW = canvasW;
+      drawH = canvasW / imgAspect;
     } else {
-      if (imgAspect > canvasAspect) {
-        drawW = canvasW;
-        drawH = canvasW / imgAspect;
-      } else {
-        drawH = canvasH;
-        drawW = canvasH * imgAspect;
-      }
+      drawH = canvasH;
+      drawW = canvasH * imgAspect;
     }
     const drawX = (canvasW - drawW) / 2;
     const drawY = (canvasH - drawH) / 2;
@@ -487,8 +566,19 @@ export const FlyerQrPosterModal: React.FC<FlyerQrPosterModalProps> = ({
     const qrBoxSize = Math.round((qrScalePct / 100) * shortSide);
     const padding = frameStyle === 'none' ? 0 : Math.round(qrBoxSize * 0.09);
     const trimmedLabel = badgeLabel.trim();
-    const labelFontPx = Math.max(18, Math.round(qrBoxSize * 0.1));
-    const labelHeight = trimmedLabel ? Math.round(labelFontPx * 1.65) : 0;
+    const maxBadgeTextW = Math.max(40, qrBoxSize + padding * 0.6 - 28);
+    const badgeLayout = fitQrBadgeLayout(
+      trimmedLabel,
+      maxBadgeTextW,
+      Math.max(18, Math.round(qrBoxSize * 0.1)),
+      Math.max(10, Math.round(qrBoxSize * 0.044))
+    );
+    const lineCount = badgeLayout.lines.length;
+    const labelFontPx = Math.round(badgeLayout.fontPx);
+    const lineHeightPx = Math.round(labelFontPx * 1.25);
+    const labelHeight = trimmedLabel
+      ? Math.round(lineCount * lineHeightPx + labelFontPx * 0.65)
+      : 0;
 
     const cardW = qrBoxSize + padding * 2;
     const cardH = qrBoxSize + padding * 2 + (trimmedLabel ? labelHeight + Math.round(padding * 0.35) : 0);
@@ -519,19 +609,32 @@ export const FlyerQrPosterModal: React.FC<FlyerQrPosterModalProps> = ({
     const qrDrawY = cardY + padding;
     ctx.drawImage(qrImg, qrDrawX, qrDrawY, qrBoxSize, qrBoxSize);
 
-    if (trimmedLabel) {
+    if (trimmedLabel && badgeLayout.lines.length > 0) {
       const labelY = qrDrawY + qrBoxSize + Math.round(padding * 0.25);
-      const pillW = Math.min(cardW - padding, Math.max(qrBoxSize * 0.65, ctx.measureText(trimmedLabel).width + 36));
+      const pillPadX = Math.max(20, Math.round(labelFontPx * 1.1));
+      const pillW = Math.min(
+        cardW - Math.max(8, Math.round(padding * 0.5)),
+        Math.max(qrBoxSize * 0.62, badgeLayout.widestLinePx + pillPadX)
+      );
       const pillX = cardX + (cardW - pillW) / 2;
       ctx.fillStyle = accentColor || '#0f172a';
-      drawRoundedRectPath(ctx, pillX, labelY, pillW, labelHeight, labelHeight / 2);
+      drawRoundedRectPath(ctx, pillX, labelY, pillW, labelHeight, Math.min(labelHeight / 2, Math.round(labelFontPx * 1.1)));
       ctx.fill();
 
       ctx.font = `900 ${labelFontPx}px system-ui, -apple-system, sans-serif`;
       ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(trimmedLabel.toUpperCase(), cardX + cardW / 2, labelY + labelHeight / 2 + 1, cardW - padding * 1.4);
+      const totalTextH = badgeLayout.lines.length * lineHeightPx;
+      const firstLineCenterY = labelY + (labelHeight - totalTextH) / 2 + lineHeightPx / 2 + 0.5;
+      badgeLayout.lines.forEach((line, idx) => {
+        ctx.fillText(
+          line,
+          cardX + cardW / 2,
+          firstLineCenterY + idx * lineHeightPx,
+          pillW - Math.max(10, Math.round(pillPadX * 0.45))
+        );
+      });
     }
 
     return canvas.toDataURL('image/png', 0.96);
@@ -744,48 +847,63 @@ export const FlyerQrPosterModal: React.FC<FlyerQrPosterModalProps> = ({
                     <img
                       src={flyerDataUrl}
                       alt="Uploaded Business Flyer"
-                      className={`w-full h-full pointer-events-none ${
-                        fitMode === 'cover' ? 'object-cover' : 'object-contain'
-                      }`}
+                      className="w-full h-full pointer-events-none object-contain"
                     />
 
                     {/* Draggable QR Overlay */}
-                    <div
-                      onPointerDown={handleQrPointerDown}
-                      onPointerMove={handleQrPointerMove}
-                      onPointerUp={handleQrPointerUp}
-                      onPointerCancel={handleQrPointerUp}
-                      style={{
-                        left: `${qrPosX}%`,
-                        top: `${qrPosY}%`,
-                        transform: 'translate(-50%, -50%)',
-                        width:
-                          slotAspect >= 1
-                            ? `${(qrScalePct / slotAspect).toFixed(2)}%`
-                            : `${qrScalePct}%`,
-                      }}
-                      className={`absolute touch-none cursor-grab active:cursor-grabbing flex flex-col items-center ${
-                        frameStyle === 'rounded'
-                          ? 'bg-white rounded-xl p-1.5 sm:p-2 shadow-xl border border-slate-900/10'
-                          : frameStyle === 'square'
-                          ? 'bg-white p-1.5 sm:p-2 shadow-xl border border-slate-900/10'
-                          : 'p-0'
-                      }`}
-                    >
-                      <img
-                        src={qrDataUrl}
-                        alt="QR Overlay"
-                        className="w-full aspect-square object-contain pointer-events-none"
-                      />
-                      {badgeLabel.trim() && (
+                    {(() => {
+                      const widthPct = slotAspect >= 1 ? qrScalePct / slotAspect : qrScalePct;
+                      const previewCardW = Math.max(40, (previewSlotSize.w * widthPct) / 100);
+                      const maxTextW = Math.max(24, previewCardW - (frameStyle === 'none' ? 12 : 22));
+                      const maxPreviewFont = Math.max(7.5, Math.min(12, previewCardW * 0.1));
+                      const minPreviewFont = Math.max(5.5, previewCardW * 0.055);
+                      const previewBadge = badgeLabel.trim()
+                        ? fitQrBadgeLayout(badgeLabel.trim(), maxTextW, maxPreviewFont, minPreviewFont)
+                        : null;
+                      return (
                         <div
-                          style={{ backgroundColor: accentColor || '#0f172a' }}
-                          className="mt-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wide text-white truncate max-w-full pointer-events-none"
+                          onPointerDown={handleQrPointerDown}
+                          onPointerMove={handleQrPointerMove}
+                          onPointerUp={handleQrPointerUp}
+                          onPointerCancel={handleQrPointerUp}
+                          style={{
+                            left: `${qrPosX}%`,
+                            top: `${qrPosY}%`,
+                            transform: 'translate(-50%, -50%)',
+                            width: `${widthPct.toFixed(2)}%`,
+                          }}
+                          className={`absolute touch-none cursor-grab active:cursor-grabbing flex flex-col items-center ${
+                            frameStyle === 'rounded'
+                              ? 'bg-white rounded-xl p-1.5 sm:p-2 shadow-xl border border-slate-900/10'
+                              : frameStyle === 'square'
+                              ? 'bg-white p-1.5 sm:p-2 shadow-xl border border-slate-900/10'
+                              : 'p-0'
+                          }`}
                         >
-                          {badgeLabel.trim()}
+                          <img
+                            src={qrDataUrl}
+                            alt="QR Overlay"
+                            className="w-full aspect-square object-contain pointer-events-none"
+                          />
+                          {previewBadge && previewBadge.lines.length > 0 && (
+                            <div
+                              style={{
+                                backgroundColor: accentColor || '#0f172a',
+                                fontSize: `${previewBadge.fontPx.toFixed(2)}px`,
+                                lineHeight: 1.2,
+                              }}
+                              className="mt-1 px-1.5 py-0.5 rounded-full font-black uppercase tracking-tight text-white text-center max-w-full pointer-events-none break-words"
+                            >
+                              {previewBadge.lines.map((ln, idx) => (
+                                <div key={idx} className="whitespace-nowrap">
+                                  {ln}
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -863,42 +981,6 @@ export const FlyerQrPosterModal: React.FC<FlyerQrPosterModalProps> = ({
                   <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
                     {selectedPreset.desc}
                   </p>
-                </div>
-
-                {/* Orientation & Fit */}
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block mb-1">
-                      Orientation
-                    </label>
-                    <select
-                      value={orientation}
-                      disabled={
-                        Boolean(selectedPreset.fixedOrientation) ||
-                        selectedPreset.widthMm === selectedPreset.heightMm
-                      }
-                      onChange={(e) => setOrientation(e.target.value as OrientationMode)}
-                      className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-50"
-                    >
-                      <option value="auto">Auto (Match Flyer)</option>
-                      <option value="portrait">Portrait</option>
-                      <option value="landscape">Landscape</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block mb-1">
-                      Flyer Fit
-                    </label>
-                    <select
-                      value={fitMode}
-                      onChange={(e) => setFitMode(e.target.value as FitMode)}
-                      className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200"
-                    >
-                      <option value="cover">Fill Page (Edge-to-Edge)</option>
-                      <option value="contain">Fit Whole Flyer</option>
-                    </select>
-                  </div>
                 </div>
 
                 {/* QR Size Slider */}

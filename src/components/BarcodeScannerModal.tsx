@@ -188,17 +188,6 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     setShowLightWarning(false);
     
     try {
-      // Explicitly request video permission first to trigger OS/Browser permission dialog
-      if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-          // Stop stream tracks so Html5Qrcode can bind to camera
-          stream.getTracks().forEach((t) => t.stop());
-        } catch (permErr) {
-          console.warn('Camera permission check note:', permErr);
-        }
-      }
-
       if (scannerRef.current) {
         try {
           await scannerRef.current.stop();
@@ -216,7 +205,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       await html5QrCode.start(
         { facingMode: 'environment' },
         {
-          fps: 10,
+          fps: 12,
+          videoConstraints: {
+            facingMode: 'environment',
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
         },
         (decodedText) => {
           handleBarcodeFound(decodedText);
@@ -225,6 +219,23 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           // ignore frame decode errors
         }
       );
+
+      // Apply continuous autofocus on active camera video tracks where supported
+      try {
+        const videoEl = document.querySelector(`#${containerId} video`) as HTMLVideoElement | null;
+        const stream = videoEl?.srcObject as MediaStream | null;
+        const tracks = stream?.getVideoTracks() || [];
+        for (const track of tracks) {
+          const caps = track.getCapabilities?.() as { focusMode?: string[] } | undefined;
+          if (!caps?.focusMode || caps.focusMode.includes('continuous')) {
+            await track.applyConstraints({
+              advanced: [{ focusMode: 'continuous' } as unknown as MediaTrackConstraintSet],
+            });
+          }
+        }
+      } catch {
+        // Ignore if continuous autofocus constraint is unsupported
+      }
 
       setIsScanning(true);
       scannerStartTimeRef.current = Date.now();
@@ -445,7 +456,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           {/* HTML5 QRCODE CONTAINER */}
           <div
             id={containerId}
-            className="w-full h-full min-h-[260px] max-h-[320px] object-cover [&_video]:w-full [&_video]:h-full [&_video]:object-cover"
+            className="w-full h-full min-h-[260px] max-h-[320px] object-cover [&_video]:w-full [&_video]:h-full [&_video]:object-cover [&_#qr-shaded-region]:hidden"
           />
 
           {/* Scanning Frame Overlay & Low Light Notice */}

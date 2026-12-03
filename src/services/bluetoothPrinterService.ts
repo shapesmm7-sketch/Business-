@@ -1,7 +1,8 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { Receipt, ThermalPrinterDevice, BusinessProfile } from '../types';
+import { Receipt, ThermalPrinterDevice, BusinessProfile, BusinessOrder } from '../types';
 import { resolveEffectiveBusinessProfile } from './pdfGenerator';
 import { StorageService } from './storage';
+import { formatOrderLocationSummary, getVenueOrderCopy, ORDER_TYPE_META } from '../utils/orderHelpers';
 
 export interface AndroidBluetoothPrinter {
   name: string;
@@ -884,6 +885,339 @@ export class BluetoothPrinterService {
     pushBytes(0x1b, 0x64, 0x04); // Feed 4 lines
     pushBytes(0x1d, 0x56, 0x42, 0x00); // Cut paper
 
+    return new Uint8Array(bytes);
+  }
+
+  /**
+   * Print a Kitchen / Bar Preparation Ticket (strictly omits prices, payment details & totals)
+   */
+  static async printOrderKitchenTicket(
+    printer: ThermalPrinterDevice,
+    order: BusinessOrder,
+    business?: BusinessProfile
+  ): Promise<{ success: boolean; message: string }> {
+    if (!printer || !printer.id || printer.id === 'system-default') {
+      return {
+        success: false,
+        message: 'No Bluetooth thermal printer is connected. Use system print or connect a printer in Settings.',
+      };
+    }
+
+    const escPosBytes = this.buildKitchenTicketEscPosBytes(order, printer.paperWidth || '58mm', business);
+
+    if (this.isAndroidNative()) {
+      try {
+        const base64Data = uint8ToBase64(escPosBytes);
+        const res = await BluetoothPrinterNative.printBytes({
+          address: printer.id,
+          base64Data,
+        });
+        return {
+          success: Boolean(res?.success),
+          message:
+            res?.message ||
+            (res?.success
+              ? `Kitchen ticket printed to ${printer.name}!`
+              : `Could not print kitchen ticket to "${printer.name}".`),
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          message: err?.message || `Failed printing kitchen ticket to "${printer.name}".`,
+        };
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && 'bluetooth' in navigator) {
+      try {
+        let device = cachedBluetoothDevice;
+        const navBluetooth = (navigator as any).bluetooth;
+        if (!device && navBluetooth && typeof navBluetooth.getDevices === 'function') {
+          const devices = await navBluetooth.getDevices().catch(() => []);
+          device = (devices || []).find((d: any) => d.id === printer.id);
+        }
+        if (!device) {
+          return {
+            success: false,
+            message: `No active Bluetooth connection to printer "${printer.name}". Please reconnect in Settings.`,
+          };
+        }
+        cachedBluetoothDevice = device;
+        let server = device.gatt;
+        if (!server.connected) {
+          server = await device.gatt.connect();
+        }
+        let writeCharacteristic: any = null;
+        const services = await server.getPrimaryServices();
+        for (const service of services) {
+          try {
+            const characteristics = await service.getCharacteristics();
+            for (const char of characteristics) {
+              if (char.properties.write || char.properties.writeWithoutResponse) {
+                writeCharacteristic = char;
+                break;
+              }
+            }
+          } catch {}
+          if (writeCharacteristic) break;
+        }
+        if (!writeCharacteristic) {
+          throw new Error('No writable GATT characteristic found on printer.');
+        }
+        const chunkSize = 128;
+        for (let i = 0; i < escPosBytes.length; i += chunkSize) {
+          const chunk = escPosBytes.slice(i, i + chunkSize);
+          if (writeCharacteristic.properties.writeWithoutResponse) {
+            await writeCharacteristic.writeValueWithoutResponse(chunk);
+          } else {
+            await writeCharacteristic.writeValue(chunk);
+          }
+          await new Promise((res) => setTimeout(res, 30));
+        }
+        return {
+          success: true,
+          message: `Kitchen ticket printed to ${device.name || 'Bluetooth Printer'}!`,
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          message: `Failed printing ticket to "${printer.name}": ${err?.message || 'Printer unavailable.'}`,
+        };
+      }
+    }
+
+    return {
+      success: false,
+      message: 'Direct Bluetooth printing is not supported in this browser.',
+    };
+  }
+
+  /**
+   * Print a Kitchen / Bar Preparation Ticket via Android PrintManager or Browser Print Dialog
+   */
+  static async systemPrintOrderKitchenTicket(
+    order: BusinessOrder,
+    business?: BusinessProfile
+  ): Promise<{ success: boolean; opened?: boolean; message: string }> {
+    const jobName = `Ticket_${order.orderNumber || order.id}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+    if (this.isAndroidNative()) {
+      try {
+        const html = this.buildKitchenTicketPrintableHtml(order, business, false);
+        const res = await BluetoothPrinterNative.systemPrint({ html, jobName });
+        return {
+          success: Boolean(res?.success),
+          opened: Boolean(res?.opened ?? res?.success),
+          message: res?.message || 'Android Print dialog opened for preparation ticket.',
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          message: err?.message || 'Unable to open Android Print dialog.',
+        };
+      }
+    }
+
+    if (typeof document !== 'undefined' && typeof window !== 'undefined' && typeof window.print === 'function') {
+      return new Promise((resolve) => {
+        const bodyFragment = this.buildKitchenTicketPrintableHtml(order, business, true);
+        const existing = document.getElementById('brivu-system-print-spooler');
+        if (existing && existing.parentNode) {
+          existing.parentNode.removeChild(existing);
+        }
+
+        const printContainer = document.createElement('div');
+        printContainer.id = 'brivu-system-print-spooler';
+        printContainer.innerHTML = `
+          <style>
+            #brivu-system-print-spooler { display: none; }
+            @media print {
+              body > *:not(#brivu-system-print-spooler) { display: none !important; }
+              #brivu-system-print-spooler {
+                display: block !important;
+                width: 100%;
+                margin: 0;
+                padding: 0;
+                background: #fff;
+                color: #0f172a;
+              }
+              @page {
+                size: auto;
+                margin: 8mm;
+              }
+            }
+          </style>
+          ${bodyFragment}
+        `;
+
+        document.body.appendChild(printContainer);
+
+        let cleanedUp = false;
+        const cleanup = () => {
+          if (cleanedUp) return;
+          cleanedUp = true;
+          window.removeEventListener('afterprint', cleanup);
+          if (printContainer.parentNode) {
+            printContainer.parentNode.removeChild(printContainer);
+          }
+          resolve({
+            success: true,
+            opened: true,
+            message: 'Preparation ticket sent to print dialog.',
+          });
+        };
+
+        window.addEventListener('afterprint', cleanup);
+        setTimeout(() => {
+          try {
+            window.print();
+          } catch (printErr: any) {
+            if (!cleanedUp) {
+              cleanedUp = true;
+              window.removeEventListener('afterprint', cleanup);
+              if (printContainer.parentNode) {
+                printContainer.parentNode.removeChild(printContainer);
+              }
+              resolve({
+                success: false,
+                message: printErr?.message || 'Unable to open print dialog.',
+              });
+            }
+            return;
+          }
+          setTimeout(cleanup, 1200);
+        }, 120);
+      });
+    }
+
+    return {
+      success: false,
+      message: 'Printing is not available on this device.',
+    };
+  }
+
+  private static buildKitchenTicketPrintableHtml(
+    order: BusinessOrder,
+    business: BusinessProfile | undefined,
+    fragmentOnly: boolean
+  ): string {
+    const biz = business || StorageService.getProfile();
+    const copy = getVenueOrderCopy(order.venueType);
+    const created = order.createdAt ? new Date(order.createdAt) : new Date();
+    const dateStr = !isNaN(created.getTime()) ? created.toLocaleDateString() : new Date().toLocaleDateString();
+    const timeStr = !isNaN(created.getTime())
+      ? created.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : '';
+    const locationStr = formatOrderLocationSummary(order);
+    const typeLabel = ORDER_TYPE_META[order.orderType]?.label || order.orderType;
+
+    const bodyContent = `
+      <div style="font-family: 'Courier New', Courier, monospace; color: #0f172a; max-width: 360px; margin: 0 auto; padding: 12px; border: 1px dashed #94a3b8;">
+        <div style="text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 10px;">
+          ${biz.name ? `<div style="font-size: 13px; font-weight: 700;">${escapeHtml(biz.name)}</div>` : ''}
+          <div style="font-size: 16px; font-weight: 800; letter-spacing: 0.05em; margin-top: 2px;">${escapeHtml(copy.ticketTitle)}</div>
+          <div style="font-size: 18px; font-weight: 900; margin-top: 4px;">#${escapeHtml(order.orderNumber)}</div>
+        </div>
+        <div style="font-size: 12px; line-height: 1.5; border-bottom: 1px dashed #64748b; padding-bottom: 8px; margin-bottom: 10px;">
+          <div><strong>Type:</strong> ${escapeHtml(typeLabel)}</div>
+          <div><strong>Destination:</strong> ${escapeHtml(locationStr)}</div>
+          ${order.customerName ? `<div><strong>Guest:</strong> ${escapeHtml(order.customerName)}</div>` : ''}
+          <div><strong>Time:</strong> ${escapeHtml(dateStr)} ${escapeHtml(timeStr)}</div>
+          ${order.staffName ? `<div><strong>Taken by:</strong> ${escapeHtml(order.staffName)}</div>` : ''}
+        </div>
+        <div style="margin-bottom: 10px;">
+          ${(order.items || [])
+            .map(
+              (item) => `
+            <div style="padding: 6px 0; border-bottom: 1px dotted #cbd5e1;">
+              <div style="font-size: 14px; font-weight: 800;">
+                ${Number(item.quantity || 0)}${item.unitName ? ` ${escapeHtml(item.unitName)}` : 'x'} &mdash; ${escapeHtml(item.itemName)}${item.variant ? ` (${escapeHtml(item.variant)})` : ''}
+              </div>
+              ${item.specialInstructions ? `<div style="font-size: 12px; font-weight: 700; margin-top: 2px; padding-left: 8px;">NOTE: ${escapeHtml(item.specialInstructions)}</div>` : ''}
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+        ${order.notes ? `<div style="font-size: 12px; border-top: 1px dashed #64748b; padding-top: 8px;"><strong>Order Notes:</strong> ${escapeHtml(order.notes)}</div>` : ''}
+      </div>
+    `;
+
+    if (fragmentOnly) return bodyContent;
+    return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Preparation Ticket ${escapeHtml(order.orderNumber)}</title>
+  <style>@page { size: auto; margin: 8mm; } html, body { margin: 0; padding: 0; background: #fff; color: #0f172a; }</style>
+</head>
+<body>${bodyContent}</body>
+</html>`;
+  }
+
+  private static buildKitchenTicketEscPosBytes(
+    order: BusinessOrder,
+    paperWidth: '58mm' | '80mm',
+    business?: BusinessProfile
+  ): Uint8Array {
+    const encoder = new TextEncoder();
+    const bytes: number[] = [];
+    const pushBytes = (...b: number[]) => bytes.push(...b);
+    const pushString = (str: string) => {
+      const encoded = encoder.encode(str);
+      for (let i = 0; i < encoded.length; i++) bytes.push(encoded[i]);
+    };
+
+    const biz = business || StorageService.getProfile();
+    const cols = paperWidth === '80mm' ? 48 : 32;
+    const copy = getVenueOrderCopy(order.venueType);
+    const locationStr = formatOrderLocationSummary(order);
+    const typeLabel = ORDER_TYPE_META[order.orderType]?.label || order.orderType;
+    const created = order.createdAt ? new Date(order.createdAt) : new Date();
+    const timeStr = !isNaN(created.getTime())
+      ? `${created.toLocaleDateString()} ${created.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+      : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    pushBytes(0x1b, 0x40); // Initialize
+    pushBytes(0x1b, 0x61, 0x01); // Center
+    if (biz?.name) {
+      pushString(biz.name.toUpperCase() + '\n');
+    }
+    pushBytes(0x1b, 0x45, 0x01);
+    pushString(copy.ticketTitle + '\n');
+    pushBytes(0x1d, 0x21, 0x11);
+    pushString(`#${order.orderNumber}\n`);
+    pushBytes(0x1d, 0x21, 0x00);
+    pushBytes(0x1b, 0x45, 0x00);
+
+    pushString('='.repeat(cols) + '\n');
+    pushBytes(0x1b, 0x61, 0x00); // Left
+    pushString(`Type: ${typeLabel}\n`);
+    pushString(`Dest: ${locationStr}\n`);
+    if (order.customerName) pushString(`Guest: ${order.customerName}\n`);
+    pushString(`Time: ${timeStr}\n`);
+    if (order.staffName) pushString(`Staff: ${order.staffName}\n`);
+    pushString('-'.repeat(cols) + '\n');
+
+    (order.items || []).forEach((item) => {
+      pushBytes(0x1b, 0x45, 0x01);
+      const qtyPart = item.unitName ? `${item.quantity} ${item.unitName}` : `${item.quantity}x`;
+      const variantPart = item.variant ? ` (${item.variant})` : '';
+      pushString(`${qtyPart} ${item.itemName}${variantPart}\n`);
+      pushBytes(0x1b, 0x45, 0x00);
+      if (item.specialInstructions) {
+        pushString(`  >> ${item.specialInstructions}\n`);
+      }
+    });
+
+    if (order.notes) {
+      pushString('-'.repeat(cols) + '\n');
+      pushString(`NOTES: ${order.notes}\n`);
+    }
+
+    pushString('='.repeat(cols) + '\n');
+    pushBytes(0x1b, 0x64, 0x04);
+    pushBytes(0x1d, 0x56, 0x42, 0x00);
     return new Uint8Array(bytes);
   }
 }

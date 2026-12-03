@@ -7,6 +7,7 @@ import { QuotationScreen, QuotationTab } from './components/QuotationScreen';
 import { ReceiptPreviewScreen } from './components/ReceiptPreviewScreen';
 import { ReceiptsHistoryScreen } from './components/ReceiptsHistoryScreen';
 import { BusinessProfileScreen } from './components/BusinessProfileScreen';
+import { OnboardingBusinessTypeScreen } from './components/OnboardingBusinessTypeScreen';
 import { OnboardingPreferencesScreen } from './components/OnboardingPreferencesScreen';
 import { TemplatesScreen } from './components/TemplatesScreen';
 import { SettingsScreen } from './components/SettingsScreen';
@@ -203,6 +204,9 @@ export function App() {
   const [activeScreen, setActiveScreen] = useState<ActiveScreen>(() => {
     if (isCustomerPathFromUrl()) {
       return 'qr-customer-view';
+    }
+    if (!StorageService.hasSelectedBusinessType()) {
+      return 'onboarding-business-type';
     }
     if (!StorageService.hasConfiguredPreferences()) {
       return 'onboarding-preferences';
@@ -1959,6 +1963,17 @@ export function App() {
           )
         )}
 
+        {activeScreen === 'onboarding-business-type' && (
+          <OnboardingBusinessTypeScreen
+            initialProfile={business}
+            onNext={(updated) => {
+              handleUpdateBusiness(updated);
+              StorageService.setInitialBusinessTypeDone(true);
+              setActiveScreen('onboarding-preferences');
+            }}
+          />
+        )}
+
         {activeScreen === 'onboarding-preferences' && (
           <OnboardingPreferencesScreen
             initialProfile={business}
@@ -2255,6 +2270,7 @@ export function App() {
         {/* Safety Catch-All Screen: Guarantees the UI never renders empty white space */}
         {![
           'home',
+          'onboarding-business-type',
           'onboarding-preferences',
           'receipts-invoices',
           'create-receipt',
@@ -2304,7 +2320,7 @@ export function App() {
 
       {/* Android Bottom Navigation - Only displayed on primary tabs, hidden during creation/preview/customer view/onboarding/google-drive-sync */}
       {!(
-        ['preview-receipt', 'qr-customer-view', 'app-lock-setup', 'onboarding-preferences', 'google-drive-sync'].includes(activeScreen) ||
+        ['preview-receipt', 'qr-customer-view', 'app-lock-setup', 'onboarding-business-type', 'onboarding-preferences', 'google-drive-sync'].includes(activeScreen) ||
         ((activeScreen === 'create-receipt' || activeScreen === 'receipts') && receiptTab === 'create') ||
         ((activeScreen === 'create-invoice' || activeScreen === 'invoices') && invoiceTab === 'create') ||
         ((activeScreen === 'create-quotation' || activeScreen === 'quotations') && quotationTab === 'create')

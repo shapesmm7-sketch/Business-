@@ -153,7 +153,7 @@ export const OnboardingPreferencesScreen: React.FC<OnboardingPreferencesScreenPr
       <div className="p-5 rounded-3xl bg-gradient-to-br from-emerald-600 via-teal-600 to-emerald-700 text-white shadow-xl space-y-3 relative overflow-hidden border border-emerald-400/30">
         <div className="flex items-center justify-between">
           <span className="px-3 py-1 rounded-full bg-white/20 text-white text-[11px] font-black uppercase tracking-wider backdrop-blur-md border border-white/20">
-            {t('step_1_of_2', profile.language) || 'Step 1 of 2: Store, Region & Language'}
+            Step 2 of 3: Store, Region &amp; Language
           </span>
           <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center backdrop-blur-md">
             <Store className="w-4 h-4 text-white" />

@@ -166,9 +166,40 @@ async function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+function stripInlineInventoryPhoto(val: any): string | undefined {
+  if (typeof val !== 'string' || !val.trim()) return undefined;
+  return val.trim().startsWith('data:') ? undefined : val;
+}
+
+function stripProductPhotosForCloudSync(items: any[] = []): any[] {
+  return items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const { imageBackupData, photo, photoUrl, ...rest } = item as any;
+    const cleanImg = stripInlineInventoryPhoto(rest.image || photoUrl || photo);
+    return {
+      ...rest,
+      ...(cleanImg ? { image: cleanImg } : { image: undefined }),
+    };
+  });
+}
+
+function stripPeoplePhotosForCloudSync(items: any[] = []): any[] {
+  return items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const { profilePicBackupData, photoUrl, ...rest } = item as any;
+    const cleanPic = stripInlineInventoryPhoto(rest.profilePic || photoUrl);
+    return {
+      ...rest,
+      ...(cleanPic ? { profilePic: cleanPic } : { profilePic: undefined }),
+    };
+  });
+}
+
 function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
   if (!data || typeof data !== 'object') return data;
-  const syncAllBusinessRecords = StorageService.getEntitlements().autoCloudSync;
+  const entitlements = StorageService.getEntitlements();
+  const syncAllBusinessRecords = entitlements.autoCloudSync;
+  const syncInventoryDetails = syncAllBusinessRecords || entitlements.autoInventoryCloudSync;
   const cleanProfile = data.profile
     ? (() => {
         const { logoBackupData, signatureBackupData, signature, ...rest } = data.profile as any;
@@ -181,24 +212,39 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
     brivuUserId: (data as any).brivuUserId,
     profile: cleanProfile,
     settings: data.settings,
-    // Growth & Enterprise unlock full cloud sync (receipts, invoices, inventory, staff, clients);
-    // Free & Basic keep receipts/inventory local + Google Drive.
+    // Growth & Enterprise unlock full cloud sync for receipts/invoices;
+    // Basic, Growth & Enterprise sync inventory details to Cloud (with photos kept exclusively in Google Drive).
     receipts: syncAllBusinessRecords ? (data.receipts || []) : [],
     deletedReceiptIds: syncAllBusinessRecords ? ((data as any).deletedReceiptIds || []) : [],
-    inventoryProducts: syncAllBusinessRecords ? (data.inventoryProducts || []) : [],
-    inventorySales: syncAllBusinessRecords ? (data.inventorySales || []) : [],
-    inventoryExpenses: syncAllBusinessRecords ? (data.inventoryExpenses || []) : [],
-    inventoryDebts: syncAllBusinessRecords ? (data.inventoryDebts || []) : [],
-    shoppingListItems: syncAllBusinessRecords ? (data.shoppingListItems || []) : [],
-    shoppingCategories: syncAllBusinessRecords ? (data.shoppingCategories || []) : [],
-    productCategories: syncAllBusinessRecords ? (data.productCategories || []) : [],
-    customers: syncAllBusinessRecords ? (data.customers || []) : [],
-    agents: syncAllBusinessRecords ? (data.agents || []) : [],
-    workers: syncAllBusinessRecords ? (data.workers || []) : [],
-    staffAttendance: syncAllBusinessRecords ? (data.staffAttendance || []) : [],
-    staffLosses: syncAllBusinessRecords ? (data.staffLosses || []) : [],
-    staffSales: syncAllBusinessRecords ? (data.staffSales || []) : [],
-    staffIncidents: syncAllBusinessRecords ? (data.staffIncidents || []) : [],
+    inventoryProducts: syncInventoryDetails ? stripProductPhotosForCloudSync(data.inventoryProducts || []) : [],
+    inventorySales: syncInventoryDetails ? (data.inventorySales || []) : [],
+    inventoryExpenses: syncInventoryDetails ? (data.inventoryExpenses || []) : [],
+    inventoryDebts: syncInventoryDetails ? (data.inventoryDebts || []) : [],
+    suppliers: syncInventoryDetails ? (data.suppliers || []) : [],
+    stockPurchases: syncInventoryDetails ? (data.stockPurchases || []) : [],
+    stockMovements: syncInventoryDetails ? (data.stockMovements || []) : [],
+    shoppingListItems: syncInventoryDetails ? (data.shoppingListItems || []) : [],
+    shoppingCategories: syncInventoryDetails ? (data.shoppingCategories || []) : [],
+    productCategories: syncInventoryDetails ? (data.productCategories || []) : [],
+    customers: syncInventoryDetails ? stripPeoplePhotosForCloudSync(data.customers || []) : [],
+    agents: syncInventoryDetails ? stripPeoplePhotosForCloudSync(data.agents || []) : [],
+    agentLedger: syncInventoryDetails ? ((data as any).agentLedger || []) : [],
+    workers: syncInventoryDetails ? stripPeoplePhotosForCloudSync(data.workers || []) : [],
+    staffAttendance: syncInventoryDetails ? (data.staffAttendance || []) : [],
+    staffLosses: syncInventoryDetails ? (data.staffLosses || []) : [],
+    staffSales: syncInventoryDetails ? (data.staffSales || []) : [],
+    staffIncidents: syncInventoryDetails ? (data.staffIncidents || []) : [],
+    staffDuties: syncInventoryDetails ? ((data as any).staffDuties || []) : [],
+    staffSalaryPayments: syncInventoryDetails ? ((data as any).staffSalaryPayments || []) : [],
+    schoolTerms: syncInventoryDetails ? ((data as any).schoolTerms || []) : [],
+    sectorRecords: syncInventoryDetails ? ((data as any).sectorRecords || []) : [],
+    guestVisits: syncInventoryDetails ? (data.guestVisits || []) : [],
+    guestRoomAssignments: syncInventoryDetails ? (data.guestRoomAssignments || []) : [],
+    guestAmenities: syncInventoryDetails ? (data.guestAmenities || []) : [],
+    guestAmenityCatalog: syncInventoryDetails ? (data.guestAmenityCatalog || []) : [],
+    guestRequests: syncInventoryDetails ? (data.guestRequests || []) : [],
+    orders: syncInventoryDetails ? (data.orders || []) : [],
+    deletedOrderIds: syncInventoryDetails ? (data.deletedOrderIds || []) : [],
     // Keep QR Code hosted pages, websites, socials, events, and QR gallery/menu photos synced as-is
     qrHostedPages: (data.qrHostedPages || []).map((page) => ({
       ...page,
@@ -365,7 +411,8 @@ export const CloudflareService = {
     if (!userEmail) return false;
     const config = this.getConfig();
     if (!config.workerUrl || config.workerUrl.trim().length === 0) return false;
-    if (StorageService.getEntitlements().autoCloudSync) return true;
+    const entitlements = StorageService.getEntitlements();
+    if (entitlements.autoCloudSync || entitlements.autoInventoryCloudSync) return true;
     return Boolean(config.autoSyncData !== false);
   },
 
@@ -1047,7 +1094,9 @@ export const CloudflareService = {
 
       const trialStatus = StorageService.getTrialStatus();
       const blockExpiredQrRestore = trialStatus.isGracePeriodExpired && !trialStatus.subscribed;
-      const syncAllBusinessRecords = StorageService.getEntitlements().autoCloudSync;
+      const entitlements = StorageService.getEntitlements();
+      const syncAllBusinessRecords = entitlements.autoCloudSync;
+      const syncInventoryDetails = syncAllBusinessRecords || entitlements.autoInventoryCloudSync;
 
       const qrOnlyBackup: AppBackupData = {
         version: rawBackupData.version || 1,
@@ -1056,20 +1105,35 @@ export const CloudflareService = {
         settings: syncAllBusinessRecords ? rawBackupData.settings : (undefined as any),
         receipts: syncAllBusinessRecords ? rawBackupData.receipts : (undefined as any),
         deletedReceiptIds: syncAllBusinessRecords ? rawBackupData.deletedReceiptIds : undefined,
-        inventoryProducts: syncAllBusinessRecords ? rawBackupData.inventoryProducts : (undefined as any),
-        inventorySales: syncAllBusinessRecords ? rawBackupData.inventorySales : (undefined as any),
-        inventoryExpenses: syncAllBusinessRecords ? rawBackupData.inventoryExpenses : (undefined as any),
-        inventoryDebts: syncAllBusinessRecords ? rawBackupData.inventoryDebts : (undefined as any),
-        shoppingListItems: syncAllBusinessRecords ? rawBackupData.shoppingListItems : (undefined as any),
-        shoppingCategories: syncAllBusinessRecords ? rawBackupData.shoppingCategories : undefined,
-        productCategories: syncAllBusinessRecords ? rawBackupData.productCategories : undefined,
-        customers: syncAllBusinessRecords ? rawBackupData.customers : undefined,
-        agents: syncAllBusinessRecords ? rawBackupData.agents : undefined,
-        workers: syncAllBusinessRecords ? rawBackupData.workers : undefined,
-        staffAttendance: syncAllBusinessRecords ? rawBackupData.staffAttendance : undefined,
-        staffLosses: syncAllBusinessRecords ? rawBackupData.staffLosses : undefined,
-        staffSales: syncAllBusinessRecords ? rawBackupData.staffSales : undefined,
-        staffIncidents: syncAllBusinessRecords ? rawBackupData.staffIncidents : undefined,
+        inventoryProducts: syncInventoryDetails ? stripProductPhotosForCloudSync(rawBackupData.inventoryProducts || []) : (undefined as any),
+        inventorySales: syncInventoryDetails ? rawBackupData.inventorySales : (undefined as any),
+        inventoryExpenses: syncInventoryDetails ? rawBackupData.inventoryExpenses : (undefined as any),
+        inventoryDebts: syncInventoryDetails ? rawBackupData.inventoryDebts : (undefined as any),
+        suppliers: syncInventoryDetails ? rawBackupData.suppliers : undefined,
+        stockPurchases: syncInventoryDetails ? rawBackupData.stockPurchases : undefined,
+        stockMovements: syncInventoryDetails ? rawBackupData.stockMovements : undefined,
+        shoppingListItems: syncInventoryDetails ? rawBackupData.shoppingListItems : (undefined as any),
+        shoppingCategories: syncInventoryDetails ? rawBackupData.shoppingCategories : undefined,
+        productCategories: syncInventoryDetails ? rawBackupData.productCategories : undefined,
+        customers: syncInventoryDetails ? stripPeoplePhotosForCloudSync(rawBackupData.customers || []) : undefined,
+        agents: syncInventoryDetails ? stripPeoplePhotosForCloudSync(rawBackupData.agents || []) : undefined,
+        agentLedger: syncInventoryDetails ? (rawBackupData as any).agentLedger : undefined,
+        workers: syncInventoryDetails ? stripPeoplePhotosForCloudSync(rawBackupData.workers || []) : undefined,
+        staffAttendance: syncInventoryDetails ? rawBackupData.staffAttendance : undefined,
+        staffLosses: syncInventoryDetails ? rawBackupData.staffLosses : undefined,
+        staffSales: syncInventoryDetails ? rawBackupData.staffSales : undefined,
+        staffIncidents: syncInventoryDetails ? rawBackupData.staffIncidents : undefined,
+        staffDuties: syncInventoryDetails ? (rawBackupData as any).staffDuties : undefined,
+        staffSalaryPayments: syncInventoryDetails ? (rawBackupData as any).staffSalaryPayments : undefined,
+        schoolTerms: syncInventoryDetails ? (rawBackupData as any).schoolTerms : undefined,
+        sectorRecords: syncInventoryDetails ? (rawBackupData as any).sectorRecords : undefined,
+        guestVisits: syncInventoryDetails ? rawBackupData.guestVisits : undefined,
+        guestRoomAssignments: syncInventoryDetails ? rawBackupData.guestRoomAssignments : undefined,
+        guestAmenities: syncInventoryDetails ? rawBackupData.guestAmenities : undefined,
+        guestAmenityCatalog: syncInventoryDetails ? rawBackupData.guestAmenityCatalog : undefined,
+        guestRequests: syncInventoryDetails ? rawBackupData.guestRequests : undefined,
+        orders: syncInventoryDetails ? rawBackupData.orders : undefined,
+        deletedOrderIds: syncInventoryDetails ? rawBackupData.deletedOrderIds : undefined,
         qrHostedPages: blockExpiredQrRestore ? undefined : rawBackupData.qrHostedPages,
         websitesQrItems: blockExpiredQrRestore ? undefined : rawBackupData.websitesQrItems,
         socialsQrItems: blockExpiredQrRestore ? undefined : rawBackupData.socialsQrItems,
@@ -2547,6 +2611,97 @@ export const CloudflareService = {
     } catch (err) {
       console.warn('Error fetching users from Cloudflare:', err);
       return { success: false };
+    }
+  },
+
+  async syncOrderToD1(order: any): Promise<{ success: boolean; message?: string }> {
+    const userEmail = this.getUserEmail();
+    if (!userEmail || !this.isConfigured() || !StorageService.getAuthSession()?.sessionToken) {
+      return { success: false, message: 'Offline or unauthenticated' };
+    }
+    try {
+      const config = this.getConfig();
+      const currentOrigin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
+      const baseUrl = isWorkerHostOrigin(currentOrigin) ? currentOrigin : (config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+      const res = await fetch(`${normalizeUrl(baseUrl)}/api/orders`, {
+        method: 'POST',
+        headers: {
+          ...this.getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ order }),
+      });
+      const text = await res.text().catch(() => '');
+      const parsed = parseWorkerResponse(text);
+      if (!res.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async transitionOrderInD1(order: any, status: string, reason?: string): Promise<{ success: boolean; message?: string }> {
+    const userEmail = this.getUserEmail();
+    if (!userEmail || !this.isConfigured() || !StorageService.getAuthSession()?.sessionToken) {
+      return { success: false, message: 'Offline or unauthenticated' };
+    }
+    try {
+      const config = this.getConfig();
+      const currentOrigin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
+      const baseUrl = isWorkerHostOrigin(currentOrigin) ? currentOrigin : (config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+      const res = await fetch(`${normalizeUrl(baseUrl)}/api/orders/${encodeURIComponent(order.id)}/status`, {
+        method: 'POST',
+        headers: {
+          ...this.getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ order, status, reason }),
+      });
+      const text = await res.text().catch(() => '');
+      const parsed = parseWorkerResponse(text);
+      if (!res.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async completeOrderPaymentInD1(order: any): Promise<{ success: boolean; duplicate?: boolean; message?: string }> {
+    const userEmail = this.getUserEmail();
+    if (!userEmail || !this.isConfigured() || !StorageService.getAuthSession()?.sessionToken) {
+      return { success: false, message: 'Offline or unauthenticated' };
+    }
+    try {
+      const config = this.getConfig();
+      const currentOrigin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
+      const baseUrl = isWorkerHostOrigin(currentOrigin) ? currentOrigin : (config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+      const res = await fetch(`${normalizeUrl(baseUrl)}/api/orders/${encodeURIComponent(order.id)}/complete-payment`, {
+        method: 'POST',
+        headers: {
+          ...this.getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ order }),
+      });
+      const text = await res.text().catch(() => '');
+      const parsed = parseWorkerResponse(text);
+      if (!res.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return {
+          success: false,
+          duplicate: Boolean(parsed.data?.duplicate),
+          message: parsed.data?.error || `HTTP ${res.status}`,
+        };
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
     }
   },
 };

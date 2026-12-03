@@ -44,6 +44,16 @@ import {
   StockMovement,
   StockMovementType,
   StockDisplayMode,
+  StaffGuestPermissions,
+  GuestPermissionKey,
+  GuestVisit,
+  GuestRoomAssignment,
+  GuestAmenityCatalogItem,
+  GuestAmenityRequest,
+  GuestSpecialRequest,
+  BusinessOrder,
+  StaffOrderPermissions,
+  OrderPermissionKey,
 } from '../types';
 import { PushNotificationService } from './pushNotificationService';
 import { CloudflareService } from './cloudflareService';
@@ -112,6 +122,13 @@ const STORAGE_KEYS = {
   ACTIVE_WORKSPACE_USER: 'quickreceipt_active_workspace_user_v1',
   STOCK_VIEW_MODE: 'quickreceipt_stock_view_mode_v1',
   SECTOR_RECORDS: 'brivu_sector_records_v1',
+  GUEST_VISITS: 'brivu_guest_visits_v1',
+  GUEST_ROOM_ASSIGNMENTS: 'brivu_guest_room_assignments_v1',
+  GUEST_AMENITIES: 'brivu_guest_amenities_v1',
+  GUEST_AMENITY_CATALOG: 'brivu_guest_amenity_catalog_v1',
+  GUEST_REQUESTS: 'brivu_guest_requests_v1',
+  ORDERS: 'brivu_orders_v1',
+  DELETED_ORDERS: 'brivu_deleted_orders_v1',
 };
 
 export const ADMIN_LIFETIME_EMAILS = [
@@ -261,10 +278,7 @@ function sanitizeHostedPagesImages(pages: QRCodeHostedPage[], stripAllBase64 = f
 
 let isImportingBackup = false;
 
-const AUTO_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
-  STORAGE_KEYS.PROFILE,
-  STORAGE_KEYS.SETTINGS,
-  STORAGE_KEYS.RECEIPTS,
+const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.INVENTORY_PRODUCTS,
   STORAGE_KEYS.INVENTORY_SALES,
   STORAGE_KEYS.INVENTORY_EXPENSES,
@@ -287,6 +301,19 @@ const AUTO_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.STAFF_SALARY_PAYMENTS,
   STORAGE_KEYS.SCHOOL_TERMS,
   STORAGE_KEYS.SECTOR_RECORDS,
+  STORAGE_KEYS.GUEST_VISITS,
+  STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS,
+  STORAGE_KEYS.GUEST_AMENITIES,
+  STORAGE_KEYS.GUEST_AMENITY_CATALOG,
+  STORAGE_KEYS.GUEST_REQUESTS,
+  STORAGE_KEYS.ORDERS,
+]);
+
+const AUTO_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
+  STORAGE_KEYS.PROFILE,
+  STORAGE_KEYS.SETTINGS,
+  STORAGE_KEYS.RECEIPTS,
+  ...INVENTORY_CLOUD_SYNC_STORAGE_KEYS,
 ]);
 
 function emitAutoCloudSyncIfNeeded(key: string): void {
@@ -297,7 +324,11 @@ function emitAutoCloudSyncIfNeeded(key: string): void {
     const authUser = readFromStorage<BrivuUser | null>(STORAGE_KEYS.AUTH_USER, null);
     const isAdmin = isAdminLifetimeEmail(authUser?.email);
     const tier = resolveEffectivePlanTier(sub, isAdmin);
-    if (getPlanEntitlements(tier, isAdmin).autoCloudSync) {
+    const entitlements = getPlanEntitlements(tier, isAdmin);
+    if (
+      entitlements.autoCloudSync ||
+      (INVENTORY_CLOUD_SYNC_STORAGE_KEYS.has(key) && entitlements.autoInventoryCloudSync)
+    ) {
       window.dispatchEvent(new CustomEvent('brivu_auto_cloud_sync_request'));
     }
   } catch {}
@@ -499,6 +530,18 @@ export const StorageService = {
 
   isSystemActionActive(): boolean {
     return systemActionExpiresAt > 0 && Date.now() < systemActionExpiresAt;
+  },
+
+  hasSelectedBusinessType(): boolean {
+    const isDone = readFromStorage<boolean>('quickreceipt_initial_business_type_done_v1', false);
+    if (isDone) return true;
+    if (this.hasConfiguredPreferences()) return true;
+    const prof = this.getProfile();
+    return Boolean(prof?.businessType);
+  },
+
+  setInitialBusinessTypeDone(done: boolean = true): void {
+    writeToStorage('quickreceipt_initial_business_type_done_v1', done);
   },
 
   hasConfiguredPreferences(): boolean {
@@ -878,7 +921,7 @@ export const StorageService = {
     return { ok: errors.length === 0, errors };
   },
 
-  saveReceipt(receipt: Receipt): boolean {
+  saveReceipt(receipt: Receipt, options?: { skipStockDeduction?: boolean }): boolean {
     // Unmark from deleted list if user explicitly created/saved this receipt
     this.unmarkDeletedReceipt(receipt.id, receipt.receiptNumber);
 
@@ -887,9 +930,9 @@ export const StorageService = {
     const existingReceipt = existingIndex >= 0 ? receipts[existingIndex] : undefined;
     const isNew = existingIndex < 0;
 
-    // Idempotent stock sync for receipts and invoices (quotations never deduct stock)
+    // Idempotent stock sync for receipts and invoices (quotations never deduct stock; orders already deduct once)
     let receiptToSave: Receipt = receipt;
-    if (receipt.documentType !== 'quotation') {
+    if (receipt.documentType !== 'quotation' && !options?.skipStockDeduction) {
       const prevMap = new Map<string, { productName: string; baseUnitsDeducted: number }>();
       if (existingReceipt && Array.isArray(existingReceipt.appliedStockDeductions)) {
         for (const prev of existingReceipt.appliedStockDeductions) {
@@ -1330,6 +1373,13 @@ export const StorageService = {
       deletedEventIds: this.getDeletedEventIds(),
       roomsQrItems: this.getRoomsQrItems(),
       sectorRecords: this.getSectorRecords(),
+      guestVisits: this.getGuestVisits(),
+      guestRoomAssignments: this.getGuestRoomAssignments(),
+      guestAmenities: this.getGuestAmenities(),
+      guestAmenityCatalog: this.getGuestAmenityCatalog(),
+      guestRequests: this.getGuestRequests(),
+      orders: this.getOrders(),
+      deletedOrderIds: this.getDeletedOrderIds(),
     };
   },
 
@@ -1411,6 +1461,11 @@ export const StorageService = {
       (Array.isArray(backupData.websitesQrItems) && backupData.websitesQrItems.length > 0) ||
       (Array.isArray(backupData.socialsQrItems) && backupData.socialsQrItems.length > 0) ||
       (Array.isArray(backupData.eventsQrItems) && backupData.eventsQrItems.length > 0) ||
+      (Array.isArray(backupData.guestVisits) && backupData.guestVisits.length > 0) ||
+      (Array.isArray(backupData.guestRoomAssignments) && backupData.guestRoomAssignments.length > 0) ||
+      (Array.isArray(backupData.guestAmenities) && backupData.guestAmenities.length > 0) ||
+      (Array.isArray(backupData.guestRequests) && backupData.guestRequests.length > 0) ||
+      (Array.isArray(backupData.orders) && backupData.orders.length > 0) ||
       (Array.isArray((backupData as any).files) && (backupData as any).files.length > 0) ||
       hasProfileContent;
     if (!hasAnyContent) {
@@ -2247,6 +2302,45 @@ export const StorageService = {
           mergeByIdPreservingLocalNonMatching(this.getSectorRecords(), backupData.sectorRecords, replaceExisting)
         );
       }
+
+      if (Array.isArray(backupData.guestVisits) && backupData.guestVisits.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.GUEST_VISITS,
+          mergeByIdPreservingLocalNonMatching(this.getGuestVisits(), backupData.guestVisits, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.guestRoomAssignments) && backupData.guestRoomAssignments.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS,
+          mergeByIdPreservingLocalNonMatching(this.getGuestRoomAssignments(), backupData.guestRoomAssignments, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.guestAmenities) && backupData.guestAmenities.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.GUEST_AMENITIES,
+          mergeByIdPreservingLocalNonMatching(this.getGuestAmenities(), backupData.guestAmenities, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.guestAmenityCatalog) && backupData.guestAmenityCatalog.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.GUEST_AMENITY_CATALOG,
+          mergeByIdPreservingLocalNonMatching(this.getGuestAmenityCatalog(), backupData.guestAmenityCatalog, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.guestRequests) && backupData.guestRequests.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.GUEST_REQUESTS,
+          mergeByIdPreservingLocalNonMatching(this.getGuestRequests(), backupData.guestRequests, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.orders) && backupData.orders.length > 0) {
+        const mergedOrders = mergeByIdPreservingLocalNonMatching(
+          this.getOrders(),
+          backupData.orders,
+          replaceExisting
+        ).sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+        writeToStorage(STORAGE_KEYS.ORDERS, mergedOrders);
+      }
       const recCount = Array.isArray(incomingReceipts) ? incomingReceipts.length : 0;
       const prodCount = Array.isArray(incomingProducts) ? incomingProducts.length : 0;
       return {
@@ -2845,6 +2939,61 @@ export const StorageService = {
     return newSale;
   },
 
+  recordCompletedOrderSale(
+    saleData: Omit<InventorySale, 'id' | 'createdAt'> & { skipStockAdjustment?: boolean }
+  ): InventorySale {
+    const { skipStockAdjustment, ...cleanSaleData } = saleData;
+    if (!skipStockAdjustment) {
+      return this.recordInventorySale(cleanSaleData);
+    }
+    const sales = this.getInventorySales();
+    const conv = cleanSaleData.conversionToBase && cleanSaleData.conversionToBase > 0 ? cleanSaleData.conversionToBase : 1;
+    const baseUnitsDeducted = cleanSaleData.baseUnitsDeducted !== undefined && cleanSaleData.baseUnitsDeducted > 0
+      ? roundStockQty(cleanSaleData.baseUnitsDeducted)
+      : toBaseUnits(cleanSaleData.quantity, conv);
+    const linkedProduct = cleanSaleData.productId
+      ? this.getInventoryProducts().find((p) => p.id === cleanSaleData.productId)
+      : undefined;
+    const costPerBaseUnit = cleanSaleData.costPerBaseUnit !== undefined
+      ? cleanSaleData.costPerBaseUnit
+      : linkedProduct
+        ? getCostPerBaseUnit(linkedProduct)
+        : roundCurrency((cleanSaleData.costPrice || 0) / conv);
+    const totalPrice = roundCurrency(
+      cleanSaleData.totalPrice !== undefined ? cleanSaleData.totalPrice : cleanSaleData.quantity * cleanSaleData.sellingPrice
+    );
+    const totalCost = roundCurrency(baseUnitsDeducted * costPerBaseUnit);
+    const profit = roundCurrency(totalPrice - totalCost);
+    const saleId = `sale-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const resolvedWorkerName =
+      cleanSaleData.servedByName ||
+      (cleanSaleData.servedByWorkerId
+        ? this.getWorkers().find((w) => w.id === cleanSaleData.servedByWorkerId)?.name
+        : undefined);
+
+    const newSale: InventorySale = {
+      ...cleanSaleData,
+      id: saleId,
+      servedByName: resolvedWorkerName,
+      unitName: cleanSaleData.unitName || (linkedProduct ? getProductBaseUnit(linkedProduct) : undefined),
+      conversionToBase: conv,
+      baseUnitsDeducted,
+      costPerBaseUnit,
+      costPrice: roundCurrency(costPerBaseUnit * conv),
+      totalPrice,
+      profit,
+      remainingStock: linkedProduct ? roundStockQty(linkedProduct.quantity || 0) : cleanSaleData.remainingStock,
+      createdAt: new Date().toISOString(),
+    };
+    sales.unshift(newSale);
+    writeToStorage(STORAGE_KEYS.INVENTORY_SALES, sales);
+    this.syncStaffSaleForInventorySale(newSale);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return newSale;
+  },
+
   deleteInventorySale(id: string, restoreStock: boolean = true): void {
     const sales = this.getInventorySales();
     const saleToDelete = sales.find((s) => s.id === id);
@@ -3269,7 +3418,11 @@ export const StorageService = {
   },
 
   saveCustomers(customers: Customer[]): boolean {
-    return writeToStorage(STORAGE_KEYS.CUSTOMERS, customers);
+    const ok = writeToStorage(STORAGE_KEYS.CUSTOMERS, customers);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
   },
 
   addCustomer(customer: Omit<Customer, 'id' | 'createdAt'>): Customer {
@@ -3281,6 +3434,9 @@ export const StorageService = {
     };
     customers.unshift(newCustomer);
     writeToStorage(STORAGE_KEYS.CUSTOMERS, customers);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
     return newCustomer;
   },
 
@@ -3289,13 +3445,21 @@ export const StorageService = {
     const index = customers.findIndex((c) => c.id === id);
     if (index === -1) return false;
     customers[index] = { ...customers[index], ...updates };
-    return writeToStorage(STORAGE_KEYS.CUSTOMERS, customers);
+    const ok = writeToStorage(STORAGE_KEYS.CUSTOMERS, customers);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
   },
 
   deleteCustomer(id: string): boolean {
     const customers = this.getCustomers();
     const filtered = customers.filter((c) => c.id !== id);
-    return writeToStorage(STORAGE_KEYS.CUSTOMERS, filtered);
+    const ok = writeToStorage(STORAGE_KEYS.CUSTOMERS, filtered);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
   },
 
   syncStudentParentToCustomers(params: {
@@ -3359,7 +3523,11 @@ export const StorageService = {
   },
 
   saveAgents(agents: BusinessAgent[]): boolean {
-    return writeToStorage(STORAGE_KEYS.AGENTS, agents);
+    const ok = writeToStorage(STORAGE_KEYS.AGENTS, agents);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
   },
 
   addAgent(agent: Omit<BusinessAgent, 'id' | 'createdAt'>): BusinessAgent {
@@ -3371,6 +3539,9 @@ export const StorageService = {
     };
     agents.unshift(newAgent);
     writeToStorage(STORAGE_KEYS.AGENTS, agents);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
     return newAgent;
   },
 
@@ -3379,13 +3550,21 @@ export const StorageService = {
     const index = agents.findIndex((a) => a.id === id);
     if (index === -1) return false;
     agents[index] = { ...agents[index], ...updates };
-    return writeToStorage(STORAGE_KEYS.AGENTS, agents);
+    const ok = writeToStorage(STORAGE_KEYS.AGENTS, agents);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
   },
 
   deleteAgent(id: string): boolean {
     const agents = this.getAgents();
     const filtered = agents.filter((a) => a.id !== id);
-    return writeToStorage(STORAGE_KEYS.AGENTS, filtered);
+    const ok = writeToStorage(STORAGE_KEYS.AGENTS, filtered);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
   },
 
   // --- AGENT LEDGER / STOCK & PAYMENT RECORDS ---
@@ -3427,7 +3606,11 @@ export const StorageService = {
   },
 
   saveWorkers(workers: BusinessWorker[]): boolean {
-    return writeToStorage(STORAGE_KEYS.WORKERS, workers);
+    const ok = writeToStorage(STORAGE_KEYS.WORKERS, workers);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
   },
 
   addWorker(worker: Omit<BusinessWorker, 'id' | 'createdAt'>): BusinessWorker {
@@ -3439,6 +3622,9 @@ export const StorageService = {
     };
     workers.unshift(newWorker);
     writeToStorage(STORAGE_KEYS.WORKERS, workers);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
     return newWorker;
   },
 
@@ -3447,13 +3633,21 @@ export const StorageService = {
     const index = workers.findIndex((w) => w.id === id);
     if (index === -1) return false;
     workers[index] = { ...workers[index], ...updates };
-    return writeToStorage(STORAGE_KEYS.WORKERS, workers);
+    const ok = writeToStorage(STORAGE_KEYS.WORKERS, workers);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
   },
 
   deleteWorker(id: string): boolean {
     const workers = this.getWorkers();
     const filtered = workers.filter((w) => w.id !== id);
-    return writeToStorage(STORAGE_KEYS.WORKERS, filtered);
+    const ok = writeToStorage(STORAGE_KEYS.WORKERS, filtered);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
   },
 
   // --- STAFF ATTENDANCE MANAGEMENT ---
@@ -4549,6 +4743,347 @@ export const StorageService = {
     return ok;
   },
 
+  // --- HOSPITALITY GUEST MANAGEMENT (Hotels, Restaurants, Bars) ---
+  getDefaultStaffGuestPermissions(): StaffGuestPermissions {
+    return {
+      registerGuests: true,
+      checkInGuests: true,
+      checkOutGuests: true,
+      assignRooms: true,
+      manageRequests: true,
+      manageAmenities: true,
+      viewGuestRecords: true,
+    };
+  },
+
+  hasWorkerGuestPermission(
+    worker: BusinessWorker | null | undefined,
+    permission: GuestPermissionKey
+  ): boolean {
+    if (!worker) return true; // Business owner / unrestricted active workspace
+    if (!worker.guestPermissions) return true; // Backwards-compatible default for legacy workers
+    return Boolean(worker.guestPermissions[permission]);
+  },
+
+  findExistingGuestByPhoneOrName(name?: string, phone?: string): Customer | undefined {
+    const customers = this.getCustomers();
+    const normPhone = (val?: string) => (val || '').replace(/\D/g, '').slice(-9);
+    const targetDigits = normPhone(phone);
+    const cleanName = (name || '').trim().toLowerCase();
+
+    if (targetDigits.length >= 7) {
+      const byPhone = customers.find((c) => normPhone(c.contact) === targetDigits);
+      if (byPhone) return byPhone;
+    }
+    if (cleanName) {
+      return customers.find((c) => c.name.trim().toLowerCase() === cleanName);
+    }
+    return undefined;
+  },
+
+  getGuestVisits(): GuestVisit[] {
+    const visits = readFromStorage<GuestVisit[]>(STORAGE_KEYS.GUEST_VISITS, []);
+    return Array.isArray(visits) ? visits : [];
+  },
+
+  saveGuestVisit(visit: GuestVisit): boolean {
+    const all = this.getGuestVisits();
+    const idx = all.findIndex((v) => v.id === visit.id);
+    const next = idx >= 0
+      ? all.map((v) => (v.id === visit.id ? visit : v))
+      : [visit, ...all];
+    const ok = writeToStorage(STORAGE_KEYS.GUEST_VISITS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  deleteGuestVisit(visitId: string): boolean {
+    const nextVisits = this.getGuestVisits().filter((v) => v.id !== visitId);
+    const ok = writeToStorage(STORAGE_KEYS.GUEST_VISITS, nextVisits);
+    // Clean up linked room assignments, amenities, and requests for deleted visit
+    writeToStorage(
+      STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS,
+      this.getGuestRoomAssignments().filter((r) => r.visitId !== visitId)
+    );
+    writeToStorage(
+      STORAGE_KEYS.GUEST_AMENITIES,
+      this.getGuestAmenities().filter((a) => a.visitId !== visitId)
+    );
+    writeToStorage(
+      STORAGE_KEYS.GUEST_REQUESTS,
+      this.getGuestRequests().filter((q) => q.visitId !== visitId)
+    );
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  getGuestRoomAssignments(): GuestRoomAssignment[] {
+    const rooms = readFromStorage<GuestRoomAssignment[]>(STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS, []);
+    return Array.isArray(rooms) ? rooms : [];
+  },
+
+  saveGuestRoomAssignment(assignment: GuestRoomAssignment): boolean {
+    const all = this.getGuestRoomAssignments();
+    const idx = all.findIndex((r) => r.id === assignment.id);
+    const next = idx >= 0
+      ? all.map((r) => (r.id === assignment.id ? assignment : r))
+      : [assignment, ...all];
+    const ok = writeToStorage(STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  checkRoomAvailability(
+    roomNumber: string,
+    checkInDate: string,
+    expectedCheckoutDate?: string,
+    excludeVisitId?: string
+  ): {
+    available: boolean;
+    reason?: string;
+    conflictVisitId?: string;
+    conflictGuestName?: string;
+  } {
+    const cleanRoom = roomNumber.trim().toLowerCase();
+    if (!cleanRoom) {
+      return { available: true };
+    }
+
+    const reqStart = checkInDate || new Date().toISOString().split('T')[0];
+    const reqEnd = expectedCheckoutDate && expectedCheckoutDate >= reqStart ? expectedCheckoutDate : reqStart;
+
+    const qrRooms = this.getRoomsQrItems();
+    const matchingQrRoom = qrRooms.find((r) => r.name.trim().toLowerCase() === cleanRoom);
+    if (matchingQrRoom && matchingQrRoom.isAvailable === false) {
+      return {
+        available: false,
+        reason: `Room ${roomNumber} is currently marked unavailable in Rooms Directory.`,
+      };
+    }
+
+    const assignments = this.getGuestRoomAssignments();
+    const visits = this.getGuestVisits();
+    const customers = this.getCustomers();
+
+    for (const a of assignments) {
+      if (excludeVisitId && a.visitId === excludeVisitId) continue;
+      if (a.status !== 'Reserved' && a.status !== 'Occupied') continue;
+      const assignedNum = (a.roomNumber || a.assignedRoom || '').trim().toLowerCase();
+      if (!assignedNum || assignedNum !== cleanRoom) continue;
+
+      const visit = visits.find((v) => v.id === a.visitId);
+      if (visit && (visit.status === 'Checked Out' || visit.status === 'Cancelled' || visit.status === 'No Show')) {
+        continue;
+      }
+
+      const aStart = a.checkInDate || visit?.arrivalDate || reqStart;
+      const aEnd = a.expectedCheckoutDate && a.expectedCheckoutDate >= aStart
+        ? a.expectedCheckoutDate
+        : (visit?.expectedDepartureDate && visit.expectedDepartureDate >= aStart ? visit.expectedDepartureDate : aStart);
+
+      // Overlap check (note: checkout date == next check-in date is non-overlapping when multi-day stay ends that morning, unless both are 1-day stays on the exact same day)
+      const isSingleDayReq = reqStart === reqEnd;
+      const isSingleDayExisting = aStart === aEnd;
+      const overlaps =
+        isSingleDayReq && isSingleDayExisting
+          ? reqStart === aStart
+          : reqStart < aEnd && reqEnd > aStart;
+
+      if (overlaps || (visit?.status === 'Checked In' && reqStart <= aEnd)) {
+        const guest = customers.find((c) => c.id === a.guestId);
+        const guestName = visit?.guestNameSnapshot || guest?.name || 'another guest';
+        return {
+          available: false,
+          conflictVisitId: a.visitId,
+          conflictGuestName: guestName,
+          reason: `Room ${roomNumber} is already ${a.status === 'Occupied' ? 'occupied' : 'reserved'} by ${guestName} (${aStart} to ${aEnd}).`,
+        };
+      }
+    }
+
+    return { available: true };
+  },
+
+  getGuestAmenityCatalog(): GuestAmenityCatalogItem[] {
+    const defaultNames = [
+      'Extra towels',
+      'Extra pillows',
+      'Blankets',
+      'Toiletries',
+      'Drinking water',
+      'Room cleaning',
+      'Laundry',
+      'Wi-Fi assistance',
+      'Air conditioning',
+      'Room service',
+      'Baby cot',
+      'Extra bed',
+      'Airport pickup',
+    ];
+    const stored = readFromStorage<GuestAmenityCatalogItem[]>(STORAGE_KEYS.GUEST_AMENITY_CATALOG, []);
+    const existingList = Array.isArray(stored) ? stored : [];
+    const byName = new Map<string, GuestAmenityCatalogItem>();
+    existingList.forEach((item) => {
+      if (item && item.name) byName.set(item.name.trim().toLowerCase(), item);
+    });
+    const now = new Date(0).toISOString();
+    defaultNames.forEach((name, idx) => {
+      const key = name.toLowerCase();
+      if (!byName.has(key)) {
+        byName.set(key, {
+          id: `amenity-def-${idx + 1}`,
+          name,
+          isCustom: false,
+          createdAt: now,
+        });
+      }
+    });
+    return Array.from(byName.values());
+  },
+
+  saveGuestAmenityCatalogItem(item: GuestAmenityCatalogItem): boolean {
+    const current = this.getGuestAmenityCatalog();
+    const key = item.name.trim().toLowerCase();
+    const idx = current.findIndex(
+      (c) => c.id === item.id || c.name.trim().toLowerCase() === key
+    );
+    const next = idx >= 0
+      ? current.map((c, i) => (i === idx ? { ...c, ...item } : c))
+      : [item, ...current];
+    const ok = writeToStorage(STORAGE_KEYS.GUEST_AMENITY_CATALOG, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  getGuestAmenities(): GuestAmenityRequest[] {
+    const list = readFromStorage<GuestAmenityRequest[]>(STORAGE_KEYS.GUEST_AMENITIES, []);
+    return Array.isArray(list) ? list : [];
+  },
+
+  saveGuestAmenity(item: GuestAmenityRequest): boolean {
+    const all = this.getGuestAmenities();
+    const idx = all.findIndex((a) => a.id === item.id);
+    const next = idx >= 0
+      ? all.map((a) => (a.id === item.id ? item : a))
+      : [item, ...all];
+    const ok = writeToStorage(STORAGE_KEYS.GUEST_AMENITIES, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  deleteGuestAmenity(id: string): boolean {
+    const next = this.getGuestAmenities().filter((a) => a.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.GUEST_AMENITIES, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  getGuestRequests(): GuestSpecialRequest[] {
+    const list = readFromStorage<GuestSpecialRequest[]>(STORAGE_KEYS.GUEST_REQUESTS, []);
+    return Array.isArray(list) ? list : [];
+  },
+
+  saveGuestRequest(item: GuestSpecialRequest): boolean {
+    const all = this.getGuestRequests();
+    const idx = all.findIndex((r) => r.id === item.id);
+    const next = idx >= 0
+      ? all.map((r) => (r.id === item.id ? item : r))
+      : [item, ...all];
+    const ok = writeToStorage(STORAGE_KEYS.GUEST_REQUESTS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  deleteGuestRequest(id: string): boolean {
+    const next = this.getGuestRequests().filter((r) => r.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.GUEST_REQUESTS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  // --- UNIVERSAL HOSPITALITY ORDERS (Hotels, Restaurants, Bars) ---
+  getDefaultStaffOrderPermissions(): StaffOrderPermissions {
+    return {
+      createOrders: true,
+      viewOrders: true,
+      acceptOrders: true,
+      updateOrderStatus: true,
+      cancelOrders: true,
+      completePayments: true,
+      printTicketsAndReceipts: true,
+    };
+  },
+
+  hasWorkerOrderPermission(
+    worker: BusinessWorker | null | undefined,
+    permission: OrderPermissionKey
+  ): boolean {
+    if (!worker) return true;
+    if (!worker.orderPermissions) return true;
+    return Boolean(worker.orderPermissions[permission]);
+  },
+
+  getOrders(): BusinessOrder[] {
+    const raw = readFromStorage<BusinessOrder[]>(STORAGE_KEYS.ORDERS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  getDeletedOrderIds(): string[] {
+    const raw = readFromStorage<string[]>(STORAGE_KEYS.DELETED_ORDERS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  saveOrder(order: BusinessOrder): boolean {
+    const all = this.getOrders();
+    const idx = all.findIndex((o) => o.id === order.id);
+    const next = idx >= 0
+      ? all.map((o) => (o.id === order.id ? order : o))
+      : [order, ...all];
+    const ok = writeToStorage(STORAGE_KEYS.ORDERS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+    }
+    return ok;
+  },
+
+  deleteOrder(id: string): boolean {
+    const existing = this.getOrders().find((o) => o.id === id);
+    if (existing && (existing.status === 'Completed' || existing.salesRecorded)) {
+      // Completed orders cannot be deleted directly if revenue was already recorded
+      return false;
+    }
+    const next = this.getOrders().filter((o) => o.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.ORDERS, next);
+    if (ok) {
+      const deleted = this.getDeletedOrderIds();
+      if (!deleted.includes(id)) {
+        writeToStorage(STORAGE_KEYS.DELETED_ORDERS, [...deleted, id].slice(-250));
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+        window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+      }
+    }
+    return ok;
+  },
+
   isAdminEmail(email?: string | null): boolean {
     return isAdminLifetimeEmail(email);
   },
@@ -5218,6 +5753,13 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.EVENTS_QR, []);
     writeToStorage(STORAGE_KEYS.ROOMS_QR, []);
     writeToStorage(STORAGE_KEYS.DELETED_RECEIPTS, []);
+    writeToStorage(STORAGE_KEYS.GUEST_VISITS, []);
+    writeToStorage(STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS, []);
+    writeToStorage(STORAGE_KEYS.GUEST_AMENITIES, []);
+    writeToStorage(STORAGE_KEYS.GUEST_AMENITY_CATALOG, []);
+    writeToStorage(STORAGE_KEYS.GUEST_REQUESTS, []);
+    writeToStorage(STORAGE_KEYS.ORDERS, []);
+    writeToStorage(STORAGE_KEYS.DELETED_ORDERS, []);
   },
 
   /**
