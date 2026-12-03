@@ -10,6 +10,15 @@
     <meta property="og:description" content="Fast, offline-first digital receipt, invoice and inventory manager with stock tracking, sales reporting, PDF export, and thermal printer previews for small businesses and shop owners." />
     <meta name="theme-color" content="#0284c7" />
     <link rel="manifest" href="/manifest.webmanifest">
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js')
+            .then(reg => console.log('ServiceWorker registration successful with scope: ', reg.scope))
+            .catch(err => console.log('ServiceWorker registration failed: ', err));
+        });
+      }
+    </script>
     <!-- Google Identity Services (GIS) for direct OAuth 2.0 and Google Drive API -->
     <script src="https://accounts.google.com/gsi/client" async defer></script>
   </head>
