@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { Receipt, ThermalPrinterDevice, BusinessProfile, BusinessOrder } from '../types';
+import { Receipt, ThermalPrinterDevice, BusinessProfile, BusinessOrder, OrderItem } from '../types';
 import { resolveEffectiveBusinessProfile } from './pdfGenerator';
 import { StorageService } from './storage';
 import { formatOrderLocationSummary, getVenueOrderCopy, ORDER_TYPE_META } from '../utils/orderHelpers';
@@ -894,7 +894,8 @@ export class BluetoothPrinterService {
   static async printOrderKitchenTicket(
     printer: ThermalPrinterDevice,
     order: BusinessOrder,
-    business?: BusinessProfile
+    business?: BusinessProfile,
+    deptOptions?: { departmentId?: string; departmentName?: string; itemsOverride?: OrderItem[] }
   ): Promise<{ success: boolean; message: string }> {
     if (!printer || !printer.id || printer.id === 'system-default') {
       return {
@@ -903,7 +904,7 @@ export class BluetoothPrinterService {
       };
     }
 
-    const escPosBytes = this.buildKitchenTicketEscPosBytes(order, printer.paperWidth || '58mm', business);
+    const escPosBytes = this.buildKitchenTicketEscPosBytes(order, printer.paperWidth || '58mm', business, deptOptions);
 
     if (this.isAndroidNative()) {
       try {
@@ -997,13 +998,15 @@ export class BluetoothPrinterService {
    */
   static async systemPrintOrderKitchenTicket(
     order: BusinessOrder,
-    business?: BusinessProfile
+    business?: BusinessProfile,
+    deptOptions?: { departmentId?: string; departmentName?: string; itemsOverride?: OrderItem[] }
   ): Promise<{ success: boolean; opened?: boolean; message: string }> {
-    const jobName = `Ticket_${order.orderNumber || order.id}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const deptSlug = deptOptions?.departmentName ? `_${deptOptions.departmentName}` : '';
+    const jobName = `Ticket_${order.orderNumber || order.id}${deptSlug}`.replace(/[^a-zA-Z0-9_-]/g, '_');
 
     if (this.isAndroidNative()) {
       try {
-        const html = this.buildKitchenTicketPrintableHtml(order, business, false);
+        const html = this.buildKitchenTicketPrintableHtml(order, business, false, deptOptions);
         const res = await BluetoothPrinterNative.systemPrint({ html, jobName });
         return {
           success: Boolean(res?.success),
@@ -1020,7 +1023,7 @@ export class BluetoothPrinterService {
 
     if (typeof document !== 'undefined' && typeof window !== 'undefined' && typeof window.print === 'function') {
       return new Promise((resolve) => {
-        const bodyFragment = this.buildKitchenTicketPrintableHtml(order, business, true);
+        const bodyFragment = this.buildKitchenTicketPrintableHtml(order, business, true, deptOptions);
         const existing = document.getElementById('brivu-system-print-spooler');
         if (existing && existing.parentNode) {
           existing.parentNode.removeChild(existing);
@@ -1096,10 +1099,11 @@ export class BluetoothPrinterService {
     };
   }
 
-  private static buildKitchenTicketPrintableHtml(
+  static buildKitchenTicketPrintableHtml(
     order: BusinessOrder,
     business: BusinessProfile | undefined,
-    fragmentOnly: boolean
+    fragmentOnly: boolean,
+    deptOptions?: { departmentId?: string; departmentName?: string; itemsOverride?: OrderItem[] }
   ): string {
     const biz = business || StorageService.getProfile();
     const copy = getVenueOrderCopy(order.venueType);
@@ -1110,12 +1114,20 @@ export class BluetoothPrinterService {
       : '';
     const locationStr = formatOrderLocationSummary(order);
     const typeLabel = ORDER_TYPE_META[order.orderType]?.label || order.orderType;
+    const ticketItems: OrderItem[] = deptOptions?.itemsOverride
+      ? deptOptions.itemsOverride
+      : deptOptions?.departmentId
+      ? (order.items || []).filter((it) => it.departmentId === deptOptions.departmentId)
+      : (order.items || []);
+    const headerTitle = deptOptions?.departmentName
+      ? `${deptOptions.departmentName.toUpperCase()} TICKET`
+      : copy.ticketTitle;
 
     const bodyContent = `
       <div style="font-family: 'Courier New', Courier, monospace; color: #0f172a; max-width: 360px; margin: 0 auto; padding: 12px; border: 1px dashed #94a3b8;">
         <div style="text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 10px;">
           ${biz.name ? `<div style="font-size: 13px; font-weight: 700;">${escapeHtml(biz.name)}</div>` : ''}
-          <div style="font-size: 16px; font-weight: 800; letter-spacing: 0.05em; margin-top: 2px;">${escapeHtml(copy.ticketTitle)}</div>
+          <div style="font-size: 16px; font-weight: 800; letter-spacing: 0.05em; margin-top: 2px;">${escapeHtml(headerTitle)}</div>
           <div style="font-size: 18px; font-weight: 900; margin-top: 4px;">#${escapeHtml(order.orderNumber)}</div>
         </div>
         <div style="font-size: 12px; line-height: 1.5; border-bottom: 1px dashed #64748b; padding-bottom: 8px; margin-bottom: 10px;">
@@ -1124,9 +1136,10 @@ export class BluetoothPrinterService {
           ${order.customerName ? `<div><strong>Guest:</strong> ${escapeHtml(order.customerName)}</div>` : ''}
           <div><strong>Time:</strong> ${escapeHtml(dateStr)} ${escapeHtml(timeStr)}</div>
           ${order.staffName ? `<div><strong>Taken by:</strong> ${escapeHtml(order.staffName)}</div>` : ''}
+          ${order.assignedAttendantName ? `<div><strong>Attendant:</strong> ${escapeHtml(order.assignedAttendantName)}</div>` : ''}
         </div>
         <div style="margin-bottom: 10px;">
-          ${(order.items || [])
+          ${ticketItems
             .map(
               (item) => `
             <div style="padding: 6px 0; border-bottom: 1px dotted #cbd5e1;">
@@ -1155,10 +1168,11 @@ export class BluetoothPrinterService {
 </html>`;
   }
 
-  private static buildKitchenTicketEscPosBytes(
+  static buildKitchenTicketEscPosBytes(
     order: BusinessOrder,
     paperWidth: '58mm' | '80mm',
-    business?: BusinessProfile
+    business?: BusinessProfile,
+    deptOptions?: { departmentId?: string; departmentName?: string; itemsOverride?: OrderItem[] }
   ): Uint8Array {
     const encoder = new TextEncoder();
     const bytes: number[] = [];
@@ -1177,6 +1191,14 @@ export class BluetoothPrinterService {
     const timeStr = !isNaN(created.getTime())
       ? `${created.toLocaleDateString()} ${created.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
       : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const ticketItems: OrderItem[] = deptOptions?.itemsOverride
+      ? deptOptions.itemsOverride
+      : deptOptions?.departmentId
+      ? (order.items || []).filter((it) => it.departmentId === deptOptions.departmentId)
+      : (order.items || []);
+    const headerTitle = deptOptions?.departmentName
+      ? `${deptOptions.departmentName.toUpperCase()} TICKET`
+      : copy.ticketTitle;
 
     pushBytes(0x1b, 0x40); // Initialize
     pushBytes(0x1b, 0x61, 0x01); // Center
@@ -1184,7 +1206,7 @@ export class BluetoothPrinterService {
       pushString(biz.name.toUpperCase() + '\n');
     }
     pushBytes(0x1b, 0x45, 0x01);
-    pushString(copy.ticketTitle + '\n');
+    pushString(headerTitle + '\n');
     pushBytes(0x1d, 0x21, 0x11);
     pushString(`#${order.orderNumber}\n`);
     pushBytes(0x1d, 0x21, 0x00);
@@ -1197,9 +1219,10 @@ export class BluetoothPrinterService {
     if (order.customerName) pushString(`Guest: ${order.customerName}\n`);
     pushString(`Time: ${timeStr}\n`);
     if (order.staffName) pushString(`Staff: ${order.staffName}\n`);
+    if (order.assignedAttendantName) pushString(`Attendant: ${order.assignedAttendantName}\n`);
     pushString('-'.repeat(cols) + '\n');
 
-    (order.items || []).forEach((item) => {
+    ticketItems.forEach((item) => {
       pushBytes(0x1b, 0x45, 0x01);
       const qtyPart = item.unitName ? `${item.quantity} ${item.unitName}` : `${item.quantity}x`;
       const variantPart = item.variant ? ` (${item.variant})` : '';

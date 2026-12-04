@@ -31,7 +31,7 @@ interface BrivuGoogleAuthModalProps {
   initialNotice?: string | null;
 }
 
-type AuthTabMode = 'login' | 'signup';
+type AuthTabMode = 'login' | 'signup' | 'worker';
 
 export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
   isOpen,
@@ -71,6 +71,12 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
   const [isLoadingDevices, setIsLoadingDevices] = useState(false);
   const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
 
+  // Worker Login state
+  const [workerAuthMethod, setWorkerAuthMethod] = useState<'password' | 'pin'>('password');
+  const [workerPin, setWorkerPin] = useState('');
+  const [workerWorkspaces, setWorkerWorkspaces] = useState<Array<{ businessEmail: string; workerName: string; role: string }>>([]);
+  const [selectedBusinessEmail, setSelectedBusinessEmail] = useState('');
+
   const webButtonRef = useRef<HTMLDivElement | null>(null);
   const isBusy = isEmailLoading || isGoogleLoading || isSyncing || isSavingBackupPassword || isRestoringPlay;
 
@@ -92,9 +98,12 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
       setActiveSessions([]);
       setImgError(false);
       setShowExpiredSignIn(false);
+      setWorkerPin('');
+      setWorkerWorkspaces([]);
+      setSelectedBusinessEmail('');
       setShowWebFallbackButton(!Capacitor.isNativePlatform());
 
-      if (currentUser) {
+      if (currentUser && !currentUser.isWorkerSession) {
         setIsLoadingDevices(true);
         BrivuAuthService.getActiveSessions()
           .then((res) => {
@@ -254,6 +263,55 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
     }
   };
 
+  const handleWorkerLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isBusy) return;
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setError('Please enter your assigned staff email address.');
+      return;
+    }
+
+    if (workerAuthMethod === 'password' && !password) {
+      setError('Please enter your staff password.');
+      return;
+    }
+    if (workerAuthMethod === 'pin' && !workerPin.trim()) {
+      setError('Please enter your staff quick PIN.');
+      return;
+    }
+
+    setIsEmailLoading(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const res = await BrivuAuthService.loginWorker({
+        email: cleanEmail,
+        password: workerAuthMethod === 'password' ? password : undefined,
+        pin: workerAuthMethod === 'pin' ? workerPin.trim() : undefined,
+        businessEmail: selectedBusinessEmail || undefined,
+      });
+
+      if (res.success && res.user) {
+        setUser(res.user);
+        onUserChange(res.user);
+        setStatusMessage(res.message || 'Signed in to Worker Mode!');
+        onClose();
+      } else if (res.multipleWorkspaces && Array.isArray(res.workspaces) && res.workspaces.length > 0) {
+        setWorkerWorkspaces(res.workspaces);
+        setSelectedBusinessEmail(res.workspaces[0].businessEmail);
+        setError('Multiple businesses match this staff email. Choose your workplace below and sign in again.');
+      } else {
+        setError(res.message || 'Invalid worker credentials or suspended account.');
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Unable to sign in to Worker Mode.');
+    } finally {
+      setIsEmailLoading(false);
+    }
+  };
+
   const handleSaveBackupPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || isBusy) return;
@@ -288,8 +346,17 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
     if (!user || isBusy) return;
     setIsSyncing(true);
     setError(null);
-    setStatusMessage('Syncing user profile, email & data online...');
+    setStatusMessage(
+      user.isWorkerSession
+        ? 'Refreshing Worker Mode orders, menu, rooms & permissions...'
+        : 'Syncing user profile, email & data online...'
+    );
     try {
+      if (user.isWorkerSession) {
+        await BrivuAuthService.hydrateWorkerWorkspace();
+        setStatusMessage('Worker workspace synced with latest live orders.');
+        return;
+      }
       const res = await BrivuAuthService.syncUserData();
       if (res.success) {
         const refreshed = BrivuAuthService.getCurrentUser();
@@ -389,9 +456,13 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
               <h3 className="text-sm font-black tracking-tight">Brivu Account</h3>
               <p className="text-[11px] text-slate-300 font-medium">
                 {user
-                  ? 'Account & Cloud Backup'
+                  ? user.isWorkerSession
+                    ? 'Worker Mode Session'
+                    : 'Account & Cloud Backup'
                   : authTab === 'signup'
                   ? 'Create account or link Google email'
+                  : authTab === 'worker'
+                  ? 'Staff Device Sign-In'
                   : 'Sign in with Email or Google'}
               </p>
             </div>
@@ -466,7 +537,9 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                     <span className="truncate">{user.email}</span>
                   </div>
                   <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold mt-1">
-                    {user.hasPassword && user.hasGoogleLinked
+                    {user.isWorkerSession
+                      ? `Worker Mode · ${user.workerRole || 'Staff'}${user.branchName ? ` · ${user.branchName}` : ''}`
+                      : user.hasPassword && user.hasGoogleLinked
                       ? 'Google & Password access linked'
                       : user.provider === 'email' || user.hasPassword
                       ? 'Email & Password active'
@@ -475,8 +548,8 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                 </div>
               </div>
 
-              {/* Optional Backup Password Manager */}
-              {isSettingBackupPassword ? (
+              {/* Optional Backup Password Manager (Owner only) */}
+              {!user.isWorkerSession && (isSettingBackupPassword ? (
                 <form
                   onSubmit={handleSaveBackupPassword}
                   className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3"
@@ -542,9 +615,10 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                   <KeyRound className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                   <span>{user.hasPassword ? 'Change Backup Password' : 'Add Backup Password for Email Login'}</span>
                 </button>
-              )}
+              ))}
 
-              {/* Active Devices & Multi-Device Session Management */}
+              {/* Active Devices & Multi-Device Session Management (Owner only) */}
+              {!user.isWorkerSession && (
               <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 overflow-hidden">
                 <button
                   type="button"
@@ -616,6 +690,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                   </div>
                 )}
               </div>
+              )}
 
               {/* Actions */}
               <div className="grid grid-cols-1 gap-2.5">
@@ -626,7 +701,13 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                   className="w-full min-h-[46px] py-3 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition active:scale-[0.98] shadow-md shadow-indigo-500/20 disabled:opacity-60 cursor-pointer"
                 >
                   <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-                  <span>{isSyncing ? 'Syncing online...' : 'Sync Profile & Data Online'}</span>
+                  <span>
+                    {isSyncing
+                      ? 'Syncing online...'
+                      : user.isWorkerSession
+                      ? 'Refresh Workspace Orders & Rooms'
+                      : 'Sync Profile & Data Online'}
+                  </span>
                 </button>
 
                 <button
@@ -723,11 +804,11 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                     &larr; Back
                   </button>
                 )}
-                {/* Segmented Login / Create Account Tabs */}
+                {/* Segmented Login / Create Account / Staff Login Tabs */}
                 <div
                   role="tablist"
                   aria-label="Authentication mode"
-                  className="grid grid-cols-2 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                  className="grid grid-cols-3 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
                 >
                   <button
                     type="button"
@@ -763,8 +844,168 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                   >
                     Create Account
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={authTab === 'worker'}
+                    onClick={() => {
+                      setAuthTab('worker');
+                      setError(null);
+                      setNeedsPasswordSetupEmail(null);
+                    }}
+                    className={`min-h-[44px] rounded-xl text-xs font-black transition cursor-pointer ${
+                      authTab === 'worker'
+                        ? 'bg-white dark:bg-slate-900 text-[#0E6A33] dark:text-emerald-400 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Staff Login
+                  </button>
                 </div>
 
+                {authTab === 'worker' ? (
+                  <form onSubmit={handleWorkerLoginSubmit} className="space-y-3">
+                    <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/50 text-[11px] text-emerald-900 dark:text-emerald-200 leading-relaxed">
+                      Staff sign in with their assigned work email and Password or Quick PIN to enter simplified <strong>Worker Mode</strong>.
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                        Staff Email Address
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="email"
+                          value={email}
+                          onChange={(e) => {
+                            setEmail(e.target.value);
+                            setWorkerWorkspaces([]);
+                            setSelectedBusinessEmail('');
+                          }}
+                          placeholder="waiter@business.com"
+                          required
+                          autoComplete="email"
+                          className="w-full min-h-[46px] pl-10 pr-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                      <button
+                        type="button"
+                        onClick={() => setWorkerAuthMethod('password')}
+                        className={`py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          workerAuthMethod === 'password'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        Password
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setWorkerAuthMethod('pin')}
+                        className={`py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          workerAuthMethod === 'pin'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        Quick PIN
+                      </button>
+                    </div>
+
+                    {workerAuthMethod === 'password' ? (
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                          Staff Password
+                        </label>
+                        <div className="relative">
+                          <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="Enter your staff password"
+                            required
+                            maxLength={128}
+                            className="w-full min-h-[46px] pl-10 pr-11 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword(!showPassword)}
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                            className="w-10 h-10 absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                          >
+                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                          Staff Quick PIN
+                        </label>
+                        <div className="relative">
+                          <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            inputMode="numeric"
+                            value={workerPin}
+                            onChange={(e) => setWorkerPin(e.target.value.replace(/[^0-9]/g, '').slice(0, 8))}
+                            placeholder="Enter 4-8 digit PIN"
+                            required
+                            className="w-full min-h-[46px] pl-10 pr-11 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono tracking-widest text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword(!showPassword)}
+                            aria-label={showPassword ? 'Hide PIN' : 'Show PIN'}
+                            className="w-10 h-10 absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                          >
+                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {workerWorkspaces.length > 1 && (
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                          Select Business Workspace
+                        </label>
+                        <select
+                          value={selectedBusinessEmail}
+                          onChange={(e) => setSelectedBusinessEmail(e.target.value)}
+                          className="w-full min-h-[44px] px-3 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white"
+                        >
+                          {workerWorkspaces.map((ws) => (
+                            <option key={ws.businessEmail} value={ws.businessEmail}>
+                              {ws.workerName} ({ws.role}) · {ws.businessEmail}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={isBusy}
+                      className="w-full min-h-[48px] py-3 px-4 rounded-2xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-black text-sm flex items-center justify-center gap-2 transition active:scale-[0.98] shadow-md shadow-emerald-900/20 disabled:opacity-60 cursor-pointer"
+                    >
+                      {isEmailLoading ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          <span>Signing in to Worker Mode...</span>
+                        </>
+                      ) : (
+                        <span>Sign In to Worker Mode</span>
+                      )}
+                    </button>
+                  </form>
+                ) : (
+                  <>
                 {/* Email & Password Form */}
                 <form onSubmit={handleEmailAuthSubmit} className="space-y-3">
                   {authTab === 'signup' && (
@@ -933,6 +1174,8 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                   <span>One unified account &amp; backup per email address</span>
                 </div>
+                  </>
+                )}
               </div>
           )}
         </div>

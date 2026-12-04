@@ -242,7 +242,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   ];
 
   return (
-    <div className="space-y-4 pt-1 pb-36 sm:pb-40 animate-fadeIn max-w-2xl mx-auto">
+    <div className="space-y-4 pt-1 pb-36 sm:pb-40 animate-fadeIn max-w-7xl mx-auto">
       {/* TOP FEATURED BANNER: HOST QR CODE */}
       <button
         id="btn-main-qr-hosting"

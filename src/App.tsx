@@ -41,6 +41,7 @@ import { CloudflareService } from './services/cloudflareService';
 import { QRHostingService } from './services/qrHostingService';
 import { PdfGenerator } from './services/pdfGenerator';
 import { PushNotificationService } from './services/pushNotificationService';
+import { OrderSyncService } from './services/orderSyncService';
 import { App as CapApp } from '@capacitor/app';
 import { BrivuAuthService } from './services/brivuAuthService';
 import { AlertCircle, Ticket, Sparkles, Loader2, Crown, X } from 'lucide-react';
@@ -205,6 +206,9 @@ export function App() {
     if (isCustomerPathFromUrl()) {
       return 'qr-customer-view';
     }
+    if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+      return 'inventory';
+    }
     if (!StorageService.hasSelectedBusinessType()) {
       return 'onboarding-business-type';
     }
@@ -222,22 +226,31 @@ export function App() {
   });
   const [previousScreen, setPreviousScreen] = useState<ActiveScreen>('home');
   const [appLockInitialMode, setAppLockInitialMode] = useState<'view' | 'form'>('view');
-  const [inventoryInitialTab, setInventoryInitialTab] = useState<InventoryTab>(() =>
-    startupDefaultPage?.screen === 'inventory' && startupDefaultPage.inventoryTab
+  const [inventoryInitialTab, setInventoryInitialTab] = useState<InventoryTab>(() => {
+    if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+      return 'orders';
+    }
+    return startupDefaultPage?.screen === 'inventory' && startupDefaultPage.inventoryTab
       ? startupDefaultPage.inventoryTab
-      : 'stock'
-  );
+      : 'stock';
+  });
   const [inventoryShowAddInline, setInventoryShowAddInline] = useState<boolean>(false);
-  const [inventoryInitialCategory, setInventoryInitialCategory] = useState<'products' | 'money' | 'people' | null>(() =>
-    startupDefaultPage?.screen === 'inventory'
+  const [inventoryInitialCategory, setInventoryInitialCategory] = useState<'products' | 'money' | 'people' | null>(() => {
+    if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+      return 'products';
+    }
+    return startupDefaultPage?.screen === 'inventory'
       ? (startupDefaultPage.inventoryCategory ?? null)
-      : null
-  );
-  const [inventoryCategory, setInventoryCategory] = useState<'products' | 'money' | 'people' | null>(() =>
-    startupDefaultPage?.screen === 'inventory'
+      : null;
+  });
+  const [inventoryCategory, setInventoryCategory] = useState<'products' | 'money' | 'people' | null>(() => {
+    if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+      return 'products';
+    }
+    return startupDefaultPage?.screen === 'inventory'
       ? (startupDefaultPage.inventoryCategory ?? null)
-      : null
-  );
+      : null;
+  });
   const [inventoryEntryOrigin, setInventoryEntryOrigin] = useState<'home' | 'inventory'>('home');
   const [inventoryNavKey, setInventoryNavKey] = useState<number>(0);
   const [qrInitialCategory, setQrInitialCategory] = useState<QrCategoryId | null>(() =>
@@ -1266,8 +1279,8 @@ export function App() {
 
       if (isPublic) return;
 
-      // If user has not yet filled their business details, show business profile page on every open/reopen
-      if (!StorageService.hasFilledBusinessDetails()) {
+      // If user has not yet filled their business details (owners only), show business profile page on every open/reopen
+      if (!BrivuAuthService.getCurrentUser()?.isWorkerSession && !StorageService.hasFilledBusinessDetails()) {
         if (!StorageService.consumeSystemActionActive() && !StorageService.isSystemActionActive()) {
           setActiveScreen('profile');
         }
@@ -1320,8 +1333,16 @@ export function App() {
       stopSessionMonitor = BrivuAuthService.startSessionMonitor();
     }
 
-    const handleUserUpdatedSync = () => {
+    const handleUserUpdatedSync = (e?: Event) => {
       refreshData();
+      const detail = (e as CustomEvent<any>)?.detail;
+      if (detail?.isWorkerSession) {
+        setInventoryInitialTab('orders');
+        setInventoryInitialCategory('products');
+        setInventoryCategory('products');
+        setInventoryNavKey((prev) => prev + 1);
+        setActiveScreen('inventory');
+      }
     };
     window.addEventListener('brivu_auth_changed', handleUserUpdatedSync);
     window.addEventListener('brivu_auth_expired', handleUserUpdatedSync);
@@ -1366,6 +1387,30 @@ export function App() {
       }
     };
   }, []);
+
+  // Real-Time Order Sync Service (incremental polling + offline queue + multi-tab broadcast)
+  useEffect(() => {
+    if (isCustomerPathFromUrl()) return;
+    let stopSync = () => {};
+    const syncLifecycle = () => {
+      stopSync();
+      if (StorageService.getAuthSession()?.sessionToken) {
+        stopSync = OrderSyncService.start();
+      }
+    };
+    syncLifecycle();
+    window.addEventListener('brivu_auth_changed', syncLifecycle);
+    window.addEventListener('brivu_auth_expired', syncLifecycle);
+    return () => {
+      stopSync();
+      window.removeEventListener('brivu_auth_changed', syncLifecycle);
+      window.removeEventListener('brivu_auth_expired', syncLifecycle);
+    };
+  }, []);
+
+  useEffect(() => {
+    OrderSyncService.setFastMode(activeScreen === 'inventory' && inventoryInitialTab === 'orders');
+  }, [activeScreen, inventoryInitialTab]);
 
   // Hardware Back Button handling on Android / Capacitor devices
   useEffect(() => {
@@ -1423,6 +1468,24 @@ export function App() {
 
   // Handler to navigate
   const handleNavigate = (screen: ActiveScreen) => {
+    const isWorker = Boolean(BrivuAuthService.getCurrentUser()?.isWorkerSession);
+    const ownerOnlyScreens: ActiveScreen[] = [
+      'profile',
+      'templates',
+      'settings',
+      'upgrade',
+      'app-lock-setup',
+      'cloud-backup',
+      'google-drive-sync',
+      'onboarding-business-type',
+      'onboarding-preferences',
+      'qr-hosting',
+      'hotel-menu',
+    ];
+    if (isWorker && ownerOnlyScreens.includes(screen)) {
+      handleNavigateToInventory('orders', false, 'products');
+      return;
+    }
     const resolvedScreen: ActiveScreen = screen === 'inventory' ? 'home' : screen;
     if (activeScreen !== resolvedScreen && activeScreen !== 'upgrade') {
       setPreviousScreen(activeScreen);
@@ -1706,7 +1769,7 @@ export function App() {
       )}
 
       {/* Main Screen Content */}
-      <main className={`flex-1 w-full ${activeScreen === 'inventory' || activeScreen === 'hotel-menu' || activeScreen === 'sector-workspace' || activeScreen === 'qr-customer-view' || activeScreen === 'google-drive-sync' ? 'max-w-none p-0' : 'max-w-2xl mx-auto px-4 pt-4 sm:pt-5'}`}>
+      <main className={`flex-1 w-full ${activeScreen === 'inventory' || activeScreen === 'hotel-menu' || activeScreen === 'sector-workspace' || activeScreen === 'qr-customer-view' || activeScreen === 'google-drive-sync' ? 'max-w-none p-0' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6'}`}>
         {activeScreen === 'home' && (
           <HomeScreen
             business={business}

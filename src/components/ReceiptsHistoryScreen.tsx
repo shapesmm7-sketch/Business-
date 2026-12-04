@@ -509,7 +509,7 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
   };
 
   return (
-    <div className="space-y-4 pb-28 animate-fadeIn max-w-2xl mx-auto">
+    <div className="space-y-4 pb-28 animate-fadeIn max-w-7xl mx-auto">
       {/* Toast Notification (Centered prominently so user sees it without scrolling) */}
       {toastState && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 pointer-events-none z-[99999] flex items-center justify-center p-4">

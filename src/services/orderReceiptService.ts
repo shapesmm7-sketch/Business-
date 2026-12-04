@@ -1,4 +1,4 @@
-import { BusinessOrder, PaymentMethod, Receipt, ReceiptItem } from '../types';
+import { BusinessOrder, OrderItem, PaymentMethod, Receipt, ReceiptItem } from '../types';
 import { formatOrderLocationSummary, ORDER_TYPE_META } from '../utils/orderHelpers';
 import { roundCurrency } from '../utils/unitConversion';
 import { BluetoothPrinterService } from './bluetoothPrinterService';
@@ -42,6 +42,23 @@ export function buildReceiptFromOrder(order: BusinessOrder): Receipt {
     baseUnitsDeducted: item.baseUnitsDeducted,
   }));
 
+  const staySummary = order.roomBooking
+    ? `Stay: ${order.roomBooking.pricingRuleApplied || order.roomBooking.stayType} | In: ${new Date(
+        order.roomBooking.actualCheckInAt || order.roomBooking.checkInAt
+      ).toLocaleString()} | Exp Out: ${new Date(order.roomBooking.expectedCheckoutAt).toLocaleString()}${
+        order.roomBooking.actualCheckoutAt
+          ? ` | Checked Out: ${new Date(order.roomBooking.actualCheckoutAt).toLocaleString()}`
+          : ''
+      }`
+    : '';
+
+  const paymentBreakdown =
+    Array.isArray(order.paymentEntries) && order.paymentEntries.length > 0
+      ? `Installments: ${order.paymentEntries
+          .map((p) => `${p.method} ${Number(p.amount).toLocaleString()}`)
+          .join(', ')}`
+      : '';
+
   return {
     id: order.receiptId || `ord-bill-${order.id}`,
     currency: profile.currency || settings.currency || 'UGX',
@@ -56,8 +73,8 @@ export function buildReceiptFromOrder(order: BusinessOrder): Receipt {
         ? order.tableNumber
         : 'Walk-in Guest'),
     customerPhone: order.customerPhone,
-    servedByWorkerId: order.staffId,
-    servedByName: order.staffName,
+    servedByWorkerId: order.assignedAttendantId || order.staffId,
+    servedByName: order.assignedAttendantName || order.staffName,
     items,
     subtotal: order.subtotal,
     discount: order.discountAmount || 0,
@@ -67,10 +84,12 @@ export function buildReceiptFromOrder(order: BusinessOrder): Receipt {
     total: order.totalAmount,
     amountPaid: order.amountPaid || 0,
     balance: roundCurrency((order.amountPaid || 0) - order.totalAmount),
-    paymentStatus: order.paymentStatus || 'unpaid',
+    paymentStatus: order.paymentStatus === 'refunded' ? 'partial' : order.paymentStatus || 'unpaid',
     paymentMethod: normalizeReceiptPaymentMethod(order.paymentMethod),
     notes: [
       `${ORDER_TYPE_META[order.orderType]?.label || order.orderType} (${formatOrderLocationSummary(order)})`,
+      staySummary,
+      paymentBreakdown,
       order.notes || '',
     ]
       .filter(Boolean)
@@ -81,17 +100,45 @@ export function buildReceiptFromOrder(order: BusinessOrder): Receipt {
 }
 
 export const OrderReceiptService = {
-  async printKitchenTicket(order: BusinessOrder): Promise<{ success: boolean; message: string }> {
+  buildDepartmentPrepHtml(
+    order: BusinessOrder,
+    opts?: { departmentId?: string; departmentName?: string; itemsOverride?: OrderItem[] }
+  ): string {
+    return BluetoothPrinterService.buildKitchenTicketPrintableHtml(
+      order,
+      StorageService.getProfile(),
+      false,
+      opts
+    );
+  },
+
+  async printDepartmentPrepTicket(
+    order: BusinessOrder,
+    departmentId: string,
+    departmentName: string
+  ): Promise<{ success: boolean; message: string }> {
+    const task = (order.departmentTasks || []).find((t) => t.departmentId === departmentId);
+    const itemsOverride =
+      task?.itemsSnapshot && task.itemsSnapshot.length > 0
+        ? task.itemsSnapshot
+        : (order.items || []).filter((i) => i.departmentId === departmentId);
+    return this.printKitchenTicket(order, { departmentId, departmentName, itemsOverride });
+  },
+
+  async printKitchenTicket(
+    order: BusinessOrder,
+    deptOptions?: { departmentId?: string; departmentName?: string; itemsOverride?: OrderItem[] }
+  ): Promise<{ success: boolean; message: string }> {
     const settings = StorageService.getSettings();
     const business = StorageService.getProfile();
     const printer = settings.defaultPrinter;
 
     if (printer && printer.id && printer.id !== 'system-default') {
-      const btRes = await BluetoothPrinterService.printOrderKitchenTicket(printer, order, business);
+      const btRes = await BluetoothPrinterService.printOrderKitchenTicket(printer, order, business, deptOptions);
       if (btRes.success) return btRes;
     }
 
-    const sysRes = await BluetoothPrinterService.systemPrintOrderKitchenTicket(order, business);
+    const sysRes = await BluetoothPrinterService.systemPrintOrderKitchenTicket(order, business, deptOptions);
     return { success: sysRes.success, message: sysRes.message };
   },
 

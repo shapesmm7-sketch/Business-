@@ -1,3 +1,11 @@
+import {
+  ensureHospitalityD1Tables,
+  handleHospitalityApiRequest,
+  loadBusinessConfig,
+  parseWorkerRow,
+  upsertOrderToD1,
+} from './server/hospitalityApi';
+
 export interface Env {
   ASSETS: {
     fetch: (request: Request | string) => Promise<Response>;
@@ -595,6 +603,10 @@ interface AuthenticatedSessionResult {
   createdAt: number;
   lastSeenAt: number;
   expiresAt: number;
+  isWorkerSession?: boolean;
+  workerId?: string;
+  businessOwnerEmail?: string;
+  branchId?: string;
 }
 
 async function resolveAuthenticatedSession(
@@ -611,7 +623,9 @@ async function resolveAuthenticatedSession(
     const tokenHash = await sha256Hex(rawToken);
     const sessionRow: any = await db
       .prepare(
-        'SELECT id, user_id, user_email, google_sub, device_label, created_at, expires_at, last_seen_at, revoked_at FROM brivu_sessions WHERE token_hash = ? LIMIT 1'
+        `SELECT id, user_id, user_email, google_sub, device_label, created_at, expires_at, last_seen_at, revoked_at,
+                worker_id, business_owner_email, branch_id, is_worker_session
+         FROM brivu_sessions WHERE token_hash = ? LIMIT 1`
       )
       .bind(tokenHash)
       .first()
@@ -636,6 +650,18 @@ async function resolveAuthenticatedSession(
 
     const userEmail = String(sessionRow.user_email || sessionRow.user_id || '').toLowerCase().trim();
     if (!userEmail || !userEmail.includes('@')) return null;
+
+    const isWorkerSession = Number(sessionRow.is_worker_session) === 1 || Boolean(sessionRow.worker_id);
+    if (isWorkerSession && sessionRow.worker_id && sessionRow.business_owner_email) {
+      const wRow: any = await db
+        .prepare('SELECT is_active FROM staff_directory WHERE id = ? AND LOWER(user_email) = ? LIMIT 1')
+        .bind(String(sessionRow.worker_id), String(sessionRow.business_owner_email).toLowerCase().trim())
+        .first()
+        .catch(() => null);
+      if (!wRow || (wRow.is_active !== null && wRow.is_active !== undefined && Number(wRow.is_active) === 0)) {
+        return null;
+      }
+    }
 
     const nextExpiresAt = Math.min(nowMs + BRIVU_SESSION_INACTIVITY_MS, maxExpiresAt);
     const shouldTouch =
@@ -667,6 +693,10 @@ async function resolveAuthenticatedSession(
       createdAt,
       lastSeenAt: shouldTouch ? nowMs : lastSeenAt,
       expiresAt: shouldTouch ? nextExpiresAt : currentExpiresAt,
+      isWorkerSession,
+      workerId: sessionRow.worker_id ? String(sessionRow.worker_id) : undefined,
+      businessOwnerEmail: sessionRow.business_owner_email ? String(sessionRow.business_owner_email).toLowerCase().trim() : undefined,
+      branchId: sessionRow.branch_id ? String(sessionRow.branch_id) : undefined,
     };
   } catch {
     return null;
@@ -1679,6 +1709,7 @@ export async function ensureD1Tables(db: any): Promise<void> {
       try {
         await db.prepare(`CREATE INDEX IF NOT EXISTS idx_brivu_sessions_last_seen ON brivu_sessions(last_seen_at)`).run();
       } catch (_) {}
+      await ensureHospitalityD1Tables(db, executeD1Batch);
       d1SchemaReady = true;
     } catch (_) {
       // Fallback safely on next call if batch failed transiently
@@ -4114,6 +4145,54 @@ export default {
           return new Response(
             JSON.stringify({ ok: false, authenticated: false, expired: true, error: 'Your Brivu session has expired. Please sign in again.' }),
             { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        if (session.isWorkerSession && session.workerId && session.businessOwnerEmail) {
+          const staffRow: any = await db
+            .prepare('SELECT * FROM staff_directory WHERE id = ? AND LOWER(user_email) = ? LIMIT 1')
+            .bind(session.workerId, session.businessOwnerEmail)
+            .first()
+            .catch(() => null);
+          const worker = staffRow ? parseWorkerRow(staffRow) : null;
+          if (!worker || worker.isActive === false) {
+            return new Response(
+              JSON.stringify({ ok: false, authenticated: false, error: 'Worker account has been deactivated.' }),
+              { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+          const workerUser = {
+            id: `worker:${worker.id}`,
+            email: session.userEmail,
+            name: worker.name,
+            emailVerified: true,
+            provider: 'worker',
+            syncedToCloudflare: true,
+            isWorkerSession: true,
+            workerId: worker.id,
+            businessOwnerEmail: session.businessOwnerEmail,
+            workerRole: worker.role || 'Waiter',
+            branchId: worker.branchId,
+            branchName: worker.branchName,
+            departmentIds: worker.departmentIds || [],
+            defaultAttendantId: worker.defaultAttendantId,
+            defaultAttendantName: worker.defaultAttendantName,
+            workerPermissions: worker.orderPermissions,
+            guestPermissions: worker.guestPermissions,
+            isActive: true,
+          };
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              authenticated: true,
+              user: workerUser,
+              worker,
+              sessionId: session.sessionId,
+              expiresAt: session.expiresAt,
+              lastSeenAt: session.lastSeenAt,
+              inactivityTimeoutMs: BRIVU_SESSION_INACTIVITY_MS,
+            }),
+            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
           );
         }
 
@@ -6894,343 +6973,37 @@ export default {
       );
     }
 
-    // 6B. Hospitality Orders API (/api/orders, /api/orders/:id, /api/orders/:id/status, /api/orders/:id/complete-payment)
-    if (url.pathname === '/api/orders' || url.pathname.startsWith('/api/orders/')) {
+    // 6B. Hospitality Worker Auth, Permissions, Branches, Departments, Menu, Rooms, Real-time Orders & Live Sync
+    if (
+      url.pathname === '/api/worker/login' ||
+      url.pathname === '/api/workers' ||
+      url.pathname.startsWith('/api/workers/') ||
+      url.pathname === '/api/branches' ||
+      url.pathname.startsWith('/api/branches/') ||
+      url.pathname === '/api/departments' ||
+      url.pathname.startsWith('/api/departments/') ||
+      url.pathname === '/api/menu' ||
+      url.pathname.startsWith('/api/menu/') ||
+      url.pathname === '/api/rooms' ||
+      url.pathname.startsWith('/api/rooms/') ||
+      url.pathname === '/api/notifications/read' ||
+      url.pathname === '/api/orders' ||
+      url.pathname.startsWith('/api/orders/')
+    ) {
       const db = getD1Database(env);
-      if (!db) {
-        return new Response(
-          JSON.stringify({ ok: false, error: 'Database not bound on server.' }),
-          { status: 503, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-        );
-      }
-      await ensureD1Tables(db);
-      const session = await resolveAuthenticatedSession(request, db, ctx);
-      if (!session) {
-        return new Response(
-          JSON.stringify({ ok: false, expired: true, error: 'Authentication required to access orders.' }),
-          { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-        );
-      }
-      const ownerEmail = session.userEmail.toLowerCase().trim();
-
-      const validOrderTransitions: Record<string, string[]> = {
-        Pending: ['Accepted', 'Cancelled'],
-        Accepted: ['Preparing', 'Ready', 'Cancelled'],
-        Preparing: ['Ready', 'Cancelled'],
-        Ready: ['Served', 'Completed', 'Cancelled'],
-        Served: ['Completed', 'Cancelled'],
-        Completed: [],
-        Cancelled: [],
-      };
-
-      const upsertOrderToD1 = async (ord: any) => {
-        const now = new Date().toISOString();
-        const oid = String(ord.id || '').trim();
-        if (!oid) return;
-        const orderJson = JSON.stringify(ord);
-        await db.prepare(`
-          INSERT INTO orders (
-            id, user_email, order_number, venue_type, order_type, status,
-            customer_id, customer_name, customer_phone, table_number, room_number, delivery_address,
-            staff_id, staff_name, subtotal, discount_amount, additional_charges, delivery_fee,
-            total_amount, amount_paid, balance_due, payment_method, payment_status,
-            stock_deducted, sales_recorded, receipt_id, cancellation_reason, notes,
-            order_json, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            order_number = excluded.order_number,
-            venue_type = excluded.venue_type,
-            order_type = excluded.order_type,
-            status = excluded.status,
-            customer_id = excluded.customer_id,
-            customer_name = excluded.customer_name,
-            customer_phone = excluded.customer_phone,
-            table_number = excluded.table_number,
-            room_number = excluded.room_number,
-            delivery_address = excluded.delivery_address,
-            staff_id = excluded.staff_id,
-            staff_name = excluded.staff_name,
-            subtotal = excluded.subtotal,
-            discount_amount = excluded.discount_amount,
-            additional_charges = excluded.additional_charges,
-            delivery_fee = excluded.delivery_fee,
-            total_amount = excluded.total_amount,
-            amount_paid = excluded.amount_paid,
-            balance_due = excluded.balance_due,
-            payment_method = excluded.payment_method,
-            payment_status = excluded.payment_status,
-            stock_deducted = excluded.stock_deducted,
-            sales_recorded = excluded.sales_recorded,
-            receipt_id = excluded.receipt_id,
-            cancellation_reason = excluded.cancellation_reason,
-            notes = excluded.notes,
-            order_json = excluded.order_json,
-            updated_at = excluded.updated_at
-        `).bind(
-          oid,
-          ownerEmail,
-          String(ord.orderNumber || oid),
-          String(ord.venueType || 'hotel'),
-          String(ord.orderType || 'dine_in'),
-          String(ord.status || 'Pending'),
-          ord.customerId || null,
-          ord.customerName || null,
-          ord.customerPhone || null,
-          ord.tableNumber || null,
-          ord.roomNumber || null,
-          ord.deliveryAddress || null,
-          ord.staffId || null,
-          ord.staffName || null,
-          Number(ord.subtotal || 0),
-          Number(ord.discountAmount || 0),
-          Number(ord.additionalCharges || 0),
-          Number(ord.deliveryFee || 0),
-          Number(ord.totalAmount || 0),
-          Number(ord.amountPaid || 0),
-          Number(ord.balanceDue || 0),
-          ord.paymentMethod || null,
-          String(ord.paymentStatus || 'unpaid'),
-          ord.stockDeducted ? 1 : 0,
-          ord.salesRecorded ? 1 : 0,
-          ord.receiptId || null,
-          ord.cancellationReason || null,
-          ord.notes || null,
-          orderJson,
-          String(ord.createdAt || now),
-          String(ord.updatedAt || now)
-        ).run();
-
-        await db.prepare('DELETE FROM order_items WHERE order_id = ? AND LOWER(user_email) = ?').bind(oid, ownerEmail).run();
-        const items = Array.isArray(ord.items) ? ord.items : [];
-        if (items.length > 0) {
-          const itemStmts = items.map((it: any, idx: number) =>
-            db.prepare(`
-              INSERT INTO order_items (
-                id, order_id, user_email, product_id, menu_item_id, item_name,
-                quantity, unit_id, unit_name, conversion_to_base, unit_price, cost_per_base,
-                variant, special_instructions, subtotal, is_custom, stock_deducted, base_units_deducted
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `).bind(
-              String(it.id || `${oid}_item_${idx}`),
-              oid,
-              ownerEmail,
-              it.productId || null,
-              it.menuItemId || null,
-              String(it.itemName || 'Item'),
-              Number(it.quantity || 1),
-              it.unitId || null,
-              it.unitName || null,
-              Number(it.conversionToBase || 1),
-              Number(it.unitPrice || 0),
-              Number(it.costPerBase || 0),
-              it.variant || null,
-              it.specialInstructions || null,
-              Number(it.subtotal || 0),
-              it.isCustom ? 1 : 0,
-              it.stockDeducted ? 1 : 0,
-              Number(it.baseUnitsDeducted || 0)
-            )
-          );
-          await executeD1Batch(db, itemStmts, 35);
-        }
-      };
-
-      try {
-        if (url.pathname === '/api/orders' && request.method === 'GET') {
-          const statusFilter = (url.searchParams.get('status') || '').trim();
-          const orderTypeFilter = (url.searchParams.get('orderType') || '').trim();
-          const venueTypeFilter = (url.searchParams.get('venueType') || '').trim();
-          const dateFilter = (url.searchParams.get('date') || '').trim();
-          const searchFilter = (url.searchParams.get('search') || '').toLowerCase().trim();
-
-          let sql = 'SELECT order_json FROM orders WHERE LOWER(user_email) = ?';
-          const binds: any[] = [ownerEmail];
-          if (statusFilter && statusFilter !== 'All') {
-            sql += ' AND status = ?';
-            binds.push(statusFilter);
-          }
-          if (orderTypeFilter && orderTypeFilter !== 'all') {
-            sql += ' AND order_type = ?';
-            binds.push(orderTypeFilter);
-          }
-          if (venueTypeFilter && venueTypeFilter !== 'all') {
-            sql += ' AND venue_type = ?';
-            binds.push(venueTypeFilter);
-          }
-          if (dateFilter) {
-            sql += ' AND created_at LIKE ?';
-            binds.push(`${dateFilter}%`);
-          }
-          sql += ' ORDER BY created_at DESC LIMIT 500';
-          const rows: any = await db.prepare(sql).bind(...binds).all();
-          let orders = (rows?.results || [])
-            .map((r: any) => {
-              try {
-                return r?.order_json ? JSON.parse(r.order_json) : null;
-              } catch {
-                return null;
-              }
-            })
-            .filter(Boolean);
-          if (searchFilter) {
-            orders = orders.filter((o: any) =>
-              String(o.orderNumber || '').toLowerCase().includes(searchFilter) ||
-              String(o.customerName || '').toLowerCase().includes(searchFilter) ||
-              String(o.tableNumber || '').toLowerCase().includes(searchFilter) ||
-              String(o.roomNumber || '').toLowerCase().includes(searchFilter)
-            );
-          }
-          return new Response(
-            JSON.stringify({ ok: true, success: true, orders }),
-            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
-        }
-
-        if (url.pathname === '/api/orders' && request.method === 'POST') {
-          const body: any = await request.json().catch(() => ({}));
-          const incoming = body?.order || body;
-          if (!incoming || !incoming.id || !incoming.orderNumber) {
-            return new Response(
-              JSON.stringify({ ok: false, error: 'Invalid order payload.' }),
-              { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-            );
-          }
-          const existingRow: any = await db
-            .prepare('SELECT status, sales_recorded FROM orders WHERE id = ? AND LOWER(user_email) = ?')
-            .bind(String(incoming.id), ownerEmail)
-            .first();
-          if (existingRow && (existingRow.sales_recorded === 1 || existingRow.status === 'Completed')) {
-            return new Response(
-              JSON.stringify({ ok: false, duplicate: true, error: 'Order is already completed and recorded.' }),
-              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-            );
-          }
-          await upsertOrderToD1(incoming);
-          return new Response(
-            JSON.stringify({ ok: true, success: true, order: incoming }),
-            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
-        }
-
-        const subPath = url.pathname.replace('/api/orders/', '');
-        const parts = subPath.split('/').filter(Boolean);
-        const orderId = decodeURIComponent(parts[0] || '').trim();
-        const action = parts[1] || '';
-
-        if (!orderId) {
-          return new Response(
-            JSON.stringify({ ok: false, error: 'Order ID is required.' }),
-            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
-        }
-
-        const existingRow: any = await db
-          .prepare('SELECT id, status, stock_deducted, sales_recorded, order_json FROM orders WHERE id = ? AND LOWER(user_email) = ?')
-          .bind(orderId, ownerEmail)
-          .first();
-
-        if (!existingRow && request.method !== 'PUT') {
-          return new Response(
-            JSON.stringify({ ok: false, error: 'Order not found.' }),
-            { status: 404, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
-        }
-
-        if (request.method === 'PUT' && !action) {
-          const body: any = await request.json().catch(() => ({}));
-          const incoming = body?.order || body;
-          if (existingRow && (existingRow.status === 'Completed' || existingRow.status === 'Cancelled')) {
-            return new Response(
-              JSON.stringify({ ok: false, error: `Cannot edit an order in ${existingRow.status} status.` }),
-              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-            );
-          }
-          await upsertOrderToD1({ ...incoming, id: orderId });
-          return new Response(
-            JSON.stringify({ ok: true, success: true, order: { ...incoming, id: orderId } }),
-            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
-        }
-
-        if (request.method === 'POST' && action === 'status') {
-          const body: any = await request.json().catch(() => ({}));
-          const nextStatus = String(body?.status || '').trim();
-          const currentOrder = existingRow?.order_json ? JSON.parse(existingRow.order_json) : null;
-          if (!currentOrder) {
-            return new Response(
-              JSON.stringify({ ok: false, error: 'Order payload missing.' }),
-              { status: 404, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-            );
-          }
-          const allowed = validOrderTransitions[String(existingRow.status)] || [];
-          if (!allowed.includes(nextStatus)) {
-            return new Response(
-              JSON.stringify({ ok: false, error: `Invalid transition from ${existingRow.status} to ${nextStatus}.` }),
-              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-            );
-          }
-          if (nextStatus === 'Cancelled' && !String(body?.reason || '').trim()) {
-            return new Response(
-              JSON.stringify({ ok: false, error: 'Cancellation reason is required.' }),
-              { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-            );
-          }
-          const mergedOrder = body?.order
-            ? { ...body.order, id: orderId }
-            : {
-                ...currentOrder,
-                status: nextStatus,
-                cancellationReason: nextStatus === 'Cancelled' ? String(body.reason).trim() : currentOrder.cancellationReason,
-                updatedAt: new Date().toISOString(),
-              };
-          await upsertOrderToD1(mergedOrder);
-          return new Response(
-            JSON.stringify({ ok: true, success: true, order: mergedOrder }),
-            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
-        }
-
-        if (request.method === 'POST' && action === 'complete-payment') {
-          const body: any = await request.json().catch(() => ({}));
-          if (existingRow.sales_recorded === 1 || existingRow.status === 'Completed') {
-            return new Response(
-              JSON.stringify({ ok: false, duplicate: true, error: 'Order payment has already been completed.' }),
-              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-            );
-          }
-          if (existingRow.status === 'Cancelled') {
-            return new Response(
-              JSON.stringify({ ok: false, error: 'Cancelled orders cannot be completed.' }),
-              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-            );
-          }
-          const currentOrder = existingRow.order_json ? JSON.parse(existingRow.order_json) : {};
-          const finalizedOrder = body?.order
-            ? { ...body.order, id: orderId, status: 'Completed', salesRecorded: true, stockDeducted: true }
-            : {
-                ...currentOrder,
-                status: 'Completed',
-                salesRecorded: true,
-                stockDeducted: true,
-                updatedAt: new Date().toISOString(),
-              };
-          await upsertOrderToD1(finalizedOrder);
-          return new Response(
-            JSON.stringify({ ok: true, success: true, order: finalizedOrder }),
-            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
-        }
-
-        return new Response(
-          JSON.stringify({ ok: false, error: 'Unsupported orders action.' }),
-          { status: 405, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-        );
-      } catch (err: any) {
-        return new Response(
-          JSON.stringify({ ok: false, error: String(err?.message || err) }),
-          { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-        );
-      }
+      const hospResp = await handleHospitalityApiRequest(request, url, db, ctx, {
+        corsHeaders: CORS_HEADERS,
+        sha256Hex,
+        hashPasswordPBKDF2,
+        verifyPasswordPBKDF2,
+        executeD1Batch,
+        extractBrivuSessionToken,
+        generateSecureToken,
+        parseDeviceLabel,
+        sessionInactivityMs: BRIVU_SESSION_INACTIVITY_MS,
+        sessionMaxAgeMs: BRIVU_SESSION_MAX_AGE_MS,
+      });
+      if (hospResp) return hospResp;
     }
 
     // 7. Data Sync Push endpoint (/api/sync/push)
@@ -7256,6 +7029,16 @@ export default {
         const sessionCheck = await verifySessionIfHeaderPresent(request, db, ctx, requestedEmail);
         if (!sessionCheck.ok && sessionCheck.response) {
           return sessionCheck.response;
+        }
+        if (sessionCheck.session?.isWorkerSession) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              success: false,
+              error: 'Worker accounts cannot push full business backups. Use order, menu, and room endpoints.',
+            }),
+            { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
         }
         const userEmail = sessionCheck.session?.userEmail || requestedEmail;
 
@@ -7477,7 +7260,7 @@ export default {
             );
           }
 
-          // 6. Batch Staff Directory
+          // 6. Batch Staff Directory (preserving credentials/active flags safely)
           const staffList = Array.isArray(backupData.staff)
             ? backupData.staff
             : (Array.isArray(backupData.workers) ? backupData.workers : []);
@@ -7486,8 +7269,12 @@ export default {
               const staffId = s.id || `staff_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
               batchStatements.push(
                 db.prepare(`
-                  INSERT INTO staff_directory (id, user_email, name, role, phone, email, hourly_rate, notes, updated_at)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  INSERT INTO staff_directory (
+                    id, user_email, name, role, phone, email, hourly_rate, notes,
+                    is_active, branch_id, branch_name, department_ids_json,
+                    default_attendant_id, default_attendant_name,
+                    order_permissions_json, guest_permissions_json, is_attendant, worker_json, updated_at
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                   ON CONFLICT(id) DO UPDATE SET 
                     name = excluded.name,
                     role = excluded.role,
@@ -7495,6 +7282,16 @@ export default {
                     email = excluded.email,
                     hourly_rate = excluded.hourly_rate,
                     notes = excluded.notes,
+                    is_active = excluded.is_active,
+                    branch_id = excluded.branch_id,
+                    branch_name = excluded.branch_name,
+                    department_ids_json = excluded.department_ids_json,
+                    default_attendant_id = excluded.default_attendant_id,
+                    default_attendant_name = excluded.default_attendant_name,
+                    order_permissions_json = excluded.order_permissions_json,
+                    guest_permissions_json = excluded.guest_permissions_json,
+                    is_attendant = excluded.is_attendant,
+                    worker_json = excluded.worker_json,
                     updated_at = excluded.updated_at
                 `).bind(
                   staffId,
@@ -7502,11 +7299,78 @@ export default {
                   s.name || 'Staff Member',
                   s.role || null,
                   s.phone || null,
-                  s.email || null,
-                  Number(s.hourlyRate || s.rate || 0),
+                  s.email ? String(s.email).toLowerCase().trim() : null,
+                  Number(s.hourlyRate || s.salary || s.rate || 0),
                   s.notes || null,
+                  s.isActive === false ? 0 : 1,
+                  s.branchId || null,
+                  s.branchName || null,
+                  JSON.stringify(s.departmentIds || []),
+                  s.defaultAttendantId || null,
+                  s.defaultAttendantName || null,
+                  JSON.stringify(s.orderPermissions || {}),
+                  JSON.stringify(s.guestPermissions || {}),
+                  s.isAttendant ? 1 : 0,
+                  JSON.stringify(s),
                   now
                 )
+              );
+            }
+          }
+
+          // 6B. Batch Branches, Departments, Menu Categories, Menu Items & Rooms
+          for (const br of (Array.isArray(backupData.branches) ? backupData.branches : [])) {
+            if (br?.id) {
+              batchStatements.push(
+                db.prepare(`
+                  INSERT INTO branches (id, user_email, name, code, address, phone, is_default, is_active, branch_json, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, code = excluded.code, address = excluded.address, phone = excluded.phone, is_default = excluded.is_default, is_active = excluded.is_active, branch_json = excluded.branch_json, updated_at = excluded.updated_at
+                `).bind(br.id, userEmail, br.name || 'Branch', br.code || null, br.address || null, br.phone || null, br.isDefault ? 1 : 0, br.isActive === false ? 0 : 1, JSON.stringify(br), br.createdAt || now, now)
+              );
+            }
+          }
+          for (const dep of (Array.isArray(backupData.departments) ? backupData.departments : [])) {
+            if (dep?.id) {
+              batchStatements.push(
+                db.prepare(`
+                  INSERT INTO departments (id, user_email, name, code, branch_id, default_fallback, is_active, department_json, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, code = excluded.code, branch_id = excluded.branch_id, default_fallback = excluded.default_fallback, is_active = excluded.is_active, department_json = excluded.department_json, updated_at = excluded.updated_at
+                `).bind(dep.id, userEmail, dep.name || 'Department', dep.code || dep.id, dep.branchId || null, dep.defaultFallback ? 1 : 0, dep.isActive === false ? 0 : 1, JSON.stringify(dep), dep.createdAt || now, now)
+              );
+            }
+          }
+          for (const mc of (Array.isArray(backupData.menuCategories) ? backupData.menuCategories : [])) {
+            if (mc?.id) {
+              batchStatements.push(
+                db.prepare(`
+                  INSERT INTO menu_categories (id, user_email, name, kind, sort_order, default_department_id, is_active, category_json, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind, sort_order = excluded.sort_order, default_department_id = excluded.default_department_id, is_active = excluded.is_active, category_json = excluded.category_json, updated_at = excluded.updated_at
+                `).bind(mc.id, userEmail, mc.name || 'Category', mc.kind || 'food', Number(mc.sortOrder || 0), mc.defaultDepartmentId || null, mc.isActive === false ? 0 : 1, JSON.stringify(mc), mc.createdAt || now, now)
+              );
+            }
+          }
+          for (const mi of (Array.isArray(backupData.menuItems) ? backupData.menuItems : [])) {
+            if (mi?.id) {
+              batchStatements.push(
+                db.prepare(`
+                  INSERT INTO menu_items (id, user_email, category_id, category_name, name, price, department_id, branch_id, is_available, item_json, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(id) DO UPDATE SET category_id = excluded.category_id, category_name = excluded.category_name, name = excluded.name, price = excluded.price, department_id = excluded.department_id, branch_id = excluded.branch_id, is_available = excluded.is_available, item_json = excluded.item_json, updated_at = excluded.updated_at
+                `).bind(mi.id, userEmail, mi.categoryId || 'uncategorized', mi.categoryName || 'General', mi.name || 'Item', Number(mi.price || 0), mi.departmentId || null, mi.branchId || null, mi.isAvailable === false ? 0 : 1, JSON.stringify(mi), mi.createdAt || now, now)
+              );
+            }
+          }
+          for (const rm of (Array.isArray(backupData.businessRooms) ? backupData.businessRooms : [])) {
+            if (rm?.id) {
+              batchStatements.push(
+                db.prepare(`
+                  INSERT INTO business_rooms (id, user_email, room_number, name, room_type, branch_id, overnight_price, short_stay_price, short_stay_hours, hourly_price, is_available, room_json, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(id) DO UPDATE SET room_number = excluded.room_number, name = excluded.name, room_type = excluded.room_type, branch_id = excluded.branch_id, overnight_price = excluded.overnight_price, short_stay_price = excluded.short_stay_price, short_stay_hours = excluded.short_stay_hours, hourly_price = excluded.hourly_price, is_available = excluded.is_available, room_json = excluded.room_json, updated_at = excluded.updated_at
+                `).bind(rm.id, userEmail, rm.roomNumber || rm.name, rm.name || 'Room', rm.roomType || 'Standard', rm.branchId || null, Number(rm.overnightPrice || 0), Number(rm.shortStayPrice || 0), Number(rm.shortStayDurationHours || 4), Number(rm.hourlyPrice || 0), rm.isAvailable === false ? 0 : 1, JSON.stringify(rm), rm.createdAt || now, now)
               );
             }
           }
@@ -7543,87 +7407,15 @@ export default {
             }
           }
 
-          // 7B. Batch Hospitality Orders & Items
+          await executeD1Batch(db, batchStatements, 40);
+
+          // 7B. Batch Hospitality Orders & Items cleanly using shared upsertOrderToD1
           const ordersList = Array.isArray(backupData.orders) ? backupData.orders : [];
           for (const ord of ordersList) {
             if (ord && ord.id) {
-              batchStatements.push(
-                db.prepare(`
-                  INSERT INTO orders (
-                    id, user_email, order_number, venue_type, order_type, status,
-                    customer_id, customer_name, customer_phone, table_number, room_number, delivery_address,
-                    staff_id, staff_name, subtotal, discount_amount, additional_charges, delivery_fee,
-                    total_amount, amount_paid, balance_due, payment_method, payment_status,
-                    stock_deducted, sales_recorded, receipt_id, cancellation_reason, notes,
-                    order_json, created_at, updated_at
-                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                  ON CONFLICT(id) DO UPDATE SET
-                    order_number = excluded.order_number,
-                    venue_type = excluded.venue_type,
-                    order_type = excluded.order_type,
-                    status = excluded.status,
-                    customer_id = excluded.customer_id,
-                    customer_name = excluded.customer_name,
-                    customer_phone = excluded.customer_phone,
-                    table_number = excluded.table_number,
-                    room_number = excluded.room_number,
-                    delivery_address = excluded.delivery_address,
-                    staff_id = excluded.staff_id,
-                    staff_name = excluded.staff_name,
-                    subtotal = excluded.subtotal,
-                    discount_amount = excluded.discount_amount,
-                    additional_charges = excluded.additional_charges,
-                    delivery_fee = excluded.delivery_fee,
-                    total_amount = excluded.total_amount,
-                    amount_paid = excluded.amount_paid,
-                    balance_due = excluded.balance_due,
-                    payment_method = excluded.payment_method,
-                    payment_status = excluded.payment_status,
-                    stock_deducted = excluded.stock_deducted,
-                    sales_recorded = excluded.sales_recorded,
-                    receipt_id = excluded.receipt_id,
-                    cancellation_reason = excluded.cancellation_reason,
-                    notes = excluded.notes,
-                    order_json = excluded.order_json,
-                    updated_at = excluded.updated_at
-                `).bind(
-                  String(ord.id),
-                  userEmail,
-                  String(ord.orderNumber || ord.id),
-                  String(ord.venueType || 'hotel'),
-                  String(ord.orderType || 'dine_in'),
-                  String(ord.status || 'Pending'),
-                  ord.customerId || null,
-                  ord.customerName || null,
-                  ord.customerPhone || null,
-                  ord.tableNumber || null,
-                  ord.roomNumber || null,
-                  ord.deliveryAddress || null,
-                  ord.staffId || null,
-                  ord.staffName || null,
-                  Number(ord.subtotal || 0),
-                  Number(ord.discountAmount || 0),
-                  Number(ord.additionalCharges || 0),
-                  Number(ord.deliveryFee || 0),
-                  Number(ord.totalAmount || 0),
-                  Number(ord.amountPaid || 0),
-                  Number(ord.balanceDue || 0),
-                  ord.paymentMethod || null,
-                  String(ord.paymentStatus || 'unpaid'),
-                  ord.stockDeducted ? 1 : 0,
-                  ord.salesRecorded ? 1 : 0,
-                  ord.receiptId || null,
-                  ord.cancellationReason || null,
-                  ord.notes || null,
-                  JSON.stringify(ord),
-                  String(ord.createdAt || now),
-                  String(ord.updatedAt || now)
-                )
-              );
+              await upsertOrderToD1(db, executeD1Batch, userEmail, ord);
             }
           }
-
-          await executeD1Batch(db, batchStatements, 40);
 
           // 8. Update canonical QR records safely (reading from qrHostedPages first so photos & styling are NEVER overwritten)
           const profile = backupData.profile || {};
@@ -7970,6 +7762,16 @@ export default {
         if (!sessionCheck.ok && sessionCheck.response) {
           return sessionCheck.response;
         }
+        if (sessionCheck.session?.isWorkerSession) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              success: false,
+              error: 'Worker accounts must load workspace data via /api/orders, /api/menu, /api/rooms, and /api/workers.',
+            }),
+            { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
         const userEmail = sessionCheck.session?.userEmail || requestedEmail;
 
         let backupData: any = null;
@@ -8293,7 +8095,7 @@ export default {
               backupData.inventoryProducts = Array.from(productMap.values());
             }
 
-            // C2. Hospitality Orders
+            // C2. Hospitality Orders & Structured Hospitality Config
             const orderRows = await db
               .prepare('SELECT id, order_json, updated_at FROM orders WHERE LOWER(user_email) = ? ORDER BY created_at DESC LIMIT 500')
               .bind(userEmail)
@@ -8321,6 +8123,30 @@ export default {
               }
               backupData.orders = Array.from(orderMap.values());
             }
+
+            try {
+              const hospCfg = await loadBusinessConfig(db, userEmail);
+              if (hospCfg.branches.length > 0) backupData.branches = hospCfg.branches;
+              if (hospCfg.departments.length > 0 && (!Array.isArray(backupData.departments) || backupData.departments.length === 0)) {
+                backupData.departments = hospCfg.departments;
+              }
+              if (hospCfg.menuCategories.length > 0) backupData.menuCategories = hospCfg.menuCategories;
+              if (hospCfg.menuItems.length > 0) backupData.menuItems = hospCfg.menuItems;
+              if (hospCfg.rooms.length > 0) backupData.businessRooms = hospCfg.rooms;
+              if (hospCfg.workers.length > 0) {
+                const wMap = new Map<string, any>();
+                for (const w of (Array.isArray(backupData.workers) ? backupData.workers : [])) {
+                  if (w?.id) wMap.set(w.id, w);
+                }
+                for (const w of hospCfg.workers) {
+                  if (w?.id) {
+                    const prev = wMap.get(w.id) || {};
+                    wMap.set(w.id, { ...prev, ...w });
+                  }
+                }
+                backupData.workers = Array.from(wMap.values());
+              }
+            } catch (_) {}
 
             // D. Uploaded Files & Photos (strictly from live D1 files + live R2 bucket so deleted files never resurrect)
             const fileMap = new Map<string, any>();

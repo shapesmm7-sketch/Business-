@@ -1,10 +1,17 @@
 import {
+  BusinessDepartment,
   BusinessOrder,
+  BusinessRoom,
   HospitalityVenueType,
+  InventoryProduct,
+  MenuCategory,
+  MenuItem,
   OrderItem,
   OrderPermissionKey,
   OrderStatus,
   OrderType,
+  RoomOrderStatus,
+  RoomStayType,
   StaffOrderPermissions,
 } from '../types';
 import { roundCurrency } from './unitConversion';
@@ -12,11 +19,53 @@ import { roundCurrency } from './unitConversion';
 export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
   createOrders: true,
   viewOrders: true,
+  viewOwnOrders: true,
+  viewAssignedOrders: true,
+  viewDepartmentOrders: true,
+  viewAllOrders: false,
   acceptOrders: true,
+  prepareItems: true,
   updateOrderStatus: true,
-  cancelOrders: true,
-  completePayments: true,
+  forwardOrders: true,
+  recordPayments: false,
+  completePayments: false,
+  confirmPaymentVerification: false,
+  applyDiscounts: false,
+  overridePrices: false,
+  cancelOrders: false,
+  refundOrders: false,
+  manageMenus: false,
+  manageRooms: false,
+  manageWorkers: false,
+  manageDepartments: false,
   printTicketsAndReceipts: true,
+  viewReports: false,
+};
+
+export const FULL_OWNER_ORDER_PERMISSIONS: StaffOrderPermissions = {
+  createOrders: true,
+  viewOrders: true,
+  viewOwnOrders: true,
+  viewAssignedOrders: true,
+  viewDepartmentOrders: true,
+  viewAllOrders: true,
+  acceptOrders: true,
+  prepareItems: true,
+  updateOrderStatus: true,
+  forwardOrders: true,
+  recordPayments: true,
+  completePayments: true,
+  confirmPaymentVerification: true,
+  applyDiscounts: true,
+  overridePrices: true,
+  cancelOrders: true,
+  refundOrders: true,
+  manageMenus: true,
+  manageRooms: true,
+  manageWorkers: true,
+  manageDepartments: true,
+  printTicketsAndReceipts: true,
+  viewReports: true,
 };
 
 export const ORDER_PERMISSION_OPTIONS: {
@@ -25,24 +74,74 @@ export const ORDER_PERMISSION_OPTIONS: {
   description: string;
 }[] = [
   {
-    key: 'viewOrders',
-    label: 'View Orders',
-    description: 'Browse all active, ready, completed, and cancelled orders',
-  },
-  {
     key: 'createOrders',
     label: 'Create Orders',
-    description: 'Create new orders and edit pending order items',
+    description: 'Create new menu or room orders',
+  },
+  {
+    key: 'viewOwnOrders',
+    label: 'View Own Orders',
+    description: 'View orders created by this worker',
+  },
+  {
+    key: 'viewAssignedOrders',
+    label: 'View Assigned Orders',
+    description: 'View orders assigned or forwarded to this worker',
+  },
+  {
+    key: 'viewDepartmentOrders',
+    label: 'View Department Queue',
+    description: 'View & claim tasks routed to their assigned departments',
+  },
+  {
+    key: 'viewOrders',
+    label: 'View All Branch Orders',
+    description: 'Browse all active, ready, completed, and cancelled orders in branch',
   },
   {
     key: 'acceptOrders',
-    label: 'Accept Orders',
-    description: 'Accept incoming pending orders for kitchen or bar preparation',
+    label: 'Accept / Claim Orders',
+    description: 'Accept incoming orders or claim department broadcast tasks',
+  },
+  {
+    key: 'prepareItems',
+    label: 'Prepare Items',
+    description: 'Update kitchen/bar preparation progress (Preparing, Ready)',
   },
   {
     key: 'updateOrderStatus',
     label: 'Update Order Status',
-    description: 'Advance orders through Preparing, Ready, and Served',
+    description: 'Advance menu & room order statuses (Served, Checked In/Out)',
+  },
+  {
+    key: 'forwardOrders',
+    label: 'Forward Orders',
+    description: 'Reassign or forward orders to another attendant or department',
+  },
+  {
+    key: 'recordPayments',
+    label: 'Record Payments',
+    description: 'Record full or partial installments and submit for verification',
+  },
+  {
+    key: 'completePayments',
+    label: 'Complete Payments',
+    description: 'Collect payment, finalize sales, and deduct linked inventory',
+  },
+  {
+    key: 'confirmPaymentVerification',
+    label: 'Confirm Payment Verification',
+    description: 'Approve Awaiting Payment Confirmation orders as Paid/Completed',
+  },
+  {
+    key: 'applyDiscounts',
+    label: 'Apply Discounts',
+    description: 'Apply authorized order discounts with reason',
+  },
+  {
+    key: 'overridePrices',
+    label: 'Override Official Prices',
+    description: 'Adjust menu/room prices manually or add custom priced items',
   },
   {
     key: 'cancelOrders',
@@ -50,34 +149,164 @@ export const ORDER_PERMISSION_OPTIONS: {
     description: 'Cancel uncompleted orders with a documented reason',
   },
   {
-    key: 'completePayments',
-    label: 'Complete Payments',
-    description: 'Collect payment, finalize sales, and issue customer receipts',
+    key: 'refundOrders',
+    label: 'Refund Orders',
+    description: 'Issue refunds or adjustment entries on paid orders',
+  },
+  {
+    key: 'manageMenus',
+    label: 'Manage Menu & Recipes',
+    description: 'Create/edit menu categories, items, prices, and recipe links',
+  },
+  {
+    key: 'manageRooms',
+    label: 'Manage Rooms & Rates',
+    description: 'Configure rooms, overnight/short-stay rates, and occupancy',
+  },
+  {
+    key: 'manageDepartments',
+    label: 'Manage Departments',
+    description: 'Configure Kitchen/Bar workstations and routing rules',
+  },
+  {
+    key: 'manageWorkers',
+    label: 'Manage Workers',
+    description: 'Add/activate workers, permissions, and attendant assignments',
   },
   {
     key: 'printTicketsAndReceipts',
     label: 'Print Tickets & Receipts',
-    description: 'Print kitchen/bar tickets, customer receipts, and PDF copies',
+    description: 'Print department tickets, customer receipts, and PDF copies',
+  },
+  {
+    key: 'viewReports',
+    label: 'View Performance & Reports',
+    description: 'View staff performance metrics and branch sales summaries',
   },
 ];
 
+export const WORKER_ROLE_PRESETS = [
+  'Waiter',
+  'Cashier',
+  'Receptionist',
+  'Chef',
+  'Bartender',
+  'Room Attendant',
+  'Manager',
+  'Owner Delegate',
+] as const;
+
+export function getRolePresetPermissions(role?: string): StaffOrderPermissions {
+  const normalized = String(role || '').trim().toLowerCase();
+  if (normalized.includes('manager') || normalized.includes('owner') || normalized.includes('admin')) {
+    return {
+      ...FULL_OWNER_ORDER_PERMISSIONS,
+      manageWorkers: normalized.includes('owner') || normalized.includes('manager'),
+    };
+  }
+  if (normalized.includes('cashier') || normalized.includes('attendant')) {
+    return {
+      ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+      viewOrders: true,
+      viewAllOrders: true,
+      createOrders: true,
+      acceptOrders: true,
+      prepareItems: false,
+      updateOrderStatus: true,
+      forwardOrders: true,
+      recordPayments: true,
+      completePayments: true,
+      confirmPaymentVerification: false,
+      applyDiscounts: false,
+      overridePrices: false,
+      cancelOrders: false,
+      refundOrders: false,
+      printTicketsAndReceipts: true,
+    };
+  }
+  if (normalized.includes('reception')) {
+    return {
+      ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+      viewOrders: true,
+      createOrders: true,
+      acceptOrders: true,
+      prepareItems: false,
+      updateOrderStatus: true,
+      forwardOrders: true,
+      recordPayments: true,
+      completePayments: true,
+      manageRooms: true,
+      printTicketsAndReceipts: true,
+    };
+  }
+  if (normalized.includes('chef') || normalized.includes('kitchen') || normalized.includes('cook') || normalized.includes('bar')) {
+    return {
+      ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+      createOrders: false,
+      viewOrders: false,
+      viewOwnOrders: false,
+      viewAssignedOrders: true,
+      viewDepartmentOrders: true,
+      acceptOrders: true,
+      prepareItems: true,
+      updateOrderStatus: true,
+      forwardOrders: true,
+      recordPayments: false,
+      completePayments: false,
+      cancelOrders: false,
+      printTicketsAndReceipts: true,
+    };
+  }
+  return {
+    ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+    createOrders: true,
+    viewOrders: false,
+    viewOwnOrders: true,
+    viewAssignedOrders: true,
+    viewDepartmentOrders: false,
+    acceptOrders: true,
+    prepareItems: false,
+    updateOrderStatus: true,
+    forwardOrders: true,
+    recordPayments: true,
+    completePayments: false,
+    cancelOrders: false,
+    printTicketsAndReceipts: true,
+  };
+}
+
 export const ORDER_STATUS_FLOW: OrderStatus[] = [
-  'Pending',
+  'New',
+  'Assigned',
   'Accepted',
   'Preparing',
   'Ready',
   'Served',
+  'Awaiting Payment Confirmation',
   'Completed',
 ];
 
-export const VALID_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  Pending: ['Accepted', 'Cancelled'],
+export const ROOM_ORDER_STATUS_FLOW: RoomOrderStatus[] = [
+  'Reserved',
+  'Checked In',
+  'Checked Out',
+];
+
+export const VALID_ORDER_TRANSITIONS: Record<string, OrderStatus[]> = {
+  Pending: ['Assigned', 'Accepted', 'Preparing', 'Cancelled'],
+  New: ['Assigned', 'Accepted', 'Preparing', 'Cancelled'],
+  Assigned: ['Accepted', 'Preparing', 'Cancelled'],
   Accepted: ['Preparing', 'Ready', 'Cancelled'],
-  Preparing: ['Ready', 'Cancelled'],
-  Ready: ['Served', 'Completed', 'Cancelled'],
-  Served: ['Completed', 'Cancelled'],
+  Preparing: ['Ready', 'Served', 'Cancelled'],
+  Ready: ['Served', 'Awaiting Payment Confirmation', 'Completed', 'Cancelled'],
+  Served: ['Awaiting Payment Confirmation', 'Completed', 'Cancelled'],
+  'Awaiting Payment Confirmation': ['Completed', 'Served', 'Cancelled'],
   Completed: [],
   Cancelled: [],
+  Reserved: ['Checked In', 'Cancelled', 'No Show'],
+  'Checked In': ['Checked Out', 'Cancelled'],
+  'Checked Out': [],
+  'No Show': [],
 };
 
 export interface OrderTypeOption {
@@ -127,16 +356,25 @@ export const ORDER_TYPE_META: Record<OrderType, OrderTypeOption> = {
     locationLabel: 'Delivery Address / Landmark',
     locationPlaceholder: 'e.g. Plot 14 Acacia Ave, Kololo',
   },
+  room_booking: {
+    id: 'room_booking',
+    label: 'Room Booking',
+    shortLabel: 'Room Booking',
+    locationField: 'roomNumber',
+    locationLabel: 'Room Number',
+    locationPlaceholder: 'e.g. 101',
+  },
 };
 
 export function getVenueOrderTypeOptions(venueType: HospitalityVenueType): OrderTypeOption[] {
-  if (venueType === 'hotel') {
+  if (venueType === 'hotel' || venueType === 'lodge') {
     return [
       ORDER_TYPE_META.room_service,
       ORDER_TYPE_META.dine_in,
       ORDER_TYPE_META.takeaway,
       ORDER_TYPE_META.delivery,
       ORDER_TYPE_META.bar_counter,
+      ORDER_TYPE_META.room_booking,
     ];
   }
   if (venueType === 'bar') {
@@ -147,7 +385,6 @@ export function getVenueOrderTypeOptions(venueType: HospitalityVenueType): Order
       ORDER_TYPE_META.delivery,
     ];
   }
-  // Restaurant
   return [
     ORDER_TYPE_META.dine_in,
     ORDER_TYPE_META.takeaway,
@@ -157,7 +394,7 @@ export function getVenueOrderTypeOptions(venueType: HospitalityVenueType): Order
 }
 
 export function getDefaultOrderTypeForVenue(venueType: HospitalityVenueType): OrderType {
-  if (venueType === 'hotel') return 'room_service';
+  if (venueType === 'hotel' || venueType === 'lodge') return 'room_service';
   if (venueType === 'bar') return 'bar_counter';
   return 'dine_in';
 }
@@ -176,25 +413,32 @@ export function getVenueOrderCopy(venueType: HospitalityVenueType): {
       subtitle: 'Bar counter tabs, bottle service, dine-in & takeaway orders',
     };
   }
-  if (venueType === 'restaurant') {
+  if (venueType === 'restaurant' || venueType === 'cafeteria') {
     return {
       ticketTitle: 'KITCHEN / BAR TICKET',
       prepLabel: 'Kitchen & Service Desk',
-      stationLabel: 'Restaurant Orders',
-      subtitle: 'Dine-in tables, takeaway pickups & delivery orders',
+      stationLabel: venueType === 'cafeteria' ? 'Cafeteria Orders' : 'Restaurant Orders',
+      subtitle: 'Dine-in tables, takeaway pickups, counter & delivery orders',
     };
   }
   return {
     ticketTitle: 'KITCHEN / ROOM SERVICE TICKET',
-    prepLabel: 'Kitchen, Bar & Room Service',
-    stationLabel: 'Hotel & Dining Orders',
-    subtitle: 'Room service, restaurant tables, bar & takeaway orders',
+    prepLabel: 'Kitchen, Bar & Reception',
+    stationLabel: venueType === 'lodge' ? 'Lodge & Dining Orders' : 'Hotel & Dining Orders',
+    subtitle: 'Room bookings, room service, restaurant tables, bar & takeaway orders',
   };
 }
 
-export function getNextRecommendedStatus(status: OrderStatus): OrderStatus | null {
+export function getNextRecommendedStatus(status: OrderStatus, orderKind?: 'menu' | 'room'): OrderStatus | null {
+  if (orderKind === 'room') {
+    if (status === 'Reserved') return 'Checked In';
+    if (status === 'Checked In') return 'Checked Out';
+    return null;
+  }
   switch (status) {
     case 'Pending':
+    case 'New':
+    case 'Assigned':
       return 'Accepted';
     case 'Accepted':
       return 'Preparing';
@@ -203,15 +447,24 @@ export function getNextRecommendedStatus(status: OrderStatus): OrderStatus | nul
     case 'Ready':
       return 'Served';
     case 'Served':
+      return 'Awaiting Payment Confirmation';
+    case 'Awaiting Payment Confirmation':
       return 'Completed';
     default:
       return null;
   }
 }
 
-export function getNextActionLabel(status: OrderStatus): string | null {
+export function getNextActionLabel(status: OrderStatus, orderKind?: 'menu' | 'room'): string | null {
+  if (orderKind === 'room') {
+    if (status === 'Reserved') return 'Check In Guest';
+    if (status === 'Checked In') return 'Check Out Guest';
+    return null;
+  }
   switch (status) {
     case 'Pending':
+    case 'New':
+    case 'Assigned':
       return 'Accept Order';
     case 'Accepted':
       return 'Start Preparing';
@@ -220,7 +473,9 @@ export function getNextActionLabel(status: OrderStatus): string | null {
     case 'Ready':
       return 'Mark Served';
     case 'Served':
-      return 'Complete & Collect Payment';
+      return 'Submit for Payment Confirmation';
+    case 'Awaiting Payment Confirmation':
+      return 'Verify Payment & Complete';
     default:
       return null;
   }
@@ -238,6 +493,7 @@ export function calculateOrderTotals(params: {
   deliveryFee?: number;
   orderType?: OrderType;
   amountPaid?: number;
+  refundedAmount?: number;
 }): {
   subtotal: number;
   discountAmount: number;
@@ -246,7 +502,7 @@ export function calculateOrderTotals(params: {
   totalAmount: number;
   amountPaid: number;
   balanceDue: number;
-  paymentStatus: 'unpaid' | 'partial' | 'paid';
+  paymentStatus: 'unpaid' | 'partial' | 'paid' | 'refunded';
 } {
   const subtotal = roundCurrency(
     (params.items || []).reduce(
@@ -263,12 +519,15 @@ export function calculateOrderTotals(params: {
   const discountAmount = roundCurrency(Math.min(gross, Math.max(0, Number(params.discountAmount) || 0)));
   const totalAmount = roundCurrency(Math.max(0, gross - discountAmount));
   const rawPaid = roundCurrency(Math.max(0, Number(params.amountPaid) || 0));
-  const amountPaid = rawPaid;
-  const balanceDue = roundCurrency(Math.max(0, totalAmount - amountPaid));
-  const paymentStatus: 'unpaid' | 'partial' | 'paid' =
-    totalAmount <= 0 || amountPaid >= totalAmount
+  const refundedAmount = roundCurrency(Math.max(0, Number(params.refundedAmount) || 0));
+  const netPaid = roundCurrency(Math.max(0, rawPaid - refundedAmount));
+  const balanceDue = roundCurrency(Math.max(0, totalAmount - netPaid));
+  const paymentStatus: 'unpaid' | 'partial' | 'paid' | 'refunded' =
+    refundedAmount > 0 && netPaid <= 0
+      ? 'refunded'
+      : totalAmount <= 0 || netPaid >= totalAmount
       ? 'paid'
-      : amountPaid > 0
+      : netPaid > 0
       ? 'partial'
       : 'unpaid';
 
@@ -278,9 +537,216 @@ export function calculateOrderTotals(params: {
     additionalCharges,
     deliveryFee,
     totalAmount,
-    amountPaid,
+    amountPaid: rawPaid,
     balanceDue,
     paymentStatus,
+  };
+}
+
+export function calculateRoomBookingCharge(params: {
+  room: Pick<BusinessRoom, 'overnightPrice' | 'shortStayPrice' | 'shortStayDurationHours' | 'hourlyPrice'>;
+  stayType: RoomStayType;
+  checkInAt: string;
+  expectedCheckoutAt: string;
+}): {
+  officialRate: number;
+  unitsCount: number;
+  totalStayPrice: number;
+  pricingRuleApplied: string;
+} {
+  const startMs = new Date(params.checkInAt).getTime();
+  const endMs = new Date(params.expectedCheckoutAt).getTime();
+  const durationHours =
+    Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+      ? (endMs - startMs) / (1000 * 60 * 60)
+      : 1;
+
+  if (params.stayType === 'short_stay') {
+    const rate = roundCurrency(Math.max(0, Number(params.room.shortStayPrice) || Number(params.room.overnightPrice) || 0));
+    const blockHours = Math.max(1, Number(params.room.shortStayDurationHours) || 4);
+    const blocks = Math.max(1, Math.ceil(durationHours / blockHours));
+    return {
+      officialRate: rate,
+      unitsCount: blocks,
+      totalStayPrice: roundCurrency(rate * blocks),
+      pricingRuleApplied: `Short Stay (${blockHours}h rate)`,
+    };
+  }
+
+  if (params.stayType === 'hourly') {
+    const fallbackHourly =
+      Number(params.room.hourlyPrice) > 0
+        ? Number(params.room.hourlyPrice)
+        : Number(params.room.shortStayPrice) > 0
+        ? roundCurrency(Number(params.room.shortStayPrice) / Math.max(1, Number(params.room.shortStayDurationHours) || 4))
+        : roundCurrency((Number(params.room.overnightPrice) || 0) / 12);
+    const hours = Math.max(1, Math.ceil(durationHours));
+    return {
+      officialRate: roundCurrency(fallbackHourly),
+      unitsCount: hours,
+      totalStayPrice: roundCurrency(fallbackHourly * hours),
+      pricingRuleApplied: 'Hourly Stay Rate',
+    };
+  }
+
+  const startDate = Number.isFinite(startMs) ? new Date(startMs) : new Date();
+  const endDate = Number.isFinite(endMs) ? new Date(endMs) : new Date(startDate.getTime() + 86400000);
+  const startDay = Date.UTC(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+  const endDay = Date.UTC(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
+  const dayDiff = Math.round((endDay - startDay) / 86400000);
+  const nights = Math.max(1, dayDiff > 0 ? dayDiff : Math.ceil(durationHours / 24));
+  const rate = roundCurrency(Math.max(0, Number(params.room.overnightPrice) || 0));
+  return {
+    officialRate: rate,
+    unitsCount: nights,
+    totalStayPrice: roundCurrency(rate * nights),
+    pricingRuleApplied: 'Overnight Rate',
+  };
+}
+
+export function intervalsOverlap(
+  startA: string | number,
+  endA: string | number,
+  startB: string | number,
+  endB: string | number
+): boolean {
+  const sA = typeof startA === 'number' ? startA : new Date(startA).getTime();
+  const eA = typeof endA === 'number' ? endA : new Date(endA).getTime();
+  const sB = typeof startB === 'number' ? startB : new Date(startB).getTime();
+  const eB = typeof endB === 'number' ? endB : new Date(endB).getTime();
+  if (!Number.isFinite(sA) || !Number.isFinite(eA) || !Number.isFinite(sB) || !Number.isFinite(eB)) {
+    return false;
+  }
+  return sA < eB && eA > sB;
+}
+
+export function resolveItemDepartment(params: {
+  item: Pick<OrderItem, 'departmentId' | 'departmentName' | 'menuItemId' | 'productId' | 'categoryId' | 'categoryName' | 'itemName' | 'isRoomCharge'>;
+  departments: BusinessDepartment[];
+  menuCategories?: MenuCategory[];
+  menuItems?: MenuItem[];
+  products?: InventoryProduct[];
+}): {
+  departmentId: string;
+  departmentName: string;
+  unresolvedRouting: boolean;
+} {
+  const activeDepts = (params.departments || []).filter((d) => d.isActive !== false);
+  const byId = new Map(activeDepts.map((d) => [d.id, d]));
+
+  if (params.item.departmentId && byId.has(params.item.departmentId)) {
+    const d = byId.get(params.item.departmentId)!;
+    return { departmentId: d.id, departmentName: d.name, unresolvedRouting: false };
+  }
+
+  if (params.item.isRoomCharge) {
+    const reception = activeDepts.find(
+      (d) =>
+        d.code.toLowerCase().includes('reception') ||
+        d.name.toLowerCase().includes('reception')
+    );
+    if (reception) {
+      return { departmentId: reception.id, departmentName: reception.name, unresolvedRouting: false };
+    }
+  }
+
+  if (params.item.menuItemId) {
+    const menuMatch = (params.menuItems || []).find((m) => m.id === params.item.menuItemId);
+    if (menuMatch?.departmentId && byId.has(menuMatch.departmentId)) {
+      const d = byId.get(menuMatch.departmentId)!;
+      return { departmentId: d.id, departmentName: d.name, unresolvedRouting: false };
+    }
+    const mappedDept = activeDepts.find((d) =>
+      (d.menuItemMappings || []).includes(params.item.menuItemId!)
+    );
+    if (mappedDept) {
+      return { departmentId: mappedDept.id, departmentName: mappedDept.name, unresolvedRouting: false };
+    }
+    if (menuMatch?.categoryId) {
+      const cat = (params.menuCategories || []).find((c) => c.id === menuMatch.categoryId);
+      if (cat?.defaultDepartmentId && byId.has(cat.defaultDepartmentId)) {
+        const d = byId.get(cat.defaultDepartmentId)!;
+        return { departmentId: d.id, departmentName: d.name, unresolvedRouting: false };
+      }
+    }
+  }
+
+  if (params.item.productId) {
+    const prodMappedDept = activeDepts.find((d) =>
+      (d.productMappings || []).includes(params.item.productId!)
+    );
+    if (prodMappedDept) {
+      return { departmentId: prodMappedDept.id, departmentName: prodMappedDept.name, unresolvedRouting: false };
+    }
+  }
+
+  const catId = params.item.categoryId;
+  const catName = (params.item.categoryName || '').trim().toLowerCase();
+  if (catId || catName) {
+    const cat = (params.menuCategories || []).find(
+      (c) => (catId && c.id === catId) || (catName && c.name.trim().toLowerCase() === catName)
+    );
+    if (cat?.defaultDepartmentId && byId.has(cat.defaultDepartmentId)) {
+      const d = byId.get(cat.defaultDepartmentId)!;
+      return { departmentId: d.id, departmentName: d.name, unresolvedRouting: false };
+    }
+    const catMappedDept = activeDepts.find((d) =>
+      (d.categoryMappings || []).some(
+        (m) => (catId && m === catId) || (catName && m.trim().toLowerCase() === catName)
+      )
+    );
+    if (catMappedDept) {
+      return { departmentId: catMappedDept.id, departmentName: catMappedDept.name, unresolvedRouting: false };
+    }
+  }
+
+  const hint = `${params.item.categoryName || ''} ${params.item.itemName || ''}`.toLowerCase();
+  const drinkKeywords = [
+    'beer', 'wine', 'spirit', 'whisky', 'whiskey', 'vodka', 'gin', 'rum',
+    'soda', 'water', 'juice', 'cocktail', 'bar', 'drink', 'beverage',
+    'club', 'nile', 'heineken', 'guinness', 'tusker', 'cola', 'pepsi', 'fanta', 'sprite',
+  ];
+  const foodKeywords = [
+    'meal', 'food', 'chicken', 'beef', 'fish', 'tilapia', 'rice', 'chips',
+    'fries', 'burger', 'pizza', 'breakfast', 'lunch', 'dinner', 'soup',
+    'salad', 'stew', 'roast', 'grill', 'snack', 'pork', 'goat', 'pasta', 'plate',
+  ];
+
+  if (drinkKeywords.some((k) => hint.includes(k))) {
+    const barDept = activeDepts.find(
+      (d) => d.code.toLowerCase() === 'bar' || d.name.toLowerCase().includes('bar')
+    );
+    if (barDept) {
+      return { departmentId: barDept.id, departmentName: barDept.name, unresolvedRouting: false };
+    }
+  }
+
+  if (foodKeywords.some((k) => hint.includes(k))) {
+    const kitchenDept = activeDepts.find(
+      (d) => d.code.toLowerCase() === 'kitchen' || d.name.toLowerCase().includes('kitchen')
+    );
+    if (kitchenDept) {
+      return { departmentId: kitchenDept.id, departmentName: kitchenDept.name, unresolvedRouting: false };
+    }
+  }
+
+  const fallback =
+    activeDepts.find((d) => d.defaultFallback) ||
+    activeDepts.find((d) => d.code.toLowerCase().includes('counter')) ||
+    activeDepts[0];
+
+  if (fallback) {
+    return {
+      departmentId: fallback.id,
+      departmentName: fallback.name,
+      unresolvedRouting: true,
+    };
+  }
+
+  return {
+    departmentId: 'dept-unassigned',
+    departmentName: 'Restaurant Counter',
+    unresolvedRouting: true,
   };
 }
 
@@ -310,8 +776,20 @@ export function generateUniqueOrderNumber(existingOrders: Pick<BusinessOrder, 'o
   return candidate;
 }
 
-export function formatOrderLocationSummary(order: Pick<BusinessOrder, 'orderType' | 'tableNumber' | 'roomNumber' | 'deliveryAddress'>): string {
+export function formatOrderLocationSummary(
+  order: Pick<BusinessOrder, 'orderType' | 'tableNumber' | 'roomNumber' | 'deliveryAddress' | 'roomBooking'>
+): string {
   const typeMeta = ORDER_TYPE_META[order.orderType];
+  if (order.orderType === 'room_booking' || order.roomBooking) {
+    const rNum = order.roomBooking?.roomNumber || order.roomNumber || '';
+    const stayLabel =
+      order.roomBooking?.stayType === 'short_stay'
+        ? 'Short Stay'
+        : order.roomBooking?.stayType === 'hourly'
+        ? 'Hourly'
+        : 'Overnight';
+    return rNum ? `Room ${rNum.replace(/^room\s+/i, '')} · ${stayLabel}` : `Room Booking · ${stayLabel}`;
+  }
   if (order.orderType === 'room_service') {
     return order.roomNumber ? `Room ${order.roomNumber.replace(/^room\s+/i, '')}` : 'Room Service';
   }

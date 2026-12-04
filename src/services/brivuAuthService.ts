@@ -102,6 +102,8 @@ export interface BrivuSignInResult {
   needsPasswordSetup?: boolean;
   alreadyExists?: boolean;
   linkedExistingGoogleAccount?: boolean;
+  multipleWorkspaces?: boolean;
+  workspaces?: Array<{ businessEmail: string; workerName: string; role: string }>;
   user?: BrivuUser;
   message?: string;
 }
@@ -499,6 +501,123 @@ export const BrivuAuthService = {
     };
   },
 
+  /**
+   * Worker Sign-In: authenticates staff member on their own device using email + password or PIN
+   * and loads scoped Worker Mode workspace without exposing owner backup/settings.
+   */
+  async loginWorker(params: {
+    email: string;
+    password?: string;
+    pin?: string;
+    businessEmail?: string;
+  }): Promise<BrivuSignInResult> {
+    const cleanEmail = String(params.email || '').toLowerCase().trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return { success: false, message: 'Please enter a valid worker email address.' };
+    }
+    if (!params.password && !params.pin) {
+      return { success: false, message: 'Enter your worker password or access PIN.' };
+    }
+
+    const res = await CloudflareService.workerLogin({
+      email: cleanEmail,
+      password: params.password,
+      pin: params.pin,
+      businessEmail: params.businessEmail,
+    });
+
+    if (!res.success || !res.user || !res.sessionToken) {
+      return {
+        success: false,
+        multipleWorkspaces: res.multipleWorkspaces,
+        workspaces: res.workspaces,
+        message: res.message || 'Unable to verify worker credentials.',
+      };
+    }
+
+    const session: BrivuAuthSession = {
+      sessionToken: res.sessionToken,
+      sessionId: res.sessionId,
+      expiresAt: res.expiresAt || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
+      userEmail: res.user.email,
+    };
+
+    const workerUser: BrivuUser = {
+      ...res.user,
+      isWorkerSession: true,
+      syncedToCloudflare: true,
+    };
+
+    StorageService.saveAuthUser(workerUser);
+    StorageService.saveAuthSession(session);
+    lastSessionCheckAt = Date.now();
+
+    if (res.businessProfile) {
+      const currentProf = StorageService.getProfile();
+      StorageService.saveProfile({
+        ...currentProf,
+        name: res.businessProfile.business_name || currentProf.name || 'Brivu Business',
+        phone: res.businessProfile.phone || currentProf.phone || '',
+        address: res.businessProfile.address || currentProf.address || '',
+        currency: res.businessProfile.currency || currentProf.currency || 'UGX',
+        logo: res.businessProfile.logo_url || currentProf.logo,
+      });
+    }
+
+    await this.hydrateWorkerWorkspace().catch(() => {});
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: workerUser }));
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+
+    return {
+      success: true,
+      user: workerUser,
+      message: res.message || `Signed in as ${workerUser.name} (${workerUser.workerRole || 'Staff'})`,
+    };
+  },
+
+  async hydrateWorkerWorkspace(): Promise<void> {
+    const [workersRes, branchesRes, deptsRes, menuRes, roomsRes, ordersRes, liveRes] = await Promise.all([
+      CloudflareService.fetchWorkers().catch(() => ({ success: false as const })),
+      CloudflareService.fetchBranches().catch(() => ({ success: false as const })),
+      CloudflareService.fetchDepartments().catch(() => ({ success: false as const })),
+      CloudflareService.fetchMenu().catch(() => ({ success: false as const })),
+      CloudflareService.fetchRooms().catch(() => ({ success: false as const })),
+      CloudflareService.fetchOrdersFromD1().catch(() => ({ success: false as const })),
+      CloudflareService.fetchLiveOrdersDelta().catch(() => ({ success: false as const })),
+    ]);
+
+    if (workersRes.success && Array.isArray(workersRes.workers)) {
+      StorageService.saveWorkers(workersRes.workers);
+    }
+    if (branchesRes.success && Array.isArray(branchesRes.branches)) {
+      StorageService.saveBranches(branchesRes.branches);
+    }
+    if (deptsRes.success && Array.isArray(deptsRes.departments)) {
+      StorageService.saveDepartments(deptsRes.departments);
+    }
+    if (menuRes.success) {
+      if (Array.isArray(menuRes.categories) && menuRes.categories.length > 0) {
+        StorageService.saveMenuCategories(menuRes.categories);
+      }
+      if (Array.isArray(menuRes.items)) {
+        StorageService.saveMenuItems(menuRes.items);
+      }
+    }
+    if (roomsRes.success && Array.isArray(roomsRes.rooms)) {
+      StorageService.saveBusinessRooms(roomsRes.rooms);
+    }
+    if (ordersRes.success && Array.isArray(ordersRes.orders)) {
+      StorageService.saveOrders(ordersRes.orders);
+    }
+    if (liveRes.success && Array.isArray(liveRes.notifications)) {
+      StorageService.saveOrderNotifications(liveRes.notifications);
+    }
+  },
+
   async saveAndSyncUser(user: BrivuUser, session?: BrivuAuthSession): Promise<BrivuUser> {
     const cleanEmail = (user.email || '').toLowerCase().trim();
     const cleanUser: BrivuUser = {
@@ -732,6 +851,13 @@ export const BrivuAuthService = {
     const user = this.getCurrentUser();
     if (!user) {
       return { success: false, message: 'No signed-in user to sync' };
+    }
+    if (user.isWorkerSession) {
+      await this.hydrateWorkerWorkspace();
+      return {
+        success: true,
+        message: 'Worker workspace & orders refreshed from server!',
+      };
     }
     if (!(await this.hasAuthAccess())) {
       return {

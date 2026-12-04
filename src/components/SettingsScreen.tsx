@@ -137,7 +137,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   };
 
   return (
-    <div className="space-y-4 pb-28 animate-fadeIn max-w-2xl mx-auto">
+    <div className="space-y-4 pb-28 animate-fadeIn max-w-7xl mx-auto">
       {/* Toast Alert */}
       {toastMessage && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold shadow-xl flex items-center gap-2 border border-slate-700 animate-bounce">

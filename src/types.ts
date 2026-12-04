@@ -177,7 +177,7 @@ export interface SectorRecord {
   updatedAt: string;
 }
 
-export type HospitalityVenueType = 'hotel' | 'restaurant' | 'bar';
+export type HospitalityVenueType = 'hotel' | 'restaurant' | 'bar' | 'lodge' | 'cafeteria';
 
 export interface BusinessProfile {
   name: string;
@@ -661,49 +661,328 @@ export interface GuestSpecialRequest {
   updatedAt: string;
 }
 
+export interface BusinessBranch {
+  id: string;
+  name: string;
+  code?: string;
+  location?: string;
+  address?: string;
+  phone?: string;
+  isDefault?: boolean;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessDepartment {
+  id: string;
+  name: string;
+  code: string;
+  branchId?: string;
+  defaultFallback?: boolean;
+  workerIds?: string[];
+  categoryMappings?: string[];
+  productMappings?: string[];
+  menuItemMappings?: string[];
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MenuCategoryKind =
+  | 'food'
+  | 'drink'
+  | 'alcoholic_drink'
+  | 'non_alcoholic_drink'
+  | 'snack'
+  | 'other';
+
+export interface MenuCategory {
+  id: string;
+  name: string;
+  kind?: MenuCategoryKind;
+  sortOrder: number;
+  defaultDepartmentId?: string;
+  defaultDepartmentName?: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MenuItemVariant {
+  id: string;
+  name: string;
+  price: number;
+  isAvailable?: boolean;
+}
+
+export interface MenuRecipeIngredient {
+  productId: string;
+  productName: string;
+  unitId?: string;
+  unitName?: string;
+  quantityInUnit: number;
+  conversionToBase: number;
+}
+
+export interface MenuItem {
+  id: string;
+  categoryId: string;
+  categoryName: string;
+  name: string;
+  description?: string;
+  price: number;
+  variants?: MenuItemVariant[];
+  photoUrl?: string;
+  isAvailable: boolean;
+  departmentId?: string;
+  departmentName?: string;
+  branchId?: string;
+  linkedProductId?: string;
+  linkedProductName?: string;
+  linkedUnitId?: string;
+  linkedUnitName?: string;
+  conversionToBase?: number;
+  recipeIngredients?: MenuRecipeIngredient[];
+  qrMenuItemId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RoomStayType = 'overnight' | 'short_stay' | 'hourly';
+
+export type RoomOrderStatus =
+  | 'Reserved'
+  | 'Checked In'
+  | 'Checked Out'
+  | 'Cancelled'
+  | 'No Show';
+
+export interface BusinessRoom {
+  id: string;
+  roomNumber: string;
+  name: string;
+  roomType: string;
+  branchId?: string;
+  branchName?: string;
+  description?: string;
+  photos: string[];
+  overnightPrice: number;
+  shortStayPrice: number;
+  shortStayDurationHours: number;
+  hourlyPrice?: number;
+  occupancy: string;
+  bedType?: string;
+  amenities: string[];
+  isAvailable: boolean;
+  qrRoomId?: string;
+  linkedQrRoomId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RoomBookingDetails {
+  roomId: string;
+  roomNumber: string;
+  roomName?: string;
+  roomType?: string;
+  stayType: RoomStayType;
+  checkInAt: string; // ISO datetime
+  expectedCheckoutAt: string; // ISO datetime
+  actualCheckInAt?: string; // ISO datetime
+  actualCheckoutAt?: string; // ISO datetime
+  guestsCount: number;
+  pricingRuleApplied: string;
+  officialRate: number;
+  unitPriceUsed?: number;
+  unitsCount: number; // nights, short-stay blocks, or hours
+  totalStayPrice: number;
+  additionalRequests?: string;
+}
+
 export interface StaffOrderPermissions {
   createOrders: boolean;
   viewOrders: boolean;
+  viewOwnOrders?: boolean;
+  viewAssignedOrders?: boolean;
+  viewDepartmentOrders?: boolean;
+  viewAllOrders?: boolean;
   acceptOrders: boolean;
+  prepareItems?: boolean;
   updateOrderStatus: boolean;
-  cancelOrders: boolean;
+  forwardOrders?: boolean;
+  recordPayments?: boolean;
   completePayments: boolean;
+  confirmPaymentVerification?: boolean;
+  applyDiscounts?: boolean;
+  overridePrices?: boolean;
+  cancelOrders: boolean;
+  refundOrders?: boolean;
+  manageMenus?: boolean;
+  manageRooms?: boolean;
+  manageWorkers?: boolean;
+  manageDepartments?: boolean;
   printTicketsAndReceipts: boolean;
+  viewReports?: boolean;
 }
 
 export type OrderPermissionKey = keyof StaffOrderPermissions;
 
-export type OrderType = 'dine_in' | 'takeaway' | 'delivery' | 'room_service' | 'bar_counter';
+export type OrderType =
+  | 'dine_in'
+  | 'takeaway'
+  | 'delivery'
+  | 'room_service'
+  | 'bar_counter'
+  | 'room_booking';
+
+export type OrderKind = 'menu' | 'room';
 
 export type OrderStatus =
   | 'Pending'
+  | 'New'
+  | 'Assigned'
   | 'Accepted'
   | 'Preparing'
   | 'Ready'
   | 'Served'
+  | 'Awaiting Payment Confirmation'
   | 'Completed'
-  | 'Cancelled';
+  | 'Cancelled'
+  | RoomOrderStatus;
 
-export type OrderPaymentStatus = 'unpaid' | 'partial' | 'paid';
+export type OrderPaymentStatus = 'unpaid' | 'partial' | 'paid' | 'refunded';
+
+export type OrderAssignmentMode = 'individual' | 'department_broadcast' | 'admin';
 
 export interface OrderItem {
   id: string;
   orderId?: string;
   productId?: string; // Linked InventoryProduct.id
-  menuItemId?: string; // Linked QRMenuItem.id
+  menuItemId?: string; // Linked MenuItem.id or QRMenuItem.id
+  categoryId?: string;
+  categoryName?: string;
+  departmentId?: string;
+  departmentName?: string;
   itemName: string;
   quantity: number;
   unitId?: string;
   unitName?: string;
   conversionToBase?: number;
   unitPrice: number;
+  officialUnitPrice?: number;
   costPerBase?: number;
   variant?: string;
   specialInstructions?: string;
   subtotal: number;
   isCustom?: boolean;
+  isRoomCharge?: boolean;
   stockDeducted?: boolean;
   baseUnitsDeducted?: number;
+  recipeIngredients?: MenuRecipeIngredient[];
+}
+
+export interface OrderDepartmentTask {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  departmentId: string;
+  departmentName: string;
+  branchId?: string;
+  itemIds: string[];
+  itemsSnapshot: OrderItem[];
+  status: 'Pending' | 'Claimed' | 'Preparing' | 'Ready' | 'Served' | 'Cancelled';
+  claimedByWorkerId?: string;
+  claimedByWorkerName?: string;
+  claimedAt?: string;
+  preparingAt?: string;
+  readyAt?: string;
+  servedAt?: string;
+  unresolvedRouting?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrderForwardingEntry {
+  id: string;
+  at: string;
+  forwardedById?: string;
+  forwardedByName?: string;
+  fromAttendantId?: string;
+  fromAttendantName?: string;
+  toAttendantId?: string;
+  toAttendantName?: string;
+  fromDepartmentId?: string;
+  fromDepartmentName?: string;
+  toDepartmentId?: string;
+  toDepartmentName?: string;
+  reason?: string;
+}
+
+export interface OrderPaymentEntry {
+  id: string;
+  amount: number;
+  method: string;
+  reference?: string;
+  receivedById?: string;
+  receivedByName?: string;
+  verifiedById?: string;
+  verifiedByName?: string;
+  verifiedAt?: string;
+  notes?: string;
+  paidAt: string;
+}
+
+export interface OrderRefundEntry {
+  id: string;
+  amount: number;
+  method?: string;
+  reason: string;
+  refundedById?: string;
+  refundedByName?: string;
+  at: string;
+}
+
+export interface OrderActivityEntry {
+  id: string;
+  at: string;
+  action: string;
+  summary: string;
+  actorId?: string;
+  actorName?: string;
+  actorRole?: string;
+  details?: Record<string, any>;
+}
+
+export interface OrderNotificationItem {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  eventType:
+    | 'order_created'
+    | 'order_assigned'
+    | 'order_claimed'
+    | 'order_accepted'
+    | 'order_forwarded'
+    | 'order_preparing'
+    | 'order_ready'
+    | 'order_served'
+    | 'payment_recorded'
+    | 'awaiting_payment_verification'
+    | 'order_completed'
+    | 'order_cancelled'
+    | 'order_refunded'
+    | 'room_checked_in'
+    | 'room_checked_out'
+    | 'unresolved_routing';
+  title: string;
+  message: string;
+  targetWorkerIds?: string[];
+  targetDepartmentIds?: string[];
+  targetOwner?: boolean;
+  branchId?: string;
+  readByActorIds?: string[];
+  createdAt: string;
 }
 
 export interface OrderStatusHistoryEntry {
@@ -727,27 +1006,55 @@ export interface OrderAppliedStockDeduction {
 export interface BusinessOrder {
   id: string;
   orderNumber: string;
+  clientRequestId?: string;
+  orderKind?: OrderKind;
   venueType: HospitalityVenueType;
   orderType: OrderType;
   status: OrderStatus;
+  roomStatus?: RoomOrderStatus;
+  branchId?: string;
+  branchName?: string;
+  assignmentMode?: OrderAssignmentMode;
+  assignedAttendantId?: string;
+  assignedAttendantName?: string;
+  claimedByWorkerId?: string;
+  claimedByWorkerName?: string;
   customerId?: string;
   customerName?: string;
   customerPhone?: string;
   tableNumber?: string;
   roomNumber?: string;
   deliveryAddress?: string;
-  staffId?: string;
-  staffName?: string;
+  staffId?: string; // Creator ID
+  staffName?: string; // Creator Name
+  createdByWorkerId?: string;
+  createdByWorkerName?: string;
   items: OrderItem[];
+  departmentTasks?: OrderDepartmentTask[];
+  forwardingHistory?: OrderForwardingEntry[];
+  paymentEntries?: OrderPaymentEntry[];
+  refundEntries?: OrderRefundEntry[];
+  activityHistory?: OrderActivityEntry[];
+  roomBooking?: RoomBookingDetails;
   subtotal: number;
   discountAmount: number;
+  discountApprovedBy?: string;
+  discountReason?: string;
   additionalCharges: number;
   deliveryFee: number;
   totalAmount: number;
   amountPaid: number;
+  refundedAmount?: number;
   balanceDue: number;
   paymentMethod?: string;
   paymentStatus: OrderPaymentStatus;
+  awaitingPaymentVerificationById?: string;
+  awaitingPaymentVerificationByName?: string;
+  awaitingPaymentVerificationAt?: string;
+  paymentVerifiedById?: string;
+  paymentVerifiedByName?: string;
+  paymentVerifiedAt?: string;
+  unresolvedRouting?: boolean;
   notes?: string;
   cancellationReason?: string;
   stockDeducted: boolean;
@@ -763,8 +1070,19 @@ export interface BusinessOrder {
   servedAt?: string;
   completedAt?: string;
   cancelledAt?: string;
+  syncState?: 'synced' | 'pending_offline' | 'failed';
+  version?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface OfflineOrderMutation {
+  id: string;
+  clientRequestId: string;
+  type: 'create_order' | 'status' | 'payment' | 'forward';
+  orderId: string;
+  payload: any;
+  createdAt: string;
 }
 
 export interface BusinessWorker {
@@ -780,11 +1098,23 @@ export interface BusinessWorker {
   salaryPeriod?: 'monthly' | 'weekly' | 'daily';
   workDays?: string; // e.g. "Mon - Sat"
   workHours?: string; // e.g. "8:00 AM - 5:00 PM"
-  role?: string; // e.g. "Cashier", "Store Keeper", "Sales Assistant"
+  role?: string; // e.g. "Waiter", "Cashier", "Receptionist", "Chef", "Bartender", "Manager"
   notes?: string;
+  isActive?: boolean;
+  branchId?: string;
+  branchName?: string;
+  departmentIds?: string[];
+  defaultAttendantId?: string;
+  defaultAttendantName?: string;
+  isAttendant?: boolean;
+  passwordConfigured?: boolean;
+  hasPinConfigured?: boolean;
+  inviteStatus?: 'pending' | 'active' | 'deactivated';
+  lastLoginAt?: string;
   guestPermissions?: StaffGuestPermissions;
   orderPermissions?: StaffOrderPermissions;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export type StaffAttendanceStatus = 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'left_early';
@@ -921,6 +1251,12 @@ export interface AppBackupData {
   guestRequests?: GuestSpecialRequest[];
   orders?: BusinessOrder[];
   deletedOrderIds?: string[];
+  branches?: BusinessBranch[];
+  departments?: BusinessDepartment[];
+  menuCategories?: MenuCategory[];
+  menuItems?: MenuItem[];
+  businessRooms?: BusinessRoom[];
+  orderNotifications?: OrderNotificationItem[];
 }
 
 export type SocialPlatform =
@@ -1259,6 +1595,18 @@ export interface BrivuUser {
   updatedAt?: string;
   syncedToCloudflare?: boolean;
   cloudflareStoredAt?: string;
+  isWorkerSession?: boolean;
+  workerId?: string;
+  businessOwnerEmail?: string;
+  workerRole?: string;
+  branchId?: string;
+  branchName?: string;
+  departmentIds?: string[];
+  defaultAttendantId?: string;
+  defaultAttendantName?: string;
+  workerPermissions?: StaffOrderPermissions;
+  guestPermissions?: StaffGuestPermissions;
+  isActive?: boolean;
 }
 
 export interface BrivuAuthSession {
@@ -1266,6 +1614,9 @@ export interface BrivuAuthSession {
   expiresAt: number;
   userEmail: string;
   sessionId?: string;
+  isWorkerSession?: boolean;
+  workerId?: string;
+  businessOwnerEmail?: string;
 }
 
 export interface BrivuActiveSessionInfo {

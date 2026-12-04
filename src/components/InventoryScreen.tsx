@@ -73,6 +73,8 @@ import {
   Truck,
   ArrowRightLeft,
   SlidersHorizontal,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   BusinessProfile,
@@ -102,8 +104,15 @@ import {
   StaffOrderPermissions,
 } from '../types';
 import { GUEST_PERMISSION_OPTIONS, DEFAULT_STAFF_GUEST_PERMISSIONS } from '../utils/guestHelpers';
-import { DEFAULT_STAFF_ORDER_PERMISSIONS, ORDER_PERMISSION_OPTIONS } from '../utils/orderHelpers';
+import {
+  DEFAULT_STAFF_ORDER_PERMISSIONS,
+  FULL_OWNER_ORDER_PERMISSIONS,
+  ORDER_PERMISSION_OPTIONS,
+  WORKER_ROLE_PRESETS,
+  getRolePresetPermissions,
+} from '../utils/orderHelpers';
 import { StorageService } from '../services/storage';
+import { CloudflareService } from '../services/cloudflareService';
 import { GoogleDriveService } from '../services/googleDriveService';
 import { AdMobService, ADMOB_UNITS } from '../services/admobService';
 import { AdMobNativeAd } from './AdMobNativeAd';
@@ -207,13 +216,31 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const isServicesMode = business?.businessType === 'services';
   const isHotelMode = business?.businessType === 'hotels-restaurant';
   const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
+  const actorCtx = StorageService.getActiveActorContext();
+  const isWorkerMode = !actorCtx.isOwner;
+  const isTabAllowedForActor = (tab: InventoryTab): boolean => {
+    if (!isWorkerMode) return true;
+    if (actorCtx.worker && actorCtx.worker.isActive === false) return false;
+    if (tab === 'orders') return true;
+    if (tab === 'workers') return Boolean(actorCtx.permissions.manageWorkers);
+    if (tab === 'report') return Boolean(actorCtx.permissions.viewReports);
+    if (tab === 'customers') {
+      return Boolean(
+        actorCtx.permissions.manageMenus ||
+          actorCtx.permissions.manageRooms ||
+          actorCtx.worker?.guestPermissions?.viewGuestRecords
+      );
+    }
+    return false;
+  };
 
   useEffect(() => {
-    const safeTab = (isSchoolMode || isServicesMode || isHotelMode) && initialTab === 'agents' ? 'workers' : initialTab;
+    const requestedSafe = (isSchoolMode || isServicesMode || isHotelMode) && initialTab === 'agents' ? 'workers' : initialTab;
+    const safeTab = isWorkerMode && !isTabAllowedForActor(requestedSafe) ? 'orders' : requestedSafe;
     setActiveTab(safeTab);
-    setCurrentCategory(resolveCategoryFromTab(safeTab, initialCategory));
+    setCurrentCategory(resolveCategoryFromTab(safeTab, isWorkerMode && !isTabAllowedForActor(requestedSafe) ? 'products' : initialCategory));
     setLocalEntryOrigin(entryOrigin);
-  }, [initialTab, initialCategory, entryOrigin, resetTick, isSchoolMode, isServicesMode, isHotelMode]);
+  }, [initialTab, initialCategory, entryOrigin, resetTick, isSchoolMode, isServicesMode, isHotelMode, isWorkerMode]);
 
   const getSectionMeta = (
     tab: InventoryTab
@@ -778,6 +805,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [workerOrderPermissions, setWorkerOrderPermissions] = useState<StaffOrderPermissions>(() => ({
     ...DEFAULT_STAFF_ORDER_PERMISSIONS,
   }));
+  const [workerBranchIdInput, setWorkerBranchIdInput] = useState<string>('');
+  const [workerDefaultAttendantIdInput, setWorkerDefaultAttendantIdInput] = useState<string>('');
+  const [workerIsAttendantInput, setWorkerIsAttendantInput] = useState<boolean>(false);
+  const [workerIsActiveInput, setWorkerIsActiveInput] = useState<boolean>(true);
+  const [workerLoginPasswordInput, setWorkerLoginPasswordInput] = useState<string>('');
+  const [workerLoginPinInput, setWorkerLoginPinInput] = useState<string>('');
+  const [workerRolePreset, setWorkerRolePreset] = useState<string>('');
+  const [branches] = useState(() => StorageService.getBranches());
   const [workerProfilePic, setWorkerProfilePic] = useState<string | undefined>(undefined);
   const [isUploadingWorkerPic, setIsUploadingWorkerPic] = useState<boolean>(false);
   const workerFileInputRef = useRef<HTMLInputElement>(null);
@@ -1180,7 +1215,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }
 
     const salaryNum = parseFloat(workerSalaryInput.replace(/,/g, '')) || 0;
+    const chosenBranch = branches.find((b) => b.id === workerBranchIdInput);
+    const chosenAttendant = workers.find((w) => w.id === workerDefaultAttendantIdInput);
+    const hospitalityFields = isHotelMode
+      ? {
+          guestPermissions: workerGuestPermissions,
+          orderPermissions: workerOrderPermissions,
+          branchId: workerBranchIdInput || undefined,
+          branchName: chosenBranch?.name || undefined,
+          defaultAttendantId: workerDefaultAttendantIdInput || undefined,
+          defaultAttendantName: chosenAttendant?.name || undefined,
+          isAttendant: workerIsAttendantInput,
+          isActive: workerIsActiveInput,
+        }
+      : {};
 
+    let savedRecord: BusinessWorker | undefined;
     if (editingWorkerId) {
       StorageService.updateWorker(editingWorkerId, {
         name: workerNameInput.trim(),
@@ -1196,15 +1246,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         workHours: workerWorkHoursInput.trim() || undefined,
         role: workerRoleInput.trim() || undefined,
         notes: workerNotesInput.trim() || undefined,
-        guestPermissions: isHotelMode ? workerGuestPermissions : undefined,
-        orderPermissions: isHotelMode ? workerOrderPermissions : undefined,
+        ...hospitalityFields,
       });
+      savedRecord = StorageService.getWorkers().find((w) => w.id === editingWorkerId);
       if (workerProfilePic && GoogleDriveService.isConnected()) {
         GoogleDriveService.syncStockQuietly().catch(() => {});
       }
       showToast(workerProfilePic ? 'Staff updated & photo backed up to Google Drive!' : 'Staff details updated!');
     } else {
-      StorageService.addWorker({
+      savedRecord = StorageService.addWorker({
         name: workerNameInput.trim(),
         phone: workerPhoneInput.trim(),
         email: workerEmailInput.trim() || undefined,
@@ -1218,13 +1268,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         workHours: workerWorkHoursInput.trim() || undefined,
         role: workerRoleInput.trim() || undefined,
         notes: workerNotesInput.trim() || undefined,
-        guestPermissions: isHotelMode ? workerGuestPermissions : undefined,
-        orderPermissions: isHotelMode ? workerOrderPermissions : undefined,
+        ...hospitalityFields,
       });
       if (workerProfilePic && GoogleDriveService.isConnected()) {
         GoogleDriveService.syncStockQuietly().catch(() => {});
       }
       showToast(workerProfilePic ? 'Staff added & photo saved to Google Drive!' : 'Staff member added!');
+    }
+
+    if (savedRecord && isHotelMode) {
+      CloudflareService.saveWorkerToD1(savedRecord, {
+        password: workerLoginPasswordInput.trim() || undefined,
+        pin: workerLoginPinInput.trim() || undefined,
+      }).catch(() => {});
     }
     AdMobService.showInterstitial('staff_saved');
 
@@ -1244,6 +1300,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setWorkerNotesInput('');
     setWorkerGuestPermissions({ ...DEFAULT_STAFF_GUEST_PERMISSIONS });
     setWorkerOrderPermissions({ ...DEFAULT_STAFF_ORDER_PERMISSIONS });
+    setWorkerBranchIdInput('');
+    setWorkerDefaultAttendantIdInput('');
+    setWorkerIsAttendantInput(false);
+    setWorkerIsActiveInput(true);
+    setWorkerLoginPasswordInput('');
+    setWorkerLoginPinInput('');
+    setWorkerRolePreset('');
     setShowAddWorkerForm(false);
     refreshData();
   };
@@ -1271,12 +1334,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ...DEFAULT_STAFF_ORDER_PERMISSIONS,
       ...(w.orderPermissions || {}),
     });
+    setWorkerBranchIdInput(w.branchId || '');
+    setWorkerDefaultAttendantIdInput(w.defaultAttendantId || '');
+    setWorkerIsAttendantInput(Boolean(w.isAttendant));
+    setWorkerIsActiveInput(w.isActive !== false);
+    setWorkerLoginPasswordInput('');
+    setWorkerLoginPinInput('');
+    setWorkerRolePreset('');
     setShowAddWorkerForm(true);
   };
 
   const handleDeleteWorker = (id: string, name: string) => {
     showConfirm(`Delete Staff Member ${name}?`, 'Are you sure you want to remove this staff profile?', () => {
       StorageService.deleteWorker(id);
+      if (isHotelMode) {
+        CloudflareService.deleteWorkerInD1(id).catch(() => {});
+      }
       refreshData();
       showToast('Staff member removed');
     });
@@ -1299,6 +1372,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setWorkerNotesInput('');
     setWorkerGuestPermissions({ ...DEFAULT_STAFF_GUEST_PERMISSIONS });
     setWorkerOrderPermissions({ ...DEFAULT_STAFF_ORDER_PERMISSIONS });
+    setWorkerBranchIdInput('');
+    setWorkerDefaultAttendantIdInput('');
+    setWorkerIsAttendantInput(false);
+    setWorkerIsActiveInput(true);
+    setWorkerLoginPasswordInput('');
+    setWorkerLoginPinInput('');
+    setWorkerRolePreset('');
     setShowAddWorkerForm(false);
   };
 
@@ -7311,56 +7391,111 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             />
           </div>
         )}
+        {/* RESTRICTED TAB NOTICE FOR WORKER MODE */}
+        {currentCategory !== null && isWorkerMode && !isTabAllowedForActor(activeTab) && (
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-7 text-center border border-amber-200 dark:border-amber-900/50 shadow-sm space-y-3 my-4">
+            <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+              <Lock className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+              Worker Mode — Restricted Section
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
+              Signed in as <span className="font-bold">{actorCtx.actorName}</span> ({actorCtx.actorRole}). Only authorized owners or managers can access this financial or inventory adjustment section.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setCurrentCategory('products');
+                setActiveTab('orders');
+              }}
+              className="px-4 py-2.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold transition cursor-pointer"
+            >
+              Open Orders Dispatch
+            </button>
+          </div>
+        )}
+
         {/* MAIN INVENTORY SCREEN BODY: PRODUCTS, MONEY, PEOPLE */}
         {currentCategory === null && (
           <div className="space-y-5 py-1 animate-fadeIn pb-8">
+            {isWorkerMode && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ShieldCheck className="w-5 h-5 text-[#0E6A33] dark:text-emerald-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                      Worker Mode · {actorCtx.actorName} ({actorCtx.actorRole})
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                      {actorCtx.branchName ? `Branch: ${actorCtx.branchName}` : 'Showing permitted staff sections only'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentCategory('products');
+                    setActiveTab('orders');
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-[#0E6A33] text-white text-xs font-bold shrink-0 cursor-pointer"
+                >
+                  Orders
+                </button>
+              </div>
+            )}
+
             {/* SECTION 1: PRODUCTS */}
             <div className="space-y-2.5">
               <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
                 {t('products_category', business?.language) || 'PRODUCTS'}
               </h2>
               <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-                <button
-                  id="btn-inv-card-stock"
-                  type="button"
-                  onClick={() => {
-                    setLocalEntryOrigin('inventory');
-                    setCurrentCategory('products');
-                    setActiveTab('stock');
-                  }}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <CategoryPhotoIcon
-                    kind="stock"
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt={typeConfig.inventoryLabels.stockTitle}
-                  />
-                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                    {business?.businessType ? typeConfig.inventoryLabels.stockTitle : (t('stock', business?.language) || 'Stock')}
-                  </span>
-                </button>
+                {!isWorkerMode && (
+                  <button
+                    id="btn-inv-card-stock"
+                    type="button"
+                    onClick={() => {
+                      setLocalEntryOrigin('inventory');
+                      setCurrentCategory('products');
+                      setActiveTab('stock');
+                    }}
+                    className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <CategoryPhotoIcon
+                      kind="stock"
+                      className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                      alt={typeConfig.inventoryLabels.stockTitle}
+                    />
+                    <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                      {business?.businessType ? typeConfig.inventoryLabels.stockTitle : (t('stock', business?.language) || 'Stock')}
+                    </span>
+                  </button>
+                )}
 
-                <button
-                  id="btn-inv-card-sales"
-                  type="button"
-                  onClick={() => {
-                    setLocalEntryOrigin('inventory');
-                    setCurrentCategory('products');
-                    setActiveTab('sales');
-                  }}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <CategoryPhotoIcon
-                    kind="sales"
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt="Sales"
-                  />
-                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                    {business?.businessType ? typeConfig.inventoryLabels.salesTitle : 'Sales'}
-                  </span>
-                </button>
+                {!isWorkerMode && (
+                  <button
+                    id="btn-inv-card-sales"
+                    type="button"
+                    onClick={() => {
+                      setLocalEntryOrigin('inventory');
+                      setCurrentCategory('products');
+                      setActiveTab('sales');
+                    }}
+                    className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <CategoryPhotoIcon
+                      kind="sales"
+                      className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                      alt="Sales"
+                    />
+                    <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                      {business?.businessType ? typeConfig.inventoryLabels.salesTitle : 'Sales'}
+                    </span>
+                  </button>
+                )}
 
-                {isHotelMode && (
+                {(isHotelMode || isWorkerMode) && (
                   <button
                     id="btn-inv-card-orders"
                     type="button"
@@ -7382,187 +7517,203 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </button>
                 )}
 
-                <button
-                  id="btn-inv-card-list"
-                  type="button"
-                  onClick={() => {
-                    setLocalEntryOrigin('inventory');
-                    setCurrentCategory('products');
-                    setActiveTab('shoppingList');
-                  }}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <CategoryPhotoIcon
-                    kind="shopping-list"
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt="List"
-                  />
-                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                    {business?.businessType ? typeConfig.inventoryLabels.shoppingTitle : 'List'}
-                  </span>
-                </button>
+                {!isWorkerMode && (
+                  <button
+                    id="btn-inv-card-list"
+                    type="button"
+                    onClick={() => {
+                      setLocalEntryOrigin('inventory');
+                      setCurrentCategory('products');
+                      setActiveTab('shoppingList');
+                    }}
+                    className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <CategoryPhotoIcon
+                      kind="shopping-list"
+                      className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                      alt="List"
+                    />
+                    <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                      {business?.businessType ? typeConfig.inventoryLabels.shoppingTitle : 'List'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
             {/* SECTION 2: MONEY */}
-            <div className="space-y-2.5">
-              <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
-                {t('money_category', business?.language) || 'MONEY'}
-              </h2>
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-                <button
-                  id="btn-inv-card-expenses"
-                  type="button"
-                  onClick={() => {
-                    setLocalEntryOrigin('inventory');
-                    setCurrentCategory('money');
-                    setActiveTab('expense');
-                  }}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <CategoryPhotoIcon
-                    kind="expenses"
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt={t('expenses', business?.language) || 'Expenses'}
-                  />
-                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                    {business?.businessType ? typeConfig.inventoryLabels.expensesTitle : (t('expenses', business?.language) || 'Expenses')}
-                  </span>
-                </button>
+            {(!isWorkerMode || actorCtx.permissions.viewReports) && (
+              <div className="space-y-2.5">
+                <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
+                  {t('money_category', business?.language) || 'MONEY'}
+                </h2>
+                <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                  {!isWorkerMode && (
+                    <button
+                      id="btn-inv-card-expenses"
+                      type="button"
+                      onClick={() => {
+                        setLocalEntryOrigin('inventory');
+                        setCurrentCategory('money');
+                        setActiveTab('expense');
+                      }}
+                      className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <CategoryPhotoIcon
+                        kind="expenses"
+                        className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                        alt={t('expenses', business?.language) || 'Expenses'}
+                      />
+                      <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                        {business?.businessType ? typeConfig.inventoryLabels.expensesTitle : (t('expenses', business?.language) || 'Expenses')}
+                      </span>
+                    </button>
+                  )}
 
-                <button
-                  id="btn-inv-card-debts"
-                  type="button"
-                  onClick={() => {
-                    setLocalEntryOrigin('inventory');
-                    setCurrentCategory('money');
-                    setActiveTab('debts');
-                  }}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <CategoryPhotoIcon
-                    kind={isSchoolMode ? 'fees' : 'debts'}
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt={typeConfig.inventoryLabels.debtsTitle}
-                  />
-                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                    {business?.businessType ? typeConfig.inventoryLabels.debtsTitle : (t('debtors', business?.language) || 'Debts')}
-                  </span>
-                </button>
+                  {!isWorkerMode && (
+                    <button
+                      id="btn-inv-card-debts"
+                      type="button"
+                      onClick={() => {
+                        setLocalEntryOrigin('inventory');
+                        setCurrentCategory('money');
+                        setActiveTab('debts');
+                      }}
+                      className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <CategoryPhotoIcon
+                        kind={isSchoolMode ? 'fees' : 'debts'}
+                        className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                        alt={typeConfig.inventoryLabels.debtsTitle}
+                      />
+                      <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                        {business?.businessType ? typeConfig.inventoryLabels.debtsTitle : (t('debtors', business?.language) || 'Debts')}
+                      </span>
+                    </button>
+                  )}
 
-                <button
-                  id="btn-inv-card-report"
-                  type="button"
-                  onClick={() => {
-                    setLocalEntryOrigin('inventory');
-                    setCurrentCategory('money');
-                    setActiveTab('report');
-                  }}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <CategoryPhotoIcon
-                    kind="report"
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt="Report"
-                  />
-                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                    {isTransportMode ? 'Reports' : 'Report'}
-                  </span>
-                </button>
+                  {isTabAllowedForActor('report') && (
+                    <button
+                      id="btn-inv-card-report"
+                      type="button"
+                      onClick={() => {
+                        setLocalEntryOrigin('inventory');
+                        setCurrentCategory('money');
+                        setActiveTab('report');
+                      }}
+                      className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <CategoryPhotoIcon
+                        kind="report"
+                        className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                        alt="Report"
+                      />
+                      <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                        {isTransportMode ? 'Reports' : 'Report'}
+                      </span>
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* SECTION 3: PEOPLE */}
-            <div className="space-y-2.5">
-              <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
-                {t('people_category', business?.language) || 'PEOPLE'}
-              </h2>
-              <div className={`grid ${isServicesMode || isHotelMode ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 sm:gap-3`}>
-                <button
-                  id="btn-inv-card-clients"
-                  type="button"
-                  onClick={() => {
-                    setLocalEntryOrigin('inventory');
-                    setCurrentCategory('people');
-                    setActiveTab('customers');
-                  }}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <CategoryPhotoIcon
-                    kind="clients"
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt={typeConfig.inventoryLabels.clientsTitle}
-                  />
-                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                    {business?.businessType ? typeConfig.inventoryLabels.clientsTitle : (t('clients', business?.language) || 'Clients')}
-                  </span>
-                </button>
+            {(!isWorkerMode || isTabAllowedForActor('customers') || isTabAllowedForActor('workers')) && (
+              <div className="space-y-2.5">
+                <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
+                  {t('people_category', business?.language) || 'PEOPLE'}
+                </h2>
+                <div className={`grid ${isServicesMode || isHotelMode ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 sm:gap-3`}>
+                  {isTabAllowedForActor('customers') && (
+                    <button
+                      id="btn-inv-card-clients"
+                      type="button"
+                      onClick={() => {
+                        setLocalEntryOrigin('inventory');
+                        setCurrentCategory('people');
+                        setActiveTab('customers');
+                      }}
+                      className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <CategoryPhotoIcon
+                        kind="clients"
+                        className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                        alt={typeConfig.inventoryLabels.clientsTitle}
+                      />
+                      <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                        {business?.businessType ? typeConfig.inventoryLabels.clientsTitle : (t('clients', business?.language) || 'Clients')}
+                      </span>
+                    </button>
+                  )}
 
-                {!isSchoolMode && !isServicesMode && !isHotelMode && (
-                  <button
-                    id="btn-inv-card-agent"
-                    type="button"
-                    onClick={() => {
-                      setLocalEntryOrigin('inventory');
-                      setCurrentCategory('people');
-                      setActiveTab('agents');
-                    }}
-                    className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                  >
-                    <CategoryPhotoIcon
-                      kind="agent"
-                      className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                      alt="Agent"
-                    />
-                    <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                      Agent
-                    </span>
-                  </button>
-                )}
+                  {!isWorkerMode && !isSchoolMode && !isServicesMode && !isHotelMode && (
+                    <button
+                      id="btn-inv-card-agent"
+                      type="button"
+                      onClick={() => {
+                        setLocalEntryOrigin('inventory');
+                        setCurrentCategory('people');
+                        setActiveTab('agents');
+                      }}
+                      className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <CategoryPhotoIcon
+                        kind="agent"
+                        className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                        alt="Agent"
+                      />
+                      <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                        Agent
+                      </span>
+                    </button>
+                  )}
 
-                {isSchoolMode && (
-                  <button
-                    id="btn-inv-card-classes"
-                    type="button"
-                    onClick={() => {
-                      setLocalEntryOrigin('inventory');
-                      setCurrentCategory('people');
-                      setActiveTab('classes');
-                    }}
-                    className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                  >
-                    <CategoryPhotoIcon
-                      kind="staff"
-                      className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                      alt="Classes & Teachers"
-                    />
-                    <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                      Classes & Teachers
-                    </span>
-                  </button>
-                )}
+                  {!isWorkerMode && isSchoolMode && (
+                    <button
+                      id="btn-inv-card-classes"
+                      type="button"
+                      onClick={() => {
+                        setLocalEntryOrigin('inventory');
+                        setCurrentCategory('people');
+                        setActiveTab('classes');
+                      }}
+                      className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <CategoryPhotoIcon
+                        kind="staff"
+                        className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                        alt="Classes & Teachers"
+                      />
+                      <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                        Classes & Teachers
+                      </span>
+                    </button>
+                  )}
 
-                <button
-                  id="btn-inv-card-staff"
-                  type="button"
-                  onClick={() => {
-                    setLocalEntryOrigin('inventory');
-                    setCurrentCategory('people');
-                    setActiveTab('workers');
-                  }}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <CategoryPhotoIcon
-                    kind="staff"
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt={typeConfig.inventoryLabels.staffTitle}
-                  />
-                  <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                    {business?.businessType ? typeConfig.inventoryLabels.staffTitle : 'Staff'}
-                  </span>
-                </button>
+                  {isTabAllowedForActor('workers') && (
+                    <button
+                      id="btn-inv-card-staff"
+                      type="button"
+                      onClick={() => {
+                        setLocalEntryOrigin('inventory');
+                        setCurrentCategory('people');
+                        setActiveTab('workers');
+                      }}
+                      className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <CategoryPhotoIcon
+                        kind="staff"
+                        className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                        alt={typeConfig.inventoryLabels.staffTitle}
+                      />
+                      <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                        {business?.businessType ? typeConfig.inventoryLabels.staffTitle : 'Staff'}
+                      </span>
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Native Advanced Ad below main inventory grids */}
             <div className="pt-2">
@@ -7577,7 +7728,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 2: SALES TAB (Screenshot 2)                                  */}
         {/* ==================================================================== */}
-        {currentCategory === 'products' && activeTab === 'sales' && (
+        {currentCategory === 'products' && activeTab === 'sales' && isTabAllowedForActor('sales') && (
           <div className="space-y-3 animate-fadeIn">
             {/* Top of Sales / Trip Income Page: Add Button */}
             <button
@@ -9132,7 +9283,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 3: STOCK TAB (Screenshot 3)                                  */}
         {/* ==================================================================== */}
-        {currentCategory === 'products' && activeTab === 'stock' && (
+        {currentCategory === 'products' && activeTab === 'stock' && isTabAllowedForActor('stock') && (
           <div className="space-y-2 animate-fadeIn pb-6">
             <YearFilterBar
               id="stock-year-filter"
@@ -9992,7 +10143,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 4: EXPENSES TAB                                              */}
         {/* ==================================================================== */}
-        {currentCategory === 'money' && activeTab === 'expense' && (
+        {currentCategory === 'money' && activeTab === 'expense' && isTabAllowedForActor('expense') && (
           <div className="space-y-3 animate-fadeIn pb-6">
             {/* Top of Expenses Page: Add Expense Button */}
             <button
@@ -10318,7 +10469,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 5: DEBTS & DEMANDS TAB                                       */}
         {/* ==================================================================== */}
-        {currentCategory === 'money' && activeTab === 'debts' && (
+        {currentCategory === 'money' && activeTab === 'debts' && isTabAllowedForActor('debts') && (
           <div className="space-y-3 animate-fadeIn">
             {/* Top of Debts Page: Add new debt Button */}
             <button
@@ -11730,7 +11881,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 7: SHOPPING LIST TAB                                         */}
         {/* ==================================================================== */}
-        {currentCategory === 'products' && activeTab === 'shoppingList' && (
+        {currentCategory === 'products' && activeTab === 'shoppingList' && isTabAllowedForActor('shoppingList') && (
           <div id="shopping-list-main-card" className="space-y-3 animate-fadeIn bg-white dark:bg-slate-900 p-2 rounded-2xl">
             {/* Header Title */}
             <div className="flex items-center justify-between bg-white dark:bg-slate-900 rounded-xl px-4 py-3 shadow-xs border border-sky-100 dark:border-slate-800">
@@ -12659,7 +12810,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 6: REPORT TAB                                                */}
         {/* ==================================================================== */}
-        {currentCategory === 'money' && activeTab === 'report' && (
+        {currentCategory === 'money' && activeTab === 'report' && isTabAllowedForActor('report') && (
           <div className="space-y-3.5 animate-fadeIn">
             {sales.length === 0 ? (
               <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 text-center border border-sky-100 dark:border-slate-800 shadow-lg space-y-3">
@@ -12897,6 +13048,49 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
               )}
             </div>
+
+            {isHotelMode && (() => {
+              const allHospitalityOrders = StorageService.getOrders();
+              const futureReserved = allHospitalityOrders.filter(
+                (o) => o.orderType === 'room_booking' && o.status === 'Reserved'
+              );
+              const collectedRoomRevenue = allHospitalityOrders
+                .filter((o) => o.orderType === 'room_booking' && o.salesRecorded)
+                .reduce((sum, o) => sum + (o.totalAmount || 0), 0);
+              const reservedPipelineTotal = futureReserved.reduce(
+                (sum, o) => sum + Math.max(0, (o.totalAmount || 0) - (o.amountPaid || 0)),
+                0
+              );
+              const reservedDeposits = futureReserved.reduce((sum, o) => sum + (o.amountPaid || 0), 0);
+              if (futureReserved.length === 0 && collectedRoomRevenue === 0) return null;
+              return (
+                <div className="bg-indigo-50/70 dark:bg-indigo-950/30 rounded-2xl p-3.5 border border-indigo-200 dark:border-indigo-900/50 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-300 block">
+                      Future Reserved Room Pipeline (Excluded from Sales)
+                    </span>
+                    <span className="text-base font-black text-indigo-950 dark:text-white font-mono tabular-nums">
+                      {currency} {reservedPipelineTotal.toLocaleString()}
+                    </span>
+                    <span className="block text-[10px] text-indigo-600/80 dark:text-indigo-300/80 mt-0.5">
+                      {futureReserved.length} upcoming reservation{futureReserved.length === 1 ? '' : 's'}
+                      {reservedDeposits > 0 ? ` · ${currency} ${reservedDeposits.toLocaleString()} deposit` : ''}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 block">
+                      Realized Room Stay Revenue
+                    </span>
+                    <span className="text-base font-black text-emerald-700 dark:text-emerald-300 font-mono tabular-nums">
+                      {currency} {collectedRoomRevenue.toLocaleString()}
+                    </span>
+                    <span className="block text-[10px] text-emerald-600/80 dark:text-emerald-400/80 mt-0.5">
+                      Counted only when verified &amp; completed
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* DAILY / PERIOD BREAKDOWN Chart Card */}
             <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-lg border border-sky-100 dark:border-slate-800 space-y-4">
@@ -13170,7 +13364,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 7.5: AGENTS TAB (Directory in Header Row 2)                 */}
         {/* ==================================================================== */}
-        {currentCategory === 'people' && activeTab === 'agents' && !isSchoolMode && !isServicesMode && !isHotelMode && (
+        {currentCategory === 'people' && activeTab === 'agents' && !isWorkerMode && !isSchoolMode && !isServicesMode && !isHotelMode && (
           <div className="space-y-3 animate-fadeIn pb-8">
             {/* Header Title & Actions Card */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-slate-900 rounded-2xl px-4 py-3.5 shadow-sm border border-sky-100 dark:border-slate-800">
@@ -13684,7 +13878,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 7B: WORKERS TAB (Top-level Staff Directory)                  */}
         {/* ==================================================================== */}
-        {currentCategory === 'people' && activeTab === 'workers' && (
+        {currentCategory === 'people' && activeTab === 'workers' && isTabAllowedForActor('workers') && (
           <div className="space-y-3 animate-fadeIn pb-8">
             {/* Header Title & Actions Card */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-slate-900 rounded-2xl px-4 py-3.5 shadow-sm border border-sky-100 dark:border-slate-800">
@@ -14123,6 +14317,141 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     />
                   </div>
 
+                  {/* Hospitality Staff Dispatch, Login, Branch & Permissions */}
+                  {isHotelMode && (
+                    <div className="sm:col-span-2 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-400" />
+                          <span>Worker Access, Branch &amp; Attendant Routing</span>
+                        </span>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={workerIsActiveInput}
+                            onChange={(e) => setWorkerIsActiveInput(e.target.checked)}
+                            className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                          />
+                          <span>{workerIsActiveInput ? 'Active' : 'Suspended'}</span>
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
+                            Role Preset
+                          </label>
+                          <select
+                            value={workerRolePreset}
+                            onChange={(e) => {
+                              const presetKey = e.target.value;
+                              setWorkerRolePreset(presetKey);
+                              if (presetKey) {
+                                const matched = WORKER_ROLE_PRESETS.find((p) => p === presetKey);
+                                if (matched) {
+                                  if (!workerRoleInput.trim()) setWorkerRoleInput(matched);
+                                  setWorkerOrderPermissions(getRolePresetPermissions(matched));
+                                  const lower = matched.toLowerCase();
+                                  if (
+                                    lower.includes('cashier') ||
+                                    lower.includes('manager') ||
+                                    lower.includes('attendant') ||
+                                    lower.includes('reception')
+                                  ) {
+                                    setWorkerIsAttendantInput(true);
+                                  }
+                                }
+                              }
+                            }}
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                          >
+                            <option value="">Custom Permissions</option>
+                            {WORKER_ROLE_PRESETS.map((p) => (
+                              <option key={p} value={p}>{p}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
+                            Assigned Branch
+                          </label>
+                          <select
+                            value={workerBranchIdInput}
+                            onChange={(e) => setWorkerBranchIdInput(e.target.value)}
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                          >
+                            <option value="">Main / All Branches</option>
+                            {branches.map((b) => (
+                              <option key={b.id} value={b.id}>{b.name}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
+                            Designated Cashier / Attendant
+                          </label>
+                          <select
+                            value={workerDefaultAttendantIdInput}
+                            onChange={(e) => setWorkerDefaultAttendantIdInput(e.target.value)}
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                          >
+                            <option value="">None (Use Broadcast / Manual)</option>
+                            {workers
+                              .filter((w) => w.id !== editingWorkerId && w.isActive !== false)
+                              .map((w) => (
+                                <option key={w.id} value={w.id}>
+                                  {w.name}{w.role ? ` (${w.role})` : ''}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+
+                        <div className="flex items-end pb-1">
+                          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={workerIsAttendantInput}
+                              onChange={(e) => setWorkerIsAttendantInput(e.target.checked)}
+                              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                            />
+                            <span>Can receive orders as Cashier / Attendant</span>
+                          </label>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
+                            Device Login Password {editingWorkerId ? '(Leave blank to keep)' : '(Optional)'}
+                          </label>
+                          <input
+                            type="password"
+                            value={workerLoginPasswordInput}
+                            onChange={(e) => setWorkerLoginPasswordInput(e.target.value)}
+                            placeholder="Min 6 chars for worker login"
+                            minLength={workerLoginPasswordInput ? 6 : undefined}
+                            maxLength={128}
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
+                            Quick Staff PIN (4-8 digits)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={workerLoginPinInput}
+                            onChange={(e) => setWorkerLoginPinInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 8))}
+                            placeholder="e.g. 1234"
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-semibold text-slate-800 dark:text-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Hospitality Guest Management Permissions */}
                   {isHotelMode && (
                     <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
@@ -14174,14 +14503,27 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   {/* Hospitality Orders Management Permissions */}
                   {isHotelMode && (
                     <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
                           <ClipboardList className="w-3.5 h-3.5 text-emerald-600" />
                           <span>Orders Management Permissions</span>
                         </span>
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                          Tap to allow or restrict
-                        </span>
+                        <div className="flex items-center gap-2 text-[10px] font-bold">
+                          <button
+                            type="button"
+                            onClick={() => setWorkerOrderPermissions({ ...FULL_OWNER_ORDER_PERMISSIONS })}
+                            className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                          >
+                            Allow All
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setWorkerOrderPermissions({ ...DEFAULT_STAFF_ORDER_PERMISSIONS })}
+                            className="text-slate-500 hover:underline cursor-pointer"
+                          >
+                            Reset Default
+                          </button>
+                        </div>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                         {ORDER_PERMISSION_OPTIONS.map((opt) => {
@@ -14577,7 +14919,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 8B: CLASSES & TEACHERS TAB (School Inventory People)       */}
         {/* ==================================================================== */}
-        {currentCategory === 'people' && activeTab === 'classes' && isSchoolMode && (
+        {currentCategory === 'people' && activeTab === 'classes' && isSchoolMode && !isWorkerMode && (
           <div className="space-y-3 animate-fadeIn pb-8">
             <SchoolClassesSection
               records={StorageService.getSectorRecords('school')}
@@ -14597,7 +14939,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {/* SECTION 8: CLIENTS TAB (Top-level Directory in Header)               */}
         {/* ==================================================================== */}
-        {currentCategory === 'people' && activeTab === 'customers' && (
+        {currentCategory === 'people' && activeTab === 'customers' && isTabAllowedForActor('customers') && (
           isHotelMode ? (
             <GuestManagementSection
               business={activeBusiness}

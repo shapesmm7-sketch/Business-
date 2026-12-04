@@ -54,10 +54,22 @@ import {
   BusinessOrder,
   StaffOrderPermissions,
   OrderPermissionKey,
+  BusinessBranch,
+  BusinessDepartment,
+  MenuCategory,
+  MenuItem,
+  BusinessRoom,
+  OrderNotificationItem,
+  OfflineOrderMutation,
 } from '../types';
 import { PushNotificationService } from './pushNotificationService';
 import { CloudflareService } from './cloudflareService';
 import { QRHostingService } from './qrHostingService';
+import {
+  DEFAULT_STAFF_ORDER_PERMISSIONS,
+  FULL_OWNER_ORDER_PERMISSIONS,
+  intervalsOverlap,
+} from '../utils/orderHelpers';
 import {
   formatInventoryStockLabel,
   getCostPerBaseUnit,
@@ -129,6 +141,13 @@ const STORAGE_KEYS = {
   GUEST_REQUESTS: 'brivu_guest_requests_v1',
   ORDERS: 'brivu_orders_v1',
   DELETED_ORDERS: 'brivu_deleted_orders_v1',
+  BRANCHES: 'brivu_branches_v1',
+  DEPARTMENTS: 'brivu_departments_v1',
+  MENU_CATEGORIES: 'brivu_menu_categories_v1',
+  MENU_ITEMS: 'brivu_menu_items_v1',
+  BUSINESS_ROOMS: 'brivu_business_rooms_v1',
+  ORDER_NOTIFICATIONS: 'brivu_order_notifications_v1',
+  OFFLINE_ORDER_QUEUE: 'brivu_offline_order_queue_v1',
 };
 
 export const ADMIN_LIFETIME_EMAILS = [
@@ -1380,6 +1399,12 @@ export const StorageService = {
       guestRequests: this.getGuestRequests(),
       orders: this.getOrders(),
       deletedOrderIds: this.getDeletedOrderIds(),
+      branches: this.getBranches(),
+      departments: this.getDepartments(),
+      menuCategories: this.getMenuCategories(),
+      menuItems: this.getMenuItems(),
+      businessRooms: this.getBusinessRooms(),
+      orderNotifications: this.getOrderNotifications(),
     };
   },
 
@@ -2340,6 +2365,42 @@ export const StorageService = {
           replaceExisting
         ).sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
         writeToStorage(STORAGE_KEYS.ORDERS, mergedOrders);
+      }
+      if (Array.isArray(backupData.branches) && backupData.branches.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.BRANCHES,
+          mergeByIdPreservingLocalNonMatching(this.getBranches(), backupData.branches, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.departments) && backupData.departments.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.DEPARTMENTS,
+          mergeByIdPreservingLocalNonMatching(readFromStorage<BusinessDepartment[]>(STORAGE_KEYS.DEPARTMENTS, []), backupData.departments, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.menuCategories) && backupData.menuCategories.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.MENU_CATEGORIES,
+          mergeByIdPreservingLocalNonMatching(this.getMenuCategories(), backupData.menuCategories, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.menuItems) && backupData.menuItems.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.MENU_ITEMS,
+          mergeByIdPreservingLocalNonMatching(this.getMenuItems(), backupData.menuItems, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.businessRooms) && backupData.businessRooms.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.BUSINESS_ROOMS,
+          mergeByIdPreservingLocalNonMatching(this.getBusinessRooms(), backupData.businessRooms, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.orderNotifications) && backupData.orderNotifications.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.ORDER_NOTIFICATIONS,
+          mergeByIdPreservingLocalNonMatching(this.getOrderNotifications(), backupData.orderNotifications, replaceExisting).slice(0, 150)
+        );
       }
       const recCount = Array.isArray(incomingReceipts) ? incomingReceipts.length : 0;
       const prodCount = Array.isArray(incomingProducts) ? incomingProducts.length : 0;
@@ -4843,11 +4904,12 @@ export const StorageService = {
     roomNumber: string,
     checkInDate: string,
     expectedCheckoutDate?: string,
-    excludeVisitId?: string
+    excludeVisitOrOrderId?: string
   ): {
     available: boolean;
     reason?: string;
     conflictVisitId?: string;
+    conflictOrderId?: string;
     conflictGuestName?: string;
   } {
     const cleanRoom = roomNumber.trim().toLowerCase();
@@ -4858,6 +4920,17 @@ export const StorageService = {
     const reqStart = checkInDate || new Date().toISOString().split('T')[0];
     const reqEnd = expectedCheckoutDate && expectedCheckoutDate >= reqStart ? expectedCheckoutDate : reqStart;
 
+    const registeredRooms = this.getBusinessRooms();
+    const matchingBizRoom = registeredRooms.find(
+      (r) => r.roomNumber.trim().toLowerCase() === cleanRoom || r.id.trim().toLowerCase() === cleanRoom || r.name.trim().toLowerCase() === cleanRoom
+    );
+    if (matchingBizRoom && matchingBizRoom.isAvailable === false) {
+      return {
+        available: false,
+        reason: `Room ${roomNumber} is currently marked unavailable in Room Management.`,
+      };
+    }
+
     const qrRooms = this.getRoomsQrItems();
     const matchingQrRoom = qrRooms.find((r) => r.name.trim().toLowerCase() === cleanRoom);
     if (matchingQrRoom && matchingQrRoom.isAvailable === false) {
@@ -4867,12 +4940,35 @@ export const StorageService = {
       };
     }
 
+    // Check active Room Orders first using accurate datetime intervals
+    const orders = this.getOrders();
+    for (const o of orders) {
+      if (excludeVisitOrOrderId && o.id === excludeVisitOrOrderId) continue;
+      if (o.orderKind !== 'room' && o.orderType !== 'room_booking') continue;
+      if (o.status === 'Checked Out' || o.status === 'Cancelled' || o.status === 'No Show') continue;
+      const ordRoomNum = (o.roomBooking?.roomNumber || o.roomNumber || '').trim().toLowerCase();
+      const ordRoomId = (o.roomBooking?.roomId || '').trim().toLowerCase();
+      if (ordRoomNum !== cleanRoom && (!matchingBizRoom || ordRoomId !== matchingBizRoom.id.trim().toLowerCase())) {
+        continue;
+      }
+      const oStart = o.roomBooking?.actualCheckInAt || o.roomBooking?.checkInAt;
+      const oEnd = o.roomBooking?.actualCheckoutAt || o.roomBooking?.expectedCheckoutAt;
+      if (oStart && oEnd && intervalsOverlap(reqStart, reqEnd, oStart, oEnd)) {
+        return {
+          available: false,
+          conflictOrderId: o.id,
+          conflictGuestName: o.customerName || 'Another Guest',
+          reason: `Room ${roomNumber} is already ${o.status} for ${o.customerName || 'another guest'} (${o.orderNumber}) during this period.`,
+        };
+      }
+    }
+
     const assignments = this.getGuestRoomAssignments();
     const visits = this.getGuestVisits();
     const customers = this.getCustomers();
 
     for (const a of assignments) {
-      if (excludeVisitId && a.visitId === excludeVisitId) continue;
+      if (excludeVisitOrOrderId && a.visitId === excludeVisitOrOrderId) continue;
       if (a.status !== 'Reserved' && a.status !== 'Occupied') continue;
       const assignedNum = (a.roomNumber || a.assignedRoom || '').trim().toLowerCase();
       if (!assignedNum || assignedNum !== cleanRoom) continue;
@@ -4882,20 +4978,20 @@ export const StorageService = {
         continue;
       }
 
-      const aStart = a.checkInDate || visit?.arrivalDate || reqStart;
-      const aEnd = a.expectedCheckoutDate && a.expectedCheckoutDate >= aStart
-        ? a.expectedCheckoutDate
-        : (visit?.expectedDepartureDate && visit.expectedDepartureDate >= aStart ? visit.expectedDepartureDate : aStart);
+      const aStart = (a.checkInDate || visit?.arrivalDate || reqStart).slice(0, 10);
+      const rawEnd = a.expectedCheckoutDate || visit?.expectedDepartureDate || aStart;
+      const aEnd = rawEnd >= aStart ? rawEnd.slice(0, 10) : aStart;
 
-      // Overlap check (note: checkout date == next check-in date is non-overlapping when multi-day stay ends that morning, unless both are 1-day stays on the exact same day)
-      const isSingleDayReq = reqStart === reqEnd;
+      const reqDateStart = reqStart.slice(0, 10);
+      const reqDateEnd = reqEnd.slice(0, 10);
+      const isSingleDayReq = reqDateStart === reqDateEnd;
       const isSingleDayExisting = aStart === aEnd;
       const overlaps =
         isSingleDayReq && isSingleDayExisting
-          ? reqStart === aStart
-          : reqStart < aEnd && reqEnd > aStart;
+          ? reqDateStart === aStart
+          : reqDateStart < aEnd && reqDateEnd > aStart;
 
-      if (overlaps || (visit?.status === 'Checked In' && reqStart <= aEnd)) {
+      if (overlaps || (visit?.status === 'Checked In' && reqDateStart <= aEnd)) {
         const guest = customers.find((c) => c.id === a.guestId);
         const guestName = visit?.guestNameSnapshot || guest?.name || 'another guest';
         return {
@@ -4985,17 +5081,9 @@ export const StorageService = {
     return ok;
   },
 
-  // --- UNIVERSAL HOSPITALITY ORDERS (Hotels, Restaurants, Bars) ---
+  // --- UNIVERSAL HOSPITALITY ORDERS, BRANCHES, DEPARTMENTS, MENU & ROOMS ---
   getDefaultStaffOrderPermissions(): StaffOrderPermissions {
-    return {
-      createOrders: true,
-      viewOrders: true,
-      acceptOrders: true,
-      updateOrderStatus: true,
-      cancelOrders: true,
-      completePayments: true,
-      printTicketsAndReceipts: true,
-    };
+    return { ...DEFAULT_STAFF_ORDER_PERMISSIONS };
   },
 
   hasWorkerOrderPermission(
@@ -5003,8 +5091,310 @@ export const StorageService = {
     permission: OrderPermissionKey
   ): boolean {
     if (!worker) return true;
+    if (worker.isActive === false) return false;
     if (!worker.orderPermissions) return true;
     return Boolean(worker.orderPermissions[permission]);
+  },
+
+  getActiveActorContext(): {
+    isOwner: boolean;
+    actorId: string;
+    actorName: string;
+    actorRole: string;
+    branchId?: string;
+    branchName?: string;
+    departmentIds: string[];
+    permissions: StaffOrderPermissions;
+    worker?: BusinessWorker;
+  } {
+    const authUser = this.getAuthUser();
+    if (authUser?.isWorkerSession && authUser.workerId) {
+      const liveWorker = this.getWorkers().find((w) => w.id === authUser.workerId);
+      const perms: StaffOrderPermissions = liveWorker?.orderPermissions
+        ? { ...DEFAULT_STAFF_ORDER_PERMISSIONS, ...liveWorker.orderPermissions }
+        : authUser.workerPermissions
+        ? { ...DEFAULT_STAFF_ORDER_PERMISSIONS, ...authUser.workerPermissions }
+        : { ...DEFAULT_STAFF_ORDER_PERMISSIONS };
+      return {
+        isOwner: false,
+        actorId: authUser.workerId,
+        actorName: liveWorker?.name || authUser.name || authUser.email,
+        actorRole: liveWorker?.role || authUser.workerRole || 'Staff',
+        branchId: liveWorker?.branchId || authUser.branchId,
+        branchName: liveWorker?.branchName || authUser.branchName,
+        departmentIds: liveWorker?.departmentIds || authUser.departmentIds || [],
+        permissions: perms,
+        worker: liveWorker,
+      };
+    }
+    const profile = this.getProfile();
+    return {
+      isOwner: true,
+      actorId: 'owner',
+      actorName: authUser?.name || profile?.name || 'Owner / Admin',
+      actorRole: 'Owner',
+      branchId: 'all',
+      departmentIds: [],
+      permissions: { ...FULL_OWNER_ORDER_PERMISSIONS },
+    };
+  },
+
+  hasCurrentActorPermission(permission: OrderPermissionKey): boolean {
+    const ctx = this.getActiveActorContext();
+    if (ctx.isOwner) return true;
+    if (ctx.worker && ctx.worker.isActive === false) return false;
+    return Boolean(ctx.permissions[permission]);
+  },
+
+  getBranches(): BusinessBranch[] {
+    const raw = readFromStorage<BusinessBranch[]>(STORAGE_KEYS.BRANCHES, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  saveBranch(branch: BusinessBranch): boolean {
+    const list = this.getBranches();
+    const idx = list.findIndex((b) => b.id === branch.id);
+    const next = idx >= 0 ? list.map((b) => (b.id === branch.id ? branch : b)) : [branch, ...list];
+    const ok = writeToStorage(STORAGE_KEYS.BRANCHES, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  saveBranches(branches: BusinessBranch[]): boolean {
+    return writeToStorage(STORAGE_KEYS.BRANCHES, branches);
+  },
+
+  deleteBranch(id: string): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.BRANCHES, this.getBranches().filter((b) => b.id !== id));
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  getDepartments(): BusinessDepartment[] {
+    const stored = readFromStorage<BusinessDepartment[]>(STORAGE_KEYS.DEPARTMENTS, []);
+    if (Array.isArray(stored) && stored.length > 0) {
+      return stored;
+    }
+    const now = new Date().toISOString();
+    const defaults: BusinessDepartment[] = [
+      { id: 'dept-kitchen', name: 'Kitchen', code: 'kitchen', isActive: true, createdAt: now, updatedAt: now },
+      { id: 'dept-bar', name: 'Bar', code: 'bar', isActive: true, createdAt: now, updatedAt: now },
+      { id: 'dept-counter', name: 'Restaurant Counter', code: 'counter', defaultFallback: true, isActive: true, createdAt: now, updatedAt: now },
+      { id: 'dept-reception', name: 'Hotel Reception', code: 'reception', isActive: true, createdAt: now, updatedAt: now },
+      { id: 'dept-room-service', name: 'Room Service', code: 'room_service', isActive: true, createdAt: now, updatedAt: now },
+    ];
+    writeToStorage(STORAGE_KEYS.DEPARTMENTS, defaults);
+    return defaults;
+  },
+
+  saveDepartment(dept: BusinessDepartment): boolean {
+    const list = this.getDepartments();
+    const cleanedList = dept.defaultFallback
+      ? list.map((d) => (d.id !== dept.id ? { ...d, defaultFallback: false } : d))
+      : list;
+    const idx = cleanedList.findIndex((d) => d.id === dept.id);
+    const next = idx >= 0 ? cleanedList.map((d) => (d.id === dept.id ? dept : d)) : [dept, ...cleanedList];
+    const ok = writeToStorage(STORAGE_KEYS.DEPARTMENTS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+    }
+    return ok;
+  },
+
+  saveDepartments(departments: BusinessDepartment[]): boolean {
+    return writeToStorage(STORAGE_KEYS.DEPARTMENTS, departments);
+  },
+
+  deleteDepartment(id: string): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.DEPARTMENTS, this.getDepartments().filter((d) => d.id !== id));
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+    }
+    return ok;
+  },
+
+  getMenuCategories(): MenuCategory[] {
+    const stored = readFromStorage<MenuCategory[]>(STORAGE_KEYS.MENU_CATEGORIES, []);
+    if (Array.isArray(stored) && stored.length > 0) {
+      return stored;
+    }
+    const now = new Date().toISOString();
+    const defaults: MenuCategory[] = [
+      { id: 'mcat-meals', name: 'Meals & Food', kind: 'food', sortOrder: 1, defaultDepartmentId: 'dept-kitchen', isActive: true, createdAt: now, updatedAt: now },
+      { id: 'mcat-alcohol', name: 'Beer, Wine & Spirits', kind: 'alcoholic_drink', sortOrder: 2, defaultDepartmentId: 'dept-bar', isActive: true, createdAt: now, updatedAt: now },
+      { id: 'mcat-soft-drinks', name: 'Soda, Water & Juice', kind: 'non_alcoholic_drink', sortOrder: 3, defaultDepartmentId: 'dept-bar', isActive: true, createdAt: now, updatedAt: now },
+      { id: 'mcat-snacks', name: 'Snacks & Breakfast', kind: 'snack', sortOrder: 4, defaultDepartmentId: 'dept-kitchen', isActive: true, createdAt: now, updatedAt: now },
+    ];
+    writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, defaults);
+    return defaults;
+  },
+
+  saveMenuCategory(cat: MenuCategory): boolean {
+    const list = this.getMenuCategories();
+    const idx = list.findIndex((c) => c.id === cat.id);
+    const next = idx >= 0 ? list.map((c) => (c.id === cat.id ? cat : c)) : [...list, cat];
+    const ok = writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+    }
+    return ok;
+  },
+
+  saveMenuCategories(categories: MenuCategory[]): boolean {
+    return writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, categories);
+  },
+
+  deleteMenuCategory(id: string): boolean {
+    return writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, this.getMenuCategories().filter((c) => c.id !== id));
+  },
+
+  getMenuItems(): MenuItem[] {
+    const raw = readFromStorage<MenuItem[]>(STORAGE_KEYS.MENU_ITEMS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  saveMenuItem(item: MenuItem): boolean {
+    const list = this.getMenuItems();
+    const idx = list.findIndex((m) => m.id === item.id);
+    const next = idx >= 0 ? list.map((m) => (m.id === item.id ? item : m)) : [item, ...list];
+    const ok = writeToStorage(STORAGE_KEYS.MENU_ITEMS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+    }
+    return ok;
+  },
+
+  saveMenuItems(items: MenuItem[]): boolean {
+    return writeToStorage(STORAGE_KEYS.MENU_ITEMS, items);
+  },
+
+  deleteMenuItem(id: string): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.MENU_ITEMS, this.getMenuItems().filter((m) => m.id !== id));
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+    }
+    return ok;
+  },
+
+  getBusinessRooms(): BusinessRoom[] {
+    const raw = readFromStorage<BusinessRoom[]>(STORAGE_KEYS.BUSINESS_ROOMS, []);
+    if (Array.isArray(raw) && raw.length > 0) {
+      return raw;
+    }
+    // Bootstrap seamlessly from any existing Rooms QR items if user already configured rooms
+    const qrRooms = this.getRoomsQrItems();
+    if (qrRooms.length > 0) {
+      const now = new Date().toISOString();
+      const mapped: BusinessRoom[] = qrRooms.map((qr) => ({
+        id: qr.id,
+        roomNumber: qr.name.replace(/^room\s+/i, '').trim() || qr.name,
+        name: qr.name,
+        roomType: qr.roomType || 'Standard',
+        overnightPrice: Number(qr.price) || 0,
+        shortStayPrice: Number(qr.shortStayPrice) || Math.round((Number(qr.price) || 0) * 0.5),
+        shortStayDurationHours: 4,
+        occupancy: qr.occupancy || '2 Guests',
+        amenities: Array.isArray(qr.amenities) ? qr.amenities : [],
+        photos: Array.isArray(qr.photos) ? qr.photos : [],
+        description: qr.description,
+        isAvailable: qr.isAvailable !== false,
+        linkedQrRoomId: qr.id,
+        createdAt: qr.createdAt || now,
+        updatedAt: now,
+      }));
+      writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, mapped);
+      return mapped;
+    }
+    return [];
+  },
+
+  saveBusinessRoom(room: BusinessRoom): boolean {
+    const list = this.getBusinessRooms();
+    const idx = list.findIndex((r) => r.id === room.id);
+    const next = idx >= 0 ? list.map((r) => (r.id === room.id ? room : r)) : [room, ...list];
+    const ok = writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+    }
+    return ok;
+  },
+
+  saveBusinessRooms(rooms: BusinessRoom[]): boolean {
+    return writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, rooms);
+  },
+
+  deleteBusinessRoom(id: string): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, this.getBusinessRooms().filter((r) => r.id !== id));
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+    }
+    return ok;
+  },
+
+  getOrderNotifications(): OrderNotificationItem[] {
+    const raw = readFromStorage<OrderNotificationItem[]>(STORAGE_KEYS.ORDER_NOTIFICATIONS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  addOrderNotification(notif: OrderNotificationItem): void {
+    const list = this.getOrderNotifications();
+    const deduped = [notif, ...list.filter((n) => n.id !== notif.id)].slice(0, 120);
+    writeToStorage(STORAGE_KEYS.ORDER_NOTIFICATIONS, deduped);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_order_notification', { detail: notif }));
+    }
+  },
+
+  saveOrderNotifications(list: OrderNotificationItem[]): void {
+    writeToStorage(STORAGE_KEYS.ORDER_NOTIFICATIONS, list.slice(0, 120));
+  },
+
+  markOrderNotificationsRead(ids: string[], actorId: string): void {
+    const set = new Set(ids);
+    const next = this.getOrderNotifications().map((n) => {
+      if (!set.has(n.id)) return n;
+      const readers = new Set(n.readByActorIds || []);
+      readers.add(actorId);
+      return { ...n, readByActorIds: Array.from(readers) };
+    });
+    writeToStorage(STORAGE_KEYS.ORDER_NOTIFICATIONS, next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_order_notification'));
+    }
+  },
+
+  getOfflineOrderQueue(): OfflineOrderMutation[] {
+    const raw = readFromStorage<OfflineOrderMutation[]>(STORAGE_KEYS.OFFLINE_ORDER_QUEUE, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  enqueueOfflineOrderMutation(item: OfflineOrderMutation): void {
+    const list = this.getOfflineOrderQueue();
+    const next = [...list.filter((q) => q.clientRequestId !== item.clientRequestId), item];
+    writeToStorage(STORAGE_KEYS.OFFLINE_ORDER_QUEUE, next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_offline_queue_changed', { detail: next.length }));
+    }
+  },
+
+  removeOfflineOrderMutation(id: string): void {
+    const next = this.getOfflineOrderQueue().filter((q) => q.id !== id && q.clientRequestId !== id);
+    writeToStorage(STORAGE_KEYS.OFFLINE_ORDER_QUEUE, next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_offline_queue_changed', { detail: next.length }));
+    }
+  },
+
+  updateOfflineOrderQueue(queue: OfflineOrderMutation[]): void {
+    writeToStorage(STORAGE_KEYS.OFFLINE_ORDER_QUEUE, queue);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_offline_queue_changed', { detail: queue.length }));
+    }
   },
 
   getOrders(): BusinessOrder[] {
@@ -5026,6 +5416,14 @@ export const StorageService = {
     const ok = writeToStorage(STORAGE_KEYS.ORDERS, next);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+    }
+    return ok;
+  },
+
+  saveOrders(orders: BusinessOrder[]): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.ORDERS, orders);
+    if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
     }
     return ok;
@@ -5728,6 +6126,13 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.GUEST_REQUESTS, []);
     writeToStorage(STORAGE_KEYS.ORDERS, []);
     writeToStorage(STORAGE_KEYS.DELETED_ORDERS, []);
+    writeToStorage(STORAGE_KEYS.BRANCHES, []);
+    writeToStorage(STORAGE_KEYS.DEPARTMENTS, []);
+    writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, []);
+    writeToStorage(STORAGE_KEYS.MENU_ITEMS, []);
+    writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, []);
+    writeToStorage(STORAGE_KEYS.ORDER_NOTIFICATIONS, []);
+    writeToStorage(STORAGE_KEYS.OFFLINE_ORDER_QUEUE, []);
   },
 
   /**

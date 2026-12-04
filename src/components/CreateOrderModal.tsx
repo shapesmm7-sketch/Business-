@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BedDouble,
+  Building2,
+  CalendarClock,
   Check,
   ClipboardList,
-  Layers,
+  Lock,
   MapPin,
   Minus,
   Package,
@@ -14,24 +17,34 @@ import {
   ShoppingBag,
   Trash2,
   User,
+  Users,
   Utensils,
   Wine,
   X,
 } from 'lucide-react';
 import {
+  BusinessBranch,
   BusinessOrder,
+  BusinessRoom,
+  BusinessWorker,
   Customer,
   HospitalityVenueType,
   InventoryProduct,
+  MenuCategory,
+  MenuItem,
+  MenuRecipeIngredient,
+  OrderAssignmentMode,
+  OrderKind,
   OrderType,
-  QRMenuItem,
-  RoomQrItem,
+  RoomBookingDetails,
+  RoomStayType,
 } from '../types';
 import { StorageService } from '../services/storage';
 import { OrderActor, OrderService } from '../services/orderService';
 import { formatCurrency } from '../utils/currencies';
 import {
   calculateOrderTotals,
+  calculateRoomBookingCharge,
   getDefaultOrderTypeForVenue,
   getVenueOrderCopy,
   getVenueOrderTypeOptions,
@@ -56,16 +69,23 @@ interface DraftOrderLine {
   key: string;
   productId?: string;
   menuItemId?: string;
+  categoryId?: string;
+  categoryName?: string;
+  departmentId?: string;
+  departmentName?: string;
   itemName: string;
   quantity: number;
   unitId?: string;
   unitName?: string;
   conversionToBase: number;
   unitPrice: number;
+  officialUnitPrice?: number;
   costPerBase: number;
   variant?: string;
   specialInstructions?: string;
+  recipeIngredients?: MenuRecipeIngredient[];
   isCustom?: boolean;
+  isRoomCharge?: boolean;
 }
 
 interface CreateOrderModalProps {
@@ -75,10 +95,35 @@ interface CreateOrderModalProps {
   customers: Customer[];
   products: InventoryProduct[];
   editingOrder?: BusinessOrder | null;
+  initialOrderKind?: OrderKind;
+  initialRoom?: BusinessRoom | null;
   actor?: OrderActor;
   onClose: () => void;
   onSaved: (order: BusinessOrder) => void;
   showToast: (msg: string) => void;
+}
+
+function toLocalDateTimeInputValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function defaultDatesForStay(stayType: RoomStayType, shortHours = 4): { checkIn: string; expectedOut: string } {
+  const start = new Date();
+  start.setMinutes(0, 0, 0);
+  const end = new Date(start.getTime());
+  if (stayType === 'short_stay') {
+    end.setHours(end.getHours() + Math.max(1, shortHours || 4));
+  } else if (stayType === 'hourly') {
+    end.setHours(end.getHours() + 2);
+  } else {
+    end.setDate(end.getDate() + 1);
+    end.setHours(11, 0, 0, 0);
+  }
+  return {
+    checkIn: toLocalDateTimeInputValue(start),
+    expectedOut: toLocalDateTimeInputValue(end),
+  };
 }
 
 export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
@@ -88,6 +133,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   customers,
   products,
   editingOrder,
+  initialOrderKind,
+  initialRoom,
   actor,
   onClose,
   onSaved,
@@ -98,9 +145,63 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const venueCopy = getVenueOrderCopy(effectiveVenue);
   const orderTypeOptions = useMemo(() => getVenueOrderTypeOptions(effectiveVenue), [effectiveVenue]);
 
+  const actorCtx = useMemo(() => (isOpen ? StorageService.getActiveActorContext() : null), [isOpen]);
+  const canOverridePrices = Boolean(
+    actorCtx?.isOwner || StorageService.hasCurrentActorPermission('overridePrices')
+  );
+  const canApplyDiscounts = Boolean(
+    actorCtx?.isOwner || StorageService.hasCurrentActorPermission('applyDiscounts')
+  );
+
+  const branches: BusinessBranch[] = useMemo(
+    () => (isOpen ? StorageService.getBranches().filter((b) => b.isActive !== false) : []),
+    [isOpen]
+  );
+  const workers: BusinessWorker[] = useMemo(
+    () => (isOpen ? StorageService.getWorkers().filter((w) => w.isActive !== false) : []),
+    [isOpen]
+  );
+  const menuCategories: MenuCategory[] = useMemo(
+    () => (isOpen ? StorageService.getMenuCategories().filter((c) => c.isActive !== false) : []),
+    [isOpen]
+  );
+  const catalogMenuItems: MenuItem[] = useMemo(() => {
+    if (!isOpen) return [];
+    const primary = StorageService.getMenuItems().filter((m) => m.isAvailable !== false);
+    if (primary.length > 0) return primary;
+    // Seamless fallback to legacy hosted QR menu items if formal catalog is still empty
+    const pages = StorageService.getHostedQRPages();
+    const first = pages[0];
+    if (!Array.isArray(first?.menuItems)) return [];
+    return first.menuItems
+      .filter((m) => m.isAvailable !== false)
+      .map((m) => ({
+        id: m.id,
+        categoryId: '',
+        categoryName: m.category || 'Menu',
+        name: m.name,
+        description: m.description,
+        price: Number(m.price) || 0,
+        photoUrl: m.photoUrl,
+        isAvailable: m.isAvailable !== false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }));
+  }, [isOpen]);
+
+  const businessRooms: BusinessRoom[] = useMemo(
+    () => (isOpen ? StorageService.getBusinessRooms() : []),
+    [isOpen]
+  );
+
+  const [orderKind, setOrderKind] = useState<OrderKind>('menu');
   const [orderType, setOrderType] = useState<OrderType>(() =>
     editingOrder?.orderType || getDefaultOrderTypeForVenue(effectiveVenue)
   );
+  const [branchId, setBranchId] = useState<string>('');
+  const [assignmentMode, setAssignmentMode] = useState<OrderAssignmentMode>('individual');
+  const [assignedAttendantId, setAssignedAttendantId] = useState<string>('');
+
   const [customerId, setCustomerId] = useState<string>(editingOrder?.customerId || '');
   const [customerName, setCustomerName] = useState<string>(editingOrder?.customerName || '');
   const [customerPhone, setCustomerPhone] = useState<string>(editingOrder?.customerPhone || '');
@@ -111,19 +212,24 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const [roomNumber, setRoomNumber] = useState<string>(editingOrder?.roomNumber || '');
   const [deliveryAddress, setDeliveryAddress] = useState<string>(editingOrder?.deliveryAddress || '');
 
-  const [discountAmount, setDiscountAmount] = useState<string>(
-    editingOrder?.discountAmount ? String(editingOrder.discountAmount) : ''
+  // Room booking fields
+  const [selectedRoomId, setSelectedRoomId] = useState<string>('');
+  const [stayType, setStayType] = useState<RoomStayType>('overnight');
+  const [checkInAt, setCheckInAt] = useState<string>(() => defaultDatesForStay('overnight').checkIn);
+  const [expectedCheckoutAt, setExpectedCheckoutAt] = useState<string>(
+    () => defaultDatesForStay('overnight').expectedOut
   );
-  const [additionalCharges, setAdditionalCharges] = useState<string>(
-    editingOrder?.additionalCharges ? String(editingOrder.additionalCharges) : ''
-  );
-  const [deliveryFee, setDeliveryFee] = useState<string>(
-    editingOrder?.deliveryFee ? String(editingOrder.deliveryFee) : ''
-  );
-  const [notes, setNotes] = useState<string>(editingOrder?.notes || '');
+  const [customRoomRate, setCustomRoomRate] = useState<string>('');
+
+  const [discountAmount, setDiscountAmount] = useState<string>('');
+  const [additionalCharges, setAdditionalCharges] = useState<string>('');
+  const [deliveryFee, setDeliveryFee] = useState<string>('');
+  const [notes, setNotes] = useState<string>('');
 
   const [lines, setLines] = useState<DraftOrderLine[]>([]);
-  const [sourceTab, setSourceTab] = useState<'stock' | 'menu' | 'custom'>('stock');
+  const [sourceTab, setSourceTab] = useState<'menu' | 'stock' | 'custom'>('menu');
+  const [menuCategoryFilter, setMenuCategoryFilter] = useState<string>('all');
+  const [selectedVariantByMenu, setSelectedVariantByMenu] = useState<Record<string, string>>({});
   const [itemSearch, setItemSearch] = useState<string>('');
   const [selectedUnitByProduct, setSelectedUnitByProduct] = useState<Record<string, string>>({});
   const [isScannerOpen, setIsScannerOpen] = useState<boolean>(false);
@@ -138,19 +244,34 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const [customVariant, setCustomVariant] = useState<string>('');
   const [customNote, setCustomNote] = useState<string>('');
 
-  const menuItems: QRMenuItem[] = useMemo(() => {
-    if (!isOpen) return [];
-    const pages = StorageService.getHostedQRPages();
-    const first = pages[0];
-    return Array.isArray(first?.menuItems) ? first.menuItems.filter((m) => m.isAvailable !== false) : [];
-  }, [isOpen]);
+  // Attendant candidates for assignment
+  const attendantCandidates = useMemo(
+    () =>
+      workers.filter(
+        (w) =>
+          (!branchId || !w.branchId || w.branchId === 'all' || w.branchId === branchId) &&
+          (w.isAttendant ||
+            (w.role || '').toLowerCase().includes('cashier') ||
+            (w.role || '').toLowerCase().includes('manager') ||
+            (w.role || '').toLowerCase().includes('reception') ||
+            (w.role || '').toLowerCase().includes('attendant') ||
+            Boolean(w.orderPermissions?.completePayments) ||
+            Boolean(w.orderPermissions?.recordPayments))
+      ),
+    [workers, branchId]
+  );
 
-  const roomsList: RoomQrItem[] = useMemo(() => {
-    if (!isOpen) return [];
-    return StorageService.getRoomsQrItems();
-  }, [isOpen]);
+  const selectedRoomObj = useMemo(
+    () =>
+      businessRooms.find(
+        (r) =>
+          (selectedRoomId && r.id === selectedRoomId) ||
+          (roomNumber && r.roomNumber.trim().toLowerCase() === roomNumber.trim().toLowerCase())
+      ) || null,
+    [businessRooms, selectedRoomId, roomNumber]
+  );
 
-  // Reset form cleanly when opened or editingOrder changes
+  // Reset form cleanly when opened
   useEffect(() => {
     if (!isOpen) return;
     setFormError(null);
@@ -158,6 +279,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     setItemSearch('');
     setCustomerSearch('');
     setShowCustomerDropdown(false);
+    setMenuCategoryFilter('all');
     setCustomName('');
     setCustomQty('1');
     setCustomUnit(effectiveVenue === 'bar' ? 'glass' : 'plate');
@@ -165,51 +287,180 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     setCustomVariant('');
     setCustomNote('');
 
+    const ctx = StorageService.getActiveActorContext();
+    const creatorWorker =
+      actor?.staffId ? workers.find((w) => w.id === actor.staffId) : ctx.worker;
+
     if (editingOrder) {
+      const kind: OrderKind =
+        editingOrder.orderKind === 'room' || editingOrder.orderType === 'room_booking' ? 'room' : 'menu';
+      setOrderKind(kind);
       setOrderType(editingOrder.orderType);
+      setBranchId(editingOrder.branchId || '');
+      setAssignmentMode(editingOrder.assignmentMode || 'individual');
+      setAssignedAttendantId(editingOrder.assignedAttendantId || '');
       setCustomerId(editingOrder.customerId || '');
       setCustomerName(editingOrder.customerName || '');
       setCustomerPhone(editingOrder.customerPhone || '');
       setTableNumber(editingOrder.tableNumber || '');
-      setRoomNumber(editingOrder.roomNumber || '');
+      setRoomNumber(editingOrder.roomNumber || editingOrder.roomBooking?.roomNumber || '');
       setDeliveryAddress(editingOrder.deliveryAddress || '');
       setDiscountAmount(editingOrder.discountAmount ? String(editingOrder.discountAmount) : '');
       setAdditionalCharges(editingOrder.additionalCharges ? String(editingOrder.additionalCharges) : '');
       setDeliveryFee(editingOrder.deliveryFee ? String(editingOrder.deliveryFee) : '');
       setNotes(editingOrder.notes || '');
+
+      if (editingOrder.roomBooking) {
+        setSelectedRoomId(editingOrder.roomBooking.roomId || '');
+        setStayType(editingOrder.roomBooking.stayType || 'overnight');
+        setCheckInAt(
+          editingOrder.roomBooking.checkInAt
+            ? toLocalDateTimeInputValue(new Date(editingOrder.roomBooking.checkInAt))
+            : defaultDatesForStay('overnight').checkIn
+        );
+        setExpectedCheckoutAt(
+          editingOrder.roomBooking.expectedCheckoutAt
+            ? toLocalDateTimeInputValue(new Date(editingOrder.roomBooking.expectedCheckoutAt))
+            : defaultDatesForStay('overnight').expectedOut
+        );
+        setCustomRoomRate(String(editingOrder.roomBooking.unitPriceUsed || ''));
+      }
+
       setLines(
         (editingOrder.items || []).map((it, idx) => ({
           key: it.id || `edit-${idx}`,
           productId: it.productId,
           menuItemId: it.menuItemId,
+          categoryId: it.categoryId,
+          categoryName: it.categoryName,
+          departmentId: it.departmentId,
+          departmentName: it.departmentName,
           itemName: it.itemName,
           quantity: it.quantity,
           unitId: it.unitId,
           unitName: it.unitName,
           conversionToBase: it.conversionToBase || 1,
           unitPrice: it.unitPrice,
+          officialUnitPrice: it.officialUnitPrice,
           costPerBase: it.costPerBase || 0,
           variant: it.variant,
           specialInstructions: it.specialInstructions,
+          recipeIngredients: it.recipeIngredients,
           isCustom: it.isCustom,
+          isRoomCharge: it.isRoomCharge,
         }))
       );
+      setSourceTab(catalogMenuItems.length > 0 ? 'menu' : products.length > 0 ? 'stock' : 'custom');
     } else {
-      setOrderType(getDefaultOrderTypeForVenue(effectiveVenue));
+      const targetKind: OrderKind = initialOrderKind || (initialRoom ? 'room' : 'menu');
+      setOrderKind(targetKind);
+      setOrderType(
+        targetKind === 'room' ? 'room_booking' : getDefaultOrderTypeForVenue(effectiveVenue)
+      );
+      const lockedBranch =
+        ctx.branchId && ctx.branchId !== 'all'
+          ? ctx.branchId
+          : branches.length === 1
+          ? branches[0].id
+          : '';
+      setBranchId(lockedBranch);
+
+      const defaultAttId = creatorWorker?.defaultAttendantId || '';
+      if (defaultAttId) {
+        setAssignmentMode('individual');
+        setAssignedAttendantId(defaultAttId);
+      } else {
+        setAssignmentMode(targetKind === 'room' ? 'individual' : 'department_broadcast');
+        setAssignedAttendantId('');
+      }
+
       setCustomerId('');
       setCustomerName('');
       setCustomerPhone('');
       setTableNumber('');
-      setRoomNumber('');
+      setRoomNumber(initialRoom?.roomNumber || '');
+      setSelectedRoomId(initialRoom?.id || businessRooms[0]?.id || '');
+      setStayType('overnight');
+      const dDates = defaultDatesForStay('overnight', initialRoom?.shortStayDurationHours);
+      setCheckInAt(dDates.checkIn);
+      setExpectedCheckoutAt(dDates.expectedOut);
+      setCustomRoomRate('');
       setDeliveryAddress('');
       setDiscountAmount('');
       setAdditionalCharges('');
       setDeliveryFee('');
       setNotes('');
       setLines([]);
-      setSourceTab(products.length > 0 ? 'stock' : menuItems.length > 0 ? 'menu' : 'custom');
+      setSourceTab(catalogMenuItems.length > 0 ? 'menu' : products.length > 0 ? 'stock' : 'custom');
     }
-  }, [isOpen, editingOrder, effectiveVenue]);
+  }, [isOpen, editingOrder, effectiveVenue, initialOrderKind, initialRoom]);
+
+  // Room booking pricing computation
+  const computedRoomCharge = useMemo(() => {
+    if (orderKind !== 'room') return null;
+    const roomRef = selectedRoomObj || {
+      overnightPrice: Number(customRoomRate) || 0,
+      shortStayPrice: Number(customRoomRate) || 0,
+      shortStayDurationHours: 4,
+      hourlyPrice: Number(customRoomRate) || 0,
+    };
+    const calc = calculateRoomBookingCharge({
+      room: roomRef,
+      stayType,
+      checkInAt: checkInAt ? new Date(checkInAt).toISOString() : new Date().toISOString(),
+      expectedCheckoutAt: expectedCheckoutAt
+        ? new Date(expectedCheckoutAt).toISOString()
+        : new Date(Date.now() + 86400000).toISOString(),
+    });
+    const effectiveRate =
+      canOverridePrices && customRoomRate.trim() !== '' && Number(customRoomRate) >= 0
+        ? roundCurrency(Number(customRoomRate))
+        : calc.officialRate;
+    return {
+      ...calc,
+      effectiveRate,
+      totalCharge: roundCurrency(effectiveRate * calc.unitsCount),
+    };
+  }, [orderKind, selectedRoomObj, stayType, checkInAt, expectedCheckoutAt, customRoomRate, canOverridePrices]);
+
+  // Real-time overlap validation for Room Orders
+  const roomConflictWarning = useMemo(() => {
+    if (!isOpen || orderKind !== 'room') return null;
+    const targetNum = selectedRoomObj?.roomNumber || roomNumber.trim();
+    if (!targetNum || !checkInAt || !expectedCheckoutAt) return null;
+    const res = StorageService.checkRoomAvailability(
+      targetNum,
+      new Date(checkInAt).toISOString(),
+      new Date(expectedCheckoutAt).toISOString(),
+      editingOrder?.id
+    );
+    return res.available ? null : res.reason || 'Room already booked in this time range.';
+  }, [isOpen, orderKind, selectedRoomObj, roomNumber, checkInAt, expectedCheckoutAt, editingOrder?.id]);
+
+  // Keep room charge line synced automatically when orderKind === 'room'
+  useEffect(() => {
+    if (!isOpen || orderKind !== 'room' || !computedRoomCharge) return;
+    const targetRoomLabel = selectedRoomObj?.roomNumber || roomNumber.trim() || 'Room';
+    const stayLabel =
+      stayType === 'short_stay' ? 'Short Stay' : stayType === 'hourly' ? 'Hourly Stay' : 'Overnight Stay';
+    const roomLine: DraftOrderLine = {
+      key: 'room-stay-primary',
+      itemName: `Room ${targetRoomLabel} · ${stayLabel}`,
+      quantity: computedRoomCharge.unitsCount,
+      unitName: stayType === 'overnight' ? 'night' : stayType === 'hourly' ? 'hour' : 'session',
+      conversionToBase: 1,
+      unitPrice: computedRoomCharge.effectiveRate,
+      officialUnitPrice: computedRoomCharge.officialRate,
+      costPerBase: 0,
+      variant: selectedRoomObj?.roomType,
+      isCustom: false,
+      isRoomCharge: true,
+    };
+    setLines((prev) => {
+      const extras = prev.filter((l) => !l.isRoomCharge);
+      return [roomLine, ...extras];
+    });
+  }, [isOpen, orderKind, selectedRoomObj, roomNumber, stayType, computedRoomCharge]);
 
   const filteredCustomers = useMemo(() => {
     const q = (customerSearch || customerName).trim().toLowerCase();
@@ -238,14 +489,22 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
   const filteredMenuItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
-    if (!q) return menuItems;
-    return menuItems.filter(
-      (m) =>
+    return catalogMenuItems.filter((m) => {
+      if (menuCategoryFilter !== 'all') {
+        const catIdMatch = m.categoryId === menuCategoryFilter;
+        const catNameMatch =
+          (m.categoryName || '').toLowerCase() ===
+          (menuCategories.find((c) => c.id === menuCategoryFilter)?.name || '').toLowerCase();
+        if (!catIdMatch && !catNameMatch) return false;
+      }
+      if (!q) return true;
+      return (
         m.name.toLowerCase().includes(q) ||
-        (m.category && m.category.toLowerCase().includes(q)) ||
+        (m.categoryName && m.categoryName.toLowerCase().includes(q)) ||
         (m.description && m.description.toLowerCase().includes(q))
-    );
-  }, [menuItems, itemSearch]);
+      );
+    });
+  }, [catalogMenuItems, itemSearch, menuCategoryFilter, menuCategories]);
 
   const addProductLine = (prod: InventoryProduct, unitIdOverride?: string) => {
     const sellable = getSellableUnits(prod);
@@ -259,7 +518,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
     setLines((prev) => {
       const existingIdx = prev.findIndex(
-        (l) => l.productId === prod.id && (l.unitId || '') === (unit?.id || '') && !l.specialInstructions
+        (l) => l.productId === prod.id && (l.unitId || '') === (unit?.id || '') && !l.specialInstructions && !l.isRoomCharge
       );
       if (existingIdx >= 0) {
         return prev.map((l, idx) =>
@@ -271,12 +530,14 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         {
           key: `line-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           productId: prod.id,
+          categoryId: prod.categoryId,
           itemName: prod.name,
           quantity: 1,
           unitId: unit?.id,
           unitName,
           conversionToBase: conv,
           unitPrice,
+          officialUnitPrice: unitPrice,
           costPerBase,
           variant: defaultVariant,
           isCustom: false,
@@ -286,9 +547,23 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     setFormError(null);
   };
 
-  const addMenuItemLine = (item: QRMenuItem) => {
+  const addMenuItemLine = (item: MenuItem) => {
+    const chosenVarName = selectedVariantByMenu[item.id] || '';
+    const chosenVariant =
+      Array.isArray(item.variants) && item.variants.length > 0
+        ? item.variants.find((v) => v.name === chosenVarName) || item.variants[0]
+        : undefined;
+    const officialPrice = roundCurrency(
+      Number(chosenVariant ? chosenVariant.price : item.price) || 0
+    );
+
     setLines((prev) => {
-      const existingIdx = prev.findIndex((l) => l.menuItemId === item.id && !l.specialInstructions);
+      const existingIdx = prev.findIndex(
+        (l) =>
+          l.menuItemId === item.id &&
+          (l.variant || '') === (chosenVariant?.name || '') &&
+          !l.specialInstructions
+      );
       if (existingIdx >= 0) {
         return prev.map((l, idx) =>
           idx === existingIdx ? { ...l, quantity: roundStockQty(l.quantity + 1) } : l
@@ -299,12 +574,21 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         {
           key: `menu-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           menuItemId: item.id,
+          productId: item.linkedProductId,
+          categoryId: item.categoryId,
+          categoryName: item.categoryName,
+          departmentId: item.departmentId,
+          departmentName: item.departmentName,
           itemName: item.name,
           quantity: 1,
-          unitName: 'serving',
-          conversionToBase: 1,
-          unitPrice: roundCurrency(Number(item.price) || 0),
+          unitId: item.linkedUnitId,
+          unitName: item.linkedUnitName || 'serving',
+          conversionToBase: item.conversionToBase || 1,
+          unitPrice: officialPrice,
+          officialUnitPrice: officialPrice,
           costPerBase: 0,
+          variant: chosenVariant?.name,
+          recipeIngredients: item.recipeIngredients,
           isCustom: false,
         },
       ];
@@ -333,6 +617,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         unitName: customUnit.trim() || 'item',
         conversionToBase: 1,
         unitPrice: roundCurrency(Math.max(0, price)),
+        officialUnitPrice: roundCurrency(Math.max(0, price)),
         costPerBase: 0,
         variant: customVariant.trim() || undefined,
         specialInstructions: customNote.trim() || undefined,
@@ -358,7 +643,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   };
 
   useUsbBarcodeScanner({
-    enabled: isOpen && !isScannerOpen,
+    enabled: isOpen && !isScannerOpen && orderKind === 'menu',
     onScan: handleBarcodeLookup,
   });
 
@@ -371,12 +656,14 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         const sellable = getSellableUnits(prod);
         const unit = sellable.find((u) => u.id === newUnitId);
         if (!unit) return line;
+        const p = getUnitSellingPrice(prod, unit);
         return {
           ...line,
           unitId: unit.id,
           unitName: unit.unitName,
           conversionToBase: unit.conversionToBase > 0 ? unit.conversionToBase : 1,
-          unitPrice: getUnitSellingPrice(prod, unit),
+          unitPrice: p,
+          officialUnitPrice: p,
         };
       })
     );
@@ -390,13 +677,14 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       deliveryFee: parseFloat(deliveryFee) || 0,
       orderType,
       amountPaid: editingOrder?.amountPaid || 0,
+      refundedAmount: editingOrder?.refundedAmount || 0,
     });
-  }, [lines, discountAmount, additionalCharges, deliveryFee, orderType, editingOrder?.amountPaid]);
+  }, [lines, discountAmount, additionalCharges, deliveryFee, orderType, editingOrder?.amountPaid, editingOrder?.refundedAmount]);
 
   const activeOrderTypeMeta = ORDER_TYPE_META[orderType];
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (isSubmitting) return;
     setFormError(null);
 
@@ -405,50 +693,113 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       return;
     }
 
+    let roomBookingPayload: RoomBookingDetails | undefined;
+    let finalRoomNumber = orderType === 'room_service' ? roomNumber.trim() || undefined : undefined;
+
+    if (orderKind === 'room') {
+      const targetRoomNum = selectedRoomObj?.roomNumber || roomNumber.trim();
+      if (!targetRoomNum) {
+        setFormError('Select or enter a Room Number for this room booking.');
+        return;
+      }
+      if (!checkInAt || !expectedCheckoutAt || new Date(expectedCheckoutAt) <= new Date(checkInAt)) {
+        setFormError('Expected Check-Out time must be after Check-In time.');
+        return;
+      }
+      if (roomConflictWarning) {
+        setFormError(roomConflictWarning);
+        return;
+      }
+      finalRoomNumber = targetRoomNum;
+      roomBookingPayload = {
+        roomId: selectedRoomObj?.id || `room-ad-hoc-${targetRoomNum}`,
+        roomNumber: targetRoomNum,
+        roomName: selectedRoomObj?.name || `Room ${targetRoomNum}`,
+        stayType,
+        checkInAt: new Date(checkInAt).toISOString(),
+        expectedCheckoutAt: new Date(expectedCheckoutAt).toISOString(),
+        guestsCount:
+          editingOrder?.roomBooking?.guestsCount ||
+          Math.max(1, parseInt(String(selectedRoomObj?.occupancy || '1'), 10) || 1),
+        officialRate: computedRoomCharge?.officialRate || 0,
+        unitPriceUsed: computedRoomCharge?.effectiveRate || 0,
+        unitsCount: computedRoomCharge?.unitsCount || 1,
+        totalStayPrice: computedRoomCharge?.totalCharge || 0,
+        pricingRuleApplied: computedRoomCharge?.pricingRuleApplied || '',
+      };
+    }
+
+    const chosenBranch = branches.find((b) => b.id === branchId);
+    const chosenAttendant = workers.find((w) => w.id === assignedAttendantId);
+
     setIsSubmitting(true);
     try {
       const payload = {
         venueType: effectiveVenue,
-        orderType,
+        orderKind,
+        orderType: orderKind === 'room' ? ('room_booking' as OrderType) : orderType,
+        branchId: chosenBranch?.id || (actorCtx?.branchId && actorCtx.branchId !== 'all' ? actorCtx.branchId : undefined),
+        branchName: chosenBranch?.name || actorCtx?.branchName,
+        assignmentMode,
+        assignedAttendantId: assignmentMode === 'individual' ? chosenAttendant?.id : undefined,
+        assignedAttendantName: assignmentMode === 'individual' ? chosenAttendant?.name : undefined,
         customerId: customerId || undefined,
         customerName: customerName.trim() || undefined,
         customerPhone: customerPhone.trim() || undefined,
         tableNumber:
-          orderType === 'dine_in' || orderType === 'bar_counter' ? tableNumber.trim() || undefined : undefined,
-        roomNumber: orderType === 'room_service' ? roomNumber.trim() || undefined : undefined,
-        deliveryAddress: orderType === 'delivery' ? deliveryAddress.trim() || undefined : undefined,
+          orderKind === 'menu' && (orderType === 'dine_in' || orderType === 'bar_counter')
+            ? tableNumber.trim() || undefined
+            : undefined,
+        roomNumber: finalRoomNumber,
+        deliveryAddress:
+          orderKind === 'menu' && orderType === 'delivery' ? deliveryAddress.trim() || undefined : undefined,
+        roomBooking: roomBookingPayload,
         items: lines.map((l) => ({
           productId: l.productId,
           menuItemId: l.menuItemId,
+          categoryId: l.categoryId,
+          categoryName: l.categoryName,
+          departmentId: l.departmentId,
+          departmentName: l.departmentName,
           itemName: l.itemName,
           quantity: l.quantity,
           unitId: l.unitId,
           unitName: l.unitName,
           conversionToBase: l.conversionToBase,
           unitPrice: l.unitPrice,
+          officialUnitPrice: l.officialUnitPrice,
           costPerBase: l.costPerBase,
           variant: l.variant,
           specialInstructions: l.specialInstructions,
+          recipeIngredients: l.recipeIngredients,
           isCustom: l.isCustom,
+          isRoomCharge: l.isRoomCharge,
         })),
-        discountAmount: parseFloat(discountAmount) || 0,
+        discountAmount: canApplyDiscounts ? parseFloat(discountAmount) || 0 : editingOrder?.discountAmount || 0,
         additionalCharges: parseFloat(additionalCharges) || 0,
-        deliveryFee: orderType === 'delivery' ? parseFloat(deliveryFee) || 0 : 0,
+        deliveryFee: orderKind === 'menu' && orderType === 'delivery' ? parseFloat(deliveryFee) || 0 : 0,
         notes: notes.trim() || undefined,
         actor,
       };
 
       const res = editingOrder
-        ? OrderService.updatePendingOrder(editingOrder.id, payload)
-        : OrderService.createOrder(payload);
+        ? await OrderService.updatePendingOrder(editingOrder.id, payload)
+        : await OrderService.createOrder(payload);
 
       if (!res.success || !res.order) {
         setFormError(res.error || 'Could not save order.');
-        setIsSubmitting(false);
         return;
       }
 
-      showToast(editingOrder ? `Updated order #${res.order.orderNumber}` : `Created order #${res.order.orderNumber}`);
+      if ('queuedOffline' in res && res.queuedOffline) {
+        showToast(`Saved #${res.order.orderNumber} offline — will auto-sync when online.`);
+      } else {
+        showToast(
+          editingOrder
+            ? `Updated order #${res.order.orderNumber}`
+            : `Created order #${res.order.orderNumber}`
+        );
+      }
       onSaved(res.order);
       onClose();
     } finally {
@@ -465,11 +816,19 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0 bg-white dark:bg-slate-900">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 flex items-center justify-center shrink-0">
-              <ClipboardList className="w-5 h-5 text-[#0E6A33] dark:text-emerald-400" />
+              {orderKind === 'room' ? (
+                <BedDouble className="w-5 h-5 text-[#0E6A33] dark:text-emerald-400" />
+              ) : (
+                <ClipboardList className="w-5 h-5 text-[#0E6A33] dark:text-emerald-400" />
+              )}
             </div>
             <div className="min-w-0">
               <h3 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
-                {isEditing ? `Edit Order #${editingOrder?.orderNumber}` : 'Create New Order'}
+                {isEditing
+                  ? `Edit Order #${editingOrder?.orderNumber}`
+                  : orderKind === 'room'
+                  ? 'New Room Booking Order'
+                  : 'Create New Order'}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {venueCopy.stationLabel} · {venueCopy.prepLabel}
@@ -488,125 +847,355 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
         <form onSubmit={handleSubmit} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 bg-slate-50/70 dark:bg-slate-950/40">
           {formError && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
-              {formError}
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{formError}</span>
             </div>
           )}
 
-          {/* 1. Order Type & Location */}
+          {/* 0. Order Kind & Branch / Assignment Routing */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                1. Order Type & Destination
-              </span>
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 capitalize">
-                {effectiveVenue} Mode
-              </span>
-            </div>
+            {!isEditing && (
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderKind('menu');
+                    if (orderType === 'room_booking') {
+                      setOrderType(getDefaultOrderTypeForVenue(effectiveVenue));
+                    }
+                    setLines((prev) => prev.filter((l) => !l.isRoomCharge));
+                    setFormError(null);
+                  }}
+                  className={`py-2 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    orderKind === 'menu'
+                      ? 'bg-white dark:bg-slate-900 text-[#0E6A33] dark:text-emerald-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Utensils className="w-4 h-4" />
+                  <span>Menu / Bar Order</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderKind('room');
+                    setOrderType('room_booking');
+                    if (!selectedRoomId && businessRooms.length > 0) {
+                      setSelectedRoomId(businessRooms[0].id);
+                      setRoomNumber(businessRooms[0].roomNumber);
+                    }
+                    setFormError(null);
+                  }}
+                  className={`py-2 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    orderKind === 'room'
+                      ? 'bg-white dark:bg-slate-900 text-[#0E6A33] dark:text-emerald-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <BedDouble className="w-4 h-4" />
+                  <span>Room Order / Booking</span>
+                </button>
+              </div>
+            )}
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {orderTypeOptions.map((opt) => {
-                const active = orderType === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      setOrderType(opt.id);
-                      setFormError(null);
-                    }}
-                    className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                      active
-                        ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-xs'
-                        : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
-                    }`}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {branches.length > 0 && (
+                <div>
+                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 mb-1">
+                    <Building2 className="w-3 h-3" />
+                    <span>Branch</span>
+                  </label>
+                  <select
+                    value={branchId}
+                    disabled={Boolean(!actorCtx?.isOwner && actorCtx?.branchId && actorCtx.branchId !== 'all')}
+                    onChange={(e) => setBranchId(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold disabled:opacity-70"
                   >
-                    {opt.id === 'room_service' && <BedDouble className="w-3.5 h-3.5 shrink-0" />}
-                    {opt.id === 'bar_counter' && <Wine className="w-3.5 h-3.5 shrink-0" />}
-                    {opt.id === 'dine_in' && <Utensils className="w-3.5 h-3.5 shrink-0" />}
-                    {opt.id === 'takeaway' && <ShoppingBag className="w-3.5 h-3.5 shrink-0" />}
-                    {opt.id === 'delivery' && <MapPin className="w-3.5 h-3.5 shrink-0" />}
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
+                    <option value="">Main / Default Branch</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 mb-1">
+                  <Users className="w-3 h-3" />
+                  <span>Dispatch Routing Mode</span>
+                </label>
+                <select
+                  value={assignmentMode}
+                  onChange={(e) => setAssignmentMode(e.target.value as OrderAssignmentMode)}
+                  className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                >
+                  <option value="individual">Designated Cashier / Attendant</option>
+                  <option value="department_broadcast">Department Queue Broadcast (Claim)</option>
+                  <option value="admin">Unassigned / Manager Desk</option>
+                </select>
+              </div>
+
+              {assignmentMode === 'individual' && (
+                <div>
+                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                    Assigned Cashier / Attendant
+                  </label>
+                  <select
+                    value={assignedAttendantId}
+                    onChange={(e) => setAssignedAttendantId(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                  >
+                    <option value="">Auto-resolve default attendant</option>
+                    {attendantCandidates.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} ({w.role || 'Attendant'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
-
-            {/* Conditional Destination Field */}
-            {activeOrderTypeMeta?.locationField === 'roomNumber' && (
-              <div className="space-y-2 pt-1">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                  {activeOrderTypeMeta.locationLabel} <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  value={roomNumber}
-                  onChange={(e) => setRoomNumber(e.target.value)}
-                  placeholder={activeOrderTypeMeta.locationPlaceholder}
-                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                />
-                {roomsList.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {roomsList.slice(0, 10).map((room) => {
-                      const label = room.name;
-                      const selected = roomNumber.trim().toLowerCase() === label.trim().toLowerCase();
-                      return (
-                        <button
-                          key={room.id}
-                          type="button"
-                          onClick={() => setRoomNumber(label)}
-                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
-                            selected
-                              ? 'bg-emerald-600 text-white border-emerald-600'
-                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {activeOrderTypeMeta?.locationField === 'tableNumber' && (
-              <div className="space-y-1.5 pt-1">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                  {activeOrderTypeMeta.locationLabel}{' '}
-                  {orderType === 'dine_in' ? <span className="text-rose-500">*</span> : null}
-                </label>
-                <input
-                  type="text"
-                  value={tableNumber}
-                  onChange={(e) => setTableNumber(e.target.value)}
-                  placeholder={activeOrderTypeMeta.locationPlaceholder}
-                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                />
-              </div>
-            )}
-
-            {activeOrderTypeMeta?.locationField === 'deliveryAddress' && (
-              <div className="space-y-1.5 pt-1">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                  {activeOrderTypeMeta.locationLabel} <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  value={deliveryAddress}
-                  onChange={(e) => setDeliveryAddress(e.target.value)}
-                  placeholder={activeOrderTypeMeta.locationPlaceholder}
-                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                />
-              </div>
-            )}
           </div>
 
-          {/* 2. Customer Information (Optional for walk-in) */}
+          {/* 1A. Room Booking Panel (when orderKind === 'room') */}
+          {orderKind === 'room' ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  1. Room Selection & Stay Schedule
+                </span>
+                {computedRoomCharge?.pricingRuleApplied && (
+                  <span className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                    {computedRoomCharge.pricingRuleApplied}
+                  </span>
+                )}
+              </div>
+
+              {businessRooms.length > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-40 overflow-y-auto pr-0.5">
+                  {businessRooms.map((r) => {
+                    const active = selectedRoomId === r.id;
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        disabled={r.isAvailable === false}
+                        onClick={() => {
+                          setSelectedRoomId(r.id);
+                          setRoomNumber(r.roomNumber);
+                          const d = defaultDatesForStay(stayType, r.shortStayDurationHours);
+                          setCheckInAt(d.checkIn);
+                          setExpectedCheckoutAt(d.expectedOut);
+                          setCustomRoomRate('');
+                        }}
+                        className={`p-2.5 rounded-xl border text-left transition cursor-pointer disabled:opacity-40 ${
+                          active
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 border-[#0E6A33] ring-1 ring-[#0E6A33]'
+                            : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        <div className="text-xs font-black text-slate-900 dark:text-white truncate">
+                          Room {r.roomNumber} · {r.roomType || 'Standard'}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                          Night: {formatCurrency(r.overnightPrice, currency)}
+                        </div>
+                        {r.shortStayPrice > 0 && (
+                          <div className="text-[10px] text-emerald-700 dark:text-emerald-300 tabular-nums">
+                            Short ({r.shortStayDurationHours || 4}h): {formatCurrency(r.shortStayPrice, currency)}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    Room Number <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={roomNumber}
+                    onChange={(e) => setRoomNumber(e.target.value)}
+                    placeholder="e.g. 101"
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                  />
+                </div>
+              )}
+
+              {/* Stay Type Selector */}
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'overnight', label: 'Overnight Stay' },
+                    { id: 'short_stay', label: 'Short Stay (Day Rest)' },
+                    { id: 'hourly', label: 'Hourly Stay' },
+                  ] as { id: RoomStayType; label: string }[]
+                ).map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => {
+                      setStayType(st.id);
+                      const d = defaultDatesForStay(st.id, selectedRoomObj?.shortStayDurationHours);
+                      setCheckInAt(d.checkIn);
+                      setExpectedCheckoutAt(d.expectedOut);
+                      setCustomRoomRate('');
+                    }}
+                    className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                      stayType === st.id
+                        ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Dates & Optional Rate Override */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 mb-1">
+                    <CalendarClock className="w-3 h-3" />
+                    <span>Check-In Date & Time</span>
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={checkInAt}
+                    onChange={(e) => setCheckInAt(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 mb-1">
+                    <CalendarClock className="w-3 h-3" />
+                    <span>Expected Check-Out</span>
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={expectedCheckoutAt}
+                    onChange={(e) => setExpectedCheckoutAt(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 mb-1">
+                    {!canOverridePrices && <Lock className="w-3 h-3 text-amber-500" />}
+                    <span>Rate / Unit ({currency})</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    readOnly={!canOverridePrices}
+                    value={canOverridePrices && customRoomRate !== '' ? customRoomRate : computedRoomCharge?.effectiveRate ?? 0}
+                    onChange={(e) => setCustomRoomRate(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold tabular-nums read-only:opacity-80"
+                  />
+                </div>
+              </div>
+
+              {roomConflictWarning && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{roomConflictWarning}</span>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* 1B. Menu Order Type & Destination */
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  1. Order Type & Destination
+                </span>
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 capitalize">
+                  {effectiveVenue} Mode
+                </span>
+              </div>
+
+
+
+              {activeOrderTypeMeta?.locationField === 'roomNumber' && (
+                <div className="space-y-2 pt-1">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                    {activeOrderTypeMeta.locationLabel} <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={roomNumber}
+                    onChange={(e) => setRoomNumber(e.target.value)}
+                    placeholder={activeOrderTypeMeta.locationPlaceholder}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                  {businessRooms.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {businessRooms.slice(0, 10).map((room) => {
+                        const selected =
+                          roomNumber.trim().toLowerCase() === room.roomNumber.trim().toLowerCase();
+                        return (
+                          <button
+                            key={room.id}
+                            type="button"
+                            onClick={() => setRoomNumber(room.roomNumber)}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                              selected
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            Room {room.roomNumber}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeOrderTypeMeta?.locationField === 'tableNumber' && (
+                <div className="space-y-1.5 pt-1">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                    {activeOrderTypeMeta.locationLabel}{' '}
+                    {orderType === 'dine_in' ? <span className="text-rose-500">*</span> : null}
+                  </label>
+                  <input
+                    type="text"
+                    value={tableNumber}
+                    onChange={(e) => setTableNumber(e.target.value)}
+                    placeholder={activeOrderTypeMeta.locationPlaceholder}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+              )}
+
+              {activeOrderTypeMeta?.locationField === 'deliveryAddress' && (
+                <div className="space-y-1.5 pt-1">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                    {activeOrderTypeMeta.locationLabel} <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={deliveryAddress}
+                    onChange={(e) => setDeliveryAddress(e.target.value)}
+                    placeholder={activeOrderTypeMeta.locationPlaceholder}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 2. Customer Information */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                2. Customer / Guest (Optional for Walk-in)
+                2. Customer / Guest {orderKind === 'room' ? '(Guest Name)' : '(Optional for Walk-in)'}
               </span>
               {customerId && (
                 <button
@@ -686,11 +1275,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             </div>
           </div>
 
-          {/* 3. Add Items (Stock Products + Digital Menu + Custom Items) */}
+          {/* 3. Add Items (Menu Catalog + Stock Products + Custom) */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                3. Order Items Builder
+                {orderKind === 'room' ? '3. Optional Extra Room Charges / Menu Items' : '3. Order Items Builder'}
               </span>
               <button
                 type="button"
@@ -702,8 +1291,19 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
               </button>
             </div>
 
-            {/* Item Source Tabs */}
             <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
+              <button
+                type="button"
+                onClick={() => setSourceTab('menu')}
+                className={`py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  sourceTab === 'menu'
+                    ? 'bg-white dark:bg-slate-900 text-[#0E6A33] dark:text-emerald-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <Utensils className="w-3.5 h-3.5" />
+                <span>Menu ({catalogMenuItems.length})</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setSourceTab('stock')}
@@ -715,18 +1315,6 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
               >
                 <Package className="w-3.5 h-3.5" />
                 <span>Stock ({products.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSourceTab('menu')}
-                className={`py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                  sourceTab === 'menu'
-                    ? 'bg-white dark:bg-slate-900 text-[#0E6A33] dark:text-emerald-400 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <Utensils className="w-3.5 h-3.5" />
-                <span>Menu ({menuItems.length})</span>
               </button>
               <button
                 type="button"
@@ -743,19 +1331,120 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             </div>
 
             {sourceTab !== 'custom' && (
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={itemSearch}
-                  onChange={(e) => setItemSearch(e.target.value)}
-                  placeholder={
-                    sourceTab === 'stock'
-                      ? 'Search stock products, SKU or barcode...'
-                      : 'Search menu dishes, drinks or categories...'
-                  }
-                  className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                />
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={itemSearch}
+                    onChange={(e) => setItemSearch(e.target.value)}
+                    placeholder={
+                      sourceTab === 'stock'
+                        ? 'Search stock products, SKU or barcode...'
+                        : 'Search menu dishes, drinks or categories...'
+                    }
+                    className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+                {sourceTab === 'menu' && menuCategories.length > 0 && (
+                  <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                    <button
+                      type="button"
+                      onClick={() => setMenuCategoryFilter('all')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border whitespace-nowrap cursor-pointer ${
+                        menuCategoryFilter === 'all'
+                          ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      All Menu
+                    </button>
+                    {menuCategories.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setMenuCategoryFilter(cat.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border whitespace-nowrap cursor-pointer ${
+                          menuCategoryFilter === cat.id
+                            ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {cat.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Menu Catalog Picker */}
+            {sourceTab === 'menu' && (
+              <div className="max-h-56 overflow-y-auto space-y-2 pr-0.5">
+                {filteredMenuItems.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-6">
+                    No matching menu items found. Add items in Orders → Menu or switch to Stock.
+                  </p>
+                ) : (
+                  filteredMenuItems.map((m) => {
+                    const variants = Array.isArray(m.variants) ? m.variants : [];
+                    const selectedVar =
+                      variants.find((v) => v.name === selectedVariantByMenu[m.id]) || variants[0];
+                    const effectivePrice = Number(selectedVar ? selectedVar.price : m.price) || 0;
+                    return (
+                      <div
+                        key={m.id}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          {m.photoUrl && (
+                            <img
+                              src={m.photoUrl}
+                              alt={m.name}
+                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{m.name}</div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {m.categoryName || 'Menu'}
+                              {m.departmentName ? ` · ${m.departmentName}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {variants.length > 0 && (
+                            <select
+                              aria-label={`Variant for ${m.name}`}
+                              value={selectedVar?.name || ''}
+                              onChange={(e) =>
+                                setSelectedVariantByMenu((prev) => ({ ...prev, [m.id]: e.target.value }))
+                              }
+                              className="min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold"
+                            >
+                              {variants.map((v) => (
+                                <option key={v.name} value={v.name}>
+                                  {v.name} ({formatCurrency(v.price, currency)})
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white tabular-nums">
+                            {formatCurrency(effectivePrice, currency)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => addMenuItemLine(m)}
+                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             )}
 
@@ -770,7 +1459,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   filteredProducts.map((prod) => {
                     const sellable = getSellableUnits(prod);
                     const chosenUnitId = selectedUnitByProduct[prod.id] || getDefaultSellingUnit(prod)?.id || '';
-                    const activeUnit = sellable.find((u) => u.id === chosenIdOrFallback(chosenUnitId, sellable)) || sellable[0];
+                    const activeUnit =
+                      sellable.find((u) => u.id === chosenIdOrFallback(chosenUnitId, sellable)) || sellable[0];
                     const unitPrice = getUnitSellingPrice(prod, activeUnit);
                     const baseLabel = formatInventoryStockLabel(prod, 'both');
                     return (
@@ -825,48 +1515,15 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
               </div>
             )}
 
-            {/* Digital Menu Picker */}
-            {sourceTab === 'menu' && (
-              <div className="max-h-56 overflow-y-auto space-y-2 pr-0.5">
-                {filteredMenuItems.length === 0 ? (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-6">
-                    No digital menu items available. Add dishes/drinks in Hotel & Menu or use Custom item.
-                  </p>
-                ) : (
-                  filteredMenuItems.map((m) => (
-                    <div
-                      key={m.id}
-                      className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{m.name}</div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {m.category || 'Menu Item'}
-                          {m.description ? ` · ${m.description}` : ''}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-xs font-extrabold text-slate-900 dark:text-white tabular-nums">
-                          {formatCurrency(Number(m.price) || 0, currency)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => addMenuItemLine(m)}
-                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Add</span>
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-
-            {/* Custom / Unlinked Item Entry */}
+            {/* Custom Item Entry */}
             {sourceTab === 'custom' && (
               <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2.5">
+                {!canOverridePrices && (
+                  <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Note: Official catalog pricing is enforced unless you hold Override Prices permission.</span>
+                  </p>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
                     type="text"
@@ -946,7 +1603,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
             {lines.length === 0 ? (
               <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
-                Select products from Stock, Digital Menu, or add a Custom item above.
+                Select dishes/drinks from Menu Catalog, Stock, or add a Custom item above.
               </div>
             ) : (
               <div className="space-y-2">
@@ -966,7 +1623,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             <span className="text-xs font-extrabold text-slate-900 dark:text-white">
                               {line.itemName}
                             </span>
-                            {line.productId ? (
+                            {line.isRoomCharge ? (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
+                                Room Stay
+                              </span>
+                            ) : line.productId ? (
                               <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
                                 Stock-Linked
                               </span>
@@ -975,28 +1636,35 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                                 {line.menuItemId ? 'Menu' : 'Custom'}
                               </span>
                             )}
+                            {line.departmentName && (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[10px] font-bold">
+                                → {line.departmentName}
+                              </span>
+                            )}
                           </div>
                           {linkedProd && line.conversionToBase > 1 && (
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                              Deducts {roundStockQty(line.quantity * line.conversionToBase)} {getProductBaseUnit(linkedProd)} when prepared
+                              Deducts {roundStockQty(line.quantity * line.conversionToBase)} {getProductBaseUnit(linkedProd)} when completed
                             </p>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          aria-label={`Remove ${line.itemName}`}
-                          onClick={() => setLines((prev) => prev.filter((l) => l.key !== line.key))}
-                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {!line.isRoomCharge && (
+                          <button
+                            type="button"
+                            aria-label={`Remove ${line.itemName}`}
+                            onClick={() => setLines((prev) => prev.filter((l) => l.key !== line.key))}
+                            className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
 
                       <div className="grid grid-cols-12 gap-2 items-center">
-                        {/* Quantity Stepper */}
                         <div className="col-span-5 sm:col-span-4 flex items-center gap-1">
                           <button
                             type="button"
+                            disabled={line.isRoomCharge}
                             aria-label="Decrease quantity"
                             onClick={() =>
                               setLines((prev) =>
@@ -1007,7 +1675,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                                 )
                               )
                             }
-                            className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
+                            className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
@@ -1015,6 +1683,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             type="number"
                             min="0.1"
                             step="any"
+                            readOnly={line.isRoomCharge}
                             aria-label={`Quantity for ${line.itemName}`}
                             value={line.quantity}
                             onChange={(e) => {
@@ -1029,6 +1698,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           />
                           <button
                             type="button"
+                            disabled={line.isRoomCharge}
                             aria-label="Increase quantity"
                             onClick={() =>
                               setLines((prev) =>
@@ -1037,15 +1707,14 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                                 )
                               )
                             }
-                            className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
+                            className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
                           </button>
                         </div>
 
-                        {/* Unit Selector or Label */}
                         <div className="col-span-4 sm:col-span-3">
-                          {sellable.length > 1 ? (
+                          {sellable.length > 1 && !line.isRoomCharge ? (
                             <select
                               aria-label={`Unit for ${line.itemName}`}
                               value={line.unitId || ''}
@@ -1065,12 +1734,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           )}
                         </div>
 
-                        {/* Unit Price */}
                         <div className="col-span-3 sm:col-span-2">
                           <input
                             type="number"
                             min="0"
                             step="any"
+                            readOnly={!canOverridePrices || line.isRoomCharge}
+                            title={canOverridePrices ? 'Editable unit price' : 'Official catalog price locked'}
                             aria-label={`Unit price for ${line.itemName}`}
                             value={line.unitPrice}
                             onChange={(e) => {
@@ -1081,47 +1751,47 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                                 )
                               );
                             }}
-                            className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-right text-slate-900 dark:text-white tabular-nums"
+                            className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-right text-slate-900 dark:text-white tabular-nums read-only:bg-slate-100 dark:read-only:bg-slate-800/70"
                           />
                         </div>
 
-                        {/* Line Total */}
                         <div className="col-span-12 sm:col-span-3 text-right text-xs font-extrabold text-slate-900 dark:text-white tabular-nums">
                           {formatCurrency(lineTotal, currency)}
                         </div>
                       </div>
 
-                      {/* Optional Variant & Special Prep Instructions */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          value={line.variant || ''}
-                          onChange={(e) =>
-                            setLines((prev) =>
-                              prev.map((l) => (l.key === line.key ? { ...l, variant: e.target.value } : l))
-                            )
-                          }
-                          placeholder={
-                            linkedProd?.sizes?.length
-                              ? `Size/Variant (${linkedProd.sizes.join(', ')})`
-                              : 'Size / Variant (optional)'
-                          }
-                          className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-800 dark:text-white"
-                        />
-                        <input
-                          type="text"
-                          value={line.specialInstructions || ''}
-                          onChange={(e) =>
-                            setLines((prev) =>
-                              prev.map((l) =>
-                                l.key === line.key ? { ...l, specialInstructions: e.target.value } : l
+                      {!line.isRoomCharge && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={line.variant || ''}
+                            onChange={(e) =>
+                              setLines((prev) =>
+                                prev.map((l) => (l.key === line.key ? { ...l, variant: e.target.value } : l))
                               )
-                            )
-                          }
-                          placeholder="Prep instructions (e.g. No ice, Well done)"
-                          className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-800 dark:text-white"
-                        />
-                      </div>
+                            }
+                            placeholder={
+                              linkedProd?.sizes?.length
+                                ? `Size/Variant (${linkedProd.sizes.join(', ')})`
+                                : 'Size / Variant (optional)'
+                            }
+                            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-800 dark:text-white"
+                          />
+                          <input
+                            type="text"
+                            value={line.specialInstructions || ''}
+                            onChange={(e) =>
+                              setLines((prev) =>
+                                prev.map((l) =>
+                                  l.key === line.key ? { ...l, specialInstructions: e.target.value } : l
+                                )
+                              )
+                            }
+                            placeholder="Prep instructions (e.g. No ice, Well done)"
+                            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-800 dark:text-white"
+                          />
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1136,17 +1806,19 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                  Discount ({currency})
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 mb-1">
+                  {!canApplyDiscounts && <Lock className="w-3 h-3 text-amber-500" />}
+                  <span>Discount ({currency})</span>
                 </label>
                 <input
                   type="number"
                   min="0"
                   step="any"
+                  readOnly={!canApplyDiscounts}
                   value={discountAmount}
                   onChange={(e) => setDiscountAmount(e.target.value)}
                   placeholder="0"
-                  className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white tabular-nums"
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white tabular-nums read-only:opacity-60"
                 />
               </div>
               <div>
@@ -1163,7 +1835,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white tabular-nums"
                 />
               </div>
-              {orderType === 'delivery' && (
+              {orderKind === 'menu' && orderType === 'delivery' && (
                 <div>
                   <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
                     Delivery Fee ({currency})
@@ -1188,7 +1860,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 rows={2}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Allergies, timing instructions, cutlery requests, or bar preferences..."
+                placeholder="Allergies, timing instructions, extra towels, or bar preferences..."
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-white resize-none"
               />
             </div>
@@ -1215,12 +1887,12 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={isSubmitting || lines.length === 0}
-              onClick={handleSubmit}
+              disabled={isSubmitting || lines.length === 0 || Boolean(roomConflictWarning)}
+              onClick={() => void handleSubmit()}
               className="flex-1 sm:flex-none min-h-[42px] px-5 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer"
             >
               <Check className="w-4 h-4" />
-              <span>{isEditing ? 'Update Order' : 'Submit Order'}</span>
+              <span>{isSubmitting ? 'Saving...' : isEditing ? 'Update Order' : 'Submit Order'}</span>
             </button>
           </div>
         </div>

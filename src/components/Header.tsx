@@ -272,11 +272,12 @@ export const Header: React.FC<HeaderProps> = ({
 
   const displayBrandName = business.name || 'Brivu';
   const brandInitial = displayBrandName.trim().charAt(0).toUpperCase() || 'B';
+  const isWorkerSession = Boolean(authUser?.isWorkerSession);
 
   return (
     <>
       <header className="sticky top-0 z-40 bg-[#F7F9F7]/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80 transition-colors">
-        <div className="max-w-2xl mx-auto px-4 py-2.5">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5">
         {/* Top Header Row */}
         <div className="flex items-center justify-between gap-2.5">
           {/* Brand & Business Identity on the Left */}
@@ -306,15 +307,26 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="text-[18px] sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-none truncate max-w-[130px] sm:max-w-[230px]">
                   {displayBrandName}
                 </span>
-                {currentSubscription && currentSubscription.status === 'active' && (
+                {isWorkerSession ? (
                   <span
-                    id="header-pro-badge"
-                    title={`Brivu Account (${currentSubscription.planName})`}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-100 dark:bg-emerald-900/70 text-[#0E6A33] dark:text-emerald-300 shrink-0 ring-1 ring-emerald-300/60 dark:ring-emerald-700/60"
+                    id="header-worker-badge"
+                    title={`Worker Mode (${authUser?.workerRole || 'Staff'})`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-sky-100 dark:bg-sky-900/70 text-sky-800 dark:text-sky-200 shrink-0 ring-1 ring-sky-300/60 dark:ring-sky-700/60"
                   >
-                    <Gem className="w-2.5 h-2.5 text-[#0E6A33] dark:text-emerald-300" />
-                    <span>{activeTierLabel.toUpperCase()}</span>
+                    <ShieldCheck className="w-2.5 h-2.5" />
+                    <span>WORKER MODE</span>
                   </span>
+                ) : (
+                  currentSubscription && currentSubscription.status === 'active' && (
+                    <span
+                      id="header-pro-badge"
+                      title={`Brivu Account (${currentSubscription.planName})`}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-100 dark:bg-emerald-900/70 text-[#0E6A33] dark:text-emerald-300 shrink-0 ring-1 ring-emerald-300/60 dark:ring-emerald-700/60"
+                    >
+                      <Gem className="w-2.5 h-2.5 text-[#0E6A33] dark:text-emerald-300" />
+                      <span>{activeTierLabel.toUpperCase()}</span>
+                    </span>
+                  )
                 )}
               </div>
               <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-tight mt-0.5 truncate max-w-[140px] sm:max-w-[220px]">
@@ -349,7 +361,8 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             </button>
 
-            {/* Quick Upgrade Button in Header Bar */}
+            {/* Quick Upgrade Button in Header Bar (Owner only) */}
+            {!isWorkerSession && (
             <button
               id="btn-header-upgrade"
               type="button"
@@ -366,6 +379,7 @@ export const Header: React.FC<HeaderProps> = ({
                 {currentSubscription && currentSubscription.status === 'active' ? activeTierLabel : 'Upgrade'}
               </span>
             </button>
+            )}
 
             {/* Notifications Button with numeric badge */}
             <button
@@ -410,7 +424,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="fixed inset-0 top-[61px] z-50 bg-slate-950/60 backdrop-blur-xs transition-opacity animate-fadeIn">
           <div
             ref={menuRef}
-            className="w-full max-w-2xl mx-auto bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-2xl rounded-b-3xl overflow-hidden max-h-[85vh] flex flex-col animate-slideDown"
+            className="w-full max-w-7xl mx-auto bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-2xl rounded-b-3xl overflow-hidden max-h-[85vh] flex flex-col animate-slideDown"
           >
             {/* Menu Header */}
             <div className="px-5 py-3 bg-slate-50/80 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
@@ -496,7 +510,8 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
               </div>
 
-              {/* TOP OF APPS MENU: UPGRADE CARD */}
+              {/* TOP OF APPS MENU: UPGRADE CARD (Owner only) */}
+              {!isWorkerSession && (
               <div className="p-3.5 rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 dark:from-black dark:via-indigo-950 dark:to-slate-950 border border-amber-500/30 text-white shadow-xl relative overflow-hidden">
                 {/* Visual Ambient Glows */}
                 <div className="absolute -right-4 -top-4 w-28 h-28 bg-amber-500/20 rounded-full blur-xl pointer-events-none" />
@@ -537,12 +552,13 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 </div>
               </div>
+              )}
 
+              {!isWorkerSession && (
+              <>
               <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1 pt-1">
                 {t('sections_and_management', lang)}
               </div>
-
-
 
               {/* Google Drive Text Sync Button */}
               {onOpenGoogleDriveSync && (
@@ -696,6 +712,8 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 )}
               </div>
+              </>
+              )}
 
               {/* Community & App Feedback & Language Options */}
               <div className="pt-2">
