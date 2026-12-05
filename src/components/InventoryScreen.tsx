@@ -17387,9 +17387,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   Brivu saves your inventory product, client/guest, agent, and staff photos directly to your personal{' '}
                   <strong className="text-slate-900 dark:text-white">Google Drive</strong> (not Brivu Cloud Storage), while keeping your inventory details synced to the cloud.
                 </p>
-                <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
-                  Photos are automatically compressed to lightweight WebP before saving so they use minimal Google Drive space.
-                </p>
               </div>
 
               <div className="flex gap-2.5 pt-1">

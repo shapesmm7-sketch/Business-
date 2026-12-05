@@ -812,50 +812,7 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
             <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
 
-          {profile.businessType === 'hotels-restaurant' && (
-            <div className="mt-2.5 p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/60 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
-                  Hospitality Venue Focus
-                </span>
-                <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-                  Customizes Guests module
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {HOSPITALITY_VENUES.map((venue) => {
-                  const activeVenue = resolveHospitalityVenueType(profile);
-                  const isActive = activeVenue === venue.id;
-                  return (
-                    <button
-                      key={venue.id}
-                      type="button"
-                      onClick={() =>
-                        setProfile((prev) => ({
-                          ...prev,
-                          hospitalityVenueType: venue.id,
-                        }))
-                      }
-                      className={`px-2.5 py-2 rounded-xl border text-left transition flex items-center gap-1.5 cursor-pointer ${
-                        isActive
-                          ? 'bg-[#0E6A33] border-[#0E6A33] text-white shadow-xs'
-                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-400'
-                      }`}
-                    >
-                      {venue.id === 'hotel' ? (
-                        <BedDouble className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`} />
-                      ) : venue.id === 'restaurant' ? (
-                        <UtensilsCrossed className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white' : 'text-amber-600 dark:text-amber-400'}`} />
-                      ) : (
-                        <Wine className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white' : 'text-violet-600 dark:text-violet-400'}`} />
-                      )}
-                      <span className="text-[11px] font-bold truncate">{venue.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+
         </div>
 
         {/* Business Name (Shown on regular profile screen, hidden during step 2 onboarding as it was set in step 1) */}

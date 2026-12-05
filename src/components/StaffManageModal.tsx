@@ -140,6 +140,9 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   const [dutiesList, setDutiesList] = useState<StaffDutyRecord[]>([]);
   const [salaryPaymentsList, setSalaryPaymentsList] = useState<StaffSalaryPaymentRecord[]>([]);
 
+  const [modalPasswordInput, setModalPasswordInput] = useState('');
+  const [modalPinInput, setModalPinInput] = useState('');
+
   // Feedback Notification
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -4640,36 +4643,135 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       Apply Role Preset
                     </label>
                     <select
-                      value={worker.role || ''}
+                      value={WORKER_ROLE_PRESETS.includes(worker.role as any) ? worker.role : (worker.role ? 'Custom Role' : '')}
                       onChange={(e) => {
-                        const selectedRole = e.target.value;
-                        if (!selectedRole) return;
-                        const presetPerms = getRolePresetPermissions(selectedRole);
+                        const val = e.target.value;
+                        if (val === 'Custom Role') {
+                          const customName = prompt('Enter custom role name (e.g. Head Waiter, Supervisor):', worker.role || '');
+                          if (customName && customName.trim()) {
+                            const trimmed = customName.trim();
+                            const updated = { ...worker, role: trimmed };
+                            StorageService.updateWorker(worker.id, { role: trimmed });
+                            if (StorageService.getAuthSession()?.sessionToken) {
+                              void CloudflareService.saveWorkerToD1(updated);
+                            }
+                            onWorkerUpdated?.(updated);
+                            showToast(`Saved custom role "${trimmed}"`);
+                          }
+                          return;
+                        }
+                        if (!val) return;
+                        const presetPerms = getRolePresetPermissions(val);
                         setOrderPermissionsDraft(presetPerms);
                         const updated = {
                           ...worker,
-                          role: selectedRole,
+                          role: val,
                           orderPermissions: presetPerms,
                         };
                         StorageService.updateWorker(worker.id, {
-                          role: selectedRole,
+                          role: val,
                           orderPermissions: presetPerms,
                         });
                         if (StorageService.getAuthSession()?.sessionToken) {
                           void CloudflareService.saveWorkerToD1(updated);
                         }
                         onWorkerUpdated?.(updated);
-                        showToast(`Applied ${selectedRole} preset`);
+                        showToast(`Applied ${val} preset`);
                       }}
                       className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                     >
                       <option value="">Select preset role...</option>
+                      <option value="Custom Role">✨ Custom Role Name...</option>
                       {WORKER_ROLE_PRESETS.map((r) => (
                         <option key={r} value={r}>
                           {r}
                         </option>
                       ))}
                     </select>
+                    {worker.role && !WORKER_ROLE_PRESETS.includes(worker.role as any) && (
+                      <div className="mt-1.5 flex items-center justify-between text-[11px] px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 font-bold">
+                        <span>Custom Role: {worker.role}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const newName = prompt('Edit custom role name:', worker.role);
+                            if (newName && newName.trim()) {
+                              const trimmed = newName.trim();
+                              const updated = { ...worker, role: trimmed };
+                              StorageService.updateWorker(worker.id, { role: trimmed });
+                              if (StorageService.getAuthSession()?.sessionToken) {
+                                void CloudflareService.saveWorkerToD1(updated);
+                              }
+                              onWorkerUpdated?.(updated);
+                              showToast(`Updated role to "${trimmed}"`);
+                            }
+                          }}
+                          className="text-xs text-[#0E6A33] dark:text-emerald-400 underline cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                      Device Login Password (Leave blank to keep)
+                    </label>
+                    <input
+                      type="password"
+                      value={modalPasswordInput}
+                      onChange={(e) => setModalPasswordInput(e.target.value)}
+                      placeholder="Min 6 chars for worker login"
+                      className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                      Quick Staff PIN (4-8 digits)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={modalPinInput}
+                      onChange={(e) => setModalPinInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 8))}
+                      placeholder="e.g. 1234"
+                      className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono font-semibold text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!modalPasswordInput.trim() && !modalPinInput.trim()) {
+                          showToast('Enter a password or PIN to save.');
+                          return;
+                        }
+                        const updated = { ...worker };
+                        StorageService.updateWorker(worker.id, {});
+                        if (StorageService.getAuthSession()?.sessionToken) {
+                          const res = await CloudflareService.saveWorkerToD1(updated, {
+                            password: modalPasswordInput.trim() || undefined,
+                            pin: modalPinInput.trim() || undefined,
+                          });
+                          if (res.success) {
+                            showToast('Staff login credentials saved to Cloudflare D1!');
+                            setModalPasswordInput('');
+                            setModalPinInput('');
+                            if (res.worker) onWorkerUpdated?.(res.worker);
+                          } else {
+                            showToast(res.message || 'Failed to save credentials to D1.');
+                          }
+                        } else {
+                          showToast('Offline: saved locally.');
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      Save Login Credentials
+                    </button>
                   </div>
                 </div>
               </div>
