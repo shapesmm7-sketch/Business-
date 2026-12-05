@@ -26,6 +26,8 @@ export interface CurrencyConfig {
 export type PaymentMethod =
   | 'Cash'
   | 'Mobile Money'
+  | 'Momo Pay'
+  | 'Airtel Pay'
   | 'Bank'
   | 'Card'
   | 'Check'
@@ -256,14 +258,22 @@ export interface Receipt {
   }[];
 }
 
+export type ThermalPrinterConnectionType = 'bluetooth' | 'usb' | 'wifi' | 'ethernet';
+
 export interface ThermalPrinterDevice {
   id: string;
   name: string;
+  connectionType?: ThermalPrinterConnectionType;
   paperWidth: '58mm' | '80mm';
   autoPrintOnSave?: boolean;
   connectedAt?: string;
   serviceUuid?: string;
   characteristicUuid?: string;
+  ipAddress?: string;
+  port?: number;
+  usbVendorId?: number;
+  usbProductId?: number;
+  usbDeviceName?: string;
 }
 
 export interface AppSettings {
@@ -824,9 +834,30 @@ export interface StaffOrderPermissions {
   manageDepartments?: boolean;
   printTicketsAndReceipts: boolean;
   viewReports?: boolean;
+  deleteOrders?: boolean;
+  deleteStock?: boolean;
+  deleteStaff?: boolean;
+  deleteGuests?: boolean;
+  deleteSales?: boolean;
+  deleteDebts?: boolean;
 }
 
 export type OrderPermissionKey = keyof StaffOrderPermissions;
+
+export type WorkerPageKey =
+  | 'orders'
+  | 'sales'
+  | 'stock'
+  | 'qrHosting'
+  | 'receipts'
+  | 'customers'
+  | 'expense'
+  | 'debts'
+  | 'report'
+  | 'shoppingList'
+  | 'workers';
+
+export type WorkerAllowedPages = Record<WorkerPageKey, boolean>;
 
 export type OrderType =
   | 'dine_in'
@@ -1113,6 +1144,7 @@ export interface BusinessWorker {
   lastLoginAt?: string;
   guestPermissions?: StaffGuestPermissions;
   orderPermissions?: StaffOrderPermissions;
+  allowedPages?: WorkerAllowedPages;
   createdAt: string;
   updatedAt?: string;
 }
@@ -1606,6 +1638,7 @@ export interface BrivuUser {
   defaultAttendantName?: string;
   workerPermissions?: StaffOrderPermissions;
   guestPermissions?: StaffGuestPermissions;
+  allowedPages?: WorkerAllowedPages;
   isActive?: boolean;
 }
 

@@ -1,7 +1,9 @@
 import {
+  BrivuUser,
   BusinessDepartment,
   BusinessOrder,
   BusinessRoom,
+  BusinessWorker,
   HospitalityVenueType,
   InventoryProduct,
   MenuCategory,
@@ -13,8 +15,97 @@ import {
   RoomOrderStatus,
   RoomStayType,
   StaffOrderPermissions,
+  WorkerAllowedPages,
+  WorkerPageKey,
 } from '../types';
 import { roundCurrency } from './unitConversion';
+
+export const DEFAULT_WORKER_ALLOWED_PAGES: WorkerAllowedPages = {
+  orders: true,
+  sales: false,
+  stock: false,
+  qrHosting: false,
+  receipts: false,
+  customers: false,
+  expense: false,
+  debts: false,
+  report: false,
+  shoppingList: false,
+  workers: false,
+};
+
+export const FULL_OWNER_ALLOWED_PAGES: WorkerAllowedPages = {
+  orders: true,
+  sales: true,
+  stock: true,
+  qrHosting: true,
+  receipts: true,
+  customers: true,
+  expense: true,
+  debts: true,
+  report: true,
+  shoppingList: true,
+  workers: true,
+};
+
+export const WORKER_PAGE_OPTIONS: {
+  key: WorkerPageKey;
+  label: string;
+  description: string;
+}[] = [
+  { key: 'orders', label: 'Orders', description: 'Orders dispatch, menu & room orders' },
+  { key: 'sales', label: 'Sales', description: 'Record & view business sales' },
+  { key: 'stock', label: 'Stock', description: 'View & manage stock inventory' },
+  { key: 'qrHosting', label: 'QR Code', description: 'Host QR code, menu & rooms QR' },
+  { key: 'receipts', label: 'Receipts & Invoices', description: 'Create & view receipts, invoices & quotes' },
+  { key: 'customers', label: 'Clients / Guests', description: 'View & manage guests and clients' },
+  { key: 'expense', label: 'Expenses', description: 'View & log business expenses' },
+  { key: 'debts', label: 'Debts', description: 'Track customer credit & debts' },
+  { key: 'report', label: 'Reports', description: 'View business & order reports' },
+  { key: 'shoppingList', label: 'List', description: 'View restock & shopping list' },
+  { key: 'workers', label: 'Staff', description: 'View & manage assigned staff' },
+];
+
+export function resolveWorkerAllowedPages(
+  worker?: Partial<BusinessWorker> | null,
+  authUser?: Partial<BrivuUser> | null
+): WorkerAllowedPages {
+  const merged: WorkerAllowedPages = {
+    ...DEFAULT_WORKER_ALLOWED_PAGES,
+    ...(authUser?.allowedPages || {}),
+    ...(worker?.allowedPages || {}),
+  };
+  const hasAny = (Object.keys(merged) as WorkerPageKey[]).some((k) => Boolean(merged[k]));
+  if (!hasAny) {
+    merged.orders = true;
+  }
+  return merged;
+}
+
+export function countEnabledWorkerPages(allowed: WorkerAllowedPages): number {
+  return (Object.keys(DEFAULT_WORKER_ALLOWED_PAGES) as WorkerPageKey[]).filter((k) =>
+    Boolean(allowed[k])
+  ).length;
+}
+
+export function getFirstAllowedWorkerTarget(allowed: WorkerAllowedPages): {
+  screen: 'inventory' | 'qr-hosting' | 'receipts-invoices';
+  tab?: 'orders' | 'sales' | 'stock' | 'shoppingList' | 'expense' | 'debts' | 'report' | 'customers' | 'workers';
+  category?: 'products' | 'money' | 'people';
+} {
+  if (allowed.orders) return { screen: 'inventory', tab: 'orders', category: 'products' };
+  if (allowed.sales) return { screen: 'inventory', tab: 'sales', category: 'products' };
+  if (allowed.stock) return { screen: 'inventory', tab: 'stock', category: 'products' };
+  if (allowed.qrHosting) return { screen: 'qr-hosting' };
+  if (allowed.receipts) return { screen: 'receipts-invoices' };
+  if (allowed.customers) return { screen: 'inventory', tab: 'customers', category: 'people' };
+  if (allowed.expense) return { screen: 'inventory', tab: 'expense', category: 'money' };
+  if (allowed.debts) return { screen: 'inventory', tab: 'debts', category: 'money' };
+  if (allowed.report) return { screen: 'inventory', tab: 'report', category: 'money' };
+  if (allowed.shoppingList) return { screen: 'inventory', tab: 'shoppingList', category: 'products' };
+  if (allowed.workers) return { screen: 'inventory', tab: 'workers', category: 'people' };
+  return { screen: 'inventory', tab: 'orders', category: 'products' };
+}
 
 export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
   createOrders: true,
@@ -40,6 +131,12 @@ export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
   manageDepartments: false,
   printTicketsAndReceipts: true,
   viewReports: false,
+  deleteOrders: false,
+  deleteStock: false,
+  deleteStaff: false,
+  deleteGuests: false,
+  deleteSales: false,
+  deleteDebts: false,
 };
 
 export const FULL_OWNER_ORDER_PERMISSIONS: StaffOrderPermissions = {
@@ -66,6 +163,12 @@ export const FULL_OWNER_ORDER_PERMISSIONS: StaffOrderPermissions = {
   manageDepartments: true,
   printTicketsAndReceipts: true,
   viewReports: true,
+  deleteOrders: true,
+  deleteStock: true,
+  deleteStaff: true,
+  deleteGuests: true,
+  deleteSales: true,
+  deleteDebts: true,
 };
 
 export const ORDER_PERMISSION_OPTIONS: {
@@ -183,6 +286,36 @@ export const ORDER_PERMISSION_OPTIONS: {
     label: 'View Performance & Reports',
     description: 'View staff performance metrics and branch sales summaries',
   },
+  {
+    key: 'deleteOrders',
+    label: 'Delete Pending Orders',
+    description: 'Delete pending orders only (Preparing or Completed orders require Admin)',
+  },
+  {
+    key: 'deleteStock',
+    label: 'Delete Stock Records',
+    description: 'Allow deleting inventory stock products and product categories',
+  },
+  {
+    key: 'deleteStaff',
+    label: 'Delete Staff Records',
+    description: 'Allow deleting staff and worker accounts',
+  },
+  {
+    key: 'deleteGuests',
+    label: 'Delete Guest & Client Records',
+    description: 'Allow deleting guests and customer directory profiles',
+  },
+  {
+    key: 'deleteSales',
+    label: 'Delete Sales Records',
+    description: 'Allow deleting recorded sales transactions',
+  },
+  {
+    key: 'deleteDebts',
+    label: 'Delete Debt Records',
+    description: 'Allow deleting customer debt records',
+  },
 ];
 
 export const WORKER_ROLE_PRESETS = [
@@ -196,12 +329,33 @@ export const WORKER_ROLE_PRESETS = [
   'Owner Delegate',
 ] as const;
 
+export function isOrderPreparingOrLater(status?: string): boolean {
+  const lockedStatuses = [
+    'Preparing',
+    'Ready',
+    'Served',
+    'Awaiting Payment Confirmation',
+    'Completed',
+    'Checked In',
+    'Checked Out',
+    'Cancelled',
+    'No Show',
+  ];
+  return lockedStatuses.includes(String(status || '').trim());
+}
+
 export function getRolePresetPermissions(role?: string): StaffOrderPermissions {
   const normalized = String(role || '').trim().toLowerCase();
   if (normalized.includes('manager') || normalized.includes('owner') || normalized.includes('admin')) {
     return {
       ...FULL_OWNER_ORDER_PERMISSIONS,
       manageWorkers: normalized.includes('owner') || normalized.includes('manager'),
+      deleteOrders: false,
+      deleteStock: false,
+      deleteStaff: false,
+      deleteGuests: false,
+      deleteSales: false,
+      deleteDebts: false,
     };
   }
   if (normalized.includes('cashier') || normalized.includes('attendant')) {
@@ -332,8 +486,8 @@ export const ORDER_TYPE_META: Record<OrderType, OrderTypeOption> = {
     label: 'Room Service',
     shortLabel: 'Room Service',
     locationField: 'roomNumber',
-    locationLabel: 'Room Number',
-    locationPlaceholder: 'e.g. Room 104',
+    locationLabel: 'Table / Room / Area name',
+    locationPlaceholder: 'e.g. Room 104, Table 3 or Garden Area',
   },
   bar_counter: {
     id: 'bar_counter',
@@ -361,8 +515,8 @@ export const ORDER_TYPE_META: Record<OrderType, OrderTypeOption> = {
     label: 'Room Booking',
     shortLabel: 'Room Booking',
     locationField: 'roomNumber',
-    locationLabel: 'Room Number',
-    locationPlaceholder: 'e.g. 101',
+    locationLabel: 'Room number / name',
+    locationPlaceholder: 'e.g. 101 or Executive Suite',
   },
 };
 
@@ -702,14 +856,15 @@ export function resolveItemDepartment(params: {
 
   const hint = `${params.item.categoryName || ''} ${params.item.itemName || ''}`.toLowerCase();
   const drinkKeywords = [
-    'beer', 'wine', 'spirit', 'whisky', 'whiskey', 'vodka', 'gin', 'rum',
-    'soda', 'water', 'juice', 'cocktail', 'bar', 'drink', 'beverage',
+    'beer', 'cider', 'wine', 'wines', 'liquor', 'liquors', 'liqueur', 'spirit', 'whisky', 'whiskey', 'vodka', 'gin', 'rum',
+    'soda', 'water', 'juice', 'cocktail', 'cocktails', 'mocktail', 'mocktails', 'bar', 'drink', 'drinks', 'beverage',
     'club', 'nile', 'heineken', 'guinness', 'tusker', 'cola', 'pepsi', 'fanta', 'sprite',
   ];
   const foodKeywords = [
     'meal', 'food', 'chicken', 'beef', 'fish', 'tilapia', 'rice', 'chips',
     'fries', 'burger', 'pizza', 'breakfast', 'lunch', 'dinner', 'soup',
-    'salad', 'stew', 'roast', 'grill', 'snack', 'pork', 'goat', 'pasta', 'plate',
+    'salad', 'stew', 'roast', 'grill', 'snack', 'dessert', 'desserts', 'sweet', 'sweets', 'cake', 'pastry', 'ice cream',
+    'pork', 'goat', 'pasta', 'plate',
   ];
 
   if (drinkKeywords.some((k) => hint.includes(k))) {

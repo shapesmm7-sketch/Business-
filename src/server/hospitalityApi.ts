@@ -15,15 +15,20 @@ import {
   OrderPermissionKey,
   OrderRefundEntry,
   StaffOrderPermissions,
+  WorkerAllowedPages,
 } from '../types';
 import {
+  DEFAULT_WORKER_ALLOWED_PAGES,
+  FULL_OWNER_ALLOWED_PAGES,
   FULL_OWNER_ORDER_PERMISSIONS,
   calculateOrderTotals,
   calculateRoomBookingCharge,
   canTransitionOrderStatus,
   getRolePresetPermissions,
   intervalsOverlap,
+  isOrderPreparingOrLater,
   resolveItemDepartment,
+  resolveWorkerAllowedPages,
 } from '../utils/orderHelpers';
 import { roundCurrency } from '../utils/unitConversion';
 
@@ -52,6 +57,7 @@ export interface ActorContext {
   branchName?: string;
   departmentIds: string[];
   permissions: StaffOrderPermissions;
+  allowedPages: WorkerAllowedPages;
   worker?: BusinessWorker;
 }
 
@@ -372,6 +378,7 @@ export function parseWorkerRow(row: any): BusinessWorker {
     lastLoginAt: row?.last_login_at ?? embedded.lastLoginAt ?? undefined,
     orderPermissions,
     guestPermissions,
+    allowedPages: resolveWorkerAllowedPages({ allowedPages: embedded.allowedPages }),
     createdAt: embedded.createdAt || String(row?.updated_at || new Date().toISOString()),
     updatedAt: String(row?.updated_at || embedded.updatedAt || new Date().toISOString()),
   };
@@ -456,6 +463,7 @@ export async function resolveActorContext(
       branchName: worker.branchName,
       departmentIds: Array.isArray(worker.departmentIds) ? worker.departmentIds : [],
       permissions: worker.orderPermissions || getRolePresetPermissions(worker.role),
+      allowedPages: resolveWorkerAllowedPages(worker),
       worker,
     };
   }
@@ -489,6 +497,7 @@ export async function resolveActorContext(
     branchId: 'all',
     departmentIds: [],
     permissions: FULL_OWNER_ORDER_PERMISSIONS,
+    allowedPages: FULL_OWNER_ALLOWED_PAGES,
   };
 }
 
@@ -500,7 +509,7 @@ function getDefaultDepartments(ownerNow: string): BusinessDepartment[] {
       code: 'kitchen',
       defaultFallback: false,
       workerIds: [],
-      categoryMappings: ['Meals', 'Food', 'Breakfast', 'Snacks'],
+      categoryMappings: ['Meals', 'Food', 'Meals & Food', 'Breakfast', 'Snacks', 'Desserts', 'Sweets', 'Desserts & Sweets'],
       isActive: true,
       createdAt: ownerNow,
       updatedAt: ownerNow,
@@ -511,7 +520,7 @@ function getDefaultDepartments(ownerNow: string): BusinessDepartment[] {
       code: 'bar',
       defaultFallback: false,
       workerIds: [],
-      categoryMappings: ['Beer', 'Wine', 'Spirits', 'Soda', 'Water', 'Juice', 'Drinks'],
+      categoryMappings: ['Beer', 'Cider', 'Beer & Cider', 'Wine', 'Wines', 'Liquors', 'Wines & Liquors', 'Spirits', 'Cocktails', 'Mocktails', 'Cocktails & Mocktails', 'Soda', 'Water', 'Juice', 'Drinks'],
       isActive: true,
       createdAt: ownerNow,
       updatedAt: ownerNow,
@@ -570,11 +579,41 @@ export async function loadBusinessConfig(db: any, ownerEmail: string): Promise<{
   ]);
 
   const branches = (branchRows?.results || []).map((r: any) => safeParseJson(r.branch_json, null)).filter(Boolean);
-  let departments = (deptRows?.results || []).map((r: any) => safeParseJson(r.department_json, null)).filter(Boolean);
-  if (departments.length === 0) {
+  const rawDeptRows = deptRows?.results || [];
+  let departments = rawDeptRows
+    .map((r: any) => safeParseJson(r.department_json, null))
+    .filter((d: any) => d && !d._seededMarker);
+  if (rawDeptRows.length === 0) {
     departments = getDefaultDepartments(new Date().toISOString());
   }
-  const menuCategories = (catRows?.results || []).map((r: any) => safeParseJson(r.category_json, null)).filter(Boolean);
+  let menuCategories: MenuCategory[] = (catRows?.results || []).map((r: any) => safeParseJson(r.category_json, null)).filter(Boolean);
+  if (menuCategories.length > 0) {
+    const legacyRename: Record<string, { legacyNames: string[]; nextName: string; sortOrder: number }> = {
+      'mcat-soft-drinks': { legacyNames: ['soda, water & juice'], nextName: 'Drinks', sortOrder: 2 },
+      'mcat-alcohol': { legacyNames: ['beer, wine & spirits'], nextName: 'Beer & Cider', sortOrder: 3 },
+      'mcat-snacks': { legacyNames: ['snacks & breakfast'], nextName: 'Desserts & Sweets', sortOrder: 6 },
+    };
+    let migratedAny = false;
+    menuCategories = menuCategories.map((c) => {
+      const rule = legacyRename[c.id];
+      if (rule && rule.legacyNames.includes(String(c.name || '').trim().toLowerCase())) {
+        migratedAny = true;
+        return { ...c, name: rule.nextName, sortOrder: rule.sortOrder };
+      }
+      return c;
+    });
+    if (migratedAny) {
+      const nowIso = new Date().toISOString();
+      const catIds = new Set(menuCategories.map((c) => c.id));
+      if (!catIds.has('mcat-wines-liquors')) {
+        menuCategories.push({ id: 'mcat-wines-liquors', name: 'Wines & Liquors', kind: 'alcoholic_drink', sortOrder: 4, defaultDepartmentId: 'dept-bar', isActive: true, createdAt: nowIso, updatedAt: nowIso });
+      }
+      if (!catIds.has('mcat-cocktails')) {
+        menuCategories.push({ id: 'mcat-cocktails', name: 'Cocktails & Mocktails', kind: 'alcoholic_drink', sortOrder: 5, defaultDepartmentId: 'dept-bar', isActive: true, createdAt: nowIso, updatedAt: nowIso });
+      }
+      menuCategories.sort((a, b) => (a.sortOrder || 99) - (b.sortOrder || 99));
+    }
+  }
   const menuItems = (itemRows?.results || []).map((r: any) => safeParseJson(r.item_json, null)).filter(Boolean);
   const rooms = (roomRows?.results || []).map((r: any) => safeParseJson(r.room_json, null)).filter(Boolean);
   const workers = (workerRows?.results || []).map((r: any) => parseWorkerRow(r));
@@ -1039,6 +1078,7 @@ export async function handleHospitalityApiRequest(
       defaultAttendantName: worker.defaultAttendantName,
       workerPermissions: worker.orderPermissions,
       guestPermissions: worker.guestPermissions,
+      allowedPages: worker.allowedPages || DEFAULT_WORKER_ALLOWED_PAGES,
       isActive: true,
     };
 
@@ -1145,6 +1185,7 @@ export async function handleHospitalityApiRequest(
         email: cleanEmail || undefined,
         isActive,
         orderPermissions: orderPerms,
+        allowedPages: resolveWorkerAllowedPages(workerInput),
         passwordConfigured: Boolean(finalPwHash),
         hasPinConfigured: Boolean(finalPinHash),
         inviteStatus: workerInput.inviteStatus || (isActive ? 'active' : 'deactivated'),
@@ -1260,6 +1301,9 @@ export async function handleHospitalityApiRequest(
     }
 
     if (workerId && !subAction && method === 'DELETE') {
+      if (!actor.isOwner && !hasActorPerm(actor, 'deleteStaff')) {
+        return jsonResp({ ok: false, error: 'Permission denied: deleteStaff required to delete staff records.' }, 403, cors);
+      }
       await db.prepare('DELETE FROM brivu_sessions WHERE worker_id = ? AND LOWER(business_owner_email) = ?').bind(workerId, actor.ownerEmail).run().catch(() => {});
       await db.prepare('DELETE FROM staff_directory WHERE id = ? AND LOWER(user_email) = ?').bind(workerId, actor.ownerEmail).run();
       return jsonResp({ ok: true, success: true, deletedId: workerId }, 200, cors);
@@ -1326,6 +1370,51 @@ export async function handleHospitalityApiRequest(
     const actor = await resolveActorContext(request, db, deps, ctx);
     if (isActorError(actor)) return jsonResp({ ok: false, expired: actor.expired, error: actor.error }, actor.status, cors);
 
+    const ensureOwnerDepartmentsSeeded = async () => {
+      const existingCheck: any = await db
+        .prepare('SELECT id FROM departments WHERE LOWER(user_email) = ? LIMIT 1')
+        .bind(actor.ownerEmail)
+        .first()
+        .catch(() => null);
+      if (existingCheck) return;
+      const nowSeed = new Date().toISOString();
+      const defaults = getDefaultDepartments(nowSeed);
+      const stmts = defaults.map((defDept) =>
+        db
+          .prepare(`
+            INSERT OR IGNORE INTO departments (id, user_email, name, code, branch_id, default_fallback, is_active, department_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          .bind(
+            `${actor.ownerEmail}::${defDept.id}`,
+            actor.ownerEmail,
+            defDept.name,
+            defDept.code,
+            defDept.branchId || null,
+            defDept.defaultFallback ? 1 : 0,
+            defDept.isActive ? 1 : 0,
+            JSON.stringify(defDept),
+            defDept.createdAt,
+            defDept.updatedAt
+          )
+      );
+      stmts.push(
+        db
+          .prepare(`
+            INSERT OR IGNORE INTO departments (id, user_email, name, code, branch_id, default_fallback, is_active, department_json, created_at, updated_at)
+            VALUES (?, ?, '__seeded__', '__seeded__', NULL, 0, 0, ?, ?, ?)
+          `)
+          .bind(
+            `${actor.ownerEmail}::__depts_seeded__`,
+            actor.ownerEmail,
+            JSON.stringify({ _seededMarker: true }),
+            nowSeed,
+            nowSeed
+          )
+      );
+      await deps.executeD1Batch(db, stmts);
+    };
+
     if (path === '/api/departments' && method === 'GET') {
       const cfg = await loadBusinessConfig(db, actor.ownerEmail);
       return jsonResp({ ok: true, success: true, departments: cfg.departments }, 200, cors);
@@ -1338,32 +1427,145 @@ export async function handleHospitalityApiRequest(
     if (path === '/api/departments' && method === 'POST') {
       const body: any = await request.json().catch(() => ({}));
       const d = body?.department || body;
-      if (!d?.name) return jsonResp({ ok: false, error: 'Department name is required.' }, 400, cors);
+      if (!d?.name || !String(d.name).trim()) {
+        return jsonResp({ ok: false, error: 'Department name is required.' }, 400, cors);
+      }
+      await ensureOwnerDepartmentsSeeded();
       const nowIso = new Date().toISOString();
+      const cleanName = String(d.name).trim();
+      const cleanId = String(d.id || `dept_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).trim();
+      const cleanCode = String(d.code || '').trim() || cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
       const doc: BusinessDepartment = {
         ...d,
-        id: String(d.id || `dept_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
-        code: String(d.code || d.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')),
+        id: cleanId,
+        name: cleanName,
+        code: cleanCode,
+        defaultFallback: Boolean(d.defaultFallback),
         isActive: d.isActive !== false,
         createdAt: d.createdAt || nowIso,
         updatedAt: nowIso,
       };
-      await db
-        .prepare(`
-          INSERT INTO departments (id, user_email, name, code, branch_id, default_fallback, is_active, department_json, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            name = excluded.name, code = excluded.code, branch_id = excluded.branch_id,
-            default_fallback = excluded.default_fallback, is_active = excluded.is_active, department_json = excluded.department_json, updated_at = excluded.updated_at
-        `)
-        .bind(doc.id, actor.ownerEmail, doc.name, doc.code, doc.branchId || null, doc.defaultFallback ? 1 : 0, doc.isActive ? 1 : 0, JSON.stringify(doc), doc.createdAt, nowIso)
-        .run();
+
+      const ownerRowsRes: any = await db
+        .prepare('SELECT id, department_json FROM departments WHERE LOWER(user_email) = ?')
+        .bind(actor.ownerEmail)
+        .all()
+        .catch(() => ({ results: [] }));
+      const ownerRows = ownerRowsRes?.results || [];
+
+      if (doc.defaultFallback) {
+        const clearStmts: any[] = [];
+        for (const r of ownerRows) {
+          const parsed = safeParseJson<any>(r.department_json, null);
+          if (!parsed || parsed._seededMarker || parsed.id === doc.id) continue;
+          if (parsed.defaultFallback) {
+            const cleared = { ...parsed, defaultFallback: false, updatedAt: nowIso };
+            clearStmts.push(
+              db
+                .prepare('UPDATE departments SET default_fallback = 0, department_json = ?, updated_at = ? WHERE id = ? AND LOWER(user_email) = ?')
+                .bind(JSON.stringify(cleared), nowIso, r.id, actor.ownerEmail)
+            );
+          }
+        }
+        if (clearStmts.length > 0) {
+          await deps.executeD1Batch(db, clearStmts);
+        }
+      }
+
+      const existingOwnerRow = ownerRows.find((r: any) => {
+        if (r.id === doc.id || r.id === `${actor.ownerEmail}::${doc.id}`) return true;
+        const parsed = safeParseJson<any>(r.department_json, null);
+        return parsed && !parsed._seededMarker && parsed.id === doc.id;
+      });
+
+      if (existingOwnerRow) {
+        await db
+          .prepare(`
+            UPDATE departments
+            SET name = ?, code = ?, branch_id = ?, default_fallback = ?, is_active = ?, department_json = ?, updated_at = ?
+            WHERE id = ? AND LOWER(user_email) = ?
+          `)
+          .bind(
+            doc.name,
+            doc.code,
+            doc.branchId || null,
+            doc.defaultFallback ? 1 : 0,
+            doc.isActive ? 1 : 0,
+            JSON.stringify(doc),
+            nowIso,
+            existingOwnerRow.id,
+            actor.ownerEmail
+          )
+          .run();
+      } else {
+        const globalRow: any = await db
+          .prepare('SELECT user_email FROM departments WHERE id = ? LIMIT 1')
+          .bind(doc.id)
+          .first()
+          .catch(() => null);
+        const targetRowId =
+          globalRow && String(globalRow.user_email || '').toLowerCase() !== actor.ownerEmail
+            ? `${actor.ownerEmail}::${doc.id}`
+            : doc.id;
+        await db
+          .prepare(`
+            INSERT INTO departments (id, user_email, name, code, branch_id, default_fallback, is_active, department_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              name = excluded.name, code = excluded.code, branch_id = excluded.branch_id,
+              default_fallback = excluded.default_fallback, is_active = excluded.is_active, department_json = excluded.department_json, updated_at = excluded.updated_at
+          `)
+          .bind(targetRowId, actor.ownerEmail, doc.name, doc.code, doc.branchId || null, doc.defaultFallback ? 1 : 0, doc.isActive ? 1 : 0, JSON.stringify(doc), doc.createdAt, nowIso)
+          .run();
+      }
       return jsonResp({ ok: true, success: true, department: doc }, 200, cors);
     }
 
     const deptId = decodeURIComponent(path.replace('/api/departments/', '').trim());
     if (deptId && method === 'DELETE') {
-      await db.prepare('DELETE FROM departments WHERE id = ? AND LOWER(user_email) = ?').bind(deptId, actor.ownerEmail).run();
+      await ensureOwnerDepartmentsSeeded();
+      const ownerRowsRes: any = await db
+        .prepare('SELECT id, department_json FROM departments WHERE LOWER(user_email) = ?')
+        .bind(actor.ownerEmail)
+        .all()
+        .catch(() => ({ results: [] }));
+      const matchingIds = (ownerRowsRes?.results || [])
+        .filter((r: any) => {
+          if (r.id === deptId || r.id === `${actor.ownerEmail}::${deptId}`) return true;
+          const parsed = safeParseJson<any>(r.department_json, null);
+          return parsed && !parsed._seededMarker && parsed.id === deptId;
+        })
+        .map((r: any) => r.id);
+
+      if (matchingIds.length > 0) {
+        const delStmts = matchingIds.map((rowId: string) =>
+          db.prepare('DELETE FROM departments WHERE id = ? AND LOWER(user_email) = ?').bind(rowId, actor.ownerEmail)
+        );
+        await deps.executeD1Batch(db, delStmts);
+      } else {
+        await db
+          .prepare('DELETE FROM departments WHERE (id = ? OR id = ?) AND LOWER(user_email) = ?')
+          .bind(deptId, `${actor.ownerEmail}::${deptId}`, actor.ownerEmail)
+          .run();
+      }
+
+      const catRowsRes: any = await db
+        .prepare('SELECT id, category_json FROM menu_categories WHERE LOWER(user_email) = ? AND default_department_id = ?')
+        .bind(actor.ownerEmail, deptId)
+        .all()
+        .catch(() => ({ results: [] }));
+      const nowIso = new Date().toISOString();
+      const catFixStmts = (catRowsRes?.results || []).map((cr: any) => {
+        const parsedCat = safeParseJson<any>(cr.category_json, {});
+        const updatedCat = { ...parsedCat, defaultDepartmentId: '', updatedAt: nowIso };
+        return db
+          .prepare('UPDATE menu_categories SET default_department_id = NULL, category_json = ?, updated_at = ? WHERE id = ? AND LOWER(user_email) = ?')
+          .bind(JSON.stringify(updatedCat), nowIso, cr.id, actor.ownerEmail);
+      });
+      if (catFixStmts.length > 0) {
+        await deps.executeD1Batch(db, catFixStmts);
+      }
+
       return jsonResp({ ok: true, success: true, deletedId: deptId }, 200, cors);
     }
   }
@@ -2096,6 +2298,224 @@ export async function handleHospitalityApiRequest(
       return jsonResp({ ok: false, error: 'Forbidden: cross-branch order access denied.' }, 403, cors);
     }
 
+    // Update Order (PUT /api/orders/:id)
+    if (!action && method === 'PUT') {
+      if (!hasActorPerm(actor, 'createOrders')) {
+        return jsonResp({ ok: false, error: 'Permission denied: createOrders required to edit orders.' }, 403, cors);
+      }
+      if (['Completed', 'Cancelled', 'Checked Out'].includes(currentOrder.status) || currentOrder.salesRecorded) {
+        return jsonResp({ ok: false, error: `Cannot edit an order in ${currentOrder.status} status.` }, 409, cors);
+      }
+      if (!actor.isOwner && isOrderPreparingOrLater(currentOrder.status)) {
+        return jsonResp(
+          { ok: false, error: 'Once an order is marked Preparing or later, only an admin or owner can edit it.' },
+          403,
+          cors
+        );
+      }
+
+      const body: any = await request.json().catch(() => ({}));
+      const incoming: Partial<BusinessOrder> = body?.order || body;
+      const cfg = await loadBusinessConfig(db, actor.ownerEmail);
+      const canOverridePrice = actor.isOwner || hasActorPerm(actor, 'overridePrices');
+      const canDiscount = actor.isOwner || hasActorPerm(actor, 'applyDiscounts');
+      const nowIso = new Date().toISOString();
+
+      const rawItems: OrderItem[] = Array.isArray(incoming.items) ? incoming.items : currentOrder.items || [];
+      if (rawItems.length === 0) {
+        return jsonResp({ ok: false, error: 'Add at least one valid item.' }, 400, cors);
+      }
+
+      const menuMap = new Map(cfg.menuItems.map((m) => [m.id, m]));
+      const prodRows: any = await db
+        .prepare('SELECT id, name, selling_price FROM products WHERE LOWER(shop_id) = ?')
+        .bind(actor.ownerEmail)
+        .all()
+        .catch(() => ({ results: [] }));
+      const prodMap = new Map<string, any>((prodRows?.results || []).map((p: any) => [String(p.id), p]));
+
+      const finalItems: OrderItem[] = rawItems.map((it, idx) => {
+        const itemId = String(it.id || `${currentOrder.id}_item_${idx}`);
+        let unitPrice = Number(it.unitPrice || 0);
+        let officialUnitPrice = Number(it.officialUnitPrice ?? unitPrice);
+        let deptId = it.departmentId;
+        let deptName = it.departmentName;
+        let catId = it.categoryId;
+        let catName = it.categoryName;
+        let recipe = it.recipeIngredients;
+        let productId = it.productId;
+        let linkedUnitId = it.unitId;
+        let linkedUnitName = it.unitName;
+        let conv = it.conversionToBase;
+
+        const menuMatch = it.menuItemId ? menuMap.get(it.menuItemId) : undefined;
+        if (menuMatch) {
+          const variantMatch = it.variant && Array.isArray(menuMatch.variants)
+            ? menuMatch.variants.find((v) => v.name === it.variant)
+            : undefined;
+          officialUnitPrice = variantMatch ? Number(variantMatch.price) : Number(menuMatch.price);
+          if (!canOverridePrice) {
+            unitPrice = officialUnitPrice;
+          }
+          deptId = deptId || menuMatch.departmentId;
+          deptName = deptName || menuMatch.departmentName;
+          catId = catId || menuMatch.categoryId;
+          catName = catName || menuMatch.categoryName;
+          recipe = recipe || menuMatch.recipeIngredients;
+          productId = productId || menuMatch.linkedProductId;
+          linkedUnitId = linkedUnitId || menuMatch.linkedUnitId;
+          linkedUnitName = linkedUnitName || menuMatch.linkedUnitName;
+          conv = conv || menuMatch.conversionToBase;
+        } else if (it.productId && prodMap.has(it.productId)) {
+          const pRow = prodMap.get(it.productId);
+          if (!canOverridePrice && (!conv || conv === 1)) {
+            officialUnitPrice = Number(pRow.selling_price || unitPrice);
+            unitPrice = officialUnitPrice;
+          }
+        } else if (!canOverridePrice && it.isCustom) {
+          unitPrice = Math.max(0, Number(it.officialUnitPrice ?? it.unitPrice) || 0);
+        }
+
+        const resolvedDept = resolveItemDepartment({
+          item: {
+            ...it,
+            departmentId: deptId,
+            departmentName: deptName,
+            categoryId: catId,
+            categoryName: catName,
+            productId,
+          },
+          departments: cfg.departments,
+          menuCategories: cfg.menuCategories,
+          menuItems: cfg.menuItems,
+        });
+
+        const qty = Math.max(0.01, Number(it.quantity) || 1);
+        return {
+          ...it,
+          id: itemId,
+          productId,
+          unitId: linkedUnitId,
+          unitName: linkedUnitName,
+          conversionToBase: conv || 1,
+          categoryId: catId,
+          categoryName: catName,
+          departmentId: resolvedDept.departmentId,
+          departmentName: resolvedDept.departmentName,
+          unitPrice: roundCurrency(unitPrice),
+          officialUnitPrice: roundCurrency(officialUnitPrice),
+          subtotal: roundCurrency(qty * unitPrice),
+          recipeIngredients: recipe,
+        };
+      });
+
+      const discountAmount = canDiscount
+        ? Math.max(0, Number(incoming.discountAmount ?? currentOrder.discountAmount) || 0)
+        : currentOrder.discountAmount || 0;
+      const orderType = incoming.orderType || currentOrder.orderType;
+      const branchId = incoming.branchId !== undefined ? incoming.branchId : currentOrder.branchId;
+
+      const tasksByDept = new Map<string, OrderDepartmentTask>();
+      for (const it of finalItems) {
+        const deptId = it.departmentId || 'dept-counter';
+        const deptName = it.departmentName || 'Restaurant Counter';
+        const prevTask = tasksByDept.get(deptId);
+        if (prevTask) {
+          prevTask.itemIds.push(it.id);
+          prevTask.itemsSnapshot.push(it);
+        } else {
+          tasksByDept.set(deptId, {
+            id: `task_${currentOrder.id}_${deptId}`,
+            orderId: currentOrder.id,
+            orderNumber: currentOrder.orderNumber,
+            departmentId: deptId,
+            departmentName: deptName,
+            branchId,
+            itemIds: [it.id],
+            itemsSnapshot: [it],
+            status: 'Pending',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+      }
+
+      const totals = calculateOrderTotals({
+        items: finalItems,
+        discountAmount,
+        additionalCharges: incoming.additionalCharges ?? currentOrder.additionalCharges,
+        deliveryFee: incoming.deliveryFee ?? currentOrder.deliveryFee,
+        orderType,
+        amountPaid: currentOrder.amountPaid,
+        refundedAmount: currentOrder.refundedAmount,
+      });
+
+      const updatedOrder: BusinessOrder = {
+        ...currentOrder,
+        orderType,
+        branchId,
+        branchName: incoming.branchName !== undefined ? incoming.branchName : currentOrder.branchName,
+        customerId: incoming.customerId !== undefined ? incoming.customerId : currentOrder.customerId,
+        customerName: incoming.customerName !== undefined ? incoming.customerName : currentOrder.customerName,
+        customerPhone: incoming.customerPhone !== undefined ? incoming.customerPhone : currentOrder.customerPhone,
+        tableNumber: incoming.tableNumber !== undefined ? incoming.tableNumber : currentOrder.tableNumber,
+        roomNumber: incoming.roomNumber !== undefined ? incoming.roomNumber : currentOrder.roomNumber,
+        deliveryAddress: incoming.deliveryAddress !== undefined ? incoming.deliveryAddress : currentOrder.deliveryAddress,
+        assignmentMode: incoming.assignmentMode || currentOrder.assignmentMode,
+        assignedAttendantId:
+          incoming.assignedAttendantId !== undefined ? incoming.assignedAttendantId : currentOrder.assignedAttendantId,
+        assignedAttendantName:
+          incoming.assignedAttendantName !== undefined ? incoming.assignedAttendantName : currentOrder.assignedAttendantName,
+        items: finalItems,
+        departmentTasks: Array.from(tasksByDept.values()),
+        ...totals,
+        notes: incoming.notes !== undefined ? incoming.notes : currentOrder.notes,
+        updatedAt: nowIso,
+        version: Number(currentOrder.version || 1) + 1,
+      };
+
+      await appendOrderActivity(
+        db,
+        actor.ownerEmail,
+        updatedOrder,
+        actor,
+        'order_edited',
+        `${actor.actorName} edited order ${updatedOrder.orderNumber}`
+      );
+      await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, updatedOrder);
+      return jsonResp({ ok: true, success: true, order: updatedOrder }, 200, cors);
+    }
+
+    // Delete Order (DELETE /api/orders/:id)
+    if (!action && method === 'DELETE') {
+      if (!actor.isOwner) {
+        if (!hasActorPerm(actor, 'deleteOrders')) {
+          return jsonResp({ ok: false, error: 'Permission denied: deleteOrders required to delete orders.' }, 403, cors);
+        }
+        if (['Completed', 'Checked Out'].includes(currentOrder.status) || currentOrder.salesRecorded) {
+          return jsonResp({ ok: false, error: 'Workers cannot delete completed orders. Only an admin or owner can delete them.' }, 403, cors);
+        }
+        if (isOrderPreparingOrLater(currentOrder.status)) {
+          return jsonResp(
+            { ok: false, error: 'Once an order is marked Preparing or later, only an admin or owner can delete it.' },
+            403,
+            cors
+          );
+        }
+      }
+
+      await deps.executeD1Batch(db, [
+        db.prepare('DELETE FROM order_notifications WHERE order_id = ? AND LOWER(user_email) = ?').bind(orderId, actor.ownerEmail),
+        db.prepare('DELETE FROM order_activity_logs WHERE order_id = ? AND LOWER(user_email) = ?').bind(orderId, actor.ownerEmail),
+        db.prepare('DELETE FROM order_department_tasks WHERE order_id = ? AND LOWER(user_email) = ?').bind(orderId, actor.ownerEmail),
+        db.prepare('DELETE FROM order_payments WHERE order_id = ? AND LOWER(user_email) = ?').bind(orderId, actor.ownerEmail),
+        db.prepare('DELETE FROM order_items WHERE order_id = ? AND LOWER(user_email) = ?').bind(orderId, actor.ownerEmail),
+        db.prepare('DELETE FROM orders WHERE id = ? AND LOWER(user_email) = ?').bind(orderId, actor.ownerEmail),
+      ]);
+
+      return jsonResp({ ok: true, success: true, deletedId: orderId }, 200, cors);
+    }
+
     // Atomic Department Task Claim & Prep Status (/api/orders/:id/tasks/:taskId/claim|status)
     if (action === 'tasks' && parts.length >= 4 && method === 'POST') {
       const taskId = decodeURIComponent(parts[2] || '').trim();
@@ -2330,6 +2750,13 @@ export async function handleHospitalityApiRequest(
       const nextStatus = String(body?.status || '').trim() as BusinessOrder['status'];
       const reason = String(body?.reason || '').trim();
 
+      if (nextStatus === 'Cancelled' && !actor.isOwner && isOrderPreparingOrLater(currentOrder.status)) {
+        return jsonResp(
+          { ok: false, error: 'Once an order is marked Preparing or later, only an admin or owner can cancel it.' },
+          403,
+          cors
+        );
+      }
       if (nextStatus === 'Cancelled' && !hasActorPerm(actor, 'cancelOrders')) {
         return jsonResp({ ok: false, error: 'Permission denied: cancelOrders required.' }, 403, cors);
       }
@@ -2713,6 +3140,73 @@ export async function handleHospitalityApiRequest(
 
       return jsonResp({ ok: true, success: true, order: currentOrder, refundEntry }, 200, cors);
     }
+  }
+
+  // 10. Scoped Allowed-Pages Data Pull for Signed-In Workers (/api/worker/pages-data)
+  if (path === '/api/worker/pages-data' && method === 'GET') {
+    const actor = await resolveActorContext(request, db, deps, ctx);
+    if (isActorError(actor)) return jsonResp({ ok: false, expired: actor.expired, error: actor.error }, actor.status, cors);
+
+    const allowed = actor.allowedPages || DEFAULT_WORKER_ALLOWED_PAGES;
+    const needsBackupData = Boolean(
+      allowed.stock ||
+      allowed.sales ||
+      allowed.qrHosting ||
+      allowed.receipts ||
+      allowed.customers ||
+      allowed.expense ||
+      allowed.debts ||
+      allowed.report ||
+      allowed.shoppingList
+    );
+
+    if (!needsBackupData) {
+      return jsonResp({ ok: true, success: true, allowedPages: allowed, pagesData: {} }, 200, cors);
+    }
+
+    const row: any = await db
+      .prepare('SELECT backup_data FROM backups WHERE id = ? OR LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+      .bind(`user_${actor.ownerEmail}`, actor.ownerEmail)
+      .first()
+      .catch(() => null);
+
+    const backup = safeParseJson<Record<string, any>>(row?.backup_data, {});
+    const pagesData: Record<string, any> = {};
+
+    if (allowed.stock || allowed.sales || allowed.report) {
+      pagesData.inventoryProducts = Array.isArray(backup.inventoryProducts) ? backup.inventoryProducts : [];
+    }
+    if (allowed.sales || allowed.report) {
+      pagesData.inventorySales = Array.isArray(backup.inventorySales) ? backup.inventorySales : [];
+    }
+    if (allowed.expense || allowed.report) {
+      pagesData.inventoryExpenses = Array.isArray(backup.inventoryExpenses) ? backup.inventoryExpenses : [];
+    }
+    if (allowed.debts || allowed.report) {
+      pagesData.inventoryDebts = Array.isArray(backup.inventoryDebts) ? backup.inventoryDebts : [];
+    }
+    if (allowed.shoppingList) {
+      pagesData.shoppingListItems = Array.isArray(backup.shoppingListItems) ? backup.shoppingListItems : [];
+    }
+    if (allowed.receipts) {
+      pagesData.receipts = Array.isArray(backup.receipts) ? backup.receipts : [];
+    }
+    if (allowed.customers) {
+      pagesData.customers = Array.isArray(backup.customers) ? backup.customers : [];
+      pagesData.guestVisits = Array.isArray(backup.guestVisits) ? backup.guestVisits : [];
+      pagesData.guestRoomAssignments = Array.isArray(backup.guestRoomAssignments) ? backup.guestRoomAssignments : [];
+      pagesData.guestAmenities = Array.isArray(backup.guestAmenities) ? backup.guestAmenities : [];
+      pagesData.guestRequests = Array.isArray(backup.guestRequests) ? backup.guestRequests : [];
+    }
+    if (allowed.qrHosting) {
+      pagesData.qrHostedPages = Array.isArray(backup.qrHostedPages) ? backup.qrHostedPages : [];
+      pagesData.eventsQrItems = Array.isArray(backup.eventsQrItems) ? backup.eventsQrItems : [];
+      pagesData.roomsQrItems = Array.isArray(backup.roomsQrItems) ? backup.roomsQrItems : [];
+      pagesData.websitesQrItems = Array.isArray(backup.websitesQrItems) ? backup.websitesQrItems : [];
+      pagesData.socialsQrItems = Array.isArray(backup.socialsQrItems) ? backup.socialsQrItems : [];
+    }
+
+    return jsonResp({ ok: true, success: true, allowedPages: allowed, pagesData }, 200, cors);
   }
 
   return null;

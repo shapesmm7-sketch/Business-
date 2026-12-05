@@ -3,6 +3,7 @@ package com.brivu.myapp;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
@@ -21,6 +22,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.hardware.usb.UsbConstants;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
+import android.hardware.usb.UsbEndpoint;
+import android.hardware.usb.UsbInterface;
+import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -50,8 +57,11 @@ import com.getcapacitor.annotation.PermissionCallback;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -85,6 +95,7 @@ public class BluetoothPrinterPlugin extends Plugin {
     private static final String TAG = "BluetoothPrinterPlugin";
     private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private static final long SCAN_DURATION_MS = 3800L;
+    private static final String ACTION_USB_PERMISSION = "com.brivu.myapp.USB_PERMISSION";
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -605,6 +616,432 @@ public class BluetoothPrinterPlugin extends Plugin {
             JSObject res = new JSObject();
             res.put("success", true);
             call.resolve(res);
+        });
+    }
+
+    // ==================== USB THERMAL PRINTER SUPPORT ====================
+
+    private UsbManager getUsbManager() {
+        Context ctx = getContext();
+        if (ctx == null) return null;
+        return (UsbManager) ctx.getSystemService(Context.USB_SERVICE);
+    }
+
+    private UsbDevice findUsbDevice(UsbManager usbManager, int vendorId, int productId, String deviceName) {
+        if (usbManager == null) return null;
+        HashMap<String, UsbDevice> map = usbManager.getDeviceList();
+        if (map == null || map.isEmpty()) return null;
+        if (deviceName != null && !deviceName.isEmpty() && map.containsKey(deviceName)) {
+            return map.get(deviceName);
+        }
+        for (UsbDevice dev : map.values()) {
+            if (dev.getVendorId() == vendorId && dev.getProductId() == productId) {
+                return dev;
+            }
+        }
+        return null;
+    }
+
+    private boolean isUsbPrinterDevice(UsbDevice dev) {
+        if (dev == null) return false;
+        if (dev.getDeviceClass() == UsbConstants.USB_CLASS_PRINTER) return true;
+        for (int i = 0; i < dev.getInterfaceCount(); i++) {
+            UsbInterface intf = dev.getInterface(i);
+            if (intf != null && intf.getInterfaceClass() == UsbConstants.USB_CLASS_PRINTER) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private UsbEndpoint findBulkOutEndpoint(UsbInterface intf) {
+        if (intf == null) return null;
+        for (int i = 0; i < intf.getEndpointCount(); i++) {
+            UsbEndpoint ep = intf.getEndpoint(i);
+            if (ep != null && ep.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK && ep.getDirection() == UsbConstants.USB_DIR_OUT) {
+                return ep;
+            }
+        }
+        return null;
+    }
+
+    private UsbInterface findPrinterInterface(UsbDevice dev) {
+        if (dev == null) return null;
+        for (int i = 0; i < dev.getInterfaceCount(); i++) {
+            UsbInterface intf = dev.getInterface(i);
+            if (intf != null && intf.getInterfaceClass() == UsbConstants.USB_CLASS_PRINTER && findBulkOutEndpoint(intf) != null) {
+                return intf;
+            }
+        }
+        for (int i = 0; i < dev.getInterfaceCount(); i++) {
+            UsbInterface intf = dev.getInterface(i);
+            if (intf != null && findBulkOutEndpoint(intf) != null) {
+                return intf;
+            }
+        }
+        return null;
+    }
+
+    private boolean requestUsbPermissionBlocking(UsbManager usbManager, UsbDevice device) {
+        if (usbManager == null || device == null) return false;
+        if (usbManager.hasPermission(device)) return true;
+        Context ctx = getContext();
+        if (ctx == null) return false;
+
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicBoolean granted = new AtomicBoolean(false);
+        BroadcastReceiver usbReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (ACTION_USB_PERMISSION.equals(intent.getAction())) {
+                    granted.set(intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false));
+                    latch.countDown();
+                }
+            }
+        };
+
+        IntentFilter filter = new IntentFilter(ACTION_USB_PERMISSION);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                ctx.registerReceiver(usbReceiver, filter);
+            }
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                piFlags |= PendingIntent.FLAG_MUTABLE;
+            }
+            Intent permIntent = new Intent(ACTION_USB_PERMISSION);
+            permIntent.setPackage(ctx.getPackageName());
+            PendingIntent permissionIntent = PendingIntent.getBroadcast(ctx, 0, permIntent, piFlags);
+            usbManager.requestPermission(device, permissionIntent);
+            latch.await(15, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            Log.w(TAG, "USB permission request error: " + e.getMessage());
+        } finally {
+            try {
+                ctx.unregisterReceiver(usbReceiver);
+            } catch (Exception ignored) {}
+        }
+        return granted.get() || usbManager.hasPermission(device);
+    }
+
+    @PluginMethod
+    public void scanUsbPrinters(PluginCall call) {
+        executor.execute(() -> {
+            UsbManager usbManager = getUsbManager();
+            if (usbManager == null) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("devices", new JSArray());
+                res.put("message", "USB Host service is not supported on this Android device.");
+                call.resolve(res);
+                return;
+            }
+
+            JSArray list = new JSArray();
+            HashMap<String, UsbDevice> map = usbManager.getDeviceList();
+            if (map != null) {
+                for (UsbDevice dev : map.values()) {
+                    if (findPrinterInterface(dev) == null && !isUsbPrinterDevice(dev)) {
+                        continue;
+                    }
+                    JSObject item = new JSObject();
+                    String prodName = null;
+                    String mfgName = null;
+                    try {
+                        prodName = dev.getProductName();
+                        mfgName = dev.getManufacturerName();
+                    } catch (Exception ignored) {}
+                    String label = (prodName != null && !prodName.trim().isEmpty())
+                        ? prodName.trim()
+                        : ((mfgName != null && !mfgName.trim().isEmpty() ? mfgName.trim() + " " : "") + "USB Thermal Printer");
+                    item.put("name", label);
+                    item.put("deviceName", dev.getDeviceName());
+                    item.put("vendorId", dev.getVendorId());
+                    item.put("productId", dev.getProductId());
+                    item.put("hasPermission", usbManager.hasPermission(dev));
+                    item.put("isPrinterInterface", isUsbPrinterDevice(dev));
+                    list.put(item);
+                }
+            }
+
+            JSObject res = new JSObject();
+            res.put("success", true);
+            res.put("devices", list);
+            res.put("message", list.length() > 0
+                ? "Found " + list.length() + " USB printer(s). Select one to connect."
+                : "No USB thermal printer detected. Connect your printer via USB OTG cable and power it on.");
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void connectUsbPrinter(PluginCall call) {
+        final int vendorId = call.getInt("vendorId", 0);
+        final int productId = call.getInt("productId", 0);
+        final String deviceName = call.getString("deviceName", "");
+
+        executor.execute(() -> {
+            UsbManager usbManager = getUsbManager();
+            if (usbManager == null) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "USB Host service is not available on this device.");
+                call.resolve(res);
+                return;
+            }
+
+            UsbDevice device = findUsbDevice(usbManager, vendorId, productId, deviceName);
+            if (device == null) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "USB printer disconnected. Plug in the USB OTG cable and scan again.");
+                call.resolve(res);
+                return;
+            }
+
+            if (!requestUsbPermissionBlocking(usbManager, device)) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "USB access permission was denied. Allow Brivu to access the USB printer and try again.");
+                call.resolve(res);
+                return;
+            }
+
+            UsbInterface intf = findPrinterInterface(device);
+            UsbEndpoint outEp = findBulkOutEndpoint(intf);
+            if (intf == null || outEp == null) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "Selected USB device does not expose a printable ESC/POS bulk endpoint.");
+                call.resolve(res);
+                return;
+            }
+
+            UsbDeviceConnection conn = usbManager.openDevice(device);
+            if (conn == null) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "Could not open USB connection to printer.");
+                call.resolve(res);
+                return;
+            }
+            try {
+                boolean claimed = conn.claimInterface(intf, true);
+                if (!claimed) {
+                    JSObject res = new JSObject();
+                    res.put("success", false);
+                    res.put("message", "Could not claim USB printer interface.");
+                    call.resolve(res);
+                    return;
+                }
+                conn.releaseInterface(intf);
+            } finally {
+                conn.close();
+            }
+
+            String label = "USB Thermal Printer";
+            try {
+                if (device.getProductName() != null && !device.getProductName().trim().isEmpty()) {
+                    label = device.getProductName().trim();
+                }
+            } catch (Exception ignored) {}
+
+            JSObject res = new JSObject();
+            res.put("success", true);
+            res.put("name", label);
+            res.put("deviceName", device.getDeviceName());
+            res.put("vendorId", device.getVendorId());
+            res.put("productId", device.getProductId());
+            res.put("message", "Connected to USB printer \"" + label + "\"!");
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void printUsbBytes(PluginCall call) {
+        final int vendorId = call.getInt("vendorId", 0);
+        final int productId = call.getInt("productId", 0);
+        final String deviceName = call.getString("deviceName", "");
+        final String base64Data = call.getString("base64Data", "");
+
+        if (base64Data == null || base64Data.isEmpty()) {
+            JSObject res = new JSObject();
+            res.put("success", false);
+            res.put("message", "Empty receipt data.");
+            call.resolve(res);
+            return;
+        }
+
+        executor.execute(() -> {
+            UsbManager usbManager = getUsbManager();
+            if (usbManager == null) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "USB Host service is unavailable on this device.");
+                call.resolve(res);
+                return;
+            }
+
+            UsbDevice device = findUsbDevice(usbManager, vendorId, productId, deviceName);
+            if (device == null) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "USB thermal printer is not plugged in. Reconnect USB cable and try again.");
+                call.resolve(res);
+                return;
+            }
+
+            if (!requestUsbPermissionBlocking(usbManager, device)) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "USB permission required to print. Accept the USB prompt on screen.");
+                call.resolve(res);
+                return;
+            }
+
+            UsbInterface intf = findPrinterInterface(device);
+            UsbEndpoint outEp = findBulkOutEndpoint(intf);
+            if (intf == null || outEp == null) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "No USB ESC/POS bulk OUT endpoint found on printer.");
+                call.resolve(res);
+                return;
+            }
+
+            byte[] payload = Base64.decode(base64Data, Base64.DEFAULT);
+            UsbDeviceConnection conn = usbManager.openDevice(device);
+            if (conn == null) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "Could not open USB printer connection.");
+                call.resolve(res);
+                return;
+            }
+
+            try {
+                if (!conn.claimInterface(intf, true)) {
+                    JSObject res = new JSObject();
+                    res.put("success", false);
+                    res.put("message", "Could not claim USB printer interface.");
+                    call.resolve(res);
+                    return;
+                }
+                final int chunkSize = 4096;
+                for (int offset = 0; offset < payload.length; offset += chunkSize) {
+                    int len = Math.min(chunkSize, payload.length - offset);
+                    byte[] chunk = new byte[len];
+                    System.arraycopy(payload, offset, chunk, 0, len);
+                    int written = conn.bulkTransfer(outEp, chunk, len, 4000);
+                    if (written < 0) {
+                        JSObject res = new JSObject();
+                        res.put("success", false);
+                        res.put("message", "USB write error. Check USB cable connection and printer power.");
+                        call.resolve(res);
+                        return;
+                    }
+                }
+                JSObject res = new JSObject();
+                res.put("success", true);
+                res.put("message", "Printed successfully via USB thermal printer!");
+                call.resolve(res);
+            } finally {
+                try {
+                    conn.releaseInterface(intf);
+                } catch (Exception ignored) {}
+                conn.close();
+            }
+        });
+    }
+
+    // ==================== WI-FI / ETHERNET (LAN) THERMAL PRINTER SUPPORT ====================
+
+    @PluginMethod
+    public void testNetworkPrinter(PluginCall call) {
+        final String host = call.getString("host", "").trim();
+        final int port = call.getInt("port", 9100);
+
+        if (host.isEmpty() || port <= 0 || port > 65535) {
+            JSObject res = new JSObject();
+            res.put("success", false);
+            res.put("message", "Enter a valid printer IP address and port (default 9100).");
+            call.resolve(res);
+            return;
+        }
+
+        executor.execute(() -> {
+            Socket socket = new Socket();
+            try {
+                socket.connect(new InetSocketAddress(host, port), 3500);
+                JSObject res = new JSObject();
+                res.put("success", true);
+                res.put("host", host);
+                res.put("port", port);
+                res.put("message", "Connected to network printer at " + host + ":" + port + "!");
+                call.resolve(res);
+            } catch (Exception e) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "Could not reach printer at " + host + ":" + port + " (" + (e.getMessage() != null ? e.getMessage() : "Timeout") + "). Verify IP, port 9100, and same Wi-Fi/LAN network.");
+                call.resolve(res);
+            } finally {
+                try {
+                    socket.close();
+                } catch (Exception ignored) {}
+            }
+        });
+    }
+
+    @PluginMethod
+    public void printNetworkBytes(PluginCall call) {
+        final String host = call.getString("host", "").trim();
+        final int port = call.getInt("port", 9100);
+        final String base64Data = call.getString("base64Data", "");
+
+        if (host.isEmpty() || port <= 0 || port > 65535) {
+            JSObject res = new JSObject();
+            res.put("success", false);
+            res.put("message", "Network printer IP address or port is missing.");
+            call.resolve(res);
+            return;
+        }
+        if (base64Data == null || base64Data.isEmpty()) {
+            JSObject res = new JSObject();
+            res.put("success", false);
+            res.put("message", "Empty receipt data.");
+            call.resolve(res);
+            return;
+        }
+
+        executor.execute(() -> {
+            Socket socket = new Socket();
+            try {
+                byte[] payload = Base64.decode(base64Data, Base64.DEFAULT);
+                socket.setSoTimeout(5000);
+                socket.connect(new InetSocketAddress(host, port), 3500);
+                OutputStream os = socket.getOutputStream();
+                final int chunkSize = 4096;
+                for (int offset = 0; offset < payload.length; offset += chunkSize) {
+                    int len = Math.min(chunkSize, payload.length - offset);
+                    os.write(payload, offset, len);
+                    os.flush();
+                }
+                JSObject res = new JSObject();
+                res.put("success", true);
+                res.put("message", "Printed successfully to network printer (" + host + ":" + port + ")!");
+                call.resolve(res);
+            } catch (Exception e) {
+                JSObject res = new JSObject();
+                res.put("success", false);
+                res.put("message", "Network print failed for " + host + ":" + port + " — " + (e.getMessage() != null ? e.getMessage() : "Printer unreachable."));
+                call.resolve(res);
+            } finally {
+                try {
+                    socket.close();
+                } catch (Exception ignored) {}
+            }
         });
     }
 

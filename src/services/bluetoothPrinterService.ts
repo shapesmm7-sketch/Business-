@@ -11,6 +11,15 @@ export interface AndroidBluetoothPrinter {
   isLikelyPrinter?: boolean;
 }
 
+export interface AndroidUsbPrinter {
+  name: string;
+  deviceName: string;
+  vendorId: number;
+  productId: number;
+  hasPermission?: boolean;
+  isPrinterInterface?: boolean;
+}
+
 interface BluetoothPrinterPluginInterface {
   isAvailable(): Promise<{
     supported: boolean;
@@ -40,6 +49,33 @@ interface BluetoothPrinterPluginInterface {
     permissionDenied?: boolean;
     bluetoothDisabled?: boolean;
   }>;
+  scanUsbPrinters(): Promise<{
+    success: boolean;
+    devices?: AndroidUsbPrinter[];
+    message?: string;
+  }>;
+  connectUsbPrinter(options: { vendorId: number; productId: number; deviceName?: string }): Promise<{
+    success: boolean;
+    name?: string;
+    deviceName?: string;
+    vendorId?: number;
+    productId?: number;
+    message?: string;
+  }>;
+  printUsbBytes(options: { vendorId: number; productId: number; deviceName?: string; base64Data: string }): Promise<{
+    success: boolean;
+    message?: string;
+  }>;
+  testNetworkPrinter(options: { host: string; port?: number }): Promise<{
+    success: boolean;
+    host?: string;
+    port?: number;
+    message?: string;
+  }>;
+  printNetworkBytes(options: { host: string; port?: number; base64Data: string }): Promise<{
+    success: boolean;
+    message?: string;
+  }>;
   disconnectPrinter(): Promise<{ success: boolean }>;
   systemPrint(options: { html: string; jobName: string }): Promise<{
     success: boolean;
@@ -50,8 +86,9 @@ interface BluetoothPrinterPluginInterface {
 
 const BluetoothPrinterNative = registerPlugin<BluetoothPrinterPluginInterface>('BluetoothPrinter');
 
-// Cached active GATT connection device in runtime memory (for Web Bluetooth)
+// Cached active GATT connection device / WebUSB device in runtime memory
 let cachedBluetoothDevice: any = null;
+let cachedWebUsbDevice: any = null;
 
 // Common Bluetooth GATT Service UUIDs used by ESC/POS Thermal Printers
 const THERMAL_PRINTER_SERVICES = [
@@ -156,6 +193,7 @@ export class BluetoothPrinterService {
         const printerConfig: ThermalPrinterDevice = {
           id: res.address || device.address,
           name: res.name || device.name || `Bluetooth Printer (${device.address.slice(-5)})`,
+          connectionType: 'bluetooth',
           paperWidth,
           autoPrintOnSave: true,
           connectedAt: new Date().toISOString(),
@@ -292,38 +330,329 @@ export class BluetoothPrinterService {
   }
 
   /**
-   * Print a receipt via Native Android Bluetooth (SPP/BLE), Web Bluetooth GATT, or system spooler
+   * Scan USB thermal printers (Native Android UsbManager or WebUSB on browsers)
    */
-  static async printReceipt(
+  static async scanUsbPrinters(): Promise<{
+    success: boolean;
+    devices: AndroidUsbPrinter[];
+    message: string;
+  }> {
+    if (this.isAndroidNative()) {
+      try {
+        const res = await BluetoothPrinterNative.scanUsbPrinters();
+        return {
+          success: Boolean(res?.success),
+          devices: Array.isArray(res?.devices) ? res.devices : [],
+          message: res?.message || 'USB scan finished.',
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          devices: [],
+          message: err?.message || 'USB printer scan failed on this device.',
+        };
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && 'usb' in navigator) {
+      try {
+        // @ts-ignore - WebUSB API
+        const dev = await navigator.usb.requestDevice({ filters: [] });
+        if (!dev) {
+          return { success: false, devices: [], message: 'No USB printer selected.' };
+        }
+        cachedWebUsbDevice = dev;
+        const usbDev: AndroidUsbPrinter = {
+          name: dev.productName || `USB Printer (${dev.vendorId}:${dev.productId})`,
+          deviceName: `webusb-${dev.vendorId}-${dev.productId}`,
+          vendorId: dev.vendorId,
+          productId: dev.productId,
+          hasPermission: true,
+          isPrinterInterface: true,
+        };
+        return {
+          success: true,
+          devices: [usbDev],
+          message: `Selected USB printer "${usbDev.name}".`,
+        };
+      } catch (err: any) {
+        if (err?.name === 'NotFoundError') {
+          return { success: false, devices: [], message: 'USB printer selection cancelled.' };
+        }
+        return {
+          success: false,
+          devices: [],
+          message: err?.message || 'Could not access USB printer in browser.',
+        };
+      }
+    }
+
+    return {
+      success: false,
+      devices: [],
+      message: 'Direct USB printing requires the Brivu Android app (USB OTG) or Chrome/Edge desktop WebUSB.',
+    };
+  }
+
+  /**
+   * Connect and verify a USB thermal printer
+   */
+  static async connectUsbPrinter(
+    device: AndroidUsbPrinter,
+    paperWidth: '58mm' | '80mm' = '80mm'
+  ): Promise<{ success: boolean; printer?: ThermalPrinterDevice; message: string }> {
+    if (this.isAndroidNative()) {
+      try {
+        const res = await BluetoothPrinterNative.connectUsbPrinter({
+          vendorId: device.vendorId,
+          productId: device.productId,
+          deviceName: device.deviceName,
+        });
+        if (!res?.success) {
+          return {
+            success: false,
+            message: res?.message || `Could not connect USB printer "${device.name}".`,
+          };
+        }
+        const printer: ThermalPrinterDevice = {
+          id: `usb:${device.vendorId}:${device.productId}`,
+          name: res.name || device.name || 'USB Thermal Printer',
+          connectionType: 'usb',
+          paperWidth,
+          autoPrintOnSave: true,
+          connectedAt: new Date().toISOString(),
+          usbVendorId: res.vendorId ?? device.vendorId,
+          usbProductId: res.productId ?? device.productId,
+          usbDeviceName: res.deviceName || device.deviceName,
+        };
+        return { success: true, printer, message: res.message || `Connected USB printer "${printer.name}"!` };
+      } catch (err: any) {
+        return { success: false, message: err?.message || 'USB connection failed.' };
+      }
+    }
+
+    const printer: ThermalPrinterDevice = {
+      id: `usb:${device.vendorId}:${device.productId}`,
+      name: device.name || 'USB Thermal Printer',
+      connectionType: 'usb',
+      paperWidth,
+      autoPrintOnSave: true,
+      connectedAt: new Date().toISOString(),
+      usbVendorId: device.vendorId,
+      usbProductId: device.productId,
+      usbDeviceName: device.deviceName,
+    };
+    return { success: true, printer, message: `Connected USB printer "${printer.name}"!` };
+  }
+
+  /**
+   * Connect and verify a Wi-Fi or Ethernet (LAN) ESC/POS thermal printer (raw TCP port 9100)
+   */
+  static async connectNetworkPrinter(params: {
+    host: string;
+    port?: number;
+    name?: string;
+    connectionType?: 'wifi' | 'ethernet';
+    paperWidth?: '58mm' | '80mm';
+  }): Promise<{ success: boolean; printer?: ThermalPrinterDevice; message: string }> {
+    const host = String(params.host || '').trim();
+    const port = Math.max(1, Math.min(65535, Number(params.port) || 9100));
+    const connType = params.connectionType === 'ethernet' ? 'ethernet' : 'wifi';
+    const paperWidth = params.paperWidth || '80mm';
+
+    if (!host) {
+      return { success: false, message: 'Enter your thermal printer IP address (e.g. 192.168.1.100).' };
+    }
+
+    if (this.isAndroidNative()) {
+      try {
+        const res = await BluetoothPrinterNative.testNetworkPrinter({ host, port });
+        if (!res?.success) {
+          return {
+            success: false,
+            message: res?.message || `Could not reach network printer at ${host}:${port}.`,
+          };
+        }
+      } catch (err: any) {
+        return {
+          success: false,
+          message: err?.message || `Network printer check failed for ${host}:${port}.`,
+        };
+      }
+    }
+
+    const label =
+      (params.name || '').trim() ||
+      `${connType === 'ethernet' ? 'Ethernet LAN' : 'Wi-Fi'} Printer (${host})`;
+    const printer: ThermalPrinterDevice = {
+      id: `net:${host}:${port}`,
+      name: label,
+      connectionType: connType,
+      paperWidth,
+      autoPrintOnSave: true,
+      connectedAt: new Date().toISOString(),
+      ipAddress: host,
+      port,
+    };
+    return {
+      success: true,
+      printer,
+      message: this.isAndroidNative()
+        ? `Connected & saved ${connType === 'ethernet' ? 'Ethernet LAN' : 'Wi-Fi'} printer "${label}"!`
+        : `Saved ${connType === 'ethernet' ? 'Ethernet LAN' : 'Wi-Fi'} printer "${label}" (${host}:${port}). Direct raw TCP printing runs natively in the Brivu Android app.`,
+    };
+  }
+
+  /**
+   * Unified ESC/POS byte sender for Bluetooth, USB, Wi-Fi, or Ethernet thermal printers
+   */
+  static async sendEscPosBytesToPrinter(
     printer: ThermalPrinterDevice,
-    receipt: Receipt
+    escPosBytes: Uint8Array,
+    jobLabel = 'document'
   ): Promise<{ success: boolean; message: string }> {
     if (!printer || !printer.id || printer.id === 'system-default') {
       return {
         success: false,
-        message: 'No Bluetooth thermal printer is connected. Use Android Print or connect a printer in Settings.',
+        message: 'No thermal printer is connected. Please connect your Bluetooth, USB, or Wi-Fi / LAN printer.',
       };
     }
 
-    // Native Android thermal printer (Classic RFCOMM SPP or BLE GATT via BluetoothPrinterPlugin)
+    const connType =
+      printer.connectionType ||
+      (printer.id.startsWith('usb:') || printer.usbVendorId !== undefined
+        ? 'usb'
+        : printer.id.startsWith('net:') || printer.ipAddress
+        ? 'wifi'
+        : 'bluetooth');
+
+    // 1. USB Thermal Printer
+    if (connType === 'usb') {
+      if (this.isAndroidNative()) {
+        try {
+          const res = await BluetoothPrinterNative.printUsbBytes({
+            vendorId: Number(printer.usbVendorId || 0),
+            productId: Number(printer.usbProductId || 0),
+            deviceName: printer.usbDeviceName || '',
+            base64Data: uint8ToBase64(escPosBytes),
+          });
+          return {
+            success: Boolean(res?.success),
+            message:
+              res?.message ||
+              (res?.success
+                ? `Printed ${jobLabel} via USB to ${printer.name}!`
+                : `Could not print via USB to "${printer.name}".`),
+          };
+        } catch (err: any) {
+          return {
+            success: false,
+            message: err?.message || `USB print error on "${printer.name}".`,
+          };
+        }
+      }
+
+      // Browser WebUSB fallback
+      if (typeof navigator !== 'undefined' && 'usb' in navigator) {
+        try {
+          let dev = cachedWebUsbDevice;
+          if (!dev && typeof (navigator as any).usb.getDevices === 'function') {
+            const list = await (navigator as any).usb.getDevices().catch(() => []);
+            dev = (list || []).find(
+              (d: any) =>
+                d.vendorId === printer.usbVendorId && d.productId === printer.usbProductId
+            );
+          }
+          if (!dev) {
+            return {
+              success: false,
+              message: `USB printer "${printer.name}" is not authorized in this browser tab. Reconnect it in Thermal Printer Settings.`,
+            };
+          }
+          cachedWebUsbDevice = dev;
+          if (!dev.opened) await dev.open();
+          if (dev.configuration === null && dev.configurations?.length > 0) {
+            await dev.selectConfiguration(dev.configurations[0].configurationValue);
+          }
+          const iface = dev.configuration?.interfaces?.[0];
+          if (!iface) throw new Error('No USB interface available.');
+          await dev.claimInterface(iface.interfaceNumber);
+          const alt = iface.alternate || iface.alternates?.[0];
+          const outEp = (alt?.endpoints || []).find((ep: any) => ep.direction === 'out');
+          if (!outEp) throw new Error('No USB OUT endpoint found.');
+          await dev.transferOut(outEp.endpointNumber, escPosBytes);
+          return {
+            success: true,
+            message: `Printed ${jobLabel} via USB to ${printer.name}!`,
+          };
+        } catch (err: any) {
+          return {
+            success: false,
+            message: `USB print failed for "${printer.name}": ${err?.message || 'Check USB cable.'}`,
+          };
+        }
+      }
+
+      return {
+        success: false,
+        message: 'USB thermal printing is only supported on Android (USB OTG) or Chrome/Edge desktop WebUSB.',
+      };
+    }
+
+    // 2. Wi-Fi / Ethernet LAN Thermal Printer (TCP port 9100)
+    if (connType === 'wifi' || connType === 'ethernet') {
+      const host = printer.ipAddress || '';
+      const port = Number(printer.port) || 9100;
+      if (!host) {
+        return {
+          success: false,
+          message: `Missing IP address for network printer "${printer.name}".`,
+        };
+      }
+      if (this.isAndroidNative()) {
+        try {
+          const res = await BluetoothPrinterNative.printNetworkBytes({
+            host,
+            port,
+            base64Data: uint8ToBase64(escPosBytes),
+          });
+          return {
+            success: Boolean(res?.success),
+            message:
+              res?.message ||
+              (res?.success
+                ? `Printed ${jobLabel} to ${printer.name} (${host}:${port})!`
+                : `Could not reach network printer "${printer.name}" (${host}:${port}).`),
+          };
+        } catch (err: any) {
+          return {
+            success: false,
+            message: err?.message || `Network print failed for "${printer.name}".`,
+          };
+        }
+      }
+      return {
+        success: false,
+        message: `Direct Wi-Fi / Ethernet LAN TCP printing (${host}:${port}) requires the Brivu Android app because web browsers block raw TCP port 9100 sockets.`,
+      };
+    }
+
+    // 3. Bluetooth Thermal Printer (Android SPP/BLE or Web Bluetooth GATT)
     if (this.isAndroidNative()) {
       try {
-        const escPosBytes = this.buildEscPosBytes(receipt, printer.paperWidth || '58mm');
-        const base64Data = uint8ToBase64(escPosBytes);
         const res = await BluetoothPrinterNative.printBytes({
           address: printer.id,
-          base64Data,
+          base64Data: uint8ToBase64(escPosBytes),
         });
         return {
           success: Boolean(res?.success),
           message:
             res?.message ||
             (res?.success
-              ? `Printed successfully to ${printer.name}!`
+              ? `Printed ${jobLabel} successfully to ${printer.name}!`
               : `Could not print to "${printer.name}". Please ensure the printer is turned on and paired.`),
         };
       } catch (err: any) {
-        console.warn('Native Android Bluetooth print error:', err);
         return {
           success: false,
           message:
@@ -333,7 +662,6 @@ export class BluetoothPrinterService {
       }
     }
 
-    // Web Bluetooth GATT path for supported browsers
     if (typeof navigator !== 'undefined' && 'bluetooth' in navigator) {
       try {
         let device = cachedBluetoothDevice;
@@ -342,29 +670,71 @@ export class BluetoothPrinterService {
           const devices = await navBluetooth.getDevices().catch(() => []);
           device = (devices || []).find((d: any) => d.id === printer.id);
         }
-
-        if (device) {
-          cachedBluetoothDevice = device;
-          return await this.sendEscPosViaGatt(device, receipt, printer.paperWidth);
-        } else {
+        if (!device) {
           return {
             success: false,
-            message: `Could not print: No active Bluetooth connection to printer "${printer.name}". Please search and reconnect your printer in Settings.`,
+            message: `No active Bluetooth connection to printer "${printer.name}". Please reconnect your printer in Thermal Printer Settings.`,
           };
         }
+        cachedBluetoothDevice = device;
+        let server = device.gatt;
+        if (!server.connected) {
+          server = await device.gatt.connect();
+        }
+        let writeCharacteristic: any = null;
+        const services = await server.getPrimaryServices();
+        for (const service of services) {
+          try {
+            const characteristics = await service.getCharacteristics();
+            for (const char of characteristics) {
+              if (char.properties.write || char.properties.writeWithoutResponse) {
+                writeCharacteristic = char;
+                break;
+              }
+            }
+          } catch {}
+          if (writeCharacteristic) break;
+        }
+        if (!writeCharacteristic) {
+          throw new Error('No writable GATT characteristic found on printer.');
+        }
+        const chunkSize = 128;
+        for (let i = 0; i < escPosBytes.length; i += chunkSize) {
+          const chunk = escPosBytes.slice(i, i + chunkSize);
+          if (writeCharacteristic.properties.writeWithoutResponse) {
+            await writeCharacteristic.writeValueWithoutResponse(chunk);
+          } else {
+            await writeCharacteristic.writeValue(chunk);
+          }
+          await new Promise((res) => setTimeout(res, 30));
+        }
+        return {
+          success: true,
+          message: `Printed ${jobLabel} successfully to ${device.name || printer.name || 'Bluetooth Printer'}!`,
+        };
       } catch (err: any) {
-        console.warn('Bluetooth print GATT error:', err);
         return {
           success: false,
-          message: `Connection failed to printer "${printer.name}": ${err.message || 'Device is offline or out of range.'} Please verify your printer is powered on.`,
+          message: `Connection failed to printer "${printer.name}": ${err?.message || 'Device is offline or out of range.'}`,
         };
       }
     }
 
     return {
       success: false,
-      message: 'Direct Bluetooth printing is not supported in this browser. Use Google Chrome or the Brivu Android app.',
+      message: 'Direct Bluetooth thermal printing is not supported in this browser. Use Google Chrome or the Brivu Android app.',
     };
+  }
+
+  /**
+   * Print a receipt via configured Bluetooth, USB, or Wi-Fi / Ethernet thermal printer
+   */
+  static async printReceipt(
+    printer: ThermalPrinterDevice,
+    receipt: Receipt
+  ): Promise<{ success: boolean; message: string }> {
+    const escPosBytes = this.buildEscPosBytes(receipt, printer?.paperWidth || '58mm');
+    return this.sendEscPosBytesToPrinter(printer, escPosBytes, 'receipt');
   }
 
   /**
@@ -897,100 +1267,8 @@ export class BluetoothPrinterService {
     business?: BusinessProfile,
     deptOptions?: { departmentId?: string; departmentName?: string; itemsOverride?: OrderItem[] }
   ): Promise<{ success: boolean; message: string }> {
-    if (!printer || !printer.id || printer.id === 'system-default') {
-      return {
-        success: false,
-        message: 'No Bluetooth thermal printer is connected. Use system print or connect a printer in Settings.',
-      };
-    }
-
-    const escPosBytes = this.buildKitchenTicketEscPosBytes(order, printer.paperWidth || '58mm', business, deptOptions);
-
-    if (this.isAndroidNative()) {
-      try {
-        const base64Data = uint8ToBase64(escPosBytes);
-        const res = await BluetoothPrinterNative.printBytes({
-          address: printer.id,
-          base64Data,
-        });
-        return {
-          success: Boolean(res?.success),
-          message:
-            res?.message ||
-            (res?.success
-              ? `Kitchen ticket printed to ${printer.name}!`
-              : `Could not print kitchen ticket to "${printer.name}".`),
-        };
-      } catch (err: any) {
-        return {
-          success: false,
-          message: err?.message || `Failed printing kitchen ticket to "${printer.name}".`,
-        };
-      }
-    }
-
-    if (typeof navigator !== 'undefined' && 'bluetooth' in navigator) {
-      try {
-        let device = cachedBluetoothDevice;
-        const navBluetooth = (navigator as any).bluetooth;
-        if (!device && navBluetooth && typeof navBluetooth.getDevices === 'function') {
-          const devices = await navBluetooth.getDevices().catch(() => []);
-          device = (devices || []).find((d: any) => d.id === printer.id);
-        }
-        if (!device) {
-          return {
-            success: false,
-            message: `No active Bluetooth connection to printer "${printer.name}". Please reconnect in Settings.`,
-          };
-        }
-        cachedBluetoothDevice = device;
-        let server = device.gatt;
-        if (!server.connected) {
-          server = await device.gatt.connect();
-        }
-        let writeCharacteristic: any = null;
-        const services = await server.getPrimaryServices();
-        for (const service of services) {
-          try {
-            const characteristics = await service.getCharacteristics();
-            for (const char of characteristics) {
-              if (char.properties.write || char.properties.writeWithoutResponse) {
-                writeCharacteristic = char;
-                break;
-              }
-            }
-          } catch {}
-          if (writeCharacteristic) break;
-        }
-        if (!writeCharacteristic) {
-          throw new Error('No writable GATT characteristic found on printer.');
-        }
-        const chunkSize = 128;
-        for (let i = 0; i < escPosBytes.length; i += chunkSize) {
-          const chunk = escPosBytes.slice(i, i + chunkSize);
-          if (writeCharacteristic.properties.writeWithoutResponse) {
-            await writeCharacteristic.writeValueWithoutResponse(chunk);
-          } else {
-            await writeCharacteristic.writeValue(chunk);
-          }
-          await new Promise((res) => setTimeout(res, 30));
-        }
-        return {
-          success: true,
-          message: `Kitchen ticket printed to ${device.name || 'Bluetooth Printer'}!`,
-        };
-      } catch (err: any) {
-        return {
-          success: false,
-          message: `Failed printing ticket to "${printer.name}": ${err?.message || 'Printer unavailable.'}`,
-        };
-      }
-    }
-
-    return {
-      success: false,
-      message: 'Direct Bluetooth printing is not supported in this browser.',
-    };
+    const escPosBytes = this.buildKitchenTicketEscPosBytes(order, printer?.paperWidth || '58mm', business, deptOptions);
+    return this.sendEscPosBytesToPrinter(printer, escPosBytes, 'kitchen ticket');
   }
 
   /**

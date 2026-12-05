@@ -18,6 +18,7 @@ import {
   BrivuUser,
   BrivuAuthConfig,
   BrivuActiveSessionInfo,
+  WorkerAllowedPages,
 } from '../types';
 import { StorageService } from './storage';
 import { optimizeImageForR2 } from '../utils/imageCompressor';
@@ -1173,6 +1174,11 @@ export const CloudflareService = {
         guestRequests: syncInventoryDetails ? rawBackupData.guestRequests : undefined,
         orders: syncInventoryDetails ? rawBackupData.orders : undefined,
         deletedOrderIds: syncInventoryDetails ? rawBackupData.deletedOrderIds : undefined,
+        branches: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.branches : undefined,
+        departments: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.departments : undefined,
+        menuCategories: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.menuCategories : undefined,
+        menuItems: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.menuItems : undefined,
+        businessRooms: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.businessRooms : undefined,
         qrHostedPages: blockExpiredQrRestore ? undefined : rawBackupData.qrHostedPages,
         websitesQrItems: blockExpiredQrRestore ? undefined : rawBackupData.websitesQrItems,
         socialsQrItems: blockExpiredQrRestore ? undefined : rawBackupData.socialsQrItems,
@@ -2266,14 +2272,19 @@ export const CloudflareService = {
    */
   async loginWithEmailPassword(
     email: string,
-    password: string
+    password: string,
+    businessEmail?: string
   ): Promise<{
     success: boolean;
     user?: BrivuUser;
+    worker?: any;
+    businessProfile?: any;
     sessionToken?: string;
     sessionId?: string;
     expiresAt?: number;
     needsPasswordSetup?: boolean;
+    multipleWorkspaces?: boolean;
+    workspaces?: Array<{ businessEmail: string; workerName: string; role: string }>;
     message?: string;
   }> {
     const config = this.getConfig();
@@ -2292,7 +2303,11 @@ export const CloudflareService = {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
-          body: JSON.stringify({ email, password }),
+          body: JSON.stringify({
+            email,
+            password,
+            ...(businessEmail ? { businessEmail } : {}),
+          }),
         });
       } finally {
         clearTimeout(timeoutId);
@@ -2305,6 +2320,8 @@ export const CloudflareService = {
         return {
           success: true,
           user: parsed.data.user as BrivuUser,
+          worker: parsed.data.worker,
+          businessProfile: parsed.data.businessProfile,
           sessionToken: String(parsed.data.sessionToken),
           sessionId: parsed.data.sessionId ? String(parsed.data.sessionId) : undefined,
           expiresAt: Number(parsed.data.expiresAt) || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
@@ -2315,6 +2332,8 @@ export const CloudflareService = {
       return {
         success: false,
         needsPasswordSetup: Boolean(parsed.data?.needsPasswordSetup),
+        multipleWorkspaces: Boolean(parsed.data?.multipleWorkspaces),
+        workspaces: Array.isArray(parsed.data?.workspaces) ? parsed.data.workspaces : undefined,
         message: parsed.data?.error || parsed.error || `Sign-in failed (HTTP ${res.status}).`,
       };
     } catch (err: any) {
@@ -2967,6 +2986,33 @@ export const CloudflareService = {
     }
   },
 
+  async fetchWorkerPagesData(): Promise<{
+    success: boolean;
+    allowedPages?: WorkerAllowedPages;
+    pagesData?: Record<string, any>;
+    message?: string;
+  }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/worker/pages-data`, {
+        method: 'GET',
+        headers: this.getAuthHeaders(),
+        cache: 'no-store',
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return {
+        success: true,
+        allowedPages: parsed.data.allowedPages,
+        pagesData: parsed.data.pagesData || {},
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
   async fetchRooms(): Promise<{ success: boolean; rooms?: BusinessRoom[]; message?: string }> {
     if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
     try {
@@ -3342,6 +3388,47 @@ export const CloudflareService = {
         return { success: false, status: res.status, message: parsed.data?.error || `HTTP ${res.status}` };
       }
       return { success: true, order: parsed.data.order, refundEntry: parsed.data.refundEntry };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async updateOrderInD1(
+    order: BusinessOrder
+  ): Promise<{ success: boolean; status?: number; order?: BusinessOrder; message?: string }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/orders/${encodeURIComponent(order.id)}`, {
+        method: 'PUT',
+        headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order }),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, status: res.status, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true, order: parsed.data.order as BusinessOrder | undefined };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async deleteOrderInD1(
+    orderId: string
+  ): Promise<{ success: boolean; status?: number; message?: string }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/orders/${encodeURIComponent(orderId)}`, {
+        method: 'DELETE',
+        headers: this.getAuthHeaders(),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, status: res.status, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true };
     } catch (err: any) {
       return { success: false, message: err?.message || 'Network unavailable' };
     }

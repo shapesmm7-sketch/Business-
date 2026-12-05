@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowRightLeft, Check, X } from 'lucide-react';
 import { BusinessDepartment, BusinessOrder, BusinessWorker } from '../types';
 import { OrderService } from '../services/orderService';
@@ -86,8 +87,8 @@ export const ForwardOrderModal: React.FC<ForwardOrderModalProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-[125] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+  const modalContent = (
+    <div className="fixed inset-0 z-[10010] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
       <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
@@ -179,4 +180,6 @@ export const ForwardOrderModal: React.FC<ForwardOrderModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

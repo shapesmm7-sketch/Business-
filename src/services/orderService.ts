@@ -25,6 +25,7 @@ import {
   calculateRoomBookingCharge,
   canTransitionOrderStatus,
   generateUniqueOrderNumber,
+  isOrderPreparingOrLater,
   ORDER_TYPE_META,
   resolveItemDepartment,
 } from '../utils/orderHelpers';
@@ -705,11 +706,19 @@ export const OrderService = {
     }
     const existing = StorageService.getOrders().find((o) => o.id === orderId);
     if (!existing) return { success: false, error: 'Order not found.' };
-    if (!['Pending', 'New', 'Assigned', 'Accepted'].includes(existing.status)) {
-      return { success: false, error: `Cannot edit items once order is ${existing.status}.` };
+    if (['Completed', 'Cancelled', 'Checked Out'].includes(existing.status) || existing.salesRecorded) {
+      return { success: false, error: `Cannot edit order once it is ${existing.status}.` };
     }
-    if (existing.stockDeducted || existing.salesRecorded) {
-      return { success: false, error: 'Order stock or sales have already been recorded.' };
+    if (!actorCtx.isOwner) {
+      if (isOrderPreparingOrLater(existing.status)) {
+        return {
+          success: false,
+          error: 'Once an order is marked Preparing or later, only an admin or owner can edit it.',
+        };
+      }
+      if (!['Pending', 'New', 'Assigned', 'Accepted'].includes(existing.status) || existing.stockDeducted) {
+        return { success: false, error: `Cannot edit items once order is ${existing.status}.` };
+      }
     }
 
     const canOverridePrices = actorCtx.isOwner || StorageService.hasCurrentActorPermission('overridePrices');
@@ -787,7 +796,7 @@ export const OrderService = {
 
     const hasSession = Boolean(StorageService.getAuthSession()?.sessionToken);
     if (hasSession && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-      const remoteRes = await CloudflareService.syncOrderToD1(updated);
+      const remoteRes = await CloudflareService.updateOrderInD1(updated);
       if (!remoteRes.success && remoteRes.status && remoteRes.status >= 400 && remoteRes.status < 500) {
         return { success: false, error: remoteRes.message || 'Server rejected order update.' };
       }
@@ -802,6 +811,47 @@ export const OrderService = {
     StorageService.saveOrder(updated);
     broadcastOrdersDelta(updated.id);
     return { success: true, order: updated };
+  },
+
+  async deleteOrder(orderId: string): Promise<{ success: boolean; error?: string }> {
+    const actorCtx = StorageService.getActiveActorContext();
+    const existing = StorageService.getOrders().find((o) => o.id === orderId);
+    if (!existing) {
+      return { success: false, error: 'Order not found.' };
+    }
+
+    if (!actorCtx.isOwner) {
+      if (!StorageService.hasCurrentActorPermission('deleteOrders')) {
+        return { success: false, error: 'Permission denied: Delete Orders permission is required.' };
+      }
+      if (['Completed', 'Checked Out'].includes(existing.status) || existing.salesRecorded) {
+        return {
+          success: false,
+          error: 'Workers cannot delete completed orders. Only an admin or owner can delete them.',
+        };
+      }
+      if (isOrderPreparingOrLater(existing.status)) {
+        return {
+          success: false,
+          error: 'Once an order is marked Preparing or later, only an admin or owner can delete it.',
+        };
+      }
+    }
+
+    const hasSession = Boolean(StorageService.getAuthSession()?.sessionToken);
+    if (hasSession && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      const remote = await CloudflareService.deleteOrderInD1(orderId);
+      if (!remote.success && remote.status && remote.status >= 400 && remote.status < 500 && remote.status !== 404) {
+        return { success: false, error: remote.message || 'Server rejected order deletion.' };
+      }
+    }
+
+    const ok = StorageService.deleteOrder(orderId, { forceOwner: actorCtx.isOwner });
+    if (!ok) {
+      return { success: false, error: 'Could not delete order.' };
+    }
+    broadcastOrdersDelta(orderId);
+    return { success: true };
   },
 
   async claimDepartmentTask(
@@ -1182,6 +1232,12 @@ export const OrderService = {
     }
 
     if (!actorCtx.isOwner) {
+      if (targetStatus === 'Cancelled' && isOrderPreparingOrLater(existing.status)) {
+        return {
+          success: false,
+          error: 'Once an order is marked Preparing or later, only an admin or owner can cancel it.',
+        };
+      }
       if (targetStatus === 'Cancelled' && !StorageService.hasCurrentActorPermission('cancelOrders')) {
         return { success: false, error: 'Permission denied: cancelOrders required.' };
       }

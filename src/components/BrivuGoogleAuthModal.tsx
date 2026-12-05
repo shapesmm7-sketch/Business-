@@ -212,13 +212,23 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
       const res =
         authTab === 'signup'
           ? await BrivuAuthService.registerWithEmailPassword(cleanEmail, password, fullName.trim() || undefined)
-          : await BrivuAuthService.loginWithEmailPassword(cleanEmail, password);
+          : await BrivuAuthService.loginWithEmailPassword(
+              cleanEmail,
+              password,
+              selectedBusinessEmail || undefined
+            );
 
       if (res.success && res.user) {
         setUser(res.user);
         onUserChange(res.user);
         setStatusMessage(res.message || 'Signed in successfully!');
         onClose();
+      } else if (res.multipleWorkspaces && Array.isArray(res.workspaces) && res.workspaces.length > 0) {
+        setWorkerWorkspaces(res.workspaces);
+        if (!selectedBusinessEmail) {
+          setSelectedBusinessEmail(res.workspaces[0].businessEmail);
+        }
+        setError(res.message || 'Select which business workspace you belong to.');
       } else if (res.needsPasswordSetup) {
         setNeedsPasswordSetupEmail(cleanEmail);
         setError(res.message || 'This email was created with Google Login and has no password yet.');
@@ -1037,7 +1047,13 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                       <input
                         type="email"
                         value={email}
-                        onChange={(e) => setEmail(e.target.value)}
+                        onChange={(e) => {
+                          setEmail(e.target.value);
+                          if (workerWorkspaces.length > 0) {
+                            setWorkerWorkspaces([]);
+                            setSelectedBusinessEmail('');
+                          }
+                        }}
                         placeholder="you@example.com"
                         required
                         autoComplete="email"
@@ -1045,6 +1061,27 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                       />
                     </div>
                   </div>
+
+                  {authTab === 'login' && workerWorkspaces.length > 1 && (
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                        Select Business Workspace
+                      </label>
+                      <select
+                        value={selectedBusinessEmail}
+                        onChange={(e) => setSelectedBusinessEmail(e.target.value)}
+                        required
+                        className="w-full min-h-[46px] px-3 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      >
+                        <option value="">Choose business...</option>
+                        {workerWorkspaces.map((w) => (
+                          <option key={w.businessEmail} value={w.businessEmail}>
+                            {w.businessEmail} ({w.workerName} · {w.role})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">

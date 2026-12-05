@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Camera,
   Check,
@@ -25,6 +25,7 @@ import {
 import { StorageService } from '../services/storage';
 import { CloudflareService } from '../services/cloudflareService';
 import { formatCurrency } from '../utils/currencies';
+import { compressImageFile } from '../utils/imageCompressor';
 import { getProductBaseUnit, getSellableUnits, roundCurrency, roundStockQty } from '../utils/unitConversion';
 
 interface MenuManagementSectionProps {
@@ -35,12 +36,22 @@ interface MenuManagementSectionProps {
   showToast: (msg: string) => void;
 }
 
+const ADD_CUSTOM_CATEGORY_VALUE = '__add_custom__';
+const BUILTIN_DEFAULT_CATEGORY_IDS = [
+  'mcat-meals',
+  'mcat-soft-drinks',
+  'mcat-alcohol',
+  'mcat-wines-liquors',
+  'mcat-cocktails',
+  'mcat-snacks',
+];
+
 const CATEGORY_KIND_LABELS: { id: MenuCategoryKind; label: string }[] = [
   { id: 'food', label: 'Meals & Food' },
-  { id: 'alcoholic_drink', label: 'Alcoholic Drinks' },
-  { id: 'non_alcoholic_drink', label: 'Soft Drinks / Juice' },
-  { id: 'snack', label: 'Snacks & Bakery' },
-  { id: 'other', label: 'Other' },
+  { id: 'non_alcoholic_drink', label: 'Drinks (Soda, Water, Juice)' },
+  { id: 'alcoholic_drink', label: 'Beer, Cider, Wines, Liquors & Cocktails' },
+  { id: 'snack', label: 'Desserts, Sweets & Snacks' },
+  { id: 'other', label: 'Other / Custom' },
 ];
 
 export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
@@ -53,6 +64,23 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
   const [categories, setCategories] = useState<MenuCategory[]>(() => StorageService.getMenuCategories());
   const [items, setItems] = useState<MenuItem[]>(() => StorageService.getMenuItems());
   const [departments] = useState<BusinessDepartment[]>(() => StorageService.getDepartments());
+
+  useEffect(() => {
+    const syncCatalog = () => {
+      setCategories(StorageService.getMenuCategories());
+      setItems(StorageService.getMenuItems());
+    };
+    window.addEventListener('brivu_orders_changed', syncCatalog);
+    window.addEventListener('brivu_data_refreshed', syncCatalog);
+    window.addEventListener('brivu_data_refreshed_menu', syncCatalog);
+    window.addEventListener('brivu_data_restored', syncCatalog);
+    return () => {
+      window.removeEventListener('brivu_orders_changed', syncCatalog);
+      window.removeEventListener('brivu_data_refreshed', syncCatalog);
+      window.removeEventListener('brivu_data_refreshed_menu', syncCatalog);
+      window.removeEventListener('brivu_data_restored', syncCatalog);
+    };
+  }, []);
 
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -85,6 +113,13 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
   const [recProdId, setRecProdId] = useState<string>('');
   const [recQty, setRecQty] = useState<string>('1');
   const [isSaving, setIsSaving] = useState(false);
+  const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
+
+  // Inline "+ Add Custom Category" inside Create/Edit Menu Item Form
+  const [showInlineCustomCat, setShowInlineCustomCat] = useState(false);
+  const [inlineCustomCatName, setInlineCustomCatName] = useState('');
+  const [inlineCustomCatKind, setInlineCustomCatKind] = useState<MenuCategoryKind>('food');
+  const [isSavingInlineCat, setIsSavingInlineCat] = useState(false);
 
   const reloadLocal = () => {
     setCategories(StorageService.getMenuCategories());
@@ -102,7 +137,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
 
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canManageMenus || !catName.trim()) return;
+    if (!canManageMenus || !catName.trim() || isSaving) return;
     setIsSaving(true);
     try {
       const now = new Date().toISOString();
@@ -119,12 +154,28 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
         updatedAt: now,
       };
       StorageService.saveMenuCategory(cat);
+      let cloudSynced = false;
       if (StorageService.getAuthSession()?.sessionToken) {
-        await CloudflareService.saveMenuCategoryToD1(cat);
+        let res = await CloudflareService.saveMenuCategoryToD1(cat);
+        if (!res.success) {
+          await new Promise((r) => setTimeout(r, 350));
+          res = await CloudflareService.saveMenuCategoryToD1(cat);
+        }
+        if (res.success) {
+          cloudSynced = true;
+          if (res.category) StorageService.saveMenuCategory(res.category);
+          CloudflareService.syncAllToCloudflare().catch(() => {});
+        }
       }
       reloadLocal();
       resetCategoryForm();
-      showToast(editingCatId ? 'Menu category updated' : 'Menu category added');
+      showToast(
+        cloudSynced || !StorageService.getAuthSession()?.sessionToken
+          ? editingCatId
+            ? 'Menu category updated'
+            : 'Menu category added'
+          : 'Category saved locally; cloud sync will retry shortly'
+      );
     } finally {
       setIsSaving(false);
     }
@@ -159,7 +210,50 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     setRecipeIngredients([]);
     setRecProdId('');
     setRecQty('1');
+    setShowInlineCustomCat(false);
+    setInlineCustomCatName('');
+    setInlineCustomCatKind('food');
     setShowItemForm(false);
+  };
+
+  const handleSaveInlineCustomCategory = async () => {
+    if (!canManageMenus || !inlineCustomCatName.trim() || isSavingInlineCat) return;
+    setIsSavingInlineCat(true);
+    try {
+      const now = new Date().toISOString();
+      const cat: MenuCategory = {
+        id: `mcat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        name: inlineCustomCatName.trim(),
+        kind: inlineCustomCatKind,
+        sortOrder: categories.length + 1,
+        defaultDepartmentId: itemDepartmentId || departments[0]?.id || 'dept-kitchen',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      StorageService.saveMenuCategory(cat);
+      if (StorageService.getAuthSession()?.sessionToken) {
+        let res = await CloudflareService.saveMenuCategoryToD1(cat);
+        if (!res.success) {
+          await new Promise((r) => setTimeout(r, 300));
+          res = await CloudflareService.saveMenuCategoryToD1(cat);
+        }
+        if (res.success && res.category) {
+          StorageService.saveMenuCategory(res.category);
+        }
+        CloudflareService.syncAllToCloudflare().catch(() => {});
+      }
+      const nextCats = StorageService.getMenuCategories();
+      setCategories(nextCats);
+      setItemCategoryId(cat.id);
+      if (cat.defaultDepartmentId) setItemDepartmentId(cat.defaultDepartmentId);
+      setInlineCustomCatName('');
+      setShowInlineCustomCat(false);
+      onDataChanged();
+      showToast(`Custom category "${cat.name}" created and selected`);
+    } finally {
+      setIsSavingInlineCat(false);
+    }
   };
 
   const openEditItem = (m: MenuItem) => {
@@ -191,16 +285,29 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     setShowItemForm(true);
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setItemPhoto(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    setIsCompressingPhoto(true);
+    try {
+      const compressed = await compressImageFile(file, {
+        maxWidth: 640,
+        maxHeight: 640,
+        quality: 0.76,
+        mimeType: 'image/webp',
+      });
+      setItemPhoto(compressed);
+    } catch {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setItemPhoto(reader.result);
+        }
+      };
+      reader.readAsDataURL(file);
+    } finally {
+      setIsCompressingPhoto(false);
+    }
   };
 
   const handleAddVariant = () => {
@@ -239,7 +346,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
 
   const handleSaveMenuItem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canManageMenus || !itemName.trim()) return;
+    if (!canManageMenus || !itemName.trim() || isSaving || isCompressingPhoto) return;
     setIsSaving(true);
     try {
       const now = new Date().toISOString();
@@ -272,12 +379,33 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
         updatedAt: now,
       };
       StorageService.saveMenuItem(item);
+      let cloudSynced = false;
+      let cloudErr = '';
       if (StorageService.getAuthSession()?.sessionToken) {
-        await CloudflareService.saveMenuItemToD1(item);
+        let res = await CloudflareService.saveMenuItemToD1(item);
+        if (!res.success) {
+          await new Promise((r) => setTimeout(r, 350));
+          res = await CloudflareService.saveMenuItemToD1(item);
+        }
+        if (res.success) {
+          cloudSynced = true;
+          if (res.item) StorageService.saveMenuItem(res.item);
+          CloudflareService.syncAllToCloudflare().catch(() => {});
+        } else {
+          cloudErr = res.message || '';
+        }
       }
       reloadLocal();
       resetItemForm();
-      showToast(editingItemId ? `Updated "${item.name}"` : `Added "${item.name}" to official menu`);
+      if (StorageService.getAuthSession()?.sessionToken && !cloudSynced) {
+        showToast(
+          cloudErr
+            ? `Saved "${item.name}" locally (${cloudErr})`
+            : `Saved "${item.name}" locally; cloud sync will retry shortly`
+        );
+      } else {
+        showToast(editingItemId ? `Updated "${item.name}"` : `Added "${item.name}" to official menu`);
+      }
     } finally {
       setIsSaving(false);
     }
@@ -292,7 +420,14 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     };
     StorageService.saveMenuItem(updated);
     if (StorageService.getAuthSession()?.sessionToken) {
-      await CloudflareService.saveMenuItemToD1(updated);
+      let res = await CloudflareService.saveMenuItemToD1(updated);
+      if (!res.success) {
+        await new Promise((r) => setTimeout(r, 350));
+        res = await CloudflareService.saveMenuItemToD1(updated);
+      }
+      if (res.success) {
+        CloudflareService.syncAllToCloudflare().catch(() => {});
+      }
     }
     reloadLocal();
     showToast(`${item.name}: ${updated.isAvailable ? 'Available' : 'Marked Unavailable'}`);
@@ -469,14 +604,30 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
             </div>
 
             <div>
-              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                Menu Category
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  Menu Category
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowInlineCustomCat((v) => !v)}
+                  className="text-[11px] font-extrabold text-[#0E6A33] dark:text-emerald-400 hover:underline flex items-center gap-0.5 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add Custom Category</span>
+                </button>
+              </div>
               <select
-                value={itemCategoryId}
+                value={showInlineCustomCat ? ADD_CUSTOM_CATEGORY_VALUE : itemCategoryId}
                 onChange={(e) => {
-                  setItemCategoryId(e.target.value);
-                  const cat = categories.find((c) => c.id === e.target.value);
+                  const val = e.target.value;
+                  if (val === ADD_CUSTOM_CATEGORY_VALUE) {
+                    setShowInlineCustomCat(true);
+                    return;
+                  }
+                  setShowInlineCustomCat(false);
+                  setItemCategoryId(val);
+                  const cat = categories.find((c) => c.id === val);
                   if (cat?.defaultDepartmentId) setItemDepartmentId(cat.defaultDepartmentId);
                 }}
                 className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
@@ -486,7 +637,57 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
                     {c.name}
                   </option>
                 ))}
+                <option value={ADD_CUSTOM_CATEGORY_VALUE}>+ Add Custom Category...</option>
               </select>
+
+              {showInlineCustomCat && (
+                <div className="mt-2 p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-2">
+                  <div className="text-[10.5px] font-extrabold text-emerald-900 dark:text-emerald-200">
+                    New Custom Menu Category
+                  </div>
+                  <div className="grid grid-cols-1 gap-2">
+                    <input
+                      type="text"
+                      value={inlineCustomCatName}
+                      onChange={(e) => setInlineCustomCatName(e.target.value)}
+                      placeholder="e.g. Grills & Platters, Smoothies"
+                      className="w-full min-h-[36px] px-2.5 rounded-lg border border-emerald-200 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
+                    />
+                    <select
+                      value={inlineCustomCatKind}
+                      onChange={(e) => setInlineCustomCatKind(e.target.value as MenuCategoryKind)}
+                      className="w-full min-h-[36px] px-2.5 rounded-lg border border-emerald-200 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white"
+                    >
+                      {CATEGORY_KIND_LABELS.map((k) => (
+                        <option key={k.id} value={k.id}>
+                          {k.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowInlineCustomCat(false);
+                        setInlineCustomCatName('');
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingInlineCat || !inlineCustomCatName.trim()}
+                      onClick={handleSaveInlineCustomCategory}
+                      className="px-3 py-1.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] disabled:opacity-50 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{isSavingInlineCat ? 'Adding...' : 'Save & Select'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div>
@@ -747,11 +948,19 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isSaving}
-              className="min-h-[38px] px-5 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+              disabled={isSaving || isCompressingPhoto}
+              className="min-h-[38px] px-5 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] disabled:opacity-60 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
             >
               <Check className="w-4 h-4" />
-              <span>{editingItemId ? 'Update Menu Item' : 'Save Menu Item'}</span>
+              <span>
+                {isCompressingPhoto
+                  ? 'Optimizing Photo...'
+                  : isSaving
+                  ? 'Saving...'
+                  : editingItemId
+                  ? 'Update Menu Item'
+                  : 'Save Menu Item'}
+              </span>
             </button>
           </div>
         </form>
@@ -783,7 +992,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
             >
               {cat.name}
             </button>
-            {canManageMenus && !['mcat-meals', 'mcat-alcohol', 'mcat-soft-drinks', 'mcat-snacks'].includes(cat.id) && (
+            {canManageMenus && !BUILTIN_DEFAULT_CATEGORY_IDS.includes(cat.id) && (
               <button
                 type="button"
                 onClick={() => handleDeleteCategory(cat)}
@@ -850,9 +1059,9 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-1 mt-1">
-                  {item.categoryName && (
+                  {(categories.find((c) => c.id === item.categoryId)?.name || item.categoryName) && (
                     <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300">
-                      {item.categoryName}
+                      {categories.find((c) => c.id === item.categoryId)?.name || item.categoryName}
                     </span>
                   )}
                   {item.departmentName && (

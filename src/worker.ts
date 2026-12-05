@@ -1232,6 +1232,16 @@ export function hasRealUserContent(data: any): boolean {
   if (Array.isArray(backup.guestAmenities) && backup.guestAmenities.length > 0) return true;
   if (Array.isArray(backup.guestRequests) && backup.guestRequests.length > 0) return true;
   if (Array.isArray(backup.orders) && backup.orders.length > 0) return true;
+  if (Array.isArray(backup.menuItems) && backup.menuItems.length > 0) return true;
+  if (Array.isArray(backup.businessRooms) && backup.businessRooms.length > 0) return true;
+  if (Array.isArray(backup.branches) && backup.branches.length > 0) return true;
+  if (Array.isArray(backup.departments) && backup.departments.length > 0) return true;
+  if (
+    Array.isArray(backup.menuCategories) &&
+    backup.menuCategories.some((c: any) => c && !['mcat-meals', 'mcat-alcohol', 'mcat-soft-drinks', 'mcat-snacks', 'mcat-wines-liquors', 'mcat-cocktails'].includes(String(c.id || '')))
+  ) {
+    return true;
+  }
   if (Array.isArray(backup.agents) && backup.agents.length > 0) return true;
   if (Array.isArray(backup.workers) && backup.workers.length > 0) return true;
   if (Array.isArray(backup.shoppingListItems) && backup.shoppingListItems.length > 0) return true;
@@ -4179,6 +4189,7 @@ export default {
             defaultAttendantName: worker.defaultAttendantName,
             workerPermissions: worker.orderPermissions,
             guestPermissions: worker.guestPermissions,
+            allowedPages: worker.allowedPages,
             isActive: true,
           };
           return new Response(
@@ -4639,20 +4650,209 @@ export default {
         }
 
         await ensureD1Tables(db);
-        const existingRow: any = await db
-          .prepare('SELECT * FROM users WHERE LOWER(email) = ? OR id = ? LIMIT 1')
-          .bind(cleanEmail, cleanEmail)
-          .first()
-          .catch(() => null);
+        const requestedBizEmail =
+          typeof body?.businessEmail === 'string' ? body.businessEmail.toLowerCase().trim() : '';
 
-        if (!existingRow) {
+        const existingRow: any = !requestedBizEmail
+          ? await db
+              .prepare('SELECT * FROM users WHERE LOWER(email) = ? OR id = ? LIMIT 1')
+              .bind(cleanEmail, cleanEmail)
+              .first()
+              .catch(() => null)
+          : null;
+
+        let authenticatedUserRow: any = null;
+        if (existingRow && existingRow.password_hash && existingRow.password_salt) {
+          const isValidUserPw = await verifyPasswordPBKDF2(
+            rawPassword,
+            String(existingRow.password_hash),
+            String(existingRow.password_salt)
+          );
+          if (isValidUserPw) {
+            authenticatedUserRow = existingRow;
+          }
+        }
+
+        if (authenticatedUserRow) {
+          const nowIso = new Date().toISOString();
+          await db
+            .prepare('UPDATE users SET updated_at = ?, last_login = ? WHERE id = ?')
+            .bind(nowIso, nowIso, authenticatedUserRow.id)
+            .run()
+            .catch(() => {});
+
+          const user = mapDbRowToBrivuUser(
+            { ...authenticatedUserRow, updated_at: nowIso, last_login: nowIso },
+            nowIso
+          );
+          const { rawSessionToken, expiresAt, sessionId } = await issueBrivuSession(
+            db,
+            ctx,
+            user,
+            authenticatedUserRow.google_sub,
+            request
+          );
+
           return new Response(
-            JSON.stringify({ ok: false, success: false, error: 'Invalid email or password.' }),
-            { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            JSON.stringify({
+              ok: true,
+              success: true,
+              user,
+              sessionToken: rawSessionToken,
+              sessionId,
+              expiresAt,
+              inactivityTimeoutMs: BRIVU_SESSION_INACTIVITY_MS,
+              message: 'Signed into Brivu.',
+            }),
+            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
           );
         }
 
-        if (!existingRow.password_hash || !existingRow.password_salt) {
+        // Check assigned staff/worker directory by email so invited workers can sign in via the main login screen
+        let staffQuery = `SELECT * FROM staff_directory WHERE LOWER(email) = ?`;
+        const staffBinds: any[] = [cleanEmail];
+        if (requestedBizEmail) {
+          staffQuery += ` AND LOWER(user_email) = ?`;
+          staffBinds.push(requestedBizEmail);
+        }
+        const staffRowsRes: any = await db
+          .prepare(staffQuery)
+          .bind(...staffBinds)
+          .all()
+          .catch(() => ({ results: [] }));
+        const staffMatches = staffRowsRes?.results || [];
+
+        if (staffMatches.length > 1 && !requestedBizEmail) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              success: false,
+              multipleWorkspaces: true,
+              workspaces: staffMatches.map((m: any) => ({
+                businessEmail: m.user_email,
+                workerName: m.name,
+                role: m.role,
+              })),
+              error: 'Multiple businesses found for this worker email. Please choose your workspace.',
+            }),
+            { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        if (staffMatches.length === 1) {
+          const staffRow = staffMatches[0];
+          const worker = parseWorkerRow(staffRow);
+          if (worker.isActive === false) {
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                success: false,
+                error: 'Your worker account is deactivated. Contact your owner or manager.',
+              }),
+              { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+
+          let workerCredentialOk = false;
+          if (staffRow.password_hash && staffRow.password_salt) {
+            workerCredentialOk = await verifyPasswordPBKDF2(
+              rawPassword,
+              String(staffRow.password_hash),
+              String(staffRow.password_salt)
+            );
+          } else if (staffRow.pin_hash && staffRow.pin_salt) {
+            workerCredentialOk = await verifyPasswordPBKDF2(
+              rawPassword,
+              String(staffRow.pin_hash),
+              String(staffRow.pin_salt)
+            );
+          }
+
+          if (workerCredentialOk) {
+            const ownerEmail = String(staffRow.user_email || '').toLowerCase().trim();
+            const rawSessionToken = generateSecureToken(32);
+            const tokenHash = await sha256Hex(rawSessionToken);
+            const nowMs = Date.now();
+            const expiresAt = nowMs + BRIVU_SESSION_INACTIVITY_MS;
+            const sessionId = `bsess_${generateSecureToken(12)}`;
+            const deviceLabel = parseDeviceLabel(request.headers.get('User-Agent'));
+            const nowIso = new Date().toISOString();
+
+            await db
+              .prepare(`
+                INSERT INTO brivu_sessions (
+                  id, token_hash, user_id, user_email, worker_id, business_owner_email, branch_id, is_worker_session,
+                  device_label, created_at, expires_at, last_seen_at, revoked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, NULL)
+              `)
+              .bind(
+                sessionId,
+                tokenHash,
+                cleanEmail,
+                cleanEmail,
+                worker.id,
+                ownerEmail,
+                worker.branchId || null,
+                deviceLabel,
+                nowMs,
+                expiresAt,
+                nowMs
+              )
+              .run();
+
+            await db
+              .prepare(`UPDATE staff_directory SET last_login_at = ?, invite_status = 'active', updated_at = ? WHERE id = ? AND LOWER(user_email) = ?`)
+              .bind(nowIso, nowIso, worker.id, ownerEmail)
+              .run()
+              .catch(() => {});
+
+            const bizRow: any = await db
+              .prepare('SELECT * FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+              .bind(ownerEmail)
+              .first()
+              .catch(() => null);
+
+            const workerUserPayload = {
+              id: `worker:${worker.id}`,
+              email: cleanEmail,
+              name: worker.name,
+              provider: 'worker',
+              emailVerified: true,
+              syncedToCloudflare: true,
+              isWorkerSession: true,
+              workerId: worker.id,
+              businessOwnerEmail: ownerEmail,
+              workerRole: worker.role || 'Waiter',
+              branchId: worker.branchId,
+              branchName: worker.branchName,
+              departmentIds: worker.departmentIds || [],
+              defaultAttendantId: worker.defaultAttendantId,
+              defaultAttendantName: worker.defaultAttendantName,
+              workerPermissions: worker.orderPermissions,
+              guestPermissions: worker.guestPermissions,
+              allowedPages: worker.allowedPages,
+              isActive: true,
+            };
+
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                success: true,
+                user: workerUserPayload,
+                worker,
+                sessionToken: rawSessionToken,
+                sessionId,
+                expiresAt,
+                businessProfile: bizRow || null,
+                inactivityTimeoutMs: BRIVU_SESSION_INACTIVITY_MS,
+                message: `Signed in as ${worker.name} (${worker.role || 'Worker'}).`,
+              }),
+              { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+        }
+
+        if (existingRow && (!existingRow.password_hash || !existingRow.password_salt)) {
           return new Response(
             JSON.stringify({
               ok: false,
@@ -4665,49 +4865,9 @@ export default {
           );
         }
 
-        const isValid = await verifyPasswordPBKDF2(
-          rawPassword,
-          String(existingRow.password_hash),
-          String(existingRow.password_salt)
-        );
-        if (!isValid) {
-          return new Response(
-            JSON.stringify({ ok: false, success: false, error: 'Invalid email or password.' }),
-            { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
-        }
-
-        const nowIso = new Date().toISOString();
-        await db
-          .prepare('UPDATE users SET updated_at = ?, last_login = ? WHERE id = ?')
-          .bind(nowIso, nowIso, existingRow.id)
-          .run()
-          .catch(() => {});
-
-        const user = mapDbRowToBrivuUser(
-          { ...existingRow, updated_at: nowIso, last_login: nowIso },
-          nowIso
-        );
-        const { rawSessionToken, expiresAt, sessionId } = await issueBrivuSession(
-          db,
-          ctx,
-          user,
-          existingRow.google_sub,
-          request
-        );
-
         return new Response(
-          JSON.stringify({
-            ok: true,
-            success: true,
-            user,
-            sessionToken: rawSessionToken,
-            sessionId,
-            expiresAt,
-            inactivityTimeoutMs: BRIVU_SESSION_INACTIVITY_MS,
-            message: 'Signed into Brivu.',
-          }),
-          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          JSON.stringify({ ok: false, success: false, error: 'Invalid email or password.' }),
+          { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
         );
       } catch (err: any) {
         return new Response(
@@ -6991,6 +7151,9 @@ export default {
       url.pathname.startsWith('/api/orders/')
     ) {
       const db = getD1Database(env);
+      if (db) {
+        await ensureD1Tables(db);
+      }
       const hospResp = await handleHospitalityApiRequest(request, url, db, ctx, {
         corsHeaders: CORS_HEADERS,
         sha256Hex,

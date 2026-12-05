@@ -116,7 +116,7 @@ export const OrderReceiptService = {
     order: BusinessOrder,
     departmentId: string,
     departmentName: string
-  ): Promise<{ success: boolean; message: string }> {
+  ): Promise<{ success: boolean; message: string; needsPrinterSetup?: boolean }> {
     const task = (order.departmentTasks || []).find((t) => t.departmentId === departmentId);
     const itemsOverride =
       task?.itemsSnapshot && task.itemsSnapshot.length > 0
@@ -128,32 +128,46 @@ export const OrderReceiptService = {
   async printKitchenTicket(
     order: BusinessOrder,
     deptOptions?: { departmentId?: string; departmentName?: string; itemsOverride?: OrderItem[] }
-  ): Promise<{ success: boolean; message: string }> {
+  ): Promise<{ success: boolean; message: string; needsPrinterSetup?: boolean }> {
     const settings = StorageService.getSettings();
     const business = StorageService.getProfile();
     const printer = settings.defaultPrinter;
 
-    if (printer && printer.id && printer.id !== 'system-default') {
-      const btRes = await BluetoothPrinterService.printOrderKitchenTicket(printer, order, business, deptOptions);
-      if (btRes.success) return btRes;
+    if (!printer || !printer.id || printer.id === 'system-default') {
+      return {
+        success: false,
+        needsPrinterSetup: true,
+        message: 'No thermal printer connected. Connect a Bluetooth, USB, Wi-Fi, or LAN printer to print.',
+      };
     }
 
-    const sysRes = await BluetoothPrinterService.systemPrintOrderKitchenTicket(order, business, deptOptions);
-    return { success: sysRes.success, message: sysRes.message };
+    const res = await BluetoothPrinterService.printOrderKitchenTicket(printer, order, business, deptOptions);
+    if (!res.success) {
+      return { success: false, needsPrinterSetup: true, message: res.message };
+    }
+    return res;
   },
 
-  async printCustomerReceipt(order: BusinessOrder): Promise<{ success: boolean; message: string }> {
+  async printCustomerReceipt(
+    order: BusinessOrder
+  ): Promise<{ success: boolean; message: string; needsPrinterSetup?: boolean }> {
     const receipt = buildReceiptFromOrder(order);
     const settings = StorageService.getSettings();
     const printer = settings.defaultPrinter;
 
-    if (printer && printer.id && printer.id !== 'system-default') {
-      const btRes = await BluetoothPrinterService.printReceipt(printer, receipt);
-      if (btRes.success) return btRes;
+    if (!printer || !printer.id || printer.id === 'system-default') {
+      return {
+        success: false,
+        needsPrinterSetup: true,
+        message: 'No thermal printer connected. Connect a Bluetooth, USB, Wi-Fi, or LAN printer to print.',
+      };
     }
 
-    const sysRes = await BluetoothPrinterService.printWithSystemDialog(receipt);
-    return { success: sysRes.success, message: sysRes.message };
+    const res = await BluetoothPrinterService.printReceipt(printer, receipt);
+    if (!res.success) {
+      return { success: false, needsPrinterSetup: true, message: res.message };
+    }
+    return res;
   },
 
   async downloadOrderReceiptPdf(order: BusinessOrder): Promise<{ success: boolean; message: string }> {

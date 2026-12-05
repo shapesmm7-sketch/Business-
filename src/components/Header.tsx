@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
-import { ActiveScreen, BusinessProfile, AppLockConfig, BrivuUser } from '../types';
+import { ActiveScreen, BusinessProfile, AppLockConfig, BrivuUser, InventoryTab } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { NotificationModal } from './NotificationModal';
 import { RateUsModal } from './RateUsModal';
@@ -39,6 +39,7 @@ import { t } from '../utils/i18n';
 import { StorageService } from '../services/storage';
 import { PushNotificationService } from '../services/pushNotificationService';
 import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
+import { countEnabledWorkerPages } from '../utils/orderHelpers';
 
 interface HeaderProps {
   business: BusinessProfile;
@@ -50,6 +51,11 @@ interface HeaderProps {
   onToggleDarkMode: () => void;
   onNavigateHome: () => void;
   onNavigate: (screen: ActiveScreen) => void;
+  onNavigateToInventory?: (
+    tab: InventoryTab,
+    showAddInline?: boolean,
+    explicitCategory?: 'products' | 'money' | 'people' | null
+  ) => void;
   onUpdateBusiness?: (business: BusinessProfile) => void;
   onLockApp?: () => void;
   onOpenQrScanner?: () => void;
@@ -66,6 +72,7 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleDarkMode,
   onNavigateHome,
   onNavigate,
+  onNavigateToInventory,
   onUpdateBusiness,
   onLockApp,
   onOpenQrScanner,
@@ -273,6 +280,9 @@ export const Header: React.FC<HeaderProps> = ({
   const displayBrandName = business.name || 'Brivu';
   const brandInitial = displayBrandName.trim().charAt(0).toUpperCase() || 'B';
   const isWorkerSession = Boolean(authUser?.isWorkerSession);
+  const actorCtx = StorageService.getActiveActorContext();
+  const workerAllowedPages = actorCtx.allowedPages;
+  const workerHasMultiplePages = isWorkerSession && countEnabledWorkerPages(workerAllowedPages) > 1;
 
   return (
     <>
@@ -283,8 +293,12 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Brand & Business Identity on the Left */}
           <button
             id="btn-header-home"
-            onClick={onNavigateHome}
-            className="flex items-center gap-2.5 sm:gap-3 text-left focus:outline-hidden group min-w-0 cursor-pointer"
+            type="button"
+            disabled={isWorkerSession && !workerHasMultiplePages}
+            onClick={isWorkerSession && !workerHasMultiplePages ? undefined : onNavigateHome}
+            className={`flex items-center gap-2.5 sm:gap-3 text-left focus:outline-hidden group min-w-0 ${
+              isWorkerSession && !workerHasMultiplePages ? 'cursor-default' : 'cursor-pointer'
+            }`}
           >
             {/* Business Logo or Deep Green Brand Monogram */}
             <div className="relative w-10 h-10 shrink-0 rounded-xl overflow-hidden bg-[#0E6A33] text-white flex items-center justify-center shadow-xs transition-transform group-hover:scale-105">
@@ -715,6 +729,151 @@ export const Header: React.FC<HeaderProps> = ({
               </>
               )}
 
+              {isWorkerSession && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">
+                    Allowed Pages
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {workerHasMultiplePages && (
+                      <button
+                        type="button"
+                        onClick={() => handleMenuSelect('home')}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        Worker Home
+                      </button>
+                    )}
+                    {workerAllowedPages.orders && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onNavigateToInventory ? onNavigateToInventory('orders', false, 'products') : onNavigate('home');
+                        }}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        Orders
+                      </button>
+                    )}
+                    {workerAllowedPages.sales && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onNavigateToInventory ? onNavigateToInventory('sales', false, 'products') : onNavigate('home');
+                        }}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        Sales
+                      </button>
+                    )}
+                    {workerAllowedPages.stock && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onNavigateToInventory ? onNavigateToInventory('stock', false, 'products') : onNavigate('home');
+                        }}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        Stock
+                      </button>
+                    )}
+                    {workerAllowedPages.qrHosting && (
+                      <button
+                        type="button"
+                        onClick={() => handleMenuSelect('qr-hosting')}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        QR Code
+                      </button>
+                    )}
+                    {workerAllowedPages.receipts && (
+                      <button
+                        type="button"
+                        onClick={() => handleMenuSelect('receipts-invoices')}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        Receipts & Invoices
+                      </button>
+                    )}
+                    {workerAllowedPages.customers && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onNavigateToInventory ? onNavigateToInventory('customers', false, 'people') : onNavigate('home');
+                        }}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        Clients / Guests
+                      </button>
+                    )}
+                    {workerAllowedPages.expense && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onNavigateToInventory ? onNavigateToInventory('expense', false, 'money') : onNavigate('home');
+                        }}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        Expenses
+                      </button>
+                    )}
+                    {workerAllowedPages.debts && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onNavigateToInventory ? onNavigateToInventory('debts', false, 'money') : onNavigate('home');
+                        }}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        Debts
+                      </button>
+                    )}
+                    {workerAllowedPages.report && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onNavigateToInventory ? onNavigateToInventory('report', false, 'money') : onNavigate('home');
+                        }}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        Reports
+                      </button>
+                    )}
+                    {workerAllowedPages.shoppingList && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onNavigateToInventory ? onNavigateToInventory('shoppingList', false, 'products') : onNavigate('home');
+                        }}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        List
+                      </button>
+                    )}
+                    {workerAllowedPages.workers && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onNavigateToInventory ? onNavigateToInventory('workers', false, 'people') : onNavigate('home');
+                        }}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        Staff
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Community & App Feedback & Language Options */}
               <div className="pt-2">
                 <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1 mb-2">
@@ -792,16 +951,18 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
 
             {/* Menu Footer */}
-            <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <button
-                id="btn-menu-home"
-                onClick={() => handleMenuSelect('home')}
-                className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300 hover:text-emerald-600 transition"
-              >
-                <Home className="w-4 h-4" />
-                <span>{t('return_to_home', lang)}</span>
-              </button>
-            </div>
+            {!isWorkerSession && (
+              <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                <button
+                  id="btn-menu-home"
+                  onClick={() => handleMenuSelect('home')}
+                  className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300 hover:text-emerald-600 transition"
+                >
+                  <Home className="w-4 h-4" />
+                  <span>{t('return_to_home', lang)}</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

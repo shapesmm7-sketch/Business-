@@ -18,13 +18,18 @@ import {
   BusinessDepartment,
   BusinessWorker,
   StaffOrderPermissions,
+  WorkerAllowedPages,
 } from '../types';
 import { StorageService } from '../services/storage';
 import { CloudflareService } from '../services/cloudflareService';
 import {
   DEFAULT_STAFF_ORDER_PERMISSIONS,
+  DEFAULT_WORKER_ALLOWED_PAGES,
+  FULL_OWNER_ALLOWED_PAGES,
   getRolePresetPermissions,
   ORDER_PERMISSION_OPTIONS,
+  resolveWorkerAllowedPages,
+  WORKER_PAGE_OPTIONS,
   WORKER_ROLE_PRESETS,
 } from '../utils/orderHelpers';
 import { PhoneInputField } from './PhoneInputField';
@@ -67,6 +72,9 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
   const [permsDraft, setPermsDraft] = useState<StaffOrderPermissions>(() =>
     getRolePresetPermissions('Waiter')
   );
+  const [allowedPagesDraft, setAllowedPagesDraft] = useState<WorkerAllowedPages>(() => ({
+    ...DEFAULT_WORKER_ALLOWED_PAGES,
+  }));
   const [isSaving, setIsSaving] = useState(false);
 
   const attendantCandidates = useMemo(
@@ -134,6 +142,7 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
     setPasswordInput('');
     setPinInput('');
     setPermsDraft(getRolePresetPermissions('Waiter'));
+    setAllowedPagesDraft({ ...DEFAULT_WORKER_ALLOWED_PAGES });
     setShowWorkerForm(false);
   };
 
@@ -154,6 +163,7 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
       ...DEFAULT_STAFF_ORDER_PERMISSIONS,
       ...(w.orderPermissions || getRolePresetPermissions(w.role)),
     });
+    setAllowedPagesDraft(resolveWorkerAllowedPages(w));
     setShowWorkerForm(true);
   };
 
@@ -186,6 +196,7 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
         isAttendant,
         isActive,
         orderPermissions: permsDraft,
+        allowedPages: allowedPagesDraft,
       };
 
       let savedWorker: BusinessWorker;
@@ -237,8 +248,14 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
     showToast(attName ? `${w.name} → Designated Attendant: ${attName}` : `Cleared attendant for ${w.name}`);
   };
 
+  const actorCtx = StorageService.getActiveActorContext();
+  const canDeleteWorkers = actorCtx.isOwner || StorageService.hasCurrentActorPermission('deleteStaff');
+
   const handleDeleteWorker = async (w: BusinessWorker) => {
-    if (!canManageWorkers) return;
+    if (!canManageWorkers || !canDeleteWorkers) {
+      showToast('Permission required: Delete Staff Members');
+      return;
+    }
     StorageService.deleteWorker(w.id);
     if (StorageService.getAuthSession()?.sessionToken) {
       await CloudflareService.deleteWorkerInD1(w.id);
@@ -528,6 +545,74 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
             </div>
           </div>
 
+          {/* Visible Pages When Worker Logs In */}
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] font-extrabold text-slate-800 dark:text-white block">
+                  Visible Pages After Login
+                </span>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                  Choose which pages this worker can see on their device (e.g. Orders, Sales, Stock, QR Code).
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAllowedPagesDraft({ ...DEFAULT_WORKER_ALLOWED_PAGES })}
+                  className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Orders Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllowedPagesDraft({ ...FULL_OWNER_ALLOWED_PAGES })}
+                  className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold text-[#0E6A33] dark:text-emerald-300 cursor-pointer"
+                >
+                  Allow All
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {WORKER_PAGE_OPTIONS.map((pageOpt) => {
+                const enabled = Boolean(allowedPagesDraft[pageOpt.key]);
+                return (
+                  <button
+                    key={pageOpt.key}
+                    type="button"
+                    onClick={() =>
+                      setAllowedPagesDraft((prev) => ({
+                        ...prev,
+                        [pageOpt.key]: !prev[pageOpt.key],
+                      }))
+                    }
+                    className={`p-2 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition ${
+                      enabled
+                        ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 opacity-75'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
+                        {pageOpt.label}
+                      </div>
+                      <div className="text-[9.5px] text-slate-500 dark:text-slate-400 truncate">
+                        {pageOpt.description}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold shrink-0 ${
+                        enabled ? 'bg-[#0E6A33] text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-600'
+                      }`}
+                    >
+                      {enabled ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Granular Permissions */}
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
             <div className="flex items-center justify-between">
@@ -653,6 +738,19 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
                       {branchObj && <span>· Branch: {branchObj.name}</span>}
                       {deptLabels.length > 0 && <span>· Depts: {deptLabels.join(', ')}</span>}
                     </div>
+                    <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                        Visible Pages:
+                      </span>
+                      {WORKER_PAGE_OPTIONS.filter((opt) => resolveWorkerAllowedPages(w)[opt.key]).map((opt) => (
+                        <span
+                          key={opt.key}
+                          className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/70 dark:border-emerald-800/60 text-[9.5px] font-bold text-[#0E6A33] dark:text-emerald-300"
+                        >
+                          {opt.label}
+                        </span>
+                      ))}
+                    </div>
                   </div>
 
                   {canManageWorkers && (
@@ -676,14 +774,16 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteWorker(w)}
-                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-rose-600 hover:bg-rose-50 cursor-pointer"
-                        title="Delete worker"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canDeleteWorkers && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteWorker(w)}
+                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          title="Delete worker"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

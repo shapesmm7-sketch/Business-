@@ -846,8 +846,9 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
   };
 
   const handleDeleteGuest = (cust: Customer) => {
-    if (!can('registerGuests')) {
-      showToast('Permission required: Register Guests');
+    const actor = StorageService.getActiveActorContext();
+    if (!actor.isOwner && !StorageService.hasCurrentActorPermission('deleteGuests')) {
+      showToast('Permission required: Delete Guests Records');
       return;
     }
     showConfirm(

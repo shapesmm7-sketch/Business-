@@ -59,15 +59,20 @@ import {
   BusinessProfile,
   StaffGuestPermissions,
   StaffOrderPermissions,
+  WorkerAllowedPages,
 } from '../types';
 import { StorageService } from '../services/storage';
 import { CloudflareService } from '../services/cloudflareService';
 import { GUEST_PERMISSION_OPTIONS, DEFAULT_STAFF_GUEST_PERMISSIONS } from '../utils/guestHelpers';
 import {
   DEFAULT_STAFF_ORDER_PERMISSIONS,
+  DEFAULT_WORKER_ALLOWED_PAGES,
+  FULL_OWNER_ALLOWED_PAGES,
   FULL_OWNER_ORDER_PERMISSIONS,
   getRolePresetPermissions,
   ORDER_PERMISSION_OPTIONS,
+  resolveWorkerAllowedPages,
+  WORKER_PAGE_OPTIONS,
   WORKER_ROLE_PRESETS,
 } from '../utils/orderHelpers';
 import { AdMobService } from '../services/admobService';
@@ -111,6 +116,9 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
     ...DEFAULT_STAFF_ORDER_PERMISSIONS,
     ...(worker.orderPermissions || {}),
   }));
+  const [allowedPagesDraft, setAllowedPagesDraft] = useState<WorkerAllowedPages>(() =>
+    resolveWorkerAllowedPages(worker)
+  );
   useEffect(() => {
     setGuestPermissionsDraft({
       ...DEFAULT_STAFF_GUEST_PERMISSIONS,
@@ -120,7 +128,8 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       ...DEFAULT_STAFF_ORDER_PERMISSIONS,
       ...(worker.orderPermissions || {}),
     });
-  }, [worker.id, worker.guestPermissions, worker.orderPermissions]);
+    setAllowedPagesDraft(resolveWorkerAllowedPages(worker));
+  }, [worker.id, worker.guestPermissions, worker.orderPermissions, worker.allowedPages]);
   const { terms: schoolTerms } = useSchoolTerms();
 
   // Staff Records State
@@ -4631,25 +4640,26 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       Apply Role Preset
                     </label>
                     <select
-                      value=""
+                      value={worker.role || ''}
                       onChange={(e) => {
-                        if (!e.target.value) return;
-                        const presetPerms = getRolePresetPermissions(e.target.value);
+                        const selectedRole = e.target.value;
+                        if (!selectedRole) return;
+                        const presetPerms = getRolePresetPermissions(selectedRole);
                         setOrderPermissionsDraft(presetPerms);
                         const updated = {
                           ...worker,
-                          role: e.target.value,
+                          role: selectedRole,
                           orderPermissions: presetPerms,
                         };
                         StorageService.updateWorker(worker.id, {
-                          role: e.target.value,
+                          role: selectedRole,
                           orderPermissions: presetPerms,
                         });
                         if (StorageService.getAuthSession()?.sessionToken) {
                           void CloudflareService.saveWorkerToD1(updated);
                         }
                         onWorkerUpdated?.(updated);
-                        showToast(`Applied ${e.target.value} preset`);
+                        showToast(`Applied ${selectedRole} preset`);
                       }}
                       className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                     >
@@ -4661,6 +4671,105 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       ))}
                     </select>
                   </div>
+                </div>
+              </div>
+
+              {/* Visible Pages After Login */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                  <div>
+                    <h4 className="text-sm font-black text-slate-900 dark:text-white">
+                      Visible Pages After Login
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Choose which pages {worker.name} sees when signed into Brivu (Orders, Sales, Stock, QR Code, etc.).
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextPages = { ...DEFAULT_WORKER_ALLOWED_PAGES };
+                        setAllowedPagesDraft(nextPages);
+                        const updated = { ...worker, allowedPages: nextPages };
+                        StorageService.updateWorker(worker.id, { allowedPages: nextPages });
+                        if (StorageService.getAuthSession()?.sessionToken) {
+                          void CloudflareService.saveWorkerToD1(updated);
+                        }
+                        onWorkerUpdated?.(updated);
+                        showToast(`${worker.name}: Orders Only page access`);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold hover:bg-slate-200 transition cursor-pointer"
+                    >
+                      Orders Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextPages = { ...FULL_OWNER_ALLOWED_PAGES };
+                        setAllowedPagesDraft(nextPages);
+                        const updated = { ...worker, allowedPages: nextPages };
+                        StorageService.updateWorker(worker.id, { allowedPages: nextPages });
+                        if (StorageService.getAuthSession()?.sessionToken) {
+                          void CloudflareService.saveWorkerToD1(updated);
+                        }
+                        onWorkerUpdated?.(updated);
+                        showToast(`Enabled all pages for ${worker.name}`);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 transition cursor-pointer"
+                    >
+                      Allow All
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {WORKER_PAGE_OPTIONS.map((pageOpt) => {
+                    const enabled = Boolean(allowedPagesDraft[pageOpt.key]);
+                    return (
+                      <button
+                        key={pageOpt.key}
+                        type="button"
+                        onClick={() => {
+                          const updatedPages: WorkerAllowedPages = {
+                            ...allowedPagesDraft,
+                            [pageOpt.key]: !enabled,
+                          };
+                          setAllowedPagesDraft(updatedPages);
+                          const updated = { ...worker, allowedPages: updatedPages };
+                          StorageService.updateWorker(worker.id, { allowedPages: updatedPages });
+                          if (StorageService.getAuthSession()?.sessionToken) {
+                            void CloudflareService.saveWorkerToD1(updated);
+                          }
+                          onWorkerUpdated?.(updated);
+                          showToast(`${pageOpt.label} page: ${!enabled ? 'Visible' : 'Hidden'}`);
+                        }}
+                        className={`p-2.5 rounded-2xl border text-left transition flex items-start justify-between gap-2 cursor-pointer ${
+                          enabled
+                            ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+                            : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/60 opacity-80'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {pageOpt.label}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug line-clamp-2">
+                            {pageOpt.description}
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold shrink-0 ${
+                            enabled
+                              ? 'bg-[#0E6A33] text-white'
+                              : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {enabled ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -4721,6 +4830,12 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                           manageDepartments: false,
                           printTicketsAndReceipts: false,
                           viewReports: false,
+                          deleteOrders: false,
+                          deleteStock: false,
+                          deleteStaff: false,
+                          deleteGuests: false,
+                          deleteSales: false,
+                          deleteDebts: false,
                         };
                         setOrderPermissionsDraft(viewOnly);
                         const updated = { ...worker, orderPermissions: viewOnly };

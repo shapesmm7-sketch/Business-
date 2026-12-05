@@ -241,6 +241,189 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     ...peopleButtons,
   ];
 
+  const isWorkerSession = Boolean(StorageService.getAuthUser()?.isWorkerSession);
+  if (isWorkerSession) {
+    const actorCtx = StorageService.getActiveActorContext();
+    const ap = actorCtx.allowedPages;
+    const workerCards: HomeGridButton[] = [
+      ...(ap.sales
+        ? [
+            {
+              id: 'btn-worker-home-sales',
+              label: hasCustomType ? typeConfig.inventoryLabels.salesTitle : 'Sales',
+              iconKind: 'sales' as CategoryPhotoKind,
+              onClick: () => openInventoryTab('sales', 'products'),
+            },
+          ]
+        : []),
+      ...(ap.stock
+        ? [
+            {
+              id: 'btn-worker-home-stock',
+              label: hasCustomType ? typeConfig.inventoryLabels.stockTitle : (t('stock', lang) || 'Stock'),
+              iconKind: 'stock' as CategoryPhotoKind,
+              onClick: () => openInventoryTab('stock', 'products'),
+            },
+          ]
+        : []),
+      ...(ap.qrHosting
+        ? [
+            {
+              id: 'btn-worker-home-qr',
+              label: 'QR Code',
+              iconKind: 'qr-host' as CategoryPhotoKind,
+              onClick: () => onNavigate('qr-hosting'),
+            },
+          ]
+        : []),
+      ...(ap.receipts
+        ? [
+            {
+              id: 'btn-worker-home-receipts',
+              label: t('receipts_and_invoices', lang) || 'Receipts & Invoices',
+              iconKind: 'receipts-invoices' as CategoryPhotoKind,
+              onClick: () => onNavigate('receipts-invoices'),
+            },
+          ]
+        : []),
+      ...(ap.customers
+        ? [
+            {
+              id: 'btn-worker-home-customers',
+              label: hasCustomType ? typeConfig.inventoryLabels.clientsTitle : (t('clients', lang) || 'Clients'),
+              iconKind: 'clients' as CategoryPhotoKind,
+              onClick: () => openInventoryTab('customers', 'people'),
+            },
+          ]
+        : []),
+      ...(ap.expense
+        ? [
+            {
+              id: 'btn-worker-home-expense',
+              label: hasCustomType ? typeConfig.inventoryLabels.expensesTitle : (t('expenses', lang) || 'Expenses'),
+              iconKind: 'expenses' as CategoryPhotoKind,
+              onClick: () => openInventoryTab('expense', 'money'),
+            },
+          ]
+        : []),
+      ...(ap.debts
+        ? [
+            {
+              id: 'btn-worker-home-debts',
+              label: hasCustomType ? typeConfig.inventoryLabels.debtsTitle : (t('debtors', lang) || 'Debts'),
+              iconKind: (isSchoolMode ? 'fees' : 'debts') as CategoryPhotoKind,
+              onClick: () => openInventoryTab('debts', 'money'),
+            },
+          ]
+        : []),
+      ...(ap.report
+        ? [
+            {
+              id: 'btn-worker-home-report',
+              label: isTransportMode ? 'Reports' : 'Report',
+              iconKind: 'report' as CategoryPhotoKind,
+              onClick: () => openInventoryTab('report', 'money'),
+            },
+          ]
+        : []),
+      ...(ap.shoppingList
+        ? [
+            {
+              id: 'btn-worker-home-list',
+              label: hasCustomType ? typeConfig.inventoryLabels.shoppingTitle : 'List',
+              iconKind: 'shopping-list' as CategoryPhotoKind,
+              onClick: () => openInventoryTab('shoppingList', 'products'),
+            },
+          ]
+        : []),
+      ...(ap.workers
+        ? [
+            {
+              id: 'btn-worker-home-staff',
+              label: hasCustomType ? typeConfig.inventoryLabels.staffTitle : 'Staff',
+              iconKind: 'staff' as CategoryPhotoKind,
+              onClick: () => openInventoryTab('workers', 'people'),
+            },
+          ]
+        : []),
+    ];
+
+    return (
+      <div className="space-y-4 pt-4 pb-28 animate-fadeIn max-w-xl mx-auto">
+        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
+          <div className="space-y-1 text-center">
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+              Worker Mode · {actorCtx.actorRole}
+            </span>
+            <h2 className="text-lg font-black text-slate-900 dark:text-white">
+              {actorCtx.actorName}
+            </h2>
+            {actorCtx.branchName && (
+              <p className="text-xs text-slate-500 dark:text-slate-400">Branch: {actorCtx.branchName}</p>
+            )}
+          </div>
+
+          {ap.orders && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                id="btn-worker-home-orders"
+                type="button"
+                onClick={() => openInventoryTab('orders', 'products')}
+                className="w-full min-h-[52px] px-4 py-3 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-sm active:scale-[0.98] transition cursor-pointer"
+              >
+                <span>Orders</span>
+              </button>
+
+              {actorCtx.permissions.createOrders !== false && (
+                <button
+                  id="btn-worker-home-create-order"
+                  type="button"
+                  onClick={() => {
+                    openInventoryTab('orders', 'products');
+                    setTimeout(() => {
+                      window.dispatchEvent(new CustomEvent('brivu_open_create_order'));
+                    }, 80);
+                  }}
+                  className="w-full min-h-[52px] px-4 py-3 rounded-2xl bg-[#0E6A33] hover:bg-[#0B5529] text-white font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-sm active:scale-[0.98] transition cursor-pointer"
+                >
+                  <span>+ Create Order</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {workerCards.length > 0 && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
+                Allowed Pages
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {workerCards.map((card) => (
+                  <button
+                    key={card.id}
+                    id={card.id}
+                    type="button"
+                    onClick={card.onClick}
+                    className="group bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl px-2.5 py-3 min-h-[104px] flex flex-col items-center justify-center gap-2 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/40 dark:hover:bg-slate-800 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <CategoryPhotoIcon
+                      kind={card.iconKind}
+                      className="w-[64px] h-[48px] group-hover:scale-105 transition-transform"
+                      alt={card.label}
+                    />
+                    <span className="text-xs font-extrabold text-slate-900 dark:text-slate-100 text-center leading-tight line-clamp-2">
+                      {card.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4 pt-1 pb-36 sm:pb-40 animate-fadeIn max-w-7xl mx-auto">
       {/* TOP FEATURED BANNER: HOST QR CODE */}

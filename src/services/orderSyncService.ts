@@ -17,6 +17,7 @@ type StatusListener = (snapshot: OrderSyncStatusSnapshot) => void;
 const listeners = new Set<StatusListener>();
 let pollTimer: number | null = null;
 let lastServerCursor = '';
+let lastCatalogSyncAt = 0;
 let isPollingActive = false;
 let currentModeFast = false;
 let currentSnapshot: OrderSyncStatusSnapshot = {
@@ -174,6 +175,37 @@ export const OrderSyncService = {
         });
       } else if (res.message) {
         emitStatus({ state: 'error', lastError: res.message });
+      }
+
+      if (Date.now() - lastCatalogSyncAt > 25000) {
+        lastCatalogSyncAt = Date.now();
+        const [menuRes, roomsRes, workersRes] = await Promise.all([
+          CloudflareService.fetchMenu().catch(() => ({ success: false as const })),
+          CloudflareService.fetchRooms().catch(() => ({ success: false as const })),
+          CloudflareService.fetchWorkers().catch(() => ({ success: false as const })),
+        ]);
+        let catalogChanged = false;
+        if (menuRes.success) {
+          if (Array.isArray(menuRes.categories) && menuRes.categories.length > 0) {
+            StorageService.saveMenuCategories(menuRes.categories);
+            catalogChanged = true;
+          }
+          if (Array.isArray(menuRes.items)) {
+            StorageService.saveMenuItems(menuRes.items);
+            catalogChanged = true;
+          }
+        }
+        if (roomsRes.success && Array.isArray(roomsRes.rooms)) {
+          StorageService.saveBusinessRooms(roomsRes.rooms);
+          catalogChanged = true;
+        }
+        if (workersRes.success && Array.isArray(workersRes.workers) && workersRes.workers.length > 0) {
+          StorageService.saveWorkers(workersRes.workers);
+          catalogChanged = true;
+        }
+        if (catalogChanged && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+        }
       }
     } finally {
       isPollingActive = false;

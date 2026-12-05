@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -42,10 +43,12 @@ import {
   getNextActionLabel,
   getNextRecommendedStatus,
   getVenueOrderCopy,
+  isOrderPreparingOrLater,
   ORDER_TYPE_META,
 } from '../utils/orderHelpers';
 import { ForwardOrderModal } from './ForwardOrderModal';
 import { PhoneInputField } from './PhoneInputField';
+import { ThermalPrinterSetupModal } from './BluetoothPrinterSettings';
 
 interface OrderDetailModalProps {
   order: BusinessOrder | null;
@@ -79,7 +82,7 @@ export const ORDER_STATUS_BADGE_MAP: Record<OrderStatus, string> = {
   'No Show': 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800',
 };
 
-const PAYMENT_METHOD_OPTIONS: PaymentMethod[] = ['Cash', 'Mobile Money', 'Card', 'Bank', 'Check', 'Other'];
+const PAYMENT_METHOD_OPTIONS: PaymentMethod[] = ['Cash', 'Mobile Money', 'Momo Pay', 'Airtel Pay', 'Card', 'Bank', 'Check', 'Other'];
 
 export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   order,
@@ -121,6 +124,11 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
+  const [printerSetupState, setPrinterSetupState] = useState<{
+    open: boolean;
+    error?: string;
+    retryAction?: () => Promise<{ success: boolean; message: string; needsPrinterSetup?: boolean }>;
+  }>({ open: false });
 
   useEffect(() => {
     if (!order) return;
@@ -155,16 +163,23 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       ? StorageService.hasWorkerOrderPermission(activeOperator, perm)
       : StorageService.hasCurrentActorPermission(perm));
 
+  const isAdminActor = actorCtx.isOwner && !activeOperator;
+  const lockedByPreparing = !isAdminActor && isOrderPreparingOrLater(order.status);
+
   const venueCopy = getVenueOrderCopy(order.venueType);
   const isRoomOrder = order.orderKind === 'room' || order.orderType === 'room_booking';
   const nextStatus = getNextRecommendedStatus(order.status, order.orderKind);
   const nextLabel = getNextActionLabel(order.status, order.orderKind);
 
   const canEditOrder =
-    ['Pending', 'New', 'Assigned', 'Accepted'].includes(order.status) &&
-    !order.stockDeducted &&
-    !order.salesRecorded &&
-    canDo('createOrders');
+    (isAdminActor &&
+      !['Completed', 'Cancelled', 'Checked Out'].includes(order.status) &&
+      !order.salesRecorded) ||
+    (!lockedByPreparing &&
+      ['Pending', 'New', 'Assigned', 'Accepted'].includes(order.status) &&
+      !order.stockDeducted &&
+      !order.salesRecorded &&
+      canDo('createOrders'));
 
   const canAdvance =
     nextStatus !== null &&
@@ -189,7 +204,17 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     (order.amountPaid || 0) > (order.refundedAmount || 0) && canDo('refundOrders');
 
   const canCancel =
-    !['Completed', 'Cancelled', 'Checked Out'].includes(order.status) && canDo('cancelOrders');
+    (isAdminActor || !lockedByPreparing) &&
+    !['Completed', 'Cancelled', 'Checked Out'].includes(order.status) &&
+    (isAdminActor || canDo('cancelOrders'));
+
+  const canDeleteOrder =
+    isAdminActor ||
+    (!lockedByPreparing &&
+      order.status !== 'Completed' &&
+      order.status !== 'Checked Out' &&
+      !order.salesRecorded &&
+      canDo('deleteOrders'));
 
   const canForward =
     !['Completed', 'Cancelled', 'Checked Out'].includes(order.status) && canDo('forwardOrders');
@@ -380,13 +405,21 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     }
   };
 
-  const handleDeleteOrder = () => {
-    if (order.status === 'Completed' || order.salesRecorded) return;
-    const ok = StorageService.deleteOrder(order.id);
-    if (ok) {
-      showToast(`Removed order #${order.orderNumber}`);
+  const handleDeleteOrder = async () => {
+    if (!canDeleteOrder || isBusy) return;
+    setActionError(null);
+    setIsBusy(true);
+    try {
+      const res = await OrderService.deleteOrder(order.id);
+      if (!res.success) {
+        setActionError(res.error || 'Could not delete order.');
+        return;
+      }
+      showToast(`Deleted order #${order.orderNumber}`);
       onOrderDeleted(order.id);
       onClose();
+    } finally {
+      setIsBusy(false);
     }
   };
 
@@ -395,7 +428,12 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       showToast('Permission required: Print Tickets & Receipts');
       return;
     }
-    const res = await OrderReceiptService.printKitchenTicket(order);
+    const runPrint = () => OrderReceiptService.printKitchenTicket(order);
+    const res = await runPrint();
+    if (res.needsPrinterSetup || !res.success) {
+      setPrinterSetupState({ open: true, error: res.message, retryAction: runPrint });
+      return;
+    }
     showToast(res.message);
   };
 
@@ -404,7 +442,12 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       showToast('Permission required: Print Tickets & Receipts');
       return;
     }
-    const res = await OrderReceiptService.printCustomerReceipt(order);
+    const runPrint = () => OrderReceiptService.printCustomerReceipt(order);
+    const res = await runPrint();
+    if (res.needsPrinterSetup || !res.success) {
+      setPrinterSetupState({ open: true, error: res.message, retryAction: runPrint });
+      return;
+    }
     showToast(res.message);
   };
 
@@ -429,9 +472,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const paidNum = Math.max(0, parseFloat(amountPaid) || 0);
   const previewBalanceDue = Math.max(0, (order.totalAmount || 0) - paidNum);
 
-  return (
-    <div className="fixed inset-0 z-[115] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white dark:bg-slate-900 w-full sm:max-w-2xl max-h-[94dvh] sm:rounded-2xl rounded-t-2xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+  const modalContent = (
+    <div className="fixed inset-0 z-[9995] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white dark:bg-slate-900 w-full sm:max-w-2xl max-h-[92dvh] sm:rounded-2xl rounded-t-2xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
@@ -699,11 +742,17 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                         type="button"
                         disabled={!canDo('printTicketsAndReceipts')}
                         onClick={async () => {
-                          const r = await OrderReceiptService.printDepartmentPrepTicket(
-                            order,
-                            task.departmentId,
-                            task.departmentName
-                          );
+                          const runPrint = () =>
+                            OrderReceiptService.printDepartmentPrepTicket(
+                              order,
+                              task.departmentId,
+                              task.departmentName
+                            );
+                          const r = await runPrint();
+                          if (r.needsPrinterSetup || !r.success) {
+                            setPrinterSetupState({ open: true, error: r.message, retryAction: runPrint });
+                            return;
+                          }
                           showToast(r.message);
                         }}
                         className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
@@ -1258,11 +1307,12 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 <span>Cancel Order</span>
               </button>
             )}
-            {order.status !== 'Completed' && !order.salesRecorded && order.status === 'Cancelled' && (
+            {canDeleteOrder && (
               <button
                 type="button"
-                onClick={handleDeleteOrder}
-                className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 cursor-pointer"
+                disabled={isBusy}
+                onClick={() => void handleDeleteOrder()}
+                className="min-h-[40px] px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50 flex items-center gap-1 cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
                 <span>Delete</span>
@@ -1318,6 +1368,22 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         onForwarded={(updated) => onOrderUpdated(updated)}
         showToast={showToast}
       />
+
+      <ThermalPrinterSetupModal
+        isOpen={printerSetupState.open}
+        initialError={printerSetupState.error}
+        onClose={() => setPrinterSetupState({ open: false })}
+        onPrinterConnected={async () => {
+          const retry = printerSetupState.retryAction;
+          setPrinterSetupState({ open: false });
+          if (retry) {
+            const res = await retry();
+            showToast(res.message);
+          }
+        }}
+      />
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

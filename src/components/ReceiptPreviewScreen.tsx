@@ -20,6 +20,7 @@ import { formatCurrency, formatDateTime } from '../utils/currencies';
 import { PdfGenerator, resolveEffectiveBusinessProfile } from '../services/pdfGenerator';
 import { StorageService } from '../services/storage';
 import { BluetoothPrinterService } from '../services/bluetoothPrinterService';
+import { ThermalPrinterSetupModal } from './BluetoothPrinterSettings';
 import { AdMobService } from '../services/admobService';
 import { BRAND_COLOR_PRESETS, isValidHex, normalizeHex, getContrastTextHex } from '../utils/colors';
 
@@ -166,37 +167,29 @@ export const ReceiptPreviewScreen: React.FC<ReceiptPreviewScreenProps> = ({
       : undefined;
   const [isThermalPrinting, setIsThermalPrinting] = useState(false);
 
-  const handleOpenSystemPrint = async () => {
-    setPrinterFallbackModal({ isOpen: false, printerName: '', errorMessage: '' });
-    setIsThermalPrinting(true);
-    try {
-      const res = await BluetoothPrinterService.printWithSystemDialog(receipt);
-      if (!res.success) {
-        showToast(res.message || 'Unable to open Android Print dialog.', true);
-      }
-    } catch (err: any) {
-      showToast(err?.message || 'Unable to open print dialog.', true);
-    } finally {
-      setIsThermalPrinting(false);
-    }
-  };
+  const handleSmartPrint = async (printerOverride?: any) => {
+    const freshSaved =
+      printerOverride ||
+      (() => {
+        const p = StorageService.getSavedThermalPrinter();
+        return p && p.id && p.id !== 'system-default' ? p : undefined;
+      })();
 
-  const handleSmartPrint = async () => {
-    if (savedPrinter) {
+    if (freshSaved) {
       setIsThermalPrinting(true);
       try {
-        showToast(`Sending to ${savedPrinter.name}...`);
-        const res = await BluetoothPrinterService.printReceipt(savedPrinter, receipt);
+        showToast(`Sending to ${freshSaved.name}...`);
+        const res = await BluetoothPrinterService.printReceipt(freshSaved, receipt);
         if (res.success) {
-          showToast(res.message || `Printed successfully to ${savedPrinter.name}!`, false);
+          showToast(res.message || `Printed successfully to ${freshSaved.name}!`, false);
         } else {
-          showToast(res.message || `Could not reach printer "${savedPrinter.name}".`, true);
+          showToast(res.message || `Could not reach printer "${freshSaved.name}".`, true);
           setPrinterFallbackModal({
             isOpen: true,
-            printerName: savedPrinter.name,
+            printerName: freshSaved.name,
             errorMessage:
               res.message ||
-              `Bluetooth printer "${savedPrinter.name}" is not connected or powered off.`,
+              `Thermal printer "${freshSaved.name}" could not be reached. Reconnect via Bluetooth, USB, Wi-Fi, or Ethernet.`,
           });
         }
       } catch (err: any) {
@@ -204,23 +197,27 @@ export const ReceiptPreviewScreen: React.FC<ReceiptPreviewScreenProps> = ({
         showToast(msg, true);
         setPrinterFallbackModal({
           isOpen: true,
-          printerName: savedPrinter.name,
+          printerName: freshSaved.name,
           errorMessage: msg,
         });
       } finally {
         setIsThermalPrinting(false);
       }
     } else {
-      await handleOpenSystemPrint();
+      setPrinterFallbackModal({
+        isOpen: true,
+        printerName: '',
+        errorMessage: 'No thermal printer configured yet. Connect a Bluetooth, USB, Wi-Fi, or Ethernet (LAN) thermal printer to print.',
+      });
     }
   };
 
   const handlePrint = () => {
-    handleSmartPrint();
+    void handleSmartPrint();
   };
 
   const handleThermalPrint = async () => {
-    handleSmartPrint();
+    await handleSmartPrint();
   };
 
   return (
@@ -541,41 +538,15 @@ export const ReceiptPreviewScreen: React.FC<ReceiptPreviewScreenProps> = ({
         documentNumber={downloadModalData.documentNumber}
       />
 
-      {printerFallbackModal.isOpen && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-3.5">
-            <div className="w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-              <AlertCircle className="w-6 h-6" />
-            </div>
-            <div className="space-y-1">
-              <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                Thermal Printer Not Connected
-              </h3>
-              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                {printerFallbackModal.errorMessage}
-              </p>
-            </div>
-            <div className="flex flex-col gap-2 pt-1">
-              <button
-                type="button"
-                onClick={handleOpenSystemPrint}
-                className="w-full py-2.5 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition"
-              >
-                <Printer className="w-4 h-4" />
-                <span>Print with Android Print Dialog</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPrinterFallbackModal({ isOpen: false, printerName: '', errorMessage: '' })}
-                className="w-full py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
+      <ThermalPrinterSetupModal
+        isOpen={printerFallbackModal.isOpen}
+        onClose={() => setPrinterFallbackModal({ isOpen: false, printerName: '', errorMessage: '' })}
+        initialError={printerFallbackModal.errorMessage}
+        onPrinterConnected={(printer) => {
+          setPrinterFallbackModal({ isOpen: false, printerName: '', errorMessage: '' });
+          void handleSmartPrint(printer);
+        }}
+      />
     </div>
   );
 };

@@ -102,6 +102,8 @@ import {
   Receipt,
   StaffGuestPermissions,
   StaffOrderPermissions,
+  ThermalPrinterDevice,
+  WorkerPageKey,
 } from '../types';
 import { GUEST_PERMISSION_OPTIONS, DEFAULT_STAFF_GUEST_PERMISSIONS } from '../utils/guestHelpers';
 import {
@@ -110,6 +112,8 @@ import {
   ORDER_PERMISSION_OPTIONS,
   WORKER_ROLE_PRESETS,
   getRolePresetPermissions,
+  countEnabledWorkerPages,
+  getFirstAllowedWorkerTarget,
 } from '../utils/orderHelpers';
 import { StorageService } from '../services/storage';
 import { CloudflareService } from '../services/cloudflareService';
@@ -125,6 +129,7 @@ import { OrdersManagementSection } from './OrdersManagementSection';
 import { PhoneInputField } from './PhoneInputField';
 import { jsPDF } from 'jspdf';
 import { BluetoothPrinterService } from '../services/bluetoothPrinterService';
+import { ThermalPrinterSetupModal } from './BluetoothPrinterSettings';
 import { PdfGenerator } from '../services/pdfGenerator';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { CategoryPhotoIcon, CategoryPhotoKind } from './CategoryPhotoIcon';
@@ -221,24 +226,35 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const isTabAllowedForActor = (tab: InventoryTab): boolean => {
     if (!isWorkerMode) return true;
     if (actorCtx.worker && actorCtx.worker.isActive === false) return false;
-    if (tab === 'orders') return true;
-    if (tab === 'workers') return Boolean(actorCtx.permissions.manageWorkers);
-    if (tab === 'report') return Boolean(actorCtx.permissions.viewReports);
-    if (tab === 'customers') {
-      return Boolean(
-        actorCtx.permissions.manageMenus ||
-          actorCtx.permissions.manageRooms ||
-          actorCtx.worker?.guestPermissions?.viewGuestRecords
-      );
-    }
-    return false;
+    const mapTabToPage: Partial<Record<InventoryTab, WorkerPageKey>> = {
+      orders: 'orders',
+      sales: 'sales',
+      stock: 'stock',
+      shoppingList: 'shoppingList',
+      expense: 'expense',
+      debts: 'debts',
+      report: 'report',
+      customers: 'customers',
+      workers: 'workers',
+    };
+    const pageKey = mapTabToPage[tab];
+    if (!pageKey) return false;
+    return Boolean(actorCtx.allowedPages?.[pageKey]);
   };
 
   useEffect(() => {
     const requestedSafe = (isSchoolMode || isServicesMode || isHotelMode) && initialTab === 'agents' ? 'workers' : initialTab;
-    const safeTab = isWorkerMode && !isTabAllowedForActor(requestedSafe) ? 'orders' : requestedSafe;
+    const allowedFallback = getFirstAllowedWorkerTarget(actorCtx.allowedPages);
+    const fallbackTab: InventoryTab = allowedFallback.tab || 'orders';
+    const fallbackCategory: 'products' | 'money' | 'people' | null = allowedFallback.category || 'products';
+    const safeTab = isWorkerMode && !isTabAllowedForActor(requestedSafe) ? fallbackTab : requestedSafe;
     setActiveTab(safeTab);
-    setCurrentCategory(resolveCategoryFromTab(safeTab, isWorkerMode && !isTabAllowedForActor(requestedSafe) ? 'products' : initialCategory));
+    setCurrentCategory(
+      resolveCategoryFromTab(
+        safeTab,
+        isWorkerMode && !isTabAllowedForActor(requestedSafe) ? fallbackCategory : initialCategory
+      )
+    );
     setLocalEntryOrigin(entryOrigin);
   }, [initialTab, initialCategory, entryOrigin, resetTick, isSchoolMode, isServicesMode, isHotelMode, isWorkerMode]);
 
@@ -533,25 +549,45 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     };
   };
 
-  const handlePrintSaleRecord = async (sale: InventorySale) => {
+  const [salePrinterModal, setSalePrinterModal] = useState<{
+    open: boolean;
+    error?: string;
+    pendingSale?: InventorySale;
+  }>({ open: false });
+
+  const handlePrintSaleRecord = async (sale: InventorySale, overridePrinter?: ThermalPrinterDevice) => {
     const receipt = convertSaleToReceipt(sale);
-    const rawPrinter = StorageService.getSavedThermalPrinter();
+    const rawPrinter = overridePrinter || StorageService.getSavedThermalPrinter();
     const savedPrinter =
       rawPrinter && rawPrinter.id && rawPrinter.id !== 'system-default' ? rawPrinter : undefined;
 
-    if (savedPrinter) {
-      showToast(`Sending to ${savedPrinter.name}...`);
-      try {
-        const res = await BluetoothPrinterService.printReceipt(savedPrinter, receipt);
-        if (res.success) {
-          showToast(res.message || `Printed successfully to ${savedPrinter.name}!`);
-          return;
-        }
-      } catch {}
+    if (!savedPrinter) {
+      setSalePrinterModal({
+        open: true,
+        error: 'No thermal printer connected. Connect a Bluetooth, USB, Wi-Fi, or LAN printer to print.',
+        pendingSale: sale,
+      });
+      return;
     }
-    const resSys = await BluetoothPrinterService.printWithSystemDialog(receipt);
-    if (!resSys.success) {
-      showToast(resSys.message || 'Unable to open print dialog.');
+
+    showToast(`Sending to ${savedPrinter.name}...`);
+    try {
+      const res = await BluetoothPrinterService.printReceipt(savedPrinter, receipt);
+      if (res.success) {
+        showToast(res.message || `Printed successfully to ${savedPrinter.name}!`);
+        return;
+      }
+      setSalePrinterModal({
+        open: true,
+        error: res.message || `Failed to print to ${savedPrinter.name}.`,
+        pendingSale: sale,
+      });
+    } catch (err: any) {
+      setSalePrinterModal({
+        open: true,
+        error: err?.message || `Failed to print to ${savedPrinter.name}.`,
+        pendingSale: sale,
+      });
     }
   };
 
@@ -656,8 +692,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     return () => window.removeEventListener('brivu_auth_changed', syncAuth);
   }, []);
 
-  // Toast / notification feedback
+  // Toast / notification feedback (auto-dismisses after 3 seconds)
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = window.setTimeout(() => setToastMessage(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage]);
 
   const [confirmModalState, setConfirmModalState] = useState<{
     isOpen: boolean;
@@ -682,7 +723,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
   };
 
   // Compulsory Google Drive gate for Stock, Client, Agent & Staff photo uploads
@@ -1015,6 +1055,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const handleDeleteCustomer = (id: string, name: string) => {
+    const actor = StorageService.getActiveActorContext();
+    if (!actor.isOwner && !StorageService.hasCurrentActorPermission('deleteGuests')) {
+      showToast('Permission required: Delete Guests / Clients Records');
+      return;
+    }
     showConfirm(
       `Delete ${name}?`,
       isSchoolMode ? 'Are you sure you want to remove this parent?' : 'Are you sure you want to remove this client?',
@@ -1345,6 +1390,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const handleDeleteWorker = (id: string, name: string) => {
+    const actor = StorageService.getActiveActorContext();
+    if (!actor.isOwner && !StorageService.hasCurrentActorPermission('deleteStaff')) {
+      showToast('Permission required: Delete Staff Members');
+      return;
+    }
     showConfirm(`Delete Staff Member ${name}?`, 'Are you sure you want to remove this staff profile?', () => {
       StorageService.deleteWorker(id);
       if (isHotelMode) {
@@ -3038,6 +3088,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const handleDeleteDebt = (id: string, name: string) => {
+    const actor = StorageService.getActiveActorContext();
+    if (!actor.isOwner && !StorageService.hasCurrentActorPermission('deleteDebts')) {
+      showToast('Permission required: Delete Debts Records');
+      return;
+    }
     showConfirm(
       'Confirm Deletion',
       `Delete debt record for "${name}"?`,
@@ -3143,6 +3198,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const handleDeleteSale = (id: string) => {
+    const actor = StorageService.getActiveActorContext();
+    if (!actor.isOwner && !StorageService.hasCurrentActorPermission('deleteSales')) {
+      showToast('Permission required: Delete Sales Records');
+      return;
+    }
     if (id.startsWith('staff_')) {
       const staffSaleId = id.replace('staff_', '');
       showConfirm(
@@ -3492,6 +3552,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const handleDeleteProduct = (id: string, prodName: string) => {
+    const actor = StorageService.getActiveActorContext();
+    if (!actor.isOwner && !StorageService.hasCurrentActorPermission('deleteStock')) {
+      showToast('Permission required: Delete Stock Items');
+      return;
+    }
     showConfirm(
       'Confirm Deletion',
       `Are you sure you want to delete "${prodName}" from inventory?`,
@@ -3525,6 +3590,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const handleDeleteProductCategory = (id: string, name: string) => {
+    const actor = StorageService.getActiveActorContext();
+    if (!actor.isOwner && !StorageService.hasCurrentActorPermission('deleteStock')) {
+      showToast('Permission required: Delete Stock Categories');
+      return;
+    }
     showConfirm(
       'Delete Category',
       `Are you sure you want to delete "${name}"? Products in this category will become Uncategorized.`,
@@ -7255,7 +7325,69 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       )}
 
       {/* TOP APP BAR */}
-      {currentCategory === null ? (
+      {isWorkerMode ? (
+        <div className="sticky top-0 z-30 bg-[#F7F9F7]/95 dark:bg-slate-950/95 backdrop-blur-md pt-3 pb-3 px-4 border-b border-slate-200/60 dark:border-slate-800/70">
+          <div className="max-w-3xl mx-auto flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {(countEnabledWorkerPages(actorCtx.allowedPages) > 1 || currentCategory === null || activeTab !== 'orders') && (
+                <button
+                  id="btn-worker-topbar-back"
+                  type="button"
+                  onClick={onNavigateHome}
+                  className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs text-slate-800 dark:text-slate-100 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-95 transition shrink-0 cursor-pointer"
+                  title="Return to Home"
+                  aria-label="Return to Home"
+                >
+                  <ChevronLeft className="w-5 h-5 stroke-[2.2]" />
+                </button>
+              )}
+              <CategoryPhotoIcon
+                kind={currentCategory === null ? 'inventory' : openedSectionMeta.photoKind}
+                className="w-9 h-9 rounded-xl shrink-0 border border-slate-200/70 dark:border-slate-700/70 bg-white shadow-2xs"
+                alt={currentCategory === null ? 'Allowed Pages' : openedSectionMeta.title}
+              />
+              <div className="min-w-0">
+                <h1 className="text-lg font-extrabold text-slate-900 dark:text-white tracking-tight leading-none truncate">
+                  {currentCategory === null ? 'Worker Workspace' : openedSectionMeta.title}
+                </h1>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+                  {actorCtx.actorName} ({actorCtx.actorRole})
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {currentCategory !== null && activeTab === 'orders' && actorCtx.allowedPages.orders && actorCtx.permissions.createOrders !== false && (
+                <button
+                  id="btn-worker-topbar-create-order"
+                  type="button"
+                  onClick={() => {
+                    setCurrentCategory('products');
+                    setActiveTab('orders');
+                    setTimeout(() => {
+                      window.dispatchEvent(new CustomEvent('brivu_open_create_order'));
+                    }, 40);
+                  }}
+                  className="h-9 px-3.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-2xs transition active:scale-95 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Create Order</span>
+                </button>
+              )}
+              {countEnabledWorkerPages(actorCtx.allowedPages) > 1 && (
+                <button
+                  id="btn-worker-topbar-home"
+                  type="button"
+                  onClick={onNavigateHome}
+                  className="h-9 px-3.5 rounded-full bg-[#EAF6EC] dark:bg-emerald-950/80 hover:bg-[#DCF0DF] dark:hover:bg-emerald-900/80 text-[#0E6A33] dark:text-emerald-300 text-xs font-extrabold transition active:scale-95 cursor-pointer"
+                >
+                  {t('home', business?.language)}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : currentCategory === null ? (
         <div className="sticky top-0 z-30 bg-[#F7F9F7]/95 dark:bg-slate-950/95 backdrop-blur-md pt-3 pb-3 px-4 border-b border-slate-200/60 dark:border-slate-800/70">
           <div className="max-w-xl mx-auto flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-3 min-w-0">
@@ -7406,44 +7538,103 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             <button
               type="button"
               onClick={() => {
-                setCurrentCategory('products');
-                setActiveTab('orders');
+                const target = getFirstAllowedWorkerTarget(actorCtx.allowedPages);
+                if (target.tab) {
+                  setCurrentCategory(target.category || 'products');
+                  setActiveTab(target.tab);
+                } else {
+                  onNavigateHome();
+                }
               }}
               className="px-4 py-2.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold transition cursor-pointer"
             >
-              Open Orders Dispatch
+              {actorCtx.allowedPages.orders ? 'Open Orders Dispatch' : 'Back to Allowed Pages'}
             </button>
           </div>
         )}
 
         {/* MAIN INVENTORY SCREEN BODY: PRODUCTS, MONEY, PEOPLE */}
         {currentCategory === null && (
-          <div className="space-y-5 py-1 animate-fadeIn pb-8">
-            {isWorkerMode && (
-              <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <ShieldCheck className="w-5 h-5 text-[#0E6A33] dark:text-emerald-400 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-                      Worker Mode · {actorCtx.actorName} ({actorCtx.actorRole})
-                    </p>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
-                      {actorCtx.branchName ? `Branch: ${actorCtx.branchName}` : 'Showing permitted staff sections only'}
-                    </p>
+          isWorkerMode ? (
+            <div className="space-y-4 py-3 animate-fadeIn pb-8">
+              <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+                <div className="flex items-center justify-between gap-2.5 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ShieldCheck className="w-5 h-5 text-[#0E6A33] dark:text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                        Worker Mode · {actorCtx.actorName} ({actorCtx.actorRole})
+                      </p>
+                      {actorCtx.branchName && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          Branch: {actorCtx.branchName}
+                        </p>
+                      )}
+                    </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentCategory('products');
-                    setActiveTab('orders');
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-[#0E6A33] text-white text-xs font-bold shrink-0 cursor-pointer"
-                >
-                  Orders
-                </button>
+
+                {actorCtx.allowedPages.orders && actorCtx.permissions.createOrders !== false && (
+                  <button
+                    id="btn-inv-card-create-order"
+                    type="button"
+                    onClick={() => {
+                      setLocalEntryOrigin('inventory');
+                      setCurrentCategory('products');
+                      setActiveTab('orders');
+                      setTimeout(() => {
+                        window.dispatchEvent(new CustomEvent('brivu_open_create_order'));
+                      }, 40);
+                    }}
+                    className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Create Order</span>
+                  </button>
+                )}
+
+                <div className="grid grid-cols-3 gap-2.5 sm:gap-3 pt-1">
+                  {(
+                    [
+                      { tab: 'orders' as InventoryTab, category: 'products' as const, kind: 'orders' as CategoryPhotoKind, label: 'Orders', id: 'btn-inv-card-orders' },
+                      { tab: 'sales' as InventoryTab, category: 'products' as const, kind: 'sales' as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.salesTitle : 'Sales', id: 'btn-inv-card-sales' },
+                      { tab: 'stock' as InventoryTab, category: 'products' as const, kind: 'stock' as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.stockTitle : (t('stock', business?.language) || 'Stock'), id: 'btn-inv-card-stock' },
+                      { tab: 'shoppingList' as InventoryTab, category: 'products' as const, kind: 'shopping-list' as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.shoppingTitle : 'List', id: 'btn-inv-card-list' },
+                      { tab: 'expense' as InventoryTab, category: 'money' as const, kind: 'expenses' as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.expensesTitle : (t('expenses', business?.language) || 'Expenses'), id: 'btn-inv-card-expenses' },
+                      { tab: 'debts' as InventoryTab, category: 'money' as const, kind: (isSchoolMode ? 'fees' : 'debts') as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.debtsTitle : (t('debtors', business?.language) || 'Debts'), id: 'btn-inv-card-debts' },
+                      { tab: 'report' as InventoryTab, category: 'money' as const, kind: 'report' as CategoryPhotoKind, label: isTransportMode ? 'Reports' : 'Report', id: 'btn-inv-card-report' },
+                      { tab: 'customers' as InventoryTab, category: 'people' as const, kind: 'clients' as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.clientsTitle : (t('clients', business?.language) || 'Clients'), id: 'btn-inv-card-clients' },
+                      { tab: 'workers' as InventoryTab, category: 'people' as const, kind: 'staff' as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.staffTitle : 'Staff', id: 'btn-inv-card-staff' },
+                    ]
+                  )
+                    .filter((item) => isTabAllowedForActor(item.tab))
+                    .map((item) => (
+                      <button
+                        key={item.tab}
+                        id={item.id}
+                        type="button"
+                        onClick={() => {
+                          setLocalEntryOrigin('inventory');
+                          setCurrentCategory(item.category);
+                          setActiveTab(item.tab);
+                        }}
+                        className="group bg-slate-50/70 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl px-2 py-3 min-h-[108px] flex flex-col items-center justify-center gap-2 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/40 dark:hover:bg-slate-800 active:scale-[0.98] transition-all cursor-pointer"
+                      >
+                        <CategoryPhotoIcon
+                          kind={item.kind}
+                          className="w-[64px] h-[48px] sm:w-[74px] sm:h-[54px] group-hover:scale-105 transition-transform"
+                          alt={item.label}
+                        />
+                        <span className="text-[12px] sm:text-xs font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                          {item.label}
+                        </span>
+                      </button>
+                    ))}
+                </div>
               </div>
-            )}
+            </div>
+          ) : (
+          <div className="space-y-5 py-1 animate-fadeIn pb-8">
 
             {/* SECTION 1: PRODUCTS */}
             <div className="space-y-2.5">
@@ -7724,6 +7915,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               />
             </div>
           </div>
+          )
         )}
         {/* ==================================================================== */}
         {/* SECTION 2: SALES TAB (Screenshot 2)                                  */}
@@ -9776,9 +9968,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                 />
                               ) : (
-                                <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-sky-50 to-slate-100 dark:from-slate-800 dark:to-slate-900 text-sky-600 dark:text-sky-400 p-2">
+                                <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-sky-50 to-slate-100 dark:from-slate-800 dark:to-slate-900 text-sky-600 dark:text-sky-400 p-2 overflow-hidden">
                                   <Package className="w-8 h-8 opacity-40 mb-1" />
-                                  <span className="text-[10px] font-mono font-bold text-slate-400">#{prod.itemId}</span>
+                                  <span className="text-[9px] font-mono font-bold text-slate-400 truncate max-w-full px-1">#{prod.itemId.length > 8 ? `...${prod.itemId.slice(-6)}` : prod.itemId}</span>
                                 </div>
                               )}
 
@@ -9963,7 +10155,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                                   />
                                 ) : (
-                                  <div className="w-10 h-10 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-sky-600 dark:text-sky-400 font-mono font-extrabold text-[11px] shrink-0">
+                                  <div className="w-10 h-10 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-sky-600 dark:text-sky-400 font-mono font-extrabold text-[11px] shrink-0 overflow-hidden">
                                     #{prod.itemId}
                                   </div>
                                 )}
@@ -9972,7 +10164,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   {/* Row 1: #ID + Product Name + Size tags */}
                                   <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                     <span className="text-[9px] px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-mono font-bold shrink-0">
-                                      #{prod.itemId}
+                                      <span className="truncate max-w-full">#{prod.itemId.length > 6 ? prod.itemId.slice(-4) : prod.itemId}</span>
                                     </span>
                                     {catObj && (
                                       <span
@@ -16941,7 +17133,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           }
           if (matchedProduct) {
             handleSelectProductForSale(matchedProduct, matchedUnit);
-            setToastMessage(
+            showToast(
               `Selected "${matchedProduct.name}" (${matchedUnit?.unitName || getProductBaseUnit(matchedProduct)}) for sale`
             );
           } else if (scannedCode) {
@@ -16950,7 +17142,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             setSaleItemId(scannedCode);
             setSaleSearchQuery((prev) => (prev.trim() ? prev : `Barcode Item #${scannedCode}`));
             setShowSaleForm(true);
-            setToastMessage(`Scanned barcode #${scannedCode} for sale`);
+            showToast(`Scanned barcode #${scannedCode} for sale`);
           }
         }}
       />
@@ -16964,7 +17156,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           setShowDebtForm(true);
           if (matchedProduct) {
             handleSelectProductForDebt(matchedProduct, matchedUnit);
-            setToastMessage(
+            showToast(
               `Scanned "${matchedProduct.name}" (${matchedUnit?.unitName || getProductBaseUnit(matchedProduct)}) for debt record`
             );
           } else if (scannedCode) {
@@ -16972,7 +17164,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             setDebtUnitId('');
             setShowDebtUnitsSection(false);
             setDebtProductTaken((prev) => (prev.trim() ? prev : `Barcode Item #${scannedCode}`));
-            setToastMessage(`Scanned barcode #${scannedCode} added to debt`);
+            showToast(`Scanned barcode #${scannedCode} added to debt`);
           }
         }}
       />
@@ -17241,6 +17433,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         </div>
       )}
 
+      <ThermalPrinterSetupModal
+        isOpen={salePrinterModal.open}
+        initialError={salePrinterModal.error}
+        onClose={() => setSalePrinterModal({ open: false })}
+        onPrinterConnected={async (connectedPrinter) => {
+          const pendingSale = salePrinterModal.pendingSale;
+          setSalePrinterModal({ open: false });
+          if (pendingSale) {
+            await handlePrintSaleRecord(pendingSale, connectedPrinter);
+          }
+        }}
+      />
     </div>
   );
 };

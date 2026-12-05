@@ -64,6 +64,7 @@ import { RoomManagementSection } from './RoomManagementSection';
 import { DepartmentsRoutingSection } from './DepartmentsRoutingSection';
 import { WorkerPermissionsPanel } from './WorkerPermissionsPanel';
 import { StaffOrderPerformancePanel } from './StaffOrderPerformancePanel';
+import { ThermalPrinterSetupModal } from './BluetoothPrinterSettings';
 
 type WorkspaceSectionTab = 'queue' | 'menu' | 'rooms' | 'departments' | 'workers' | 'performance' | 'activity';
 
@@ -146,6 +147,11 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
   const [editingOrder, setEditingOrder] = useState<BusinessOrder | null>(null);
   const [selectedOrder, setSelectedOrder] = useState<BusinessOrder | null>(null);
   const [forwardingOrder, setForwardingOrder] = useState<BusinessOrder | null>(null);
+  const [printerSetupModal, setPrinterSetupModal] = useState<{
+    open: boolean;
+    error?: string;
+    retryAction?: () => Promise<{ success: boolean; message: string; needsPrinterSetup?: boolean }>;
+  }>({ open: false });
 
   const refreshAll = () => {
     const fresh = StorageService.getOrders();
@@ -167,15 +173,28 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
       setBranches(StorageService.getBranches());
       setNotifications(StorageService.getOrderNotifications());
     };
+    const handleOpenCreateOrder = () => {
+      if (!effectiveIsOwner && !StorageService.hasWorkerOrderPermission(activeOperator, 'createOrders')) {
+        showToast('Permission required: Create Orders');
+        return;
+      }
+      setWorkspaceTab('queue');
+      setEditingOrder(null);
+      setBookingRoom(null);
+      setCreateOrderKind('menu');
+      setShowCreateModal(true);
+    };
     const unsubSync = OrderSyncService.subscribeStatus(setSyncStatus);
     window.addEventListener('brivu_orders_changed', syncState);
     window.addEventListener('brivu_data_refreshed', syncState);
     window.addEventListener('brivu_order_notification', syncState);
+    window.addEventListener('brivu_open_create_order', handleOpenCreateOrder);
     return () => {
       unsubSync();
       window.removeEventListener('brivu_orders_changed', syncState);
       window.removeEventListener('brivu_data_refreshed', syncState);
       window.removeEventListener('brivu_order_notification', syncState);
+      window.removeEventListener('brivu_open_create_order', handleOpenCreateOrder);
     };
   }, []);
 
@@ -1145,7 +1164,12 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
                           type="button"
                           disabled={!canDo('printTicketsAndReceipts')}
                           onClick={async () => {
-                            const res = await OrderReceiptService.printKitchenTicket(order);
+                            const runPrint = () => OrderReceiptService.printKitchenTicket(order);
+                            const res = await runPrint();
+                            if (res.needsPrinterSetup || !res.success) {
+                              setPrinterSetupModal({ open: true, error: res.message, retryAction: runPrint });
+                              return;
+                            }
                             showToast(res.message);
                           }}
                           title="Print Kitchen/Bar Ticket"
@@ -1158,7 +1182,12 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
                           type="button"
                           disabled={!canDo('printTicketsAndReceipts')}
                           onClick={async () => {
-                            const res = await OrderReceiptService.printCustomerReceipt(order);
+                            const runPrint = () => OrderReceiptService.printCustomerReceipt(order);
+                            const res = await runPrint();
+                            if (res.needsPrinterSetup || !res.success) {
+                              setPrinterSetupModal({ open: true, error: res.message, retryAction: runPrint });
+                              return;
+                            }
                             showToast(res.message);
                           }}
                           title="Print Receipt"
@@ -1299,6 +1328,20 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
           refreshAll();
         }}
         showToast={showToast}
+      />
+
+      <ThermalPrinterSetupModal
+        isOpen={printerSetupModal.open}
+        initialError={printerSetupModal.error}
+        onClose={() => setPrinterSetupModal({ open: false })}
+        onPrinterConnected={async () => {
+          const retry = printerSetupModal.retryAction;
+          setPrinterSetupModal({ open: false });
+          if (retry) {
+            const res = await retry();
+            showToast(res.message);
+          }
+        }}
       />
     </div>
   );

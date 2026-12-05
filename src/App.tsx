@@ -56,7 +56,9 @@ import {
   InventoryTab,
   QRCodeHostedPage,
   AppLockConfig,
+  WorkerPageKey,
 } from './types';
+import { countEnabledWorkerPages, getFirstAllowedWorkerTarget } from './utils/orderHelpers';
 
 export function getQrPageIdFromUrl(): string | null {
   if (typeof window === 'undefined') return null;
@@ -207,7 +209,11 @@ export function App() {
       return 'qr-customer-view';
     }
     if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
-      return 'inventory';
+      const ctx = StorageService.getActiveActorContext();
+      if (countEnabledWorkerPages(ctx.allowedPages) > 1) {
+        return 'home';
+      }
+      return getFirstAllowedWorkerTarget(ctx.allowedPages).screen;
     }
     if (!StorageService.hasSelectedBusinessType()) {
       return 'onboarding-business-type';
@@ -228,7 +234,8 @@ export function App() {
   const [appLockInitialMode, setAppLockInitialMode] = useState<'view' | 'form'>('view');
   const [inventoryInitialTab, setInventoryInitialTab] = useState<InventoryTab>(() => {
     if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
-      return 'orders';
+      const target = getFirstAllowedWorkerTarget(StorageService.getActiveActorContext().allowedPages);
+      return (target.tab as InventoryTab) || 'orders';
     }
     return startupDefaultPage?.screen === 'inventory' && startupDefaultPage.inventoryTab
       ? startupDefaultPage.inventoryTab
@@ -237,7 +244,8 @@ export function App() {
   const [inventoryShowAddInline, setInventoryShowAddInline] = useState<boolean>(false);
   const [inventoryInitialCategory, setInventoryInitialCategory] = useState<'products' | 'money' | 'people' | null>(() => {
     if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
-      return 'products';
+      const target = getFirstAllowedWorkerTarget(StorageService.getActiveActorContext().allowedPages);
+      return target.category || 'products';
     }
     return startupDefaultPage?.screen === 'inventory'
       ? (startupDefaultPage.inventoryCategory ?? null)
@@ -245,7 +253,8 @@ export function App() {
   });
   const [inventoryCategory, setInventoryCategory] = useState<'products' | 'money' | 'people' | null>(() => {
     if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
-      return 'products';
+      const target = getFirstAllowedWorkerTarget(StorageService.getActiveActorContext().allowedPages);
+      return target.category || 'products';
     }
     return startupDefaultPage?.screen === 'inventory'
       ? (startupDefaultPage.inventoryCategory ?? null)
@@ -1337,11 +1346,21 @@ export function App() {
       refreshData();
       const detail = (e as CustomEvent<any>)?.detail;
       if (detail?.isWorkerSession) {
-        setInventoryInitialTab('orders');
-        setInventoryInitialCategory('products');
-        setInventoryCategory('products');
-        setInventoryNavKey((prev) => prev + 1);
-        setActiveScreen('inventory');
+        const ctx = StorageService.getActiveActorContext();
+        if (countEnabledWorkerPages(ctx.allowedPages) > 1) {
+          setActiveScreen('home');
+        } else {
+          const first = getFirstAllowedWorkerTarget(ctx.allowedPages);
+          if (first.screen === 'inventory') {
+            setInventoryInitialTab((first.tab as InventoryTab) || 'orders');
+            setInventoryInitialCategory(first.category || 'products');
+            setInventoryCategory(first.category || 'products');
+            setInventoryNavKey((prev) => prev + 1);
+            setActiveScreen('inventory');
+          } else {
+            setActiveScreen(first.screen);
+          }
+        }
       }
     };
     window.addEventListener('brivu_auth_changed', handleUserUpdatedSync);
@@ -1417,7 +1436,14 @@ export function App() {
     let backListenerHandle: any = null;
     try {
       CapApp.addListener('backButton', () => {
-        if (activeScreen === 'home') {
+        if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+          const ctx = StorageService.getActiveActorContext();
+          if (countEnabledWorkerPages(ctx.allowedPages) > 1 && activeScreen !== 'home') {
+            handleNavigate('home');
+          } else {
+            CapApp.exitApp();
+          }
+        } else if (activeScreen === 'home') {
           CapApp.exitApp();
         } else if (activeScreen === 'qr-hosting' && qrReturnToHotelMenu) {
           handleNavigate('hotel-menu');
@@ -1479,12 +1505,45 @@ export function App() {
       'google-drive-sync',
       'onboarding-business-type',
       'onboarding-preferences',
-      'qr-hosting',
       'hotel-menu',
+      'sector-workspace',
     ];
-    if (isWorker && ownerOnlyScreens.includes(screen)) {
-      handleNavigateToInventory('orders', false, 'products');
-      return;
+    if (isWorker && screen !== 'qr-customer-view') {
+      const ctx = StorageService.getActiveActorContext();
+      const ap = ctx.allowedPages;
+      const enabledCount = countEnabledWorkerPages(ap);
+      const isReceiptScreen = [
+        'receipts-invoices',
+        'create-receipt',
+        'receipts',
+        'create-invoice',
+        'invoices',
+        'create-quotation',
+        'quotations',
+        'preview-receipt',
+      ].includes(screen);
+
+      const allowedScreen =
+        !ownerOnlyScreens.includes(screen) &&
+        ((screen === 'home' && enabledCount > 1) ||
+          (screen === 'qr-hosting' && ap.qrHosting) ||
+          (isReceiptScreen && ap.receipts));
+
+      if (!allowedScreen) {
+        if (enabledCount > 1) {
+          setActiveScreen('home');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+        const first = getFirstAllowedWorkerTarget(ap);
+        if (first.screen === 'inventory') {
+          handleNavigateToInventory((first.tab as InventoryTab) || 'orders', false, first.category || 'products');
+        } else {
+          setActiveScreen(first.screen);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        return;
+      }
     }
     const resolvedScreen: ActiveScreen = screen === 'inventory' ? 'home' : screen;
     if (activeScreen !== resolvedScreen && activeScreen !== 'upgrade') {
@@ -1522,22 +1581,48 @@ export function App() {
     showAddInline: boolean = false,
     explicitCategory?: 'products' | 'money' | 'people' | null
   ) => {
-    setInventoryInitialTab(tab);
+    let targetTab = tab;
+    let targetCategory = explicitCategory;
+    if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+      const ctx = StorageService.getActiveActorContext();
+      const tabToPageMap: Partial<Record<InventoryTab, WorkerPageKey>> = {
+        orders: 'orders',
+        sales: 'sales',
+        stock: 'stock',
+        shoppingList: 'shoppingList',
+        expense: 'expense',
+        debts: 'debts',
+        report: 'report',
+        customers: 'customers',
+        workers: 'workers',
+      };
+      const pageKey = tabToPageMap[targetTab];
+      if (!pageKey || !ctx.allowedPages[pageKey]) {
+        const first = getFirstAllowedWorkerTarget(ctx.allowedPages);
+        if (first.screen !== 'inventory') {
+          handleNavigate(first.screen);
+          return;
+        }
+        targetTab = (first.tab as InventoryTab) || 'orders';
+        targetCategory = first.category || 'products';
+      }
+    }
+    setInventoryInitialTab(targetTab);
     setInventoryShowAddInline(showAddInline);
     setSelectedReceipt(null);
     setDuplicateSeed(null);
     setInventoryEntryOrigin('home');
     setInventoryNavKey((prev) => prev + 1);
-    if (explicitCategory !== undefined) {
-      setInventoryInitialCategory(explicitCategory);
-      setInventoryCategory(explicitCategory);
-    } else if (tab === 'expense' || tab === 'debts' || tab === 'report') {
+    if (targetCategory !== undefined) {
+      setInventoryInitialCategory(targetCategory);
+      setInventoryCategory(targetCategory);
+    } else if (targetTab === 'expense' || targetTab === 'debts' || targetTab === 'report') {
       setInventoryInitialCategory('money');
       setInventoryCategory('money');
-    } else if (tab === 'customers' || tab === 'agents' || tab === 'workers' || tab === 'classes') {
+    } else if (targetTab === 'customers' || targetTab === 'agents' || targetTab === 'workers' || targetTab === 'classes') {
       setInventoryInitialCategory('people');
       setInventoryCategory('people');
-    } else if (tab === 'stock' || tab === 'sales' || tab === 'shoppingList') {
+    } else if (targetTab === 'stock' || targetTab === 'sales' || targetTab === 'shoppingList' || targetTab === 'orders') {
       setInventoryInitialCategory('products');
       setInventoryCategory('products');
     } else {
@@ -1758,6 +1843,7 @@ export function App() {
           onToggleDarkMode={handleToggleDarkMode}
           onNavigateHome={() => handleNavigate('home')}
           onNavigate={handleNavigate}
+          onNavigateToInventory={handleNavigateToInventory}
           onUpdateBusiness={handleUpdateBusiness}
           onLockApp={() => {
             setLockConfig(StorageService.getAppLockConfig());

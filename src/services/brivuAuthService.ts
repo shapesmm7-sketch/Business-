@@ -436,19 +436,18 @@ export const BrivuAuthService = {
   /**
    * Sign in with email and password (shares identical workspace & cloud data with Google login for the same email).
    */
-  async loginWithEmailPassword(email: string, password: string): Promise<BrivuSignInResult> {
-    if (!(await this.hasAuthAccess(email))) {
-      return {
-        success: false,
-        message: 'Your 7-day free trial has ended. Subscribe to Basic to sign in and sync with Cloudflare.',
-      };
-    }
-
-    const res = await CloudflareService.loginWithEmailPassword(email, password);
+  async loginWithEmailPassword(
+    email: string,
+    password: string,
+    businessEmail?: string
+  ): Promise<BrivuSignInResult> {
+    const res = await CloudflareService.loginWithEmailPassword(email, password, businessEmail);
     if (!res.success || !res.user || !res.sessionToken) {
       return {
         success: false,
         needsPasswordSetup: res.needsPasswordSetup,
+        multipleWorkspaces: res.multipleWorkspaces,
+        workspaces: res.workspaces,
         message: res.message || 'Invalid email or password.',
       };
     }
@@ -459,6 +458,50 @@ export const BrivuAuthService = {
       expiresAt: res.expiresAt || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
       userEmail: res.user.email,
     };
+
+    if (res.user.isWorkerSession) {
+      const workerUser: BrivuUser = {
+        ...res.user,
+        isWorkerSession: true,
+        syncedToCloudflare: true,
+      };
+      StorageService.saveAuthUser(workerUser);
+      StorageService.saveAuthSession(session);
+      lastSessionCheckAt = Date.now();
+
+      if (res.businessProfile) {
+        const currentProf = StorageService.getProfile();
+        StorageService.saveProfile({
+          ...currentProf,
+          name: res.businessProfile.business_name || currentProf.name || 'Brivu Business',
+          phone: res.businessProfile.phone || currentProf.phone || '',
+          address: res.businessProfile.address || currentProf.address || '',
+          currency: res.businessProfile.currency || currentProf.currency || 'UGX',
+          logo: res.businessProfile.logo_url || currentProf.logo,
+        });
+      }
+
+      await this.hydrateWorkerWorkspace().catch(() => {});
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: workerUser }));
+        window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+        window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      }
+
+      return {
+        success: true,
+        user: workerUser,
+        message: res.message || `Signed in as ${workerUser.name} (${workerUser.workerRole || 'Worker'})`,
+      };
+    }
+
+    if (!(await this.hasAuthAccess(res.user.email))) {
+      return {
+        success: false,
+        message: 'Your 7-day free trial has ended. Subscribe to Basic to sign in and sync with Cloudflare.',
+      };
+    }
 
     const user = await this.saveAndSyncUser(res.user, session);
     return {
@@ -592,6 +635,24 @@ export const BrivuAuthService = {
 
     if (workersRes.success && Array.isArray(workersRes.workers)) {
       StorageService.saveWorkers(workersRes.workers);
+      const currentAuth = StorageService.getAuthUser();
+      if (currentAuth?.isWorkerSession && currentAuth.workerId) {
+        const selfWorker = workersRes.workers.find((w) => w.id === currentAuth.workerId);
+        if (selfWorker) {
+          StorageService.saveAuthUser({
+            ...currentAuth,
+            workerRole: selfWorker.role || currentAuth.workerRole,
+            branchId: selfWorker.branchId,
+            branchName: selfWorker.branchName,
+            departmentIds: selfWorker.departmentIds || [],
+            defaultAttendantId: selfWorker.defaultAttendantId,
+            defaultAttendantName: selfWorker.defaultAttendantName,
+            workerPermissions: selfWorker.orderPermissions || currentAuth.workerPermissions,
+            guestPermissions: selfWorker.guestPermissions || currentAuth.guestPermissions,
+            allowedPages: selfWorker.allowedPages || currentAuth.allowedPages,
+          });
+        }
+      }
     }
     if (branchesRes.success && Array.isArray(branchesRes.branches)) {
       StorageService.saveBranches(branchesRes.branches);
@@ -615,6 +676,18 @@ export const BrivuAuthService = {
     }
     if (liveRes.success && Array.isArray(liveRes.notifications)) {
       StorageService.saveOrderNotifications(liveRes.notifications);
+    }
+
+    const ctx = StorageService.getActiveActorContext();
+    const ap = ctx.allowedPages;
+    const needsExtraPagesData = Boolean(
+      ap.stock || ap.sales || ap.qrHosting || ap.receipts || ap.customers || ap.expense || ap.debts || ap.report || ap.shoppingList
+    );
+    if (needsExtraPagesData) {
+      const pagesRes = await CloudflareService.fetchWorkerPagesData().catch(() => ({ success: false as const }));
+      if (pagesRes.success && pagesRes.pagesData) {
+        StorageService.applyWorkerPagesData(pagesRes.pagesData);
+      }
     }
   },
 
@@ -687,8 +760,35 @@ export const BrivuAuthService = {
 
           try {
             const pullRes = await CloudflareService.pullFromCloudflare(cleanEmail);
-            if (pullRes.success && typeof window !== 'undefined') {
+            if (StorageService.getAuthSession()?.sessionToken) {
+              const [menuRes, roomsRes, branchRes, deptRes] = await Promise.all([
+                CloudflareService.fetchMenu().catch(() => ({ success: false as const })),
+                CloudflareService.fetchRooms().catch(() => ({ success: false as const })),
+                CloudflareService.fetchBranches().catch(() => ({ success: false as const })),
+                CloudflareService.fetchDepartments().catch(() => ({ success: false as const })),
+              ]);
+              if (menuRes.success) {
+                if (Array.isArray(menuRes.categories) && menuRes.categories.length > 0) {
+                  StorageService.saveMenuCategories(menuRes.categories);
+                }
+                if (Array.isArray(menuRes.items) && menuRes.items.length > 0) {
+                  StorageService.saveMenuItems(menuRes.items);
+                }
+              }
+              if (roomsRes.success && Array.isArray(roomsRes.rooms) && roomsRes.rooms.length > 0) {
+                StorageService.saveBusinessRooms(roomsRes.rooms);
+              }
+              if (branchRes.success && Array.isArray(branchRes.branches) && branchRes.branches.length > 0) {
+                StorageService.saveBranches(branchRes.branches);
+              }
+              if (deptRes.success && Array.isArray(deptRes.departments) && deptRes.departments.length > 0) {
+                StorageService.saveDepartments(deptRes.departments);
+              }
+            }
+            if ((pullRes.success || StorageService.getMenuItems().length > 0) && typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
               window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+              window.dispatchEvent(new CustomEvent('brivu_data_refreshed_menu'));
               window.dispatchEvent(new CustomEvent('brivu_data_restored'));
             }
           } catch (pullErr) {
