@@ -5135,7 +5135,9 @@ export const StorageService = {
   ): boolean {
     if (!worker) return true;
     if (worker.isActive === false) return false;
-    if (!worker.orderPermissions) return true;
+    if (!worker.orderPermissions) {
+      return Boolean(DEFAULT_STAFF_ORDER_PERMISSIONS[permission]);
+    }
     return Boolean(worker.orderPermissions[permission]);
   },
 
