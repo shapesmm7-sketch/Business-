@@ -94,9 +94,9 @@ export const PLAN_ENTITLEMENTS: Record<EffectivePlanTier, PlanEntitlements> = {
   enterprise: {
     tier: 'enterprise',
     label: 'Enterprise',
-    storageLimitBytes: 100 * GB,
-    storageLimitMB: 100 * 1024,
-    storageLabel: '100 GB',
+    storageLimitBytes: 30 * GB,
+    storageLimitMB: 30 * 1024,
+    storageLabel: '30 GB',
     maxMenuImages: 50,
     maxRoomPhotos: 100,
     maxRooms: 50,

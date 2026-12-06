@@ -659,7 +659,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
                 <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
                   <Database className="w-4 h-4" />
                 </div>
-                <span>100 GB cloud storage</span>
+                <span>30 GB cloud storage</span>
               </li>
               <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
                 <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">

@@ -24,9 +24,11 @@ import {
   calculateOrderTotals,
   calculateRoomBookingCharge,
   canTransitionOrderStatus,
+  formatMenuLocationName,
+  formatOrderLocationSummary,
   generateUniqueOrderNumber,
+  getOrderTypeDisplayLabel,
   isOrderPreparingOrLater,
-  ORDER_TYPE_META,
   resolveItemDepartment,
 } from '../utils/orderHelpers';
 import {
@@ -40,10 +42,89 @@ import {
 import { CloudflareService } from './cloudflareService';
 import { PushNotificationService } from './pushNotificationService';
 import { StorageService } from './storage';
+import {
+  buildDeterministicOrderNotificationId,
+  buildLiveOrderNotificationPayload,
+  getOrderNotificationTag,
+  isImportantOrderStatusEvent,
+} from '../utils/notificationHelpers';
 
 export interface OrderActor {
   staffId?: string;
   staffName?: string;
+}
+
+function upsertLocalOrderNotification(
+  order: BusinessOrder,
+  eventType: OrderNotificationItem['eventType'],
+  actorCtx: { actorId: string; actorName: string; isOwner: boolean; branchName?: string },
+  options?: {
+    previousStatus?: string;
+    reason?: string;
+    departmentName?: string;
+    forwardTargetName?: string;
+    triggerPushAlert?: boolean;
+  }
+): void {
+  const recipientId = actorCtx.isOwner ? 'owner' : actorCtx.actorId || 'owner';
+  const payload = buildLiveOrderNotificationPayload({
+    order,
+    eventType,
+    actorName: actorCtx.actorName,
+    actorId: actorCtx.actorId,
+    reason: options?.reason,
+    departmentName: options?.departmentName,
+    forwardTargetName: options?.forwardTargetName,
+    previousStatus: options?.previousStatus,
+  });
+  const nowIso = new Date().toISOString();
+  const profile = StorageService.getProfile();
+  const detId = buildDeterministicOrderNotificationId(profile?.email || 'local', order.id, recipientId);
+  const tag = getOrderNotificationTag(order.id);
+  const workerIds = [order.createdByWorkerId, order.assignedAttendantId, order.claimedByWorkerId].filter(
+    Boolean
+  ) as string[];
+  const deptIds = (order.departmentTasks || []).map((t) => t.departmentId).filter(Boolean);
+
+  const notif: OrderNotificationItem = {
+    id: detId,
+    orderId: order.id,
+    orderNumber: order.orderNumber,
+    eventType,
+    orderStatus: payload.orderStatus,
+    previousStatus: options?.previousStatus,
+    title: payload.title,
+    message: payload.message,
+    recipientId,
+    recipientName: actorCtx.actorName,
+    recipientRole: actorCtx.isOwner ? 'owner' : 'staff',
+    targetWorkerIds: Array.from(new Set(workerIds)),
+    targetDepartmentIds: Array.from(new Set(deptIds)),
+    targetOwner: true,
+    branchId: order.branchId,
+    branchName: order.branchName || actorCtx.branchName,
+    businessName: profile?.name || undefined,
+    isRead: false,
+    readByActorIds: [],
+    lastActionById: actorCtx.actorId,
+    lastActionByName: actorCtx.actorName,
+    lastEventKey: payload.eventKey,
+    notificationTag: tag,
+    createdAt: order.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+  StorageService.upsertOrderNotification(notif);
+
+  if (options?.triggerPushAlert && isImportantOrderStatusEvent(eventType, order.status)) {
+    void PushNotificationService.triggerBusinessAlert({
+      title: notif.title,
+      body: notif.message,
+      type: 'qr_order',
+      orderId: order.id,
+      tag,
+      actionUrl: '/orders',
+    });
+  }
 }
 
 export interface CreateOrderInput {
@@ -329,16 +410,17 @@ function validateLocationRequirements(
   orderType: OrderType,
   tableNumber?: string,
   roomNumber?: string,
-  deliveryAddress?: string
+  deliveryAddress?: string,
+  orderKind?: OrderKind
 ): { ok: boolean; error?: string } {
-  if ((orderType === 'room_service' || orderType === 'room_booking') && !String(roomNumber || '').trim()) {
+  if ((orderKind === 'room' || orderType === 'room_booking') && !String(roomNumber || '').trim()) {
     return { ok: false, error: 'Please select or enter a room number.' };
   }
   if (orderType === 'delivery' && !String(deliveryAddress || '').trim()) {
     return { ok: false, error: 'Please enter a delivery address or landmark for Delivery orders.' };
   }
-  if (orderType === 'dine_in' && !String(tableNumber || '').trim()) {
-    return { ok: false, error: 'Please enter a table number for Dine-in orders.' };
+  if ((orderType === 'dine_in' || orderType === 'room_service') && !String(tableNumber || roomNumber || '').trim()) {
+    return { ok: false, error: 'Please enter a table or area name for Dine-in orders.' };
   }
   return { ok: true };
 }
@@ -397,12 +479,19 @@ export const OrderService = {
       return { success: false, error: 'Cannot create orders outside your assigned branch.' };
     }
 
+    const effectiveOrderType: OrderType =
+      orderKind === 'room'
+        ? 'room_booking'
+        : input.orderType === 'room_service'
+        ? 'dine_in'
+        : input.orderType;
     const roomNumCandidate = input.roomBooking?.roomNumber || input.roomNumber;
     const locCheck = validateLocationRequirements(
-      input.orderType,
+      effectiveOrderType,
       input.tableNumber,
       roomNumCandidate,
-      input.deliveryAddress
+      input.deliveryAddress,
+      orderKind
     );
     if (!locCheck.ok) {
       return { success: false, error: locCheck.error };
@@ -557,14 +646,23 @@ export const OrderService = {
       actorId: creatorId,
       actorName: creatorName,
       actorRole: actorCtx.actorRole,
+      newStatus: initialStatus,
+      branchId: resolvedBranchId,
+      idempotencyKey: `create:${orderId}`,
     };
+
+    const typeDisplayLabel = getOrderTypeDisplayLabel({
+      orderKind,
+      orderType: effectiveOrderType,
+      roomBooking,
+    });
 
     const historyEntry: OrderStatusHistoryEntry = {
       status: initialStatus,
       at: now,
       staffId: creatorId,
       staffName: creatorName,
-      note: `${ORDER_TYPE_META[input.orderType]?.label || input.orderType} created${assignedAttendantName ? ` → Assigned to ${assignedAttendantName}` : ''}`,
+      note: `${typeDisplayLabel} created${assignedAttendantName ? ` → Assigned to ${assignedAttendantName}` : ''}`,
     };
 
     const order: BusinessOrder = {
@@ -573,7 +671,7 @@ export const OrderService = {
       clientRequestId,
       venueType: input.venueType,
       orderKind,
-      orderType: input.orderType,
+      orderType: effectiveOrderType,
       status: initialStatus,
       roomStatus: orderKind === 'room' ? (initialStatus as any) : undefined,
       branchId: resolvedBranchId,
@@ -582,15 +680,15 @@ export const OrderService = {
       customerName: input.customerName ? String(input.customerName).trim() : undefined,
       customerPhone: input.customerPhone ? String(input.customerPhone).trim() : undefined,
       tableNumber:
-        input.orderType === 'dine_in' || input.orderType === 'bar_counter'
-          ? String(input.tableNumber || '').trim() || undefined
+        effectiveOrderType === 'dine_in' || effectiveOrderType === 'bar_counter'
+          ? String(input.tableNumber || (orderKind === 'menu' ? input.roomNumber || '' : '')).trim() || undefined
           : undefined,
       roomNumber:
-        input.orderType === 'room_service' || input.orderType === 'room_booking'
+        orderKind === 'room' || effectiveOrderType === 'room_booking'
           ? String(roomNumCandidate || '').trim() || undefined
           : undefined,
       deliveryAddress:
-        input.orderType === 'delivery'
+        effectiveOrderType === 'delivery'
           ? String(input.deliveryAddress || '').trim() || undefined
           : undefined,
       staffId: creatorId,
@@ -673,25 +771,12 @@ export const OrderService = {
     StorageService.saveOrder(finalOrder);
     broadcastOrdersDelta(finalOrder.id);
 
-    const notif: OrderNotificationItem = {
-      id: `notif-loc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      orderId: finalOrder.id,
-      orderNumber: finalOrder.orderNumber,
-      eventType: assignedAttendantId ? 'order_assigned' : 'order_created',
-      title: `New ${orderKind === 'room' ? 'Room Order' : 'Order'} ${finalOrder.orderNumber}`,
-      message: `${creatorName} · ${finalOrder.items.length} item(s)${assignedAttendantName ? ` → ${assignedAttendantName}` : ''}`,
-      targetWorkerIds: [creatorId, assignedAttendantId].filter(Boolean) as string[],
-      targetDepartmentIds: departmentTasks.map((t) => t.departmentId),
-      targetOwner: true,
-      branchId: finalOrder.branchId,
-      createdAt: now,
-    };
-    StorageService.addOrderNotification(notif);
-    PushNotificationService.triggerBusinessAlert({
-      title: notif.title,
-      body: notif.message,
-      type: 'qr_order',
-    });
+    upsertLocalOrderNotification(
+      finalOrder,
+      finalOrder.assignedAttendantId ? 'order_assigned' : 'order_created',
+      actorCtx,
+      { triggerPushAlert: true }
+    );
 
     return { success: true, order: finalOrder, queuedOffline };
   },
@@ -752,16 +837,24 @@ export const OrderService = {
     const now = new Date().toISOString();
     const branchId = input.branchId !== undefined ? input.branchId : existing.branchId;
     const departmentTasks = buildDepartmentTasksForOrder(existing.id, existing.orderNumber, built.items, branchId);
+    const normalizedOrderType: OrderType =
+      existing.orderKind !== 'room' && orderType === 'room_service' ? 'dine_in' : orderType;
+
     const updated: BusinessOrder = {
       ...existing,
-      orderType,
+      orderType: normalizedOrderType,
       branchId,
       branchName: input.branchName !== undefined ? input.branchName : existing.branchName,
       customerId: input.customerId !== undefined ? input.customerId : existing.customerId,
       customerName: input.customerName !== undefined ? input.customerName : existing.customerName,
       customerPhone: input.customerPhone !== undefined ? input.customerPhone : existing.customerPhone,
       tableNumber: input.tableNumber !== undefined ? input.tableNumber : existing.tableNumber,
-      roomNumber: input.roomNumber !== undefined ? input.roomNumber : existing.roomNumber,
+      roomNumber:
+        existing.orderKind === 'room' || normalizedOrderType === 'room_booking'
+          ? input.roomNumber !== undefined
+            ? input.roomNumber
+            : existing.roomNumber
+          : undefined,
       deliveryAddress: input.deliveryAddress !== undefined ? input.deliveryAddress : existing.deliveryAddress,
       assignmentMode: input.assignmentMode || existing.assignmentMode,
       assignedAttendantId:
@@ -789,6 +882,9 @@ export const OrderService = {
           actorId: actorCtx.actorId,
           actorName: actorCtx.actorName,
           actorRole: actorCtx.actorRole,
+          previousStatus: existing.status,
+          newStatus: existing.status,
+          branchId: branchId || existing.branchId,
         },
       ],
       updatedAt: now,
@@ -803,12 +899,18 @@ export const OrderService = {
       if (remoteRes.success && remoteRes.order) {
         const finalSynced = { ...remoteRes.order, syncState: 'synced' as const };
         StorageService.saveOrder(finalSynced);
+        upsertLocalOrderNotification(finalSynced, 'order_edited', actorCtx, {
+          previousStatus: existing.status,
+        });
         broadcastOrdersDelta(finalSynced.id);
         return { success: true, order: finalSynced };
       }
     }
 
     StorageService.saveOrder(updated);
+    upsertLocalOrderNotification(updated, 'order_edited', actorCtx, {
+      previousStatus: existing.status,
+    });
     broadcastOrdersDelta(updated.id);
     return { success: true, order: updated };
   },
@@ -880,6 +982,10 @@ export const OrderService = {
       }
       if (remote.order) {
         StorageService.saveOrder({ ...remote.order, syncState: 'synced' });
+        upsertLocalOrderNotification(remote.order, 'order_claimed', actorCtx, {
+          previousStatus: existing.status,
+          triggerPushAlert: remote.order.status !== existing.status,
+        });
         broadcastOrdersDelta(remote.order.id);
         return { success: true, order: remote.order };
       }
@@ -924,11 +1030,19 @@ export const OrderService = {
           actorId: actorCtx.actorId,
           actorName: actorCtx.actorName,
           actorRole: actorCtx.actorRole,
+          previousStatus: existing.status,
+          newStatus: nextStatus,
+          branchId: existing.branchId,
         },
       ],
       updatedAt: now,
     };
     StorageService.saveOrder(updated);
+    upsertLocalOrderNotification(updated, 'order_claimed', actorCtx, {
+      previousStatus: existing.status,
+      departmentName: tasks[idx].departmentName,
+      triggerPushAlert: nextStatus !== existing.status,
+    });
     broadcastOrdersDelta(updated.id);
     return { success: true, order: updated };
   },
@@ -951,6 +1065,18 @@ export const OrderService = {
       const remote = await CloudflareService.updateDepartmentTaskStatusInD1(orderId, taskId, status);
       if (remote.success && remote.order) {
         StorageService.saveOrder({ ...remote.order, syncState: 'synced' });
+        const derivedEvt: OrderNotificationItem['eventType'] =
+          remote.order.status === 'Ready'
+            ? 'order_ready'
+            : remote.order.status === 'Preparing'
+            ? 'order_preparing'
+            : status === 'Served'
+            ? 'order_served'
+            : 'order_edited';
+        upsertLocalOrderNotification(remote.order, derivedEvt, actorCtx, {
+          previousStatus: existing.status,
+          triggerPushAlert: remote.order.status !== existing.status,
+        });
         broadcastOrdersDelta(remote.order.id);
         return { success: true, order: remote.order };
       }
@@ -960,6 +1086,7 @@ export const OrderService = {
     }
 
     const now = new Date().toISOString();
+    const targetTask = (existing.departmentTasks || []).find((t) => t.id === taskId);
     const tasks = (existing.departmentTasks || []).map((t) =>
       t.id === taskId
         ? {
@@ -992,9 +1119,37 @@ export const OrderService = {
       departmentTasks: tasks,
       preparingAt: nextStatus === 'Preparing' && !existing.preparingAt ? now : existing.preparingAt,
       readyAt: nextStatus === 'Ready' && !existing.readyAt ? now : existing.readyAt,
+      activityHistory: [
+        ...(existing.activityHistory || []),
+        {
+          id: `act-${Date.now()}`,
+          at: now,
+          action: `task_${status.toLowerCase()}`,
+          summary: `${actorCtx.actorName} marked ${targetTask?.departmentName || 'Department'} task ${status}`,
+          actorId: actorCtx.actorId,
+          actorName: actorCtx.actorName,
+          actorRole: actorCtx.actorRole,
+          previousStatus: existing.status,
+          newStatus: nextStatus,
+          branchId: existing.branchId,
+        },
+      ],
       updatedAt: now,
     };
     StorageService.saveOrder(updated);
+    const derivedEvt: OrderNotificationItem['eventType'] =
+      nextStatus === 'Ready'
+        ? 'order_ready'
+        : nextStatus === 'Preparing'
+        ? 'order_preparing'
+        : status === 'Served'
+        ? 'order_served'
+        : 'order_edited';
+    upsertLocalOrderNotification(updated, derivedEvt, actorCtx, {
+      previousStatus: existing.status,
+      departmentName: targetTask?.departmentName,
+      triggerPushAlert: nextStatus !== existing.status,
+    });
     broadcastOrdersDelta(updated.id);
     return { success: true, order: updated };
   },
@@ -1026,6 +1181,12 @@ export const OrderService = {
       const remote = await CloudflareService.forwardOrderInD1(orderId, payload);
       if (remote.success && remote.order) {
         StorageService.saveOrder({ ...remote.order, syncState: 'synced' });
+        upsertLocalOrderNotification(remote.order, 'order_forwarded', actorCtx, {
+          previousStatus: existing.status,
+          reason: payload.reason,
+          forwardTargetName: payload.toAttendantName || payload.toDepartmentName,
+          triggerPushAlert: true,
+        });
         broadcastOrdersDelta(remote.order.id);
         return { success: true, order: remote.order };
       }
@@ -1056,14 +1217,16 @@ export const OrderService = {
       reason: payload.reason,
     };
 
+    const nextStatus =
+      payload.toAttendantId && (existing.status === 'New' || existing.status === 'Pending')
+        ? 'Assigned'
+        : existing.status;
+
     const updated: BusinessOrder = {
       ...existing,
       assignedAttendantId: payload.toAttendantId || existing.assignedAttendantId,
       assignedAttendantName: toAttendantName || existing.assignedAttendantName,
-      status:
-        payload.toAttendantId && (existing.status === 'New' || existing.status === 'Pending')
-          ? 'Assigned'
-          : existing.status,
+      status: nextStatus,
       forwardingHistory: [...(existing.forwardingHistory || []), fwd],
       activityHistory: [
         ...(existing.activityHistory || []),
@@ -1075,11 +1238,20 @@ export const OrderService = {
           actorId: actorCtx.actorId,
           actorName: actorCtx.actorName,
           actorRole: actorCtx.actorRole,
+          previousStatus: existing.status,
+          newStatus: nextStatus,
+          branchId: existing.branchId,
         },
       ],
       updatedAt: now,
     };
     StorageService.saveOrder(updated);
+    upsertLocalOrderNotification(updated, 'order_forwarded', actorCtx, {
+      previousStatus: existing.status,
+      reason: payload.reason,
+      forwardTargetName: toAttendantName || payload.toDepartmentName,
+      triggerPushAlert: true,
+    });
     broadcastOrdersDelta(updated.id);
     return { success: true, order: updated };
   },
@@ -1135,7 +1307,7 @@ export const OrderService = {
         unitCostPerBase: prodAfter ? getCostPerBaseUnit(prodAfter) : 0,
         partyName: order.customerName,
         referenceId: order.id,
-        reason: `Order ${order.orderNumber} (${ORDER_TYPE_META[order.orderType]?.label || order.orderType})${
+        reason: `Order ${order.orderNumber} (${getOrderTypeDisplayLabel(order)})${
           actor?.staffName ? ` · ${actor.staffName}` : ''
         }`,
         date: dateStr,
@@ -1257,6 +1429,29 @@ export const OrderService = {
       const remote = await CloudflareService.transitionOrderInD1(existing, targetStatus, options?.reason);
       if (remote.success && remote.order) {
         StorageService.saveOrder({ ...remote.order, syncState: 'synced' });
+        const statusEvt: OrderNotificationItem['eventType'] =
+          targetStatus === 'Accepted'
+            ? 'order_accepted'
+            : targetStatus === 'Preparing'
+            ? 'order_preparing'
+            : targetStatus === 'Ready'
+            ? 'order_ready'
+            : targetStatus === 'Served'
+            ? 'order_served'
+            : targetStatus === 'Awaiting Payment Confirmation'
+            ? 'awaiting_payment_verification'
+            : targetStatus === 'Cancelled'
+            ? 'order_cancelled'
+            : targetStatus === 'Checked In'
+            ? 'room_checked_in'
+            : targetStatus === 'Checked Out'
+            ? 'room_checked_out'
+            : 'order_edited';
+        upsertLocalOrderNotification(remote.order, statusEvt, actorCtx, {
+          previousStatus: existing.status,
+          reason: options?.reason,
+          triggerPushAlert: true,
+        });
         broadcastOrdersDelta(remote.order.id);
         return { success: true, order: remote.order };
       }
@@ -1310,12 +1505,39 @@ export const OrderService = {
           actorId,
           actorName,
           actorRole: actorCtx.actorRole,
+          previousStatus: existing.status,
+          newStatus: targetStatus,
+          branchId: existing.branchId,
         },
       ],
       updatedAt: now,
     };
 
+    const statusEvt: OrderNotificationItem['eventType'] =
+      targetStatus === 'Accepted'
+        ? 'order_accepted'
+        : targetStatus === 'Preparing'
+        ? 'order_preparing'
+        : targetStatus === 'Ready'
+        ? 'order_ready'
+        : targetStatus === 'Served'
+        ? 'order_served'
+        : targetStatus === 'Awaiting Payment Confirmation'
+        ? 'awaiting_payment_verification'
+        : targetStatus === 'Cancelled'
+        ? 'order_cancelled'
+        : targetStatus === 'Checked In'
+        ? 'room_checked_in'
+        : targetStatus === 'Checked Out'
+        ? 'room_checked_out'
+        : 'order_edited';
+
     StorageService.saveOrder(updatedOrder);
+    upsertLocalOrderNotification(updatedOrder, statusEvt, actorCtx, {
+      previousStatus: existing.status,
+      reason: options?.reason,
+      triggerPushAlert: true,
+    });
     broadcastOrdersDelta(updatedOrder.id);
     return { success: true, order: updatedOrder };
   },
@@ -1363,6 +1585,16 @@ export const OrderService = {
           });
         }
         StorageService.saveOrder(finalOrd);
+        const payEvt: OrderNotificationItem['eventType'] =
+          finalOrd.status === 'Completed'
+            ? 'order_completed'
+            : finalOrd.status === 'Awaiting Payment Confirmation'
+            ? 'awaiting_payment_verification'
+            : 'payment_recorded';
+        upsertLocalOrderNotification(finalOrd, payEvt, actorCtx, {
+          previousStatus: existing.status,
+          triggerPushAlert: finalOrd.status !== existing.status,
+        });
         broadcastOrdersDelta(finalOrd.id);
         return { success: true, order: finalOrd, receipt: generatedReceipt };
       }
@@ -1427,15 +1659,29 @@ export const OrderService = {
       {
         id: `act-${Date.now()}`,
         at: now,
-        action: 'payment_recorded',
+        action:
+          workingOrder.status === 'Awaiting Payment Confirmation'
+            ? 'awaiting_payment_verification'
+            : 'payment_recorded',
         summary: `${actorCtx.actorName} recorded ${amount} (${entry.method}). Balance due: ${totals.balanceDue}`,
         actorId: actorCtx.actorId,
         actorName: actorCtx.actorName,
         actorRole: actorCtx.actorRole,
+        previousStatus: existing.status,
+        newStatus: workingOrder.status,
+        branchId: existing.branchId,
       },
     ];
 
     StorageService.saveOrder(workingOrder);
+    const payEvt: OrderNotificationItem['eventType'] =
+      workingOrder.status === 'Awaiting Payment Confirmation'
+        ? 'awaiting_payment_verification'
+        : 'payment_recorded';
+    upsertLocalOrderNotification(workingOrder, payEvt, actorCtx, {
+      previousStatus: existing.status,
+      triggerPushAlert: workingOrder.status === 'Awaiting Payment Confirmation',
+    });
     broadcastOrdersDelta(workingOrder.id);
     return { success: true, order: workingOrder };
   },
@@ -1457,13 +1703,16 @@ export const OrderService = {
     const orderAfterStock = stockRes.order;
     const now = new Date().toISOString();
     const saleDate = now.slice(0, 10);
+    const isRoomOrder =
+      orderAfterStock.orderKind === 'room' ||
+      orderAfterStock.orderType === 'room_booking' ||
+      Boolean(orderAfterStock.roomBooking);
+    const cleanMenuLocation = formatMenuLocationName(orderAfterStock.tableNumber || orderAfterStock.roomNumber);
     const customerName =
       String(orderAfterStock.customerName || '').trim() ||
-      (orderAfterStock.roomNumber
+      (isRoomOrder && orderAfterStock.roomNumber
         ? `Room ${orderAfterStock.roomNumber.replace(/^room\s+/i, '')} Guest`
-        : orderAfterStock.tableNumber
-        ? `${orderAfterStock.tableNumber}`
-        : 'Walk-in Guest');
+        : cleanMenuLocation || 'Walk-in Guest');
     const servedByWorkerId = orderAfterStock.assignedAttendantId || orderAfterStock.staffId || actor.actorId;
     const servedByName = orderAfterStock.assignedAttendantName || orderAfterStock.staffName || actor.actorName || 'Owner / Admin';
 
@@ -1555,7 +1804,7 @@ export const OrderService = {
         status: orderAfterStock.amountPaid > 0 ? 'partial' : 'unpaid',
         date: saleDate,
         dueDate: options?.dueDate || saleDate,
-        description: `Balance from ${ORDER_TYPE_META[orderAfterStock.orderType]?.label || 'Order'} ${orderAfterStock.orderNumber}`,
+        description: `Balance from ${getOrderTypeDisplayLabel(orderAfterStock)} ${orderAfterStock.orderNumber}`,
         sourceOrderId: orderAfterStock.id,
         sourceOrderNumber: orderAfterStock.orderNumber,
       });
@@ -1606,17 +1855,20 @@ export const OrderService = {
           ? 'partial'
           : 'unpaid',
       paymentMethod: mapPaymentMethodToReceiptMethod(orderAfterStock.paymentMethod),
-      notes: [
-        `${ORDER_TYPE_META[orderAfterStock.orderType]?.label || orderAfterStock.orderType}`,
-        orderAfterStock.roomNumber ? `Room ${orderAfterStock.roomNumber.replace(/^room\s+/i, '')}` : '',
-        orderAfterStock.tableNumber ? `Table ${orderAfterStock.tableNumber.replace(/^table\s+/i, '')}` : '',
-        orderAfterStock.roomBooking
-          ? `Check-in: ${new Date(orderAfterStock.roomBooking.checkInAt).toLocaleString()} · Exp Out: ${new Date(orderAfterStock.roomBooking.expectedCheckoutAt).toLocaleString()}`
-          : '',
-        options?.notes || orderAfterStock.notes || '',
-      ]
-        .filter(Boolean)
-        .join(' · '),
+      notes: (() => {
+        const typeLabel = getOrderTypeDisplayLabel(orderAfterStock);
+        const locationLabel = formatOrderLocationSummary(orderAfterStock);
+        return [
+          typeLabel,
+          locationLabel && locationLabel !== typeLabel ? locationLabel : '',
+          orderAfterStock.roomBooking
+            ? `Check-in: ${new Date(orderAfterStock.roomBooking.checkInAt).toLocaleString()} · Exp Out: ${new Date(orderAfterStock.roomBooking.expectedCheckoutAt).toLocaleString()}`
+            : '',
+          options?.notes || orderAfterStock.notes || '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+      })(),
       template: settings.defaultTemplate || 'modern',
       businessSnapshot: { ...profile },
       appliedStockDeductions: (orderAfterStock.appliedStockDeductions || []).map((d) => ({
@@ -1753,6 +2005,10 @@ export const OrderService = {
           actorId,
           actorName,
           actorRole: actorCtx.actorRole,
+          previousStatus: existing.status,
+          newStatus: 'Completed',
+          branchId: workingOrder.branchId,
+          idempotencyKey: `complete:${workingOrder.id}`,
         },
       ],
       updatedAt: now,
@@ -1765,6 +2021,10 @@ export const OrderService = {
     );
 
     StorageService.saveOrder(finalOrder);
+    upsertLocalOrderNotification(finalOrder, 'order_completed', actorCtx, {
+      previousStatus: existing.status,
+      triggerPushAlert: true,
+    });
     broadcastOrdersDelta(finalOrder.id);
     return { success: true, order: finalOrder, receipt };
   },
@@ -1793,6 +2053,10 @@ export const OrderService = {
       const remote = await CloudflareService.refundOrderInD1(orderId, payload);
       if (remote.success && remote.order) {
         StorageService.saveOrder({ ...remote.order, syncState: 'synced' });
+        upsertLocalOrderNotification(remote.order, 'order_refunded', actorCtx, {
+          previousStatus: existing.status,
+          reason: payload.reason,
+        });
         broadcastOrdersDelta(remote.order.id);
         return { success: true, order: remote.order };
       }
@@ -1837,11 +2101,18 @@ export const OrderService = {
           actorId: actorCtx.actorId,
           actorName: actorCtx.actorName,
           actorRole: actorCtx.actorRole,
+          previousStatus: existing.status,
+          newStatus: existing.status,
+          branchId: existing.branchId,
         },
       ],
       updatedAt: now,
     };
     StorageService.saveOrder(updated);
+    upsertLocalOrderNotification(updated, 'order_refunded', actorCtx, {
+      previousStatus: existing.status,
+      reason: entry.reason,
+    });
     broadcastOrdersDelta(updated.id);
     return { success: true, order: updated };
   },

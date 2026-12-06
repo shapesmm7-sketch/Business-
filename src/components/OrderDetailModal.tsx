@@ -42,9 +42,9 @@ import {
   formatOrderLocationSummary,
   getNextActionLabel,
   getNextRecommendedStatus,
+  getOrderTypeDisplayLabel,
   getVenueOrderCopy,
   isOrderPreparingOrLater,
-  ORDER_TYPE_META,
 } from '../utils/orderHelpers';
 import { ForwardOrderModal } from './ForwardOrderModal';
 import { PhoneInputField } from './PhoneInputField';
@@ -490,7 +490,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 {order.status}
               </span>
               <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold">
-                {ORDER_TYPE_META[order.orderType]?.label || order.orderType}
+                {getOrderTypeDisplayLabel(order)}
               </span>
               {order.branchName && (
                 <span className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">

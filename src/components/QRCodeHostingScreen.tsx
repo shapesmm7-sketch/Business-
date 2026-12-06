@@ -232,6 +232,14 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   );
   const [trialStatus, setTrialStatus] = useState(() => StorageService.getTrialStatus());
   const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
+  const [qrPerms, setQrPerms] = useState(() => ({
+    upload: StorageService.hasCurrentActorQrPermission('uploadQrPhotosAndItems'),
+    edit: StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems'),
+    del: StorageService.hasCurrentActorQrPermission('deleteQrPhotosAndItems'),
+  }));
+  const canUploadQr = qrPerms.upload;
+  const canEditQr = qrPerms.edit;
+  const canDeleteQr = qrPerms.del;
   useEffect(() => {
     setRoomsCount(StorageService.getRoomsQrItems().length);
   }, [qrCategory]);
@@ -241,6 +249,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
       setIsLoggedIn(Boolean(StorageService.getAuthUser()?.email));
       setTrialStatus(StorageService.getTrialStatus());
       setEntitlements(StorageService.getEntitlements());
+      setQrPerms({
+        upload: StorageService.hasCurrentActorQrPermission('uploadQrPhotosAndItems'),
+        edit: StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems'),
+        del: StorageService.hasCurrentActorQrPermission('deleteQrPhotosAndItems'),
+      });
       setRoomsCount(StorageService.getRoomsQrItems().length);
     };
     syncAuthAndSub();
@@ -802,6 +815,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleCreateNewPage = () => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to add QR pages.');
+      return;
+    }
     const newId = `business-${Date.now().toString(36)}`;
     const resolvedEmail = ownerEmail || activePage?.email || activePage?.userEmail || business.email;
     const newPage: QRCodeHostedPage = {
@@ -839,6 +856,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleDeletePage = (id: string) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR pages.');
+      return;
+    }
     const page = pages.find((p) => p.id === id);
     if (page) {
       setPageToDelete(page);
@@ -846,6 +867,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleConfirmDeletePage = () => {
+    if (!canDeleteQr) {
+      setPageToDelete(null);
+      showToast('You do not have permission to delete QR pages.');
+      return;
+    }
     if (!pageToDelete) return;
     if (pages.length <= 1) {
       setPageToDelete(null);
@@ -873,11 +899,19 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleRemoveLogo = () => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR assets.');
+      return;
+    }
     if (!activePage) return;
     setPendingAssetDelete({ type: 'logo' });
   };
 
   const confirmRemoveLogo = async () => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR assets.');
+      return;
+    }
     if (!activePage) return;
     const oldLogo = activePage.logo;
     const resolvedEmail = ownerEmail || activePage.email || activePage.userEmail || business.email;
@@ -910,11 +944,19 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleRemoveCoverImage = () => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR assets.');
+      return;
+    }
     if (!activePage) return;
     setPendingAssetDelete({ type: 'cover' });
   };
 
   const confirmRemoveCoverImage = async () => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR assets.');
+      return;
+    }
     if (!activePage) return;
     const oldCover = activePage.coverImage;
     if (oldCover) {
@@ -1344,6 +1386,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   const MAX_ITEMS = entitlements.maxWebsiteItems || 50;
 
   const handlePhotoUploadClick = () => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to upload QR photos.');
+      return;
+    }
     if (!requireLoggedInForBusinessQr()) return;
     if (activePage && activePage.photos.length >= MAX_PHOTOS) {
       setToastMessage(`Limit reached: Maximum ${MAX_PHOTOS} photos allowed. Please delete a photo to upload a new one.`);
@@ -1354,6 +1400,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handlePhotoFileUploaded = (url: string) => {
+    if (editingPhoto ? !canEditQr : !canUploadQr) {
+      showToast(editingPhoto ? 'You do not have permission to edit QR photos.' : 'You do not have permission to upload QR photos.');
+      return;
+    }
     if (!editingPhoto && activePage && activePage.photos.length >= MAX_PHOTOS) {
       setToastMessage(`Limit reached: Maximum ${MAX_PHOTOS} photos allowed. Please delete an existing photo.`);
       setTimeout(() => setToastMessage(null), 4000);
@@ -1374,6 +1424,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleEditPhoto = (photo: QRBusinessPhoto) => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit QR photos.');
+      return;
+    }
     setEditingPhoto(photo);
     setPhotoUrl(photo.url);
     setPhotoTitle(photo.title || '');
@@ -1384,6 +1438,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleSavePhotoModal = () => {
+    if (editingPhoto ? !canEditQr : !canUploadQr) {
+      showToast(editingPhoto ? 'You do not have permission to edit QR photos.' : 'You do not have permission to upload QR photos.');
+      return;
+    }
     if (!activePage || !photoUrl.trim()) return;
 
     if (!editingPhoto && activePage.photos.length >= MAX_PHOTOS) {
@@ -1435,6 +1493,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleDeletePhoto = (photoId: string) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR photos.');
+      return;
+    }
     if (!activePage) return;
     const photoToDelete = activePage.photos.find((p) => p.id === photoId);
     if (!photoToDelete) return;
@@ -1442,6 +1504,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const confirmDeletePhoto = async (photoId: string) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR photos.');
+      return;
+    }
     if (!activePage) return;
     const photoToDelete = activePage.photos.find((p) => p.id === photoId);
     const remainingPhotos = activePage.photos.filter((p) => p.id !== photoId);
@@ -1526,6 +1592,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleOpenItemModal = (item?: QRMenuItem) => {
+    if (item ? !canEditQr : !canUploadQr) {
+      showToast(item ? 'You do not have permission to edit QR items.' : 'You do not have permission to add QR items.');
+      return;
+    }
     if (!item && !requireLoggedInForBusinessQr()) return;
     if (!item && activePage && activePage.menuItems.length >= MAX_ITEMS) {
       setToastMessage(`Limit reached: Maximum ${MAX_ITEMS} items allowed. Please delete an item to add a new one.`);
@@ -1572,6 +1642,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleSaveMenuItem = () => {
+    if (editingItem ? !canEditQr : !canUploadQr) {
+      showToast(editingItem ? 'You do not have permission to edit QR items.' : 'You do not have permission to add QR items.');
+      return;
+    }
     if (!requireLoggedInForBusinessQr()) return;
     if (!itemName.trim() || !activePage) return;
     if (!editingItem && activePage.menuItems.length >= MAX_ITEMS) {
@@ -1641,6 +1715,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleDeleteMenuItem = (id: string) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR items.');
+      return;
+    }
     if (!activePage) return;
     const targetItem = activePage.menuItems.find((i) => i.id === id);
     if (!targetItem) return;
@@ -1648,6 +1726,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const confirmDeleteMenuItem = async (id: string) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR items.');
+      return;
+    }
     if (!activePage) return;
     const targetItem = activePage.menuItems.find((i) => i.id === id);
     const remainingItems = activePage.menuItems.filter((i) => i.id !== id);
@@ -1682,6 +1764,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const confirmRemoveItemPhoto = async () => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR photos.');
+      return;
+    }
     const removedUrl = itemPhotoUrl;
     setItemPhotoUrl('');
     const stillUsedByOther =
@@ -1721,6 +1807,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleToggleItemAvailability = (id: string) => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit QR items.');
+      return;
+    }
     if (!activePage) return;
     handleUpdateActivePage({
       menuItems: activePage.menuItems.map((i) => (i.id === id ? { ...i, isAvailable: !i.isAvailable } : i)),
@@ -1728,6 +1818,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleOpenAddSocial = () => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to add QR social links.');
+      return;
+    }
     setEditingSocial(null);
     setSocialName('');
     setSocialUrl('');
@@ -1735,6 +1829,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleOpenEditSocial = (soc: QRBusinessSocialLink) => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit QR social links.');
+      return;
+    }
     setEditingSocial(soc);
     setSocialName(soc.name);
     setSocialUrl(soc.url);
@@ -1742,6 +1840,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleSaveSocial = () => {
+    if (editingSocial ? !canEditQr : !canUploadQr) {
+      showToast(editingSocial ? 'You do not have permission to edit QR social links.' : 'You do not have permission to add QR social links.');
+      return;
+    }
     if (!socialName.trim()) {
       showToast('Please enter social name (e.g. Instagram, WhatsApp)');
       return;
@@ -1782,6 +1884,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleDeleteSocial = (id: string) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR social links.');
+      return;
+    }
     const existingSocials = activePage.customSocialLinks || [];
     const target = existingSocials.find((s) => s.id === id);
     if (!target) return;
@@ -1789,6 +1895,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const confirmDeleteSocial = (id: string) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR social links.');
+      return;
+    }
     const existingSocials = activePage.customSocialLinks || [];
     const updatedSocials = existingSocials.filter((s) => s.id !== id);
     handleUpdateActivePage({ customSocialLinks: updatedSocials }, true);
@@ -1796,12 +1906,20 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleOpenCategoryModal = () => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to add QR categories.');
+      return;
+    }
     setCategoryModalInput('');
     setCategoryModalError('');
     setShowCategoryModal(true);
   };
 
   const handleSaveCategoryModal = () => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to add QR categories.');
+      return;
+    }
     const trimmed = categoryModalInput.trim();
     if (!trimmed) {
       setCategoryModalError('Please enter a category name');
@@ -1831,11 +1949,19 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   };
 
   const handleDeleteCategory = (categoryToDelete: string) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR categories.');
+      return;
+    }
     if (!activePage) return;
     setPendingAssetDelete({ type: 'category', name: categoryToDelete });
   };
 
   const confirmDeleteCategory = (categoryToDelete: string) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR categories.');
+      return;
+    }
     if (!activePage) return;
     const updatedCats = (activePage.menuCategories || []).filter((c) => c !== categoryToDelete);
     handleUpdateActivePage({
@@ -2509,7 +2635,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 Business Website Requires Enterprise
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                Free, Basic, and Growth plans do not include the live Business Website builder. Upgrade to Enterprise to get your free business website, upload up to 30 website photos and 50 item photos, plus 100 GB automatic cloud storage, 50 menu/image photos, and 100 room photos.
+                Free, Basic, and Growth plans do not include the live Business Website builder. Upgrade to Enterprise to get your free business website, upload up to 30 website photos and 50 item photos, plus 30 GB automatic cloud storage, 50 menu/image photos, and 100 room photos.
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
@@ -2709,16 +2835,18 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
             </div>
 
             {/* Dedicated QR Code & Box Editor Button Near QR Code */}
-            <div className="mt-3.5 flex items-center justify-center">
-              <button
-                type="button"
-                onClick={() => setIsEditingQrColors(true)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-xs font-bold transition active:scale-95 shadow-xs"
-              >
-                <Palette className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                <span>{t('qr_box_editor', business?.language) || 'QR Code & Box Editor'}</span>
-              </button>
-            </div>
+            {canEditQr && (
+              <div className="mt-3.5 flex items-center justify-center">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingQrColors(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-xs font-bold transition active:scale-95 shadow-xs"
+                >
+                  <Palette className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>{t('qr_box_editor', business?.language) || 'QR Code & Box Editor'}</span>
+                </button>
+              </div>
+            )}
 
             {/* Direct URL Box */}
             <div className="mt-4 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs max-w-md mx-auto">
@@ -2862,6 +2990,13 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
             {t('business_venue_details', business?.language) || 'Business & Venue Details'}
           </h2>
 
+          {!canEditQr && (
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 text-[11px] font-semibold">
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>View-only mode: Editing business details is restricted for your account.</span>
+            </div>
+          )}
+
           <div className="space-y-3 text-xs">
             <div>
               <label className="font-bold text-slate-600 dark:text-slate-400">
@@ -2869,9 +3004,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               </label>
               <input
                 type="text"
+                disabled={!canEditQr}
                 value={activePage.title}
                 onChange={(e) => handleUpdateActivePage({ title: e.target.value })}
-                className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none text-sm"
+                className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none text-sm disabled:opacity-60 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -2881,10 +3017,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               </label>
               <input
                 type="text"
+                disabled={!canEditQr}
                 placeholder={t('tagline_placeholder', business?.language) || 'e.g. Fine Dining, Artisan Coffee & Luxury Comfort'}
                 value={activePage.tagline || ''}
                 onChange={(e) => handleUpdateActivePage({ tagline: e.target.value })}
-                className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -2894,10 +3031,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               </label>
               <textarea
                 rows={3}
+                disabled={!canEditQr}
                 placeholder={t('about_placeholder', business?.language) || 'Describe your dishes, restaurant concept, or services...'}
                 value={activePage.description || ''}
                 onChange={(e) => handleUpdateActivePage({ description: e.target.value })}
-                className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -2909,10 +3047,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               </label>
               <input
                 type="text"
+                disabled={!canEditQr}
                 placeholder={t('promo_placeholder', business?.language) || 'e.g. 20% off all cocktails every Friday 5PM - 8PM!'}
                 value={activePage.announcement || ''}
                 onChange={(e) => handleUpdateActivePage({ announcement: e.target.value })}
-                className="w-full mt-1 px-3 py-2 rounded-xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/50 focus:ring-2 focus:ring-amber-500 focus:outline-none text-amber-900 dark:text-amber-200"
+                className="w-full mt-1 px-3 py-2 rounded-xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/50 focus:ring-2 focus:ring-amber-500 focus:outline-none text-amber-900 dark:text-amber-200 disabled:opacity-60 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -2923,6 +3062,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 value={activePage.phone || ''}
                 onChange={(val) => handleUpdateActivePage({ phone: val })}
                 placeholder="700 123 456"
+                disabled={!canEditQr}
               />
 
               <PhoneInputField
@@ -2932,6 +3072,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 value={activePage.whatsapp || ''}
                 onChange={(val) => handleUpdateActivePage({ whatsapp: val })}
                 placeholder="700 123 456"
+                disabled={!canEditQr}
               />
             </div>
 
@@ -2942,10 +3083,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 </label>
                 <input
                   type="text"
+                  disabled={!canEditQr}
                   placeholder="Plot 22 Kampala Road, Kampala"
                   value={activePage.address || ''}
                   onChange={(e) => handleUpdateActivePage({ address: e.target.value })}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -2955,10 +3097,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 </label>
                 <input
                   type="text"
+                  disabled={!canEditQr}
                   placeholder="Mon - Sun: 7:00 AM - 11:30 PM"
                   value={activePage.openingHours || ''}
                   onChange={(e) => handleUpdateActivePage({ openingHours: e.target.value })}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
             </div>
@@ -2978,10 +3121,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   </label>
                   <input
                     type="text"
+                    disabled={!canEditQr}
                     placeholder="Guest_WiFi"
                     value={activePage.wifiName || ''}
                     onChange={(e) => handleUpdateActivePage({ wifiName: e.target.value })}
-                    className="w-full mt-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                    className="w-full mt-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
@@ -2990,10 +3134,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   </label>
                   <input
                     type="text"
+                    disabled={!canEditQr}
                     placeholder="Password123"
                     value={activePage.wifiPassword || ''}
                     onChange={(e) => handleUpdateActivePage({ wifiPassword: e.target.value })}
-                    className="w-full mt-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono"
+                    className="w-full mt-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -3011,9 +3156,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               </div>
               <input
                 type="checkbox"
+                disabled={!canEditQr}
                 checked={activePage.allowWhatsAppOrdering !== false}
                 onChange={(e) => handleUpdateActivePage({ allowWhatsAppOrdering: e.target.checked })}
-                className="w-5 h-5 rounded text-emerald-600 focus:ring-emerald-500"
+                className="w-5 h-5 rounded text-emerald-600 focus:ring-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -3059,29 +3205,33 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                           {t('current_logo', business?.language) || 'Current Logo'}
                         </p>
                         <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!requireLoggedInForBusinessQr()) return;
-                              logoInputRef.current?.click();
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold transition active:scale-95"
-                          >
-                            {t('change', business?.language) || 'Change'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleRemoveLogo}
-                            className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 text-[11px] font-bold flex items-center gap-1 transition active:scale-95"
-                            title={t('delete', business?.language) || 'Delete logo'}
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>{t('delete', business?.language) || 'Delete'}</span>
-                          </button>
+                          {canEditQr && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!requireLoggedInForBusinessQr()) return;
+                                logoInputRef.current?.click();
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold transition active:scale-95"
+                            >
+                              {t('change', business?.language) || 'Change'}
+                            </button>
+                          )}
+                          {canDeleteQr && (
+                            <button
+                              type="button"
+                              onClick={handleRemoveLogo}
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 text-[11px] font-bold flex items-center gap-1 transition active:scale-95"
+                              title={t('delete', business?.language) || 'Delete logo'}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>{t('delete', business?.language) || 'Delete'}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
-                  ) : (
+                  ) : canUploadQr ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -3096,6 +3246,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                       <span className="font-bold text-xs text-slate-700 dark:text-slate-300">{t('upload_business_logo', business?.language) || 'Upload Business Logo'}</span>
                       <span className="text-[10px] text-slate-400">PNG, JPG or WEBP</span>
                     </button>
+                  ) : (
+                    <div className="p-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-[11px] text-slate-400">
+                      No logo uploaded
+                    </div>
                   )}
                 </div>
 
@@ -3127,29 +3281,33 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                           {t('header_backdrop', business?.language) || 'Header Backdrop'}
                         </span>
                         <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!requireLoggedInForBusinessQr()) return;
-                              coverInputRef.current?.click();
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold transition active:scale-95"
-                          >
-                            {t('change', business?.language) || 'Change'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleRemoveCoverImage}
-                            className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 text-[11px] font-bold flex items-center gap-1 transition active:scale-95"
-                            title={t('delete', business?.language) || 'Delete cover banner'}
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>{t('delete', business?.language) || 'Delete'}</span>
-                          </button>
+                          {canEditQr && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!requireLoggedInForBusinessQr()) return;
+                                coverInputRef.current?.click();
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold transition active:scale-95"
+                            >
+                              {t('change', business?.language) || 'Change'}
+                            </button>
+                          )}
+                          {canDeleteQr && (
+                            <button
+                              type="button"
+                              onClick={handleRemoveCoverImage}
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 text-[11px] font-bold flex items-center gap-1 transition active:scale-95"
+                              title={t('delete', business?.language) || 'Delete cover banner'}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>{t('delete', business?.language) || 'Delete'}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
-                  ) : (
+                  ) : canUploadQr ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -3164,6 +3322,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                       <span className="font-bold text-xs text-slate-700 dark:text-slate-300">{t('upload_cover_banner', business?.language) || 'Upload Cover Banner'}</span>
                       <span className="text-[10px] text-slate-400">Wide banner landscape image</span>
                     </button>
+                  ) : (
+                    <div className="p-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-[11px] text-slate-400">
+                      No cover banner uploaded
+                    </div>
                   )}
                 </div>
               </div>
@@ -3184,14 +3346,16 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleOpenAddSocial}
-                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{t('add_social', business?.language) || 'Add Social'}</span>
-                </button>
+                {canUploadQr && (
+                  <button
+                    type="button"
+                    onClick={handleOpenAddSocial}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{t('add_social', business?.language) || 'Add Social'}</span>
+                  </button>
+                )}
               </div>
 
               {activePage.customSocialLinks && activePage.customSocialLinks.length > 0 ? (
@@ -3211,22 +3375,26 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditSocial(soc)}
-                          className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                          title="Edit social link"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSocial(soc.id)}
-                          className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition"
-                          title="Remove social link"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canEditQr && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditSocial(soc)}
+                            className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
+                            title="Edit social link"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {canDeleteQr && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSocial(soc.id)}
+                            className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition"
+                            title="Remove social link"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -3270,23 +3438,25 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 <span>{t('generate_items_qr', business?.language) || 'Generate Items QR'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => handleOpenItemModal()}
-                disabled={activePage.menuItems.length >= MAX_ITEMS}
-                className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition ${
-                  activePage.menuItems.length >= MAX_ITEMS
-                    ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
-                    : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/20'
-                }`}
-              >
-                <Plus className="w-4 h-4" />
-                <span>
-                  {activePage.menuItems.length >= MAX_ITEMS
-                    ? `Limit Reached (${MAX_ITEMS}/${MAX_ITEMS})`
-                    : (t('add_new_item', business?.language) || 'Add Item')}
-                </span>
-              </button>
+              {canUploadQr && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenItemModal()}
+                  disabled={activePage.menuItems.length >= MAX_ITEMS}
+                  className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition ${
+                    activePage.menuItems.length >= MAX_ITEMS
+                      ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
+                      : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/20'
+                  }`}
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>
+                    {activePage.menuItems.length >= MAX_ITEMS
+                      ? `Limit Reached (${MAX_ITEMS}/${MAX_ITEMS})`
+                      : (t('add_new_item', business?.language) || 'Add Item')}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -3301,14 +3471,16 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 </span>
               </div>
 
-              <button
-                type="button"
-                onClick={handleOpenCategoryModal}
-                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs active:scale-95 transition"
-              >
-                <FolderPlus className="w-3.5 h-3.5" />
-                <span>+ Add Category</span>
-              </button>
+              {canUploadQr && (
+                <button
+                  type="button"
+                  onClick={handleOpenCategoryModal}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs active:scale-95 transition"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>+ Add Category</span>
+                </button>
+              )}
             </div>
 
             {categoryFeedback && (
@@ -3347,7 +3519,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 return (
                   <div
                     key={cat}
-                    className={`inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-xl text-xs font-bold transition ${
+                    className={`inline-flex items-center gap-1.5 pl-3 ${canDeleteQr ? 'pr-1.5' : 'pr-3'} py-1.5 rounded-xl text-xs font-bold transition ${
                       isSelected
                         ? 'bg-emerald-600 text-white shadow-xs'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700'
@@ -3370,19 +3542,21 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                       </span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDeleteCategory(cat);
-                      }}
-                      className={`p-1 rounded-lg hover:bg-rose-500 hover:text-white transition ${
-                        isSelected ? 'text-white/80 hover:bg-white/20' : 'text-slate-400 hover:text-rose-500'
-                      }`}
-                      title={`Remove category "${cat}"`}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
+                    {canDeleteQr && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteCategory(cat);
+                        }}
+                        className={`p-1 rounded-lg hover:bg-rose-500 hover:text-white transition ${
+                          isSelected ? 'text-white/80 hover:bg-white/20' : 'text-slate-400 hover:text-rose-500'
+                        }`}
+                        title={`Remove category "${cat}"`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -3397,12 +3571,14 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
                 Add items, products, dishes or services with prices and photos.
               </p>
-              <button
-                onClick={() => handleOpenItemModal()}
-                className="mt-4 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold"
-              >
-                + Add First Item
-              </button>
+              {canUploadQr && (
+                <button
+                  onClick={() => handleOpenItemModal()}
+                  className="mt-4 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                >
+                  + Add First Item
+                </button>
+              )}
             </div>
           ) : filteredMenuItems.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 text-center border border-slate-200 dark:border-slate-800">
@@ -3411,19 +3587,21 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
                 Add your first item under the "{selectedCategoryFilter}" category.
               </p>
-              <button
-                onClick={() => handleOpenItemModal()}
-                disabled={activePage.menuItems.length >= MAX_ITEMS}
-                className={`mt-4 px-4 py-2 rounded-xl text-xs font-bold ${
-                  activePage.menuItems.length >= MAX_ITEMS
-                    ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
-                    : 'bg-emerald-600 text-white'
-                }`}
-              >
-                {activePage.menuItems.length >= MAX_ITEMS
-                  ? `Limit Reached (${MAX_ITEMS}/${MAX_ITEMS})`
-                  : `+ Add Item in ${selectedCategoryFilter}`}
-              </button>
+              {canUploadQr && (
+                <button
+                  onClick={() => handleOpenItemModal()}
+                  disabled={activePage.menuItems.length >= MAX_ITEMS}
+                  className={`mt-4 px-4 py-2 rounded-xl text-xs font-bold ${
+                    activePage.menuItems.length >= MAX_ITEMS
+                      ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
+                      : 'bg-emerald-600 text-white'
+                  }`}
+                >
+                  {activePage.menuItems.length >= MAX_ITEMS
+                    ? `Limit Reached (${MAX_ITEMS}/${MAX_ITEMS})`
+                    : `+ Add Item in ${selectedCategoryFilter}`}
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -3503,30 +3681,36 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                       <QrCode className="w-3.5 h-3.5" />
                     </button>
 
-                    <button
-                      onClick={() => handleToggleItemAvailability(item.id)}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-bold ${
-                        item.isAvailable !== false
-                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                          : 'bg-slate-200 text-slate-500 dark:bg-slate-800'
-                      }`}
-                    >
-                      {item.isAvailable !== false ? 'In Stock' : 'Sold Out'}
-                    </button>
+                    {canEditQr && (
+                      <button
+                        onClick={() => handleToggleItemAvailability(item.id)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold ${
+                          item.isAvailable !== false
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-slate-200 text-slate-500 dark:bg-slate-800'
+                        }`}
+                      >
+                        {item.isAvailable !== false ? 'In Stock' : 'Sold Out'}
+                      </button>
+                    )}
 
-                    <button
-                      onClick={() => handleOpenItemModal(item)}
-                      className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 hover:text-slate-900 flex items-center justify-center"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
+                    {canEditQr && (
+                      <button
+                        onClick={() => handleOpenItemModal(item)}
+                        className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 hover:text-slate-900 flex items-center justify-center"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
 
-                    <button
-                      onClick={() => handleDeleteMenuItem(item.id)}
-                      className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 flex items-center justify-center hover:bg-rose-100"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {canDeleteQr && (
+                      <button
+                        onClick={() => handleDeleteMenuItem(item.id)}
+                        className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 flex items-center justify-center hover:bg-rose-100"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -3563,18 +3747,20 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 <span>{t('generate_photos_qr', business?.language) || 'Generate Photos QR'}</span>
               </button>
 
-              <button
-                onClick={handlePhotoUploadClick}
-                disabled={activePage.photos.length >= MAX_PHOTOS}
-                className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition ${
-                  activePage.photos.length >= MAX_PHOTOS
-                    ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
-                    : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                }`}
-              >
-                <Camera className="w-4 h-4" />
-                <span>{activePage.photos.length >= MAX_PHOTOS ? `Limit Reached (${MAX_PHOTOS}/${MAX_PHOTOS})` : (t('upload_photo_btn', business?.language) || 'Upload Photo')}</span>
-              </button>
+              {canUploadQr && (
+                <button
+                  onClick={handlePhotoUploadClick}
+                  disabled={activePage.photos.length >= MAX_PHOTOS}
+                  className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition ${
+                    activePage.photos.length >= MAX_PHOTOS
+                      ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
+                      : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  }`}
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>{activePage.photos.length >= MAX_PHOTOS ? `Limit Reached (${MAX_PHOTOS}/${MAX_PHOTOS})` : (t('upload_photo_btn', business?.language) || 'Upload Photo')}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -3586,12 +3772,14 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 Customers love seeing real photos of your venue, products, and services (Max {formatNumber(MAX_PHOTOS, business?.language)} photos).
               </p>
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                <button
-                  onClick={handlePhotoUploadClick}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs active:scale-95 transition"
-                >
-                  + Upload Business Photos
-                </button>
+                {canUploadQr && (
+                  <button
+                    onClick={handlePhotoUploadClick}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs active:scale-95 transition"
+                  >
+                    + Upload Business Photos
+                  </button>
+                )}
                 {ownerEmail && (
                   <button
                     type="button"
@@ -3610,9 +3798,9 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               {activePage.photos.map((photo) => (
                 <div
                   key={photo.id}
-                  onClick={() => handleEditPhoto(photo)}
-                  className="relative group aspect-4/3 rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 shadow-2xs cursor-pointer hover:border-emerald-500/70 hover:shadow-md transition"
-                  title="Click to edit photo title, category & badge"
+                  onClick={() => { if (canEditQr) handleEditPhoto(photo); }}
+                  className={`relative group aspect-4/3 rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 shadow-2xs transition ${canEditQr ? 'cursor-pointer hover:border-emerald-500/70 hover:shadow-md' : ''}`}
+                  title={canEditQr ? 'Click to edit photo title, category & badge' : undefined}
                 >
                   <img
                     src={photo.url}
@@ -3629,11 +3817,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                           <Tag className="w-2.5 h-2.5" />
                           <span>{photo.badge}</span>
                         </span>
-                      ) : (
+                      ) : canEditQr ? (
                         <span className="opacity-0 group-hover:opacity-100 transition px-1.5 py-0.5 rounded bg-black/60 text-white text-[9px] font-semibold backdrop-blur-xs">
                           Edit
                         </span>
-                      )}
+                      ) : null}
                     </div>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -3647,28 +3835,32 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                       >
                         <QrCode className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleEditPhoto(photo);
-                        }}
-                        className="w-7 h-7 rounded-full bg-slate-900/80 hover:bg-slate-900 text-white flex items-center justify-center transition shadow-md backdrop-blur-xs"
-                        title="Edit title, category & badge"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeletePhoto(photo.id);
-                        }}
-                        className="w-7 h-7 rounded-full bg-red-600/80 hover:bg-red-600 text-white flex items-center justify-center transition shadow-md backdrop-blur-xs"
-                        title="Delete photo"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canEditQr && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleEditPhoto(photo);
+                          }}
+                          className="w-7 h-7 rounded-full bg-slate-900/80 hover:bg-slate-900 text-white flex items-center justify-center transition shadow-md backdrop-blur-xs"
+                          title="Edit title, category & badge"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {canDeleteQr && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeletePhoto(photo.id);
+                          }}
+                          className="w-7 h-7 rounded-full bg-red-600/80 hover:bg-red-600 text-white flex items-center justify-center transition shadow-md backdrop-blur-xs"
+                          title="Delete photo"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -3711,14 +3903,16 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={handleOpenAddSocial}
-              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-95 transition shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Social</span>
-            </button>
+            {canUploadQr && (
+              <button
+                type="button"
+                onClick={handleOpenAddSocial}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-95 transition shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Social</span>
+              </button>
+            )}
           </div>
 
           {/* Social Links List */}
@@ -3758,22 +3952,26 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                     >
                       <ExternalLink className="w-4 h-4" />
                     </a>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEditSocial(soc)}
-                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 transition"
-                      title="Edit social"
-                    >
-                      <Edit3 className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteSocial(soc.id)}
-                      className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition"
-                      title="Delete social"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {canEditQr && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditSocial(soc)}
+                        className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 transition"
+                        title="Edit social"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                    )}
+                    {canDeleteQr && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSocial(soc.id)}
+                        className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition"
+                        title="Delete social"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -3791,14 +3989,16 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   Connect your business social profiles so customers scanning your Business QR code can easily follow and message you on Instagram, TikTok, WhatsApp, Facebook, or your website.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleOpenAddSocial}
-                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 active:scale-95 transition inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Social</span>
-              </button>
+              {canUploadQr && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddSocial}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 active:scale-95 transition inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add Social</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -3915,14 +4115,16 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 <div>
                   <div className="flex items-center justify-between">
                     <label className="font-bold text-slate-600 dark:text-slate-400">Category *</label>
-                    <button
-                      type="button"
-                      onClick={handleOpenCategoryModal}
-                      className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-0.5"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>New</span>
-                    </button>
+                    {canUploadQr && (
+                      <button
+                        type="button"
+                        onClick={handleOpenCategoryModal}
+                        className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-0.5"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>New</span>
+                      </button>
+                    )}
                   </div>
                   <input
                     type="text"
@@ -4001,24 +4203,26 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                       <ImageIcon className="w-6 h-6" />
                     </div>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => itemPhotoInputRef.current?.click()}
-                    disabled={isUploadingToCloudflare}
-                    className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 font-bold text-xs disabled:opacity-50"
-                  >
-                    {isUploadingToCloudflare ? (
-                      <span className="flex items-center gap-1.5">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 dark:text-sky-400" />
-                        <span>Uploading...</span>
-                      </span>
-                    ) : itemPhotoUrl ? (
-                      'Replace Photo'
-                    ) : (
-                      'Upload Photo'
-                    )}
-                  </button>
-                  {itemPhotoUrl && !isUploadingToCloudflare && (
+                  {(itemPhotoUrl ? canEditQr : canUploadQr) && (
+                    <button
+                      type="button"
+                      onClick={() => itemPhotoInputRef.current?.click()}
+                      disabled={isUploadingToCloudflare}
+                      className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 font-bold text-xs disabled:opacity-50"
+                    >
+                      {isUploadingToCloudflare ? (
+                        <span className="flex items-center gap-1.5">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 dark:text-sky-400" />
+                          <span>Uploading...</span>
+                        </span>
+                      ) : itemPhotoUrl ? (
+                        'Replace Photo'
+                      ) : (
+                        'Upload Photo'
+                      )}
+                    </button>
+                  )}
+                  {itemPhotoUrl && !isUploadingToCloudflare && canDeleteQr && (
                     <button
                       type="button"
                       onClick={() => setPendingAssetDelete({ type: 'item_photo' })}
@@ -4304,14 +4508,16 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold border border-slate-200 dark:border-slate-700"
                       >
                         {cat}
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteCategory(cat)}
-                          className="text-slate-400 hover:text-rose-500 p-0.5 transition"
-                          title={`Delete "${cat}"`}
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
+                        {canDeleteQr && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCategory(cat)}
+                            className="text-slate-400 hover:text-rose-500 p-0.5 transition"
+                            title={`Delete "${cat}"`}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
                       </span>
                     ))}
                   </div>
@@ -4380,7 +4586,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 <label className="font-bold text-slate-600 dark:text-slate-400 block mb-1.5">
                   Photo Preview
                 </label>
-                {photoUrl ? (
+                    {photoUrl ? (
                   <div className="relative aspect-16/9 rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-inner group">
                     <img
                       src={photoUrl}
@@ -4388,18 +4594,20 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                       className="w-full h-full object-cover"
                       referrerPolicy="no-referrer"
                     />
-                    <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                      <button
-                        type="button"
-                        onClick={() => photoInputRef.current?.click()}
-                        className="px-3 py-1.5 rounded-xl bg-white text-slate-900 font-bold text-xs shadow-md flex items-center gap-1.5"
-                      >
-                        <Camera className="w-3.5 h-3.5" />
-                        <span>Change Photo</span>
-                      </button>
-                    </div>
+                    {(editingPhoto ? canEditQr : canUploadQr) && (
+                      <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                        <button
+                          type="button"
+                          onClick={() => photoInputRef.current?.click()}
+                          className="px-3 py-1.5 rounded-xl bg-white text-slate-900 font-bold text-xs shadow-md flex items-center gap-1.5"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>Change Photo</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
-                ) : (
+                ) : canUploadQr ? (
                   <button
                     type="button"
                     onClick={() => photoInputRef.current?.click()}
@@ -4408,8 +4616,8 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                     <Camera className="w-8 h-8 text-slate-400" />
                     <span className="font-bold text-xs">Click to select photo</span>
                   </button>
-                )}
-                {photoUrl && (
+                ) : null}
+                {photoUrl && (editingPhoto ? canEditQr : canUploadQr) && (
                   <div className="mt-1.5 flex justify-end">
                     <button
                       type="button"

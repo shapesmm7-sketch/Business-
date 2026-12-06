@@ -405,6 +405,15 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
   const activeBoxBgColor = isAllSelected ? allQrColors.boxBgColor : (activeItem?.boxBgColor || '#ffffff');
   const activeBoxBorderColor = isAllSelected ? allQrColors.boxBorderColor : (activeItem?.boxBorderColor || '#cbd5e1');
 
+  const [qrPerms, setQrPerms] = useState(() => ({
+    upload: StorageService.hasCurrentActorQrPermission('uploadQrPhotosAndItems'),
+    edit: StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems'),
+    del: StorageService.hasCurrentActorQrPermission('deleteQrPhotosAndItems'),
+  }));
+  const canUploadQr = qrPerms.upload;
+  const canEditQr = qrPerms.edit;
+  const canDeleteQr = qrPerms.del;
+
   const shouldPersistRef = React.useRef(false);
 
   const handleUpdateItemColors = (
@@ -417,6 +426,10 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
       qrBoxBorderColor: string;
     }
   ) => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit QR styling.');
+      return;
+    }
     if (itemId === 'all') {
       setAllQrColors({
         darkColor: updates.qrDarkColor,
@@ -447,6 +460,11 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
   // Refresh socials list when cloud pull or login completes (and hydrate from cloud if empty)
   useEffect(() => {
     const syncFromStorage = () => {
+      setQrPerms({
+        upload: StorageService.hasCurrentActorQrPermission('uploadQrPhotosAndItems'),
+        edit: StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems'),
+        del: StorageService.hasCurrentActorQrPermission('deleteQrPhotosAndItems'),
+      });
       const fresh = StorageService.getSocialsQrItems();
       setItems(fresh);
       setSelectedItemId((prev) => {
@@ -499,6 +517,10 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
   }, [activeUrl, activeDarkColor, activeLightColor, activeEyeColor]);
 
   const handleOpenCreateModal = (platform: SocialPlatformType = 'whatsapp', defaultCustomName?: string) => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to add social channels or upload QR items.');
+      return;
+    }
     setEditingItem(null);
     const cfg = PLATFORMS_CONFIG[platform] || PLATFORMS_CONFIG.custom;
     setFormPlatform(platform);
@@ -521,6 +543,10 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
   };
 
   const handleOpenEditModal = (item: SocialQrItem) => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit social channels or QR details.');
+      return;
+    }
     setEditingItem(item);
     setFormPlatform(item.platform);
     setFormCustomName(item.customPlatformName || PLATFORMS_CONFIG[item.platform]?.name || 'Platform');
@@ -536,6 +562,14 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
 
   const handleSaveForm = (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingItem && !canEditQr) {
+      showToast('You do not have permission to edit social channels or QR items.');
+      return;
+    }
+    if (!editingItem && !canUploadQr) {
+      showToast('You do not have permission to add social channels or upload QR items.');
+      return;
+    }
     if (!formTitle.trim() || !formInputVal.trim()) {
       showToast('Please fill in all required fields');
       return;
@@ -592,12 +626,21 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
 
   const handleDeleteItem = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete social channels or QR items.');
+      return;
+    }
     const target = items.find((i) => i.id === id);
     if (!target) return;
     setItemToDelete(target);
   };
 
   const handleConfirmDeleteItem = () => {
+    if (!canDeleteQr) {
+      setItemToDelete(null);
+      showToast('You do not have permission to delete social channels or QR items.');
+      return;
+    }
     if (!itemToDelete) return;
     const id = itemToDelete.id;
     const remaining = items.filter((i) => i.id !== id);
@@ -799,44 +842,46 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
       </div>
 
       {/* Quick Platform Triggers Bar */}
-      <div className="space-y-2">
-        <span className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 block px-1">
-          {t('select_social_platform', business?.language) || 'Popular Platforms'}
-        </span>
-        <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
-          {(
-            [
-              'whatsapp',
-              'instagram',
-              'tiktok',
-              'facebook',
-              'youtube',
-              'telegram',
-              'x_twitter',
-              'linkedin',
-              'snapchat',
-              'pinterest',
-              'google_maps',
-            ] as SocialPlatformType[]
-          ).map((pKey) => {
-            const cfg = PLATFORMS_CONFIG[pKey] || PLATFORMS_CONFIG.custom;
-            return (
-              <button
-                key={pKey}
-                type="button"
-                onClick={() => handleOpenCreateModal(pKey)}
-                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/80 hover:bg-slate-50 text-xs font-bold shrink-0 flex items-center gap-2 transition active:scale-95 cursor-pointer shadow-2xs"
-              >
-                <span
-                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: cfg.brandColor }}
-                />
-                <span>{getPlatformName(pKey, business?.language)}</span>
-              </button>
-            );
-          })}
+      {canUploadQr && (
+        <div className="space-y-2">
+          <span className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 block px-1">
+            {t('select_social_platform', business?.language) || 'Popular Platforms'}
+          </span>
+          <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
+            {(
+              [
+                'whatsapp',
+                'instagram',
+                'tiktok',
+                'facebook',
+                'youtube',
+                'telegram',
+                'x_twitter',
+                'linkedin',
+                'snapchat',
+                'pinterest',
+                'google_maps',
+              ] as SocialPlatformType[]
+            ).map((pKey) => {
+              const cfg = PLATFORMS_CONFIG[pKey] || PLATFORMS_CONFIG.custom;
+              return (
+                <button
+                  key={pKey}
+                  type="button"
+                  onClick={() => handleOpenCreateModal(pKey)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/80 hover:bg-slate-50 text-xs font-bold shrink-0 flex items-center gap-2 transition active:scale-95 cursor-pointer shadow-2xs"
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: cfg.brandColor }}
+                  />
+                  <span>{getPlatformName(pKey, business?.language)}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* QR Generation Mode Selector (ALL vs SINGLE) */}
       <div className="p-1.5 bg-slate-100 dark:bg-slate-800/80 rounded-2xl flex items-center gap-1.5 border border-slate-200/80 dark:border-slate-700/80">
@@ -881,14 +926,16 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
             <span className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
               {t('select_active_link', business?.language) || 'Select Active Channel'} ({formatNumber(items.length, business?.language)})
             </span>
-            <button
-              type="button"
-              onClick={() => handleOpenCreateModal('whatsapp')}
-              className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span>{t('add_new_social_profile', business?.language) || 'Add Social Channel'}</span>
-            </button>
+            {canUploadQr && (
+              <button
+                type="button"
+                onClick={() => handleOpenCreateModal('whatsapp')}
+                className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>{t('add_new_social_profile', business?.language) || 'Add Social Channel'}</span>
+              </button>
+            )}
           </div>
 
           {items.length > 0 ? (
@@ -908,24 +955,28 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
                 })}
               </select>
 
-              {activeItem && (
+              {activeItem && (canEditQr || canDeleteQr) && (
                 <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleOpenEditModal(activeItem)}
-                    className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 transition cursor-pointer"
-                    title="Edit Channel"
-                  >
-                    <Edit3 className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => handleDeleteItem(activeItem.id, e)}
-                    className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition cursor-pointer"
-                    title="Delete Channel"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {canEditQr && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditModal(activeItem)}
+                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                      title="Edit Channel"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                  )}
+                  {canDeleteQr && (
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteItem(activeItem.id, e)}
+                      className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition cursor-pointer"
+                      title="Delete Channel"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1011,16 +1062,18 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
               </div>
 
               {/* Dedicated QR Code & Box Editor Button Near QR Code */}
-              <div className="mt-1 flex items-center justify-center">
-                <button
-                  type="button"
-                  onClick={() => setIsEditingQrColors(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-xs font-bold transition active:scale-95 shadow-xs cursor-pointer"
-                >
-                  <Palette className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  <span>{t('qr_box_editor', business?.language) || 'QR Code & Box Editor'}</span>
-                </button>
-              </div>
+              {canEditQr && (
+                <div className="mt-1 flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingQrColors(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-xs font-bold transition active:scale-95 shadow-xs cursor-pointer"
+                  >
+                    <Palette className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>{t('qr_box_editor', business?.language) || 'QR Code & Box Editor'}</span>
+                  </button>
+                </div>
+              )}
 
               <span className="text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 {isAllSelected ? (t('all_socials_hub', business?.language) || `Scan to Connect on All ${items.length} Socials`) : activeItem?.ctaText}
@@ -1141,7 +1194,7 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
                   </a>
                 )}
 
-                {!isAllSelected && activeItem && (
+                {!isAllSelected && activeItem && canEditQr && (
                   <button
                     type="button"
                     onClick={() => handleOpenEditModal(activeItem)}
@@ -1223,14 +1276,16 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
               {t('no_social_qr_desc', business?.language)}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => handleOpenCreateModal('whatsapp')}
-            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 active:scale-95 transition inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{t('add_social_channel_btn', business?.language)}</span>
-          </button>
+          {canUploadQr && (
+            <button
+              type="button"
+              onClick={() => handleOpenCreateModal('whatsapp')}
+              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 active:scale-95 transition inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t('add_social_channel_btn', business?.language)}</span>
+            </button>
+          )}
         </div>
       )}
 

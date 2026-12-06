@@ -1,4 +1,5 @@
 import {
+  cleanupMonthlyOrderNotifications,
   ensureHospitalityD1Tables,
   handleHospitalityApiRequest,
   loadBusinessConfig,
@@ -25,6 +26,218 @@ export interface Env {
   BRIVU_BUCKET?: any;
   GOOGLE_WEB_CLIENT_ID?: string;
   ADMIN_SECRET?: string;
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
+  FCM_SERVICE_ACCOUNT_JSON?: string;
+}
+
+interface CachedFcmToken {
+  accessToken: string;
+  projectId: string;
+  expiresAt: number;
+}
+
+let fcmOAuthCache: CachedFcmToken | null = null;
+
+function encodeBase64UrlBytes(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function encodeBase64UrlJson(obj: unknown): string {
+  return encodeBase64UrlBytes(new TextEncoder().encode(JSON.stringify(obj)));
+}
+
+function pemToArrayBuffer(pem: string): ArrayBuffer {
+  const b64 = pem
+    .replace(/-----BEGIN [A-Z ]+-----/g, '')
+    .replace(/-----END [A-Z ]+-----/g, '')
+    .replace(/\s+/g, '');
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+async function getFcmAccessToken(env: Env): Promise<{ accessToken: string; projectId: string } | null> {
+  const raw = env.FIREBASE_SERVICE_ACCOUNT_JSON || env.FCM_SERVICE_ACCOUNT_JSON;
+  if (!raw || !raw.trim()) return null;
+
+  if (fcmOAuthCache && Date.now() < fcmOAuthCache.expiresAt - 5 * 60 * 1000) {
+    return { accessToken: fcmOAuthCache.accessToken, projectId: fcmOAuthCache.projectId };
+  }
+
+  let sa: any;
+  try {
+    sa = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const clientEmail = String(sa?.client_email || '').trim();
+  const privateKeyPem = String(sa?.private_key || '').trim();
+  const projectId = String(sa?.project_id || '').trim();
+  if (!clientEmail || !privateKeyPem || !projectId) return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const headerB64 = encodeBase64UrlJson({ alg: 'RS256', typ: 'JWT' });
+  const claimB64 = encodeBase64UrlJson({
+    iss: clientEmail,
+    scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat: nowSec,
+    exp: nowSec + 3600,
+  });
+  const signingInput = `${headerB64}.${claimB64}`;
+
+  const cryptoKey = await crypto.subtle.importKey(
+    'pkcs8',
+    pemToArrayBuffer(privateKeyPem),
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const signature = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    cryptoKey,
+    new TextEncoder().encode(signingInput)
+  );
+  const assertion = `${signingInput}.${encodeBase64UrlBytes(new Uint8Array(signature))}`;
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(assertion)}`,
+  });
+  if (!tokenRes.ok) return null;
+
+  const tokenData: any = await tokenRes.json().catch(() => null);
+  const accessToken = String(tokenData?.access_token || '').trim();
+  const expiresIn = Math.max(300, Number(tokenData?.expires_in || 3600));
+  if (!accessToken) return null;
+
+  fcmOAuthCache = {
+    accessToken,
+    projectId,
+    expiresAt: Date.now() + expiresIn * 1000,
+  };
+  return { accessToken, projectId };
+}
+
+async function sendFcmPushForRecipients(
+  env: Env,
+  params: {
+    db: any;
+    ownerEmail: string;
+    recipientIds: string[];
+    title: string;
+    body: string;
+    order: any;
+    statusLabel: string;
+    tag: string;
+  }
+): Promise<void> {
+  if (!params.db || !params.recipientIds || params.recipientIds.length === 0) return;
+  const auth = await getFcmAccessToken(env).catch(() => null);
+  if (!auth) return;
+
+  const placeholders = params.recipientIds.map(() => '?').join(', ');
+  const tokenRows: any = await params.db
+    .prepare(
+      `SELECT id, token, platform
+       FROM push_device_tokens
+       WHERE LOWER(user_email) = ?
+         AND enabled = 1
+         AND actor_id IN (${placeholders})`
+    )
+    .bind(params.ownerEmail.toLowerCase().trim(), ...params.recipientIds)
+    .all()
+    .catch(() => ({ results: [] }));
+
+  const rows: any[] = tokenRows?.results || [];
+  if (rows.length === 0) return;
+
+  const uniqueTokens = new Map<string, { id: string; token: string; platform: string }>();
+  for (const r of rows) {
+    const t = String(r?.token || '').trim();
+    if (!t || t.startsWith('local_notification_only_')) continue;
+    if (!uniqueTokens.has(t)) {
+      uniqueTokens.set(t, { id: String(r.id), token: t, platform: String(r.platform || 'web') });
+    }
+  }
+
+  for (const item of uniqueTokens.values()) {
+    try {
+      const fcmRes = await fetch(`https://fcm.googleapis.com/v1/projects/${auth.projectId}/messages:send`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${auth.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message: {
+            token: item.token,
+            notification: {
+              title: params.title,
+              body: params.body,
+            },
+            data: {
+              type: 'qr_order',
+              orderId: String(params.order?.id || ''),
+              orderNumber: String(params.order?.orderNumber || ''),
+              status: String(params.statusLabel || ''),
+              tag: params.tag,
+              title: params.title,
+              body: params.body,
+              actionUrl: '/orders',
+            },
+            android: {
+              priority: 'high',
+              collapse_key: params.tag,
+              notification: {
+                tag: params.tag,
+                channel_id: 'brivu_notifications_channel',
+                sound: 'default',
+              },
+            },
+            webpush: {
+              headers: {
+                Urgency: 'high',
+                Topic: params.tag,
+              },
+              notification: {
+                title: params.title,
+                body: params.body,
+                tag: params.tag,
+                renotify: true,
+                icon: '/icon-192.png',
+                badge: '/icon-192.png',
+              },
+              fcm_options: {
+                link: '/orders',
+              },
+            },
+          },
+        }),
+      });
+
+      if (!fcmRes.ok && (fcmRes.status === 404 || fcmRes.status === 400)) {
+        const errText = await fcmRes.text().catch(() => '');
+        if (/UNREGISTERED|INVALID_ARGUMENT/i.test(errText)) {
+          await params.db
+            .prepare('UPDATE push_device_tokens SET enabled = 0, updated_at = ? WHERE id = ?')
+            .bind(new Date().toISOString(), item.id)
+            .run()
+            .catch(() => {});
+        }
+      }
+    } catch {
+      // Non-blocking per-device push error
+    }
+  }
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -2493,9 +2706,9 @@ export function getWorkerEntitlementsForTier(
     return {
       tier: 'enterprise',
       isUnlimited: false,
-      limitBytes: 100 * GB_BYTES,
-      limitMB: 100 * 1024,
-      limitLabel: '100 GB',
+      limitBytes: 30 * GB_BYTES,
+      limitMB: 30 * 1024,
+      limitLabel: '30 GB',
       canUseWebsite: true,
       canUseEvents: true,
       maxMenuImages: 50,
@@ -4190,6 +4403,7 @@ export default {
             workerPermissions: worker.orderPermissions,
             guestPermissions: worker.guestPermissions,
             allowedPages: worker.allowedPages,
+            qrPermissions: worker.qrPermissions,
             isActive: true,
           };
           return new Response(
@@ -4831,6 +5045,7 @@ export default {
               workerPermissions: worker.orderPermissions,
               guestPermissions: worker.guestPermissions,
               allowedPages: worker.allowedPages,
+              qrPermissions: worker.qrPermissions,
               isActive: true,
             };
 
@@ -7146,7 +7361,7 @@ export default {
       url.pathname.startsWith('/api/menu/') ||
       url.pathname === '/api/rooms' ||
       url.pathname.startsWith('/api/rooms/') ||
-      url.pathname === '/api/notifications/read' ||
+      url.pathname.startsWith('/api/notifications/') ||
       url.pathname === '/api/orders' ||
       url.pathname.startsWith('/api/orders/')
     ) {
@@ -7165,6 +7380,7 @@ export default {
         parseDeviceLabel,
         sessionInactivityMs: BRIVU_SESSION_INACTIVITY_MS,
         sessionMaxAgeMs: BRIVU_SESSION_MAX_AGE_MS,
+        sendPushNotifications: (pushParams) => sendFcmPushForRecipients(env, pushParams),
       });
       if (hospResp) return hospResp;
     }
@@ -7427,9 +7643,32 @@ export default {
           const staffList = Array.isArray(backupData.staff)
             ? backupData.staff
             : (Array.isArray(backupData.workers) ? backupData.workers : []);
+          const existingStaffCredMap = new Map<string, { hasPw: boolean; hasPin: boolean }>();
+          if (staffList.length > 0) {
+            try {
+              const existingStaffRows: any = await db
+                .prepare('SELECT id, password_hash, pin_hash FROM staff_directory WHERE LOWER(user_email) = ?')
+                .bind(userEmail)
+                .all();
+              for (const row of (existingStaffRows?.results || [])) {
+                if (row?.id) {
+                  existingStaffCredMap.set(String(row.id), {
+                    hasPw: Boolean(row.password_hash),
+                    hasPin: Boolean(row.pin_hash),
+                  });
+                }
+              }
+            } catch {}
+          }
           for (const s of staffList) {
             if (s && (s.id || s.name)) {
               const staffId = s.id || `staff_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+              const prevCred = existingStaffCredMap.get(String(staffId));
+              const safeWorkerDoc = {
+                ...s,
+                passwordConfigured: Boolean(s.passwordConfigured || prevCred?.hasPw),
+                hasPinConfigured: Boolean(s.hasPinConfigured || prevCred?.hasPin),
+              };
               batchStatements.push(
                 db.prepare(`
                   INSERT INTO staff_directory (
@@ -7474,7 +7713,7 @@ export default {
                   JSON.stringify(s.orderPermissions || {}),
                   JSON.stringify(s.guestPermissions || {}),
                   s.isAttendant ? 1 : 0,
-                  JSON.stringify(s),
+                  JSON.stringify(safeWorkerDoc),
                   now
                 )
               );
@@ -7493,26 +7732,64 @@ export default {
               );
             }
           }
-          for (const dep of (Array.isArray(backupData.departments) ? backupData.departments : [])) {
-            if (dep?.id) {
-              batchStatements.push(
-                db.prepare(`
-                  INSERT INTO departments (id, user_email, name, code, branch_id, default_fallback, is_active, department_json, created_at, updated_at)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, code = excluded.code, branch_id = excluded.branch_id, default_fallback = excluded.default_fallback, is_active = excluded.is_active, department_json = excluded.department_json, updated_at = excluded.updated_at
-                `).bind(dep.id, userEmail, dep.name || 'Department', dep.code || dep.id, dep.branchId || null, dep.defaultFallback ? 1 : 0, dep.isActive === false ? 0 : 1, JSON.stringify(dep), dep.createdAt || now, now)
-              );
+
+          const incomingDepts = Array.isArray(backupData.departments) ? backupData.departments : [];
+          if (incomingDepts.length > 0) {
+            const ownerDeptRowMap = new Map<string, string>();
+            try {
+              const existingDepts: any = await db
+                .prepare('SELECT id, department_json FROM departments WHERE LOWER(user_email) = ?')
+                .bind(userEmail)
+                .all();
+              for (const r of (existingDepts?.results || [])) {
+                ownerDeptRowMap.set(String(r.id), String(r.id));
+                try {
+                  const parsed = JSON.parse(r.department_json || '{}');
+                  if (parsed?.id && !parsed._seededMarker) ownerDeptRowMap.set(String(parsed.id), String(r.id));
+                } catch {}
+              }
+            } catch {}
+            for (const dep of incomingDepts) {
+              if (dep?.id) {
+                const targetDeptRowId = ownerDeptRowMap.get(String(dep.id)) || `${userEmail}::${dep.id}`;
+                batchStatements.push(
+                  db.prepare(`
+                    INSERT INTO departments (id, user_email, name, code, branch_id, default_fallback, is_active, department_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET name = excluded.name, code = excluded.code, branch_id = excluded.branch_id, default_fallback = excluded.default_fallback, is_active = excluded.is_active, department_json = excluded.department_json, updated_at = excluded.updated_at
+                  `).bind(targetDeptRowId, userEmail, dep.name || 'Department', dep.code || dep.id, dep.branchId || null, dep.defaultFallback ? 1 : 0, dep.isActive === false ? 0 : 1, JSON.stringify(dep), dep.createdAt || now, now)
+                );
+              }
             }
           }
-          for (const mc of (Array.isArray(backupData.menuCategories) ? backupData.menuCategories : [])) {
-            if (mc?.id) {
-              batchStatements.push(
-                db.prepare(`
-                  INSERT INTO menu_categories (id, user_email, name, kind, sort_order, default_department_id, is_active, category_json, created_at, updated_at)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind, sort_order = excluded.sort_order, default_department_id = excluded.default_department_id, is_active = excluded.is_active, category_json = excluded.category_json, updated_at = excluded.updated_at
-                `).bind(mc.id, userEmail, mc.name || 'Category', mc.kind || 'food', Number(mc.sortOrder || 0), mc.defaultDepartmentId || null, mc.isActive === false ? 0 : 1, JSON.stringify(mc), mc.createdAt || now, now)
-              );
+
+          const incomingMenuCats = Array.isArray(backupData.menuCategories) ? backupData.menuCategories : [];
+          if (incomingMenuCats.length > 0) {
+            const ownerCatRowMap = new Map<string, string>();
+            try {
+              const existingCats: any = await db
+                .prepare('SELECT id, category_json FROM menu_categories WHERE LOWER(user_email) = ?')
+                .bind(userEmail)
+                .all();
+              for (const r of (existingCats?.results || [])) {
+                ownerCatRowMap.set(String(r.id), String(r.id));
+                try {
+                  const parsed = JSON.parse(r.category_json || '{}');
+                  if (parsed?.id && !parsed._seededMarker) ownerCatRowMap.set(String(parsed.id), String(r.id));
+                } catch {}
+              }
+            } catch {}
+            for (const mc of incomingMenuCats) {
+              if (mc?.id && !mc._seededMarker) {
+                const targetCatRowId = ownerCatRowMap.get(String(mc.id)) || `${userEmail}::${mc.id}`;
+                batchStatements.push(
+                  db.prepare(`
+                    INSERT INTO menu_categories (id, user_email, name, kind, sort_order, default_department_id, is_active, category_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind, sort_order = excluded.sort_order, default_department_id = excluded.default_department_id, is_active = excluded.is_active, category_json = excluded.category_json, updated_at = excluded.updated_at
+                  `).bind(targetCatRowId, userEmail, mc.name || 'Category', mc.kind || 'food', Number(mc.sortOrder || 0), mc.defaultDepartmentId || null, mc.isActive === false ? 0 : 1, JSON.stringify(mc), mc.createdAt || now, now)
+                );
+              }
             }
           }
           for (const mi of (Array.isArray(backupData.menuItems) ? backupData.menuItems : [])) {
@@ -9023,6 +9300,13 @@ export default {
             console.warn('Scheduled session cleanup note:', err);
           })
         : Promise.resolve(0),
+      db
+        ? ensureHospitalityD1Tables(db, executeD1Batch)
+            .then(() => cleanupMonthlyOrderNotifications(db))
+            .catch((err) => {
+              console.warn('Scheduled monthly notification cleanup note:', err);
+            })
+        : Promise.resolve(null),
     ]);
     if (ctx?.waitUntil) {
       ctx.waitUntil(task);

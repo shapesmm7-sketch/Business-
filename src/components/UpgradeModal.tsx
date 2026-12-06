@@ -395,7 +395,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
                 {selectedTierId === 'enterprise' && (
                   <ul className="space-y-1 text-slate-700 dark:text-slate-300 text-[11px] list-disc pl-4">
                     <li>Remove ads, unlock cloud sync (auto-save for all files) &amp; Google Drive sync</li>
-                    <li><strong>100 GB</strong> cloud storage</li>
+                    <li><strong>30 GB</strong> cloud storage</li>
                     <li><strong>Free Business Website</strong>: upload up to <strong>30 website photos</strong> &amp; <strong>50 item photos</strong></li>
                     <li>Upload up to <strong>50 Menu / Images</strong> &amp; <strong>100 Rooms</strong> photos</li>
                     <li><strong>Create Events</strong> + Menu, Rooms, Contacts, Socials, Location &amp; WiFi QR codes</li>

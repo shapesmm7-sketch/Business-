@@ -2,7 +2,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Receipt, ThermalPrinterDevice, BusinessProfile, BusinessOrder, OrderItem } from '../types';
 import { resolveEffectiveBusinessProfile } from './pdfGenerator';
 import { StorageService } from './storage';
-import { formatOrderLocationSummary, getVenueOrderCopy, ORDER_TYPE_META } from '../utils/orderHelpers';
+import { formatOrderLocationSummary, getOrderTypeDisplayLabel, getVenueOrderCopy } from '../utils/orderHelpers';
 
 export interface AndroidBluetoothPrinter {
   name: string;
@@ -1391,7 +1391,7 @@ export class BluetoothPrinterService {
       ? created.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       : '';
     const locationStr = formatOrderLocationSummary(order);
-    const typeLabel = ORDER_TYPE_META[order.orderType]?.label || order.orderType;
+    const typeLabel = getOrderTypeDisplayLabel(order);
     const ticketItems: OrderItem[] = deptOptions?.itemsOverride
       ? deptOptions.itemsOverride
       : deptOptions?.departmentId
@@ -1464,7 +1464,7 @@ export class BluetoothPrinterService {
     const cols = paperWidth === '80mm' ? 48 : 32;
     const copy = getVenueOrderCopy(order.venueType);
     const locationStr = formatOrderLocationSummary(order);
-    const typeLabel = ORDER_TYPE_META[order.orderType]?.label || order.orderType;
+    const typeLabel = getOrderTypeDisplayLabel(order);
     const created = order.createdAt ? new Date(order.createdAt) : new Date();
     const timeStr = !isNaN(created.getTime())
       ? `${created.toLocaleDateString()} ${created.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`

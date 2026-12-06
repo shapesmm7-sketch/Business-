@@ -650,6 +650,7 @@ export const BrivuAuthService = {
             workerPermissions: selfWorker.orderPermissions || currentAuth.workerPermissions,
             guestPermissions: selfWorker.guestPermissions || currentAuth.guestPermissions,
             allowedPages: selfWorker.allowedPages || currentAuth.allowedPages,
+            qrPermissions: selfWorker.qrPermissions || currentAuth.qrPermissions,
           });
         }
       }

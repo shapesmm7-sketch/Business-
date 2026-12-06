@@ -1,5 +1,10 @@
 import { BusinessOrder, OrderItem, PaymentMethod, Receipt, ReceiptItem } from '../types';
-import { formatOrderLocationSummary, ORDER_TYPE_META } from '../utils/orderHelpers';
+import {
+  formatMenuLocationName,
+  formatOrderLocationSummary,
+  getOrderTypeDisplayLabel,
+  sanitizeMenuOrderReceiptText,
+} from '../utils/orderHelpers';
 import { roundCurrency } from '../utils/unitConversion';
 import { BluetoothPrinterService } from './bluetoothPrinterService';
 import { PdfGenerator } from './pdfGenerator';
@@ -16,9 +21,24 @@ function normalizeReceiptPaymentMethod(raw?: string): PaymentMethod {
 }
 
 export function buildReceiptFromOrder(order: BusinessOrder): Receipt {
+  const isRoomOrder =
+    order.orderKind === 'room' || order.orderType === 'room_booking' || Boolean(order.roomBooking);
+
   if (order.receiptId) {
     const existing = StorageService.getReceiptById(order.receiptId);
     if (existing) {
+      if (!isRoomOrder) {
+        const cleanNotes = sanitizeMenuOrderReceiptText(existing.notes);
+        const cleanCustomer =
+          sanitizeMenuOrderReceiptText(existing.customerName) ||
+          formatMenuLocationName(order.tableNumber || order.roomNumber) ||
+          'Walk-in Guest';
+        return {
+          ...existing,
+          customerName: cleanCustomer,
+          notes: cleanNotes,
+        };
+      }
       return existing;
     }
   }
@@ -59,6 +79,12 @@ export function buildReceiptFromOrder(order: BusinessOrder): Receipt {
           .join(', ')}`
       : '';
 
+  const typeLabel = getOrderTypeDisplayLabel(order);
+  const locationSummary = formatOrderLocationSummary(order);
+  const orderLocationHeader =
+    locationSummary && locationSummary !== typeLabel ? `${typeLabel} (${locationSummary})` : typeLabel;
+  const cleanMenuLoc = formatMenuLocationName(order.tableNumber || order.roomNumber);
+
   return {
     id: order.receiptId || `ord-bill-${order.id}`,
     currency: profile.currency || settings.currency || 'UGX',
@@ -67,11 +93,9 @@ export function buildReceiptFromOrder(order: BusinessOrder): Receipt {
     createdAt: order.completedAt || order.createdAt || new Date().toISOString(),
     customerName:
       order.customerName ||
-      (order.roomNumber
+      (isRoomOrder && order.roomNumber
         ? `Room ${order.roomNumber.replace(/^room\s+/i, '')}`
-        : order.tableNumber
-        ? order.tableNumber
-        : 'Walk-in Guest'),
+        : cleanMenuLoc || 'Walk-in Guest'),
     customerPhone: order.customerPhone,
     servedByWorkerId: order.assignedAttendantId || order.staffId,
     servedByName: order.assignedAttendantName || order.staffName,
@@ -86,12 +110,7 @@ export function buildReceiptFromOrder(order: BusinessOrder): Receipt {
     balance: roundCurrency((order.amountPaid || 0) - order.totalAmount),
     paymentStatus: order.paymentStatus === 'refunded' ? 'partial' : order.paymentStatus || 'unpaid',
     paymentMethod: normalizeReceiptPaymentMethod(order.paymentMethod),
-    notes: [
-      `${ORDER_TYPE_META[order.orderType]?.label || order.orderType} (${formatOrderLocationSummary(order)})`,
-      staySummary,
-      paymentBreakdown,
-      order.notes || '',
-    ]
+    notes: [orderLocationHeader, staySummary, paymentBreakdown, order.notes || '']
       .filter(Boolean)
       .join(' · '),
     template: settings.defaultTemplate || 'modern',

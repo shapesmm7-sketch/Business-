@@ -64,8 +64,23 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
   onNavigateUpgrade,
 }) => {
   const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
+  const [qrPerms, setQrPerms] = useState(() => ({
+    upload: StorageService.hasCurrentActorQrPermission('uploadQrPhotosAndItems'),
+    edit: StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems'),
+    del: StorageService.hasCurrentActorQrPermission('deleteQrPhotosAndItems'),
+  }));
+  const canUploadQr = qrPerms.upload;
+  const canEditQr = qrPerms.edit;
+  const canDeleteQr = qrPerms.del;
   useEffect(() => {
-    const syncEntitlements = () => setEntitlements(StorageService.getEntitlements());
+    const syncEntitlements = () => {
+      setEntitlements(StorageService.getEntitlements());
+      setQrPerms({
+        upload: StorageService.hasCurrentActorQrPermission('uploadQrPhotosAndItems'),
+        edit: StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems'),
+        del: StorageService.hasCurrentActorQrPermission('deleteQrPhotosAndItems'),
+      });
+    };
     window.addEventListener('brivu_subscription_changed', syncEntitlements);
     window.addEventListener('brivu_auth_changed', syncEntitlements);
     window.addEventListener('brivu_data_refreshed', syncEntitlements);
@@ -205,6 +220,10 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
       qrBoxBorderColor: string;
     }
   ) => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit QR styling.');
+      return;
+    }
     if (itemId === 'all') {
       setAllQrColors({
         darkColor: updates.qrDarkColor,
@@ -287,6 +306,10 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
   }, [activeUrl, activeDarkColor, activeLightColor, activeEyeColor]);
 
   const handleOpenCreateModal = () => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to add events or upload QR photos.');
+      return;
+    }
     setEditingItem(null);
     setFormTitle(`${business.name || 'Business'} Event`);
     setFormStartDate('');
@@ -310,6 +333,10 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
   };
 
   const handleOpenEditModal = (item: EventQrItem) => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit events or QR details.');
+      return;
+    }
     setEditingItem(item);
     setFormTitle(item.title);
     setFormStartDate(item.startDate || (item.eventDate ? item.eventDate.split('T')[0] : ''));
@@ -343,6 +370,11 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to upload QR photos.');
+      if (e.target) e.target.value = '';
+      return;
+    }
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
@@ -396,10 +428,18 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
   };
 
   const handleRemovePhoto = (index: number) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR photos.');
+      return;
+    }
     setPendingDelete({ type: 'photo', index });
   };
 
   const confirmPendingPhotoRemove = (index: number) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR photos.');
+      return;
+    }
     const photoToRemove = formPhotos[index];
     if (photoToRemove) {
       CloudflareService.deleteFile(photoToRemove).catch(() => {});
@@ -410,6 +450,14 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
 
   const handleSaveForm = (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingItem && !canEditQr) {
+      showToast('You do not have permission to edit events or QR items.');
+      return;
+    }
+    if (!editingItem && !canUploadQr) {
+      showToast('You do not have permission to add events or upload QR photos.');
+      return;
+    }
     if (!formTitle.trim()) {
       showToast('Please enter an Event Title');
       return;
@@ -506,12 +554,20 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
 
   const handleDeleteItem = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete events or QR items.');
+      return;
+    }
     const itemToDelete = items.find((i) => i.id === id);
     if (!itemToDelete) return;
     setPendingDelete({ type: 'event', item: itemToDelete });
   };
 
   const confirmPendingEventDelete = async (itemToDelete: EventQrItem) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete events or QR items.');
+      return;
+    }
     const id = itemToDelete.id;
     StorageService.addDeletedEventId(id);
     const remaining = items.filter((i) => i.id !== id);
@@ -698,7 +754,7 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
             Events Requires Growth or Enterprise
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            Free and Basic plans do not include creating Events QR codes. Upgrade to Growth or Enterprise to unlock Events, automatic cloud &amp; Google Drive sync, 1 GB–100 GB storage, and higher Menu/Image and Rooms photo limits.
+            Free and Basic plans do not include creating Events QR codes. Upgrade to Growth or Enterprise to unlock Events, automatic cloud &amp; Google Drive sync, 1 GB–30 GB storage, and higher Menu/Image and Rooms photo limits.
           </p>
         </div>
         {onNavigateUpgrade && (
@@ -790,14 +846,16 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
             <span className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
               {t('select_active_event_lbl', business?.language)} ({visibleItems.length})
             </span>
-            <button
-              type="button"
-              onClick={handleOpenCreateModal}
-              className="text-xs font-extrabold text-purple-600 dark:text-purple-400 hover:underline flex items-center gap-1 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{t('add_new_event', business?.language)}</span>
-            </button>
+            {canUploadQr && (
+              <button
+                type="button"
+                onClick={handleOpenCreateModal}
+                className="text-xs font-extrabold text-purple-600 dark:text-purple-400 hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t('add_new_event', business?.language)}</span>
+              </button>
+            )}
           </div>
 
           {visibleItems.length > 0 ? (
@@ -814,24 +872,28 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
                 ))}
               </select>
 
-              {activeItem && (
+              {activeItem && (canEditQr || canDeleteQr) && (
                 <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleOpenEditModal(activeItem)}
-                    className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 transition cursor-pointer"
-                    title={t('edit_event', business?.language)}
-                  >
-                    <Edit3 className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => handleDeleteItem(activeItem.id, e)}
-                    className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition cursor-pointer"
-                    title="Delete"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {canEditQr && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditModal(activeItem)}
+                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                      title={t('edit_event', business?.language)}
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                  )}
+                  {canDeleteQr && (
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteItem(activeItem.id, e)}
+                      className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition cursor-pointer"
+                      title="Delete"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -915,16 +977,18 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
               </div>
 
               {/* Dedicated QR Code & Box Editor Button Near QR Code */}
-              <div className="mt-1 flex items-center justify-center">
-                <button
-                  type="button"
-                  onClick={() => setIsEditingQrColors(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-purple-50 dark:bg-purple-950/50 hover:bg-purple-100 dark:hover:bg-purple-900/50 text-purple-800 dark:text-purple-200 border border-purple-200 dark:border-purple-800 text-xs font-bold transition active:scale-95 shadow-xs cursor-pointer"
-                >
-                  <Palette className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                  <span>{t('qr_box_editor', business?.language)}</span>
-                </button>
-              </div>
+              {canEditQr && (
+                <div className="mt-1 flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingQrColors(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-purple-50 dark:bg-purple-950/50 hover:bg-purple-100 dark:hover:bg-purple-900/50 text-purple-800 dark:text-purple-200 border border-purple-200 dark:border-purple-800 text-xs font-bold transition active:scale-95 shadow-xs cursor-pointer"
+                  >
+                    <Palette className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                    <span>{t('qr_box_editor', business?.language)}</span>
+                  </button>
+                </div>
+              )}
 
               {!isAllSelected && activeItem?.ctaText && (
                 <span className="text-[11px] font-black uppercase tracking-wider text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/60 px-3 py-1 rounded-full border border-purple-200 dark:border-purple-800/60">
@@ -1130,7 +1194,7 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
                   </a>
                 )}
 
-                {!isAllSelected && activeItem && (
+                {!isAllSelected && activeItem && canEditQr && (
                   <button
                     type="button"
                     onClick={() => handleOpenEditModal(activeItem)}
@@ -1211,14 +1275,16 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
               {t('no_events_created_desc', business?.language)}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleOpenCreateModal}
-            className="px-4 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-600 text-white font-bold text-xs shadow-md shadow-purple-700/20 active:scale-95 transition inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{t('add_new_event', business?.language)}</span>
-          </button>
+          {canUploadQr && (
+            <button
+              type="button"
+              onClick={handleOpenCreateModal}
+              className="px-4 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-600 text-white font-bold text-xs shadow-md shadow-purple-700/20 active:scale-95 transition inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t('add_new_event', business?.language)}</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -1335,18 +1401,20 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
                   {formPhotos.map((photo, index) => (
                     <div key={index} className="relative aspect-square rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 group bg-slate-100 dark:bg-slate-800">
                       <img src={photo} alt={`Event Photo ${index + 1}`} className="w-full h-full object-cover" />
-                      <button
-                        type="button"
-                        onClick={() => handleRemovePhoto(index)}
-                        className="absolute top-1.5 right-1.5 p-1 rounded-full bg-rose-600 text-white shadow-md hover:bg-rose-700 transition cursor-pointer"
-                        title="Remove photo"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canDeleteQr && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePhoto(index)}
+                          className="absolute top-1.5 right-1.5 p-1 rounded-full bg-rose-600 text-white shadow-md hover:bg-rose-700 transition cursor-pointer"
+                          title="Remove photo"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   ))}
 
-                  {formPhotos.length < 3 && (
+                  {canUploadQr && formPhotos.length < 3 && (
                     <label className={`aspect-square rounded-2xl border-2 border-dashed border-purple-300 dark:border-purple-800/60 hover:border-purple-500 bg-purple-50/50 dark:bg-purple-950/20 flex flex-col items-center justify-center gap-1 cursor-pointer transition text-purple-600 dark:text-purple-400 ${isUploadingPhoto ? 'opacity-50 pointer-events-none' : ''}`}>
                       <input
                         type="file"

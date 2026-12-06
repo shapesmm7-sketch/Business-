@@ -155,6 +155,10 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
       qrBoxBorderColor: string;
     }
   ) => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit QR styling.');
+      return;
+    }
     if (itemId === 'all') {
       setAllQrColors({
         darkColor: updates.qrDarkColor,
@@ -241,6 +245,14 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
   }, [activeUrl, activeDarkColor, activeLightColor, activeEyeColor]);
 
   const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
+  const [qrPerms, setQrPerms] = useState(() => ({
+    upload: StorageService.hasCurrentActorQrPermission('uploadQrPhotosAndItems'),
+    edit: StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems'),
+    del: StorageService.hasCurrentActorQrPermission('deleteQrPhotosAndItems'),
+  }));
+  const canUploadQr = qrPerms.upload;
+  const canEditQr = qrPerms.edit;
+  const canDeleteQr = qrPerms.del;
   const MAX_ROOMS = entitlements.maxRooms;
   const maxRoomPhotos = entitlements.maxRoomPhotos;
   const maxPhotosPerRoom = entitlements.maxPhotosPerRoom;
@@ -265,7 +277,14 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
   const remainingTotalRoomPhotoSlots = Math.max(0, maxRoomPhotos - totalRoomPhotosWithDraft);
 
   useEffect(() => {
-    const syncEntitlements = () => setEntitlements(StorageService.getEntitlements());
+    const syncEntitlements = () => {
+      setEntitlements(StorageService.getEntitlements());
+      setQrPerms({
+        upload: StorageService.hasCurrentActorQrPermission('uploadQrPhotosAndItems'),
+        edit: StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems'),
+        del: StorageService.hasCurrentActorQrPermission('deleteQrPhotosAndItems'),
+      });
+    };
     window.addEventListener('brivu_subscription_changed', syncEntitlements);
     window.addEventListener('brivu_auth_changed', syncEntitlements);
     window.addEventListener('brivu_data_refreshed', syncEntitlements);
@@ -279,6 +298,10 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
   }, []);
 
   const handleOpenCreateModal = () => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to add rooms or upload QR photos.');
+      return;
+    }
     if (rooms.length >= MAX_ROOMS) {
       showToast(`Limit reached: Maximum ${MAX_ROOMS} rooms allowed on your plan. Please delete a room to add a new one.`);
       return;
@@ -298,6 +321,10 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
   };
 
   const handleOpenEditModal = (room: RoomQrItem) => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit rooms or QR details.');
+      return;
+    }
     setEditingRoom(room);
     setFormName(room.name || '');
     setFormPrice(room.pricePerNight ? String(room.pricePerNight) : '');
@@ -328,6 +355,11 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to upload QR photos.');
+      if (e.target) e.target.value = '';
+      return;
+    }
     const files = Array.from(e.target.files || []) as File[];
     if (files.length === 0) return;
 
@@ -407,6 +439,10 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
   };
 
   const confirmPendingPhotoRemove = (index: number) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR photos.');
+      return;
+    }
     const targetUrl = formPhotos[index];
     if (targetUrl) {
       CloudflareService.deleteFile(targetUrl).catch(() => {});
@@ -417,6 +453,14 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
 
   const handleSaveForm = (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingRoom && !canEditQr) {
+      showToast('You do not have permission to edit rooms or QR items.');
+      return;
+    }
+    if (!editingRoom && !canUploadQr) {
+      showToast('You do not have permission to add rooms or upload QR photos.');
+      return;
+    }
     if (!formName.trim()) {
       showToast('Please enter a Room Name');
       return;
@@ -502,6 +546,10 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
   };
 
   const confirmPendingRoomDelete = (roomToDelete: RoomQrItem) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete rooms or QR items.');
+      return;
+    }
     const id = roomToDelete.id;
     if (Array.isArray(roomToDelete.photos)) {
       for (const ph of roomToDelete.photos) {
@@ -648,19 +696,21 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleOpenCreateModal}
-            disabled={rooms.length >= MAX_ROOMS}
-            className={`px-4 py-2.5 rounded-xl font-black text-xs shadow-md active:scale-95 transition inline-flex items-center justify-center gap-1.5 shrink-0 ${
-              rooms.length >= MAX_ROOMS
-                ? 'bg-white/30 text-white/75 cursor-not-allowed shadow-none'
-                : 'bg-white text-emerald-700 hover:bg-emerald-50 cursor-pointer'
-            }`}
-          >
-            <Plus className="w-4 h-4" />
-            <span>{rooms.length >= MAX_ROOMS ? `Limit Reached (${MAX_ROOMS}/${MAX_ROOMS})` : 'Add Room'}</span>
-          </button>
+          {canUploadQr && (
+            <button
+              type="button"
+              onClick={handleOpenCreateModal}
+              disabled={rooms.length >= MAX_ROOMS}
+              className={`px-4 py-2.5 rounded-xl font-black text-xs shadow-md active:scale-95 transition inline-flex items-center justify-center gap-1.5 shrink-0 ${
+                rooms.length >= MAX_ROOMS
+                  ? 'bg-white/30 text-white/75 cursor-not-allowed shadow-none'
+                  : 'bg-white text-emerald-700 hover:bg-emerald-50 cursor-pointer'
+              }`}
+            >
+              <Plus className="w-4 h-4" />
+              <span>{rooms.length >= MAX_ROOMS ? `Limit Reached (${MAX_ROOMS}/${MAX_ROOMS})` : 'Add Room'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -713,19 +763,21 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
             <span className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Select Room ({rooms.length}/{MAX_ROOMS})
             </span>
-            <button
-              type="button"
-              onClick={handleOpenCreateModal}
-              disabled={rooms.length >= MAX_ROOMS}
-              className={`text-xs font-extrabold flex items-center gap-1 ${
-                rooms.length >= MAX_ROOMS
-                  ? 'text-slate-400 cursor-not-allowed'
-                  : 'text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer'
-              }`}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{rooms.length >= MAX_ROOMS ? `Limit (${MAX_ROOMS}/${MAX_ROOMS})` : 'Add Room'}</span>
-            </button>
+            {canUploadQr && (
+              <button
+                type="button"
+                onClick={handleOpenCreateModal}
+                disabled={rooms.length >= MAX_ROOMS}
+                className={`text-xs font-extrabold flex items-center gap-1 ${
+                  rooms.length >= MAX_ROOMS
+                    ? 'text-slate-400 cursor-not-allowed'
+                    : 'text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer'
+                }`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{rooms.length >= MAX_ROOMS ? `Limit (${MAX_ROOMS}/${MAX_ROOMS})` : 'Add Room'}</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2 min-w-0 w-full">
@@ -741,24 +793,28 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
               ))}
             </select>
 
-            {activeRoom && (
+            {activeRoom && (canEditQr || canDeleteQr) && (
               <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleOpenEditModal(activeRoom)}
-                  className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 transition cursor-pointer"
-                  title="Edit Room"
-                >
-                  <Edit3 className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPendingDelete({ type: 'room', item: activeRoom })}
-                  className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition cursor-pointer"
-                  title="Delete Room"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {canEditQr && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditModal(activeRoom)}
+                    className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                    title="Edit Room"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                  </button>
+                )}
+                {canDeleteQr && (
+                  <button
+                    type="button"
+                    onClick={() => setPendingDelete({ type: 'room', item: activeRoom })}
+                    className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition cursor-pointer"
+                    title="Delete Room"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -836,14 +892,16 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setIsEditingQrColors(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-xs font-bold transition active:scale-95 shadow-xs cursor-pointer"
-                >
-                  <Palette className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  <span>{t('qr_box_editor', business?.language) || 'Customize QR Colors'}</span>
-                </button>
+                {canEditQr && (
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingQrColors(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-xs font-bold transition active:scale-95 shadow-xs cursor-pointer"
+                  >
+                    <Palette className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>{t('qr_box_editor', business?.language) || 'Customize QR Colors'}</span>
+                  </button>
+                )}
               </div>
 
               {/* Right Column: Info & Actions */}
@@ -1011,19 +1069,21 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                 <BedDouble className="w-4 h-4 text-emerald-600" />
                 <span>Your Rooms ({rooms.length}/{MAX_ROOMS} · {totalUsedRoomPhotos}/{maxRoomPhotos} photos)</span>
               </h3>
-              <button
-                type="button"
-                onClick={handleOpenCreateModal}
-                disabled={rooms.length >= MAX_ROOMS}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition ${
-                  rooms.length >= MAX_ROOMS
-                    ? 'bg-slate-200 dark:bg-slate-700 text-slate-400 cursor-not-allowed'
-                    : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
-                }`}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{rooms.length >= MAX_ROOMS ? `Limit (${MAX_ROOMS}/${MAX_ROOMS})` : 'Add Room'}</span>
-              </button>
+              {canUploadQr && (
+                <button
+                  type="button"
+                  onClick={handleOpenCreateModal}
+                  disabled={rooms.length >= MAX_ROOMS}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition ${
+                    rooms.length >= MAX_ROOMS
+                      ? 'bg-slate-200 dark:bg-slate-700 text-slate-400 cursor-not-allowed'
+                      : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{rooms.length >= MAX_ROOMS ? `Limit (${MAX_ROOMS}/${MAX_ROOMS})` : 'Add Room'}</span>
+                </button>
+              )}
             </div>
 
             <div className="space-y-3">
@@ -1096,24 +1156,30 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex sm:flex-col items-center justify-end gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEditModal(rm)}
-                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      <span>Edit</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPendingDelete({ type: 'room', item: rm })}
-                      className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1 hover:bg-rose-100 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete</span>
-                    </button>
-                  </div>
+                  {(canEditQr || canDeleteQr) && (
+                    <div className="flex sm:flex-col items-center justify-end gap-1.5 shrink-0">
+                      {canEditQr && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditModal(rm)}
+                          className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                      {canDeleteQr && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingDelete({ type: 'room', item: rm })}
+                          className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1 hover:bg-rose-100 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -1130,14 +1196,16 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
               Host your room photos and prices for hotels, restaurants, bars, lodges, apartments, or Airbnb and generate a scannable QR code or online link so guests can view them easily.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleOpenCreateModal}
-            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 active:scale-95 transition inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add First Room</span>
-          </button>
+          {canUploadQr && (
+            <button
+              type="button"
+              onClick={handleOpenCreateModal}
+              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 active:scale-95 transition inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add First Room</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -1263,20 +1331,26 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                           className="relative group aspect-square rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
                         >
                           <img src={ph} alt={`Room Photo ${idx + 1}`} className="w-full h-full object-cover" />
-                          <button
-                            type="button"
-                            onClick={() => setPendingDelete({ type: 'photo', index: idx })}
-                            className="absolute top-1 right-1 p-1 rounded-full bg-rose-600 text-white shadow-sm cursor-pointer"
-                            title="Remove Photo"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
+                          {canDeleteQr && (
+                            <button
+                              type="button"
+                              onClick={() => setPendingDelete({ type: 'photo', index: idx })}
+                              className="absolute top-1 right-1 p-1 rounded-full bg-rose-600 text-white shadow-sm cursor-pointer"
+                              title="Remove Photo"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
                   )}
 
-                  {formPhotos.length < maxPhotosPerRoom && remainingTotalRoomPhotoSlots > 0 ? (
+                  {!canUploadQr ? (
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2">
+                      Photo upload permission is disabled for your role.
+                    </p>
+                  ) : formPhotos.length < maxPhotosPerRoom && remainingTotalRoomPhotoSlots > 0 ? (
                     <label className="flex items-center justify-center gap-2 p-3.5 rounded-xl border-2 border-dashed border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold cursor-pointer transition">
                       {isUploadingPhoto ? (
                         <>

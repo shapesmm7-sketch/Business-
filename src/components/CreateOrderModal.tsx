@@ -197,7 +197,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
   const [orderKind, setOrderKind] = useState<OrderKind>('menu');
   const [orderType, setOrderType] = useState<OrderType>(() =>
-    editingOrder?.orderType || getDefaultOrderTypeForVenue(effectiveVenue)
+    editingOrder?.orderType === 'room_service'
+      ? 'dine_in'
+      : editingOrder?.orderType || getDefaultOrderTypeForVenue(effectiveVenue)
   );
   const [branchId, setBranchId] = useState<string>('');
   const [assignmentMode, setAssignmentMode] = useState<OrderAssignmentMode>('individual');
@@ -296,15 +298,28 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       const kind: OrderKind =
         editingOrder.orderKind === 'room' || editingOrder.orderType === 'room_booking' ? 'room' : 'menu';
       setOrderKind(kind);
-      setOrderType(editingOrder.orderType);
+      setOrderType(
+        kind === 'menu' && editingOrder.orderType === 'room_service'
+          ? 'dine_in'
+          : editingOrder.orderType
+      );
       setBranchId(editingOrder.branchId || '');
       setAssignmentMode(editingOrder.assignmentMode || 'individual');
       setAssignedAttendantId(editingOrder.assignedAttendantId || '');
       setCustomerId(editingOrder.customerId || '');
       setCustomerName(editingOrder.customerName || '');
       setCustomerPhone(editingOrder.customerPhone || '');
-      setTableNumber(editingOrder.tableNumber || '');
-      setRoomNumber(editingOrder.roomNumber || editingOrder.roomBooking?.roomNumber || '');
+      setTableNumber(
+        editingOrder.tableNumber ||
+          (kind === 'menu'
+            ? (editingOrder.roomNumber || '').replace(/^(?:room|rm)\s+/i, '').trim()
+            : '')
+      );
+      setRoomNumber(
+        kind === 'room'
+          ? editingOrder.roomNumber || editingOrder.roomBooking?.roomNumber || ''
+          : ''
+      );
       setDeliveryAddress(editingOrder.deliveryAddress || '');
       setDiscountAmount(editingOrder.discountAmount ? String(editingOrder.discountAmount) : '');
       setAdditionalCharges(editingOrder.additionalCharges ? String(editingOrder.additionalCharges) : '');
@@ -695,7 +710,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     }
 
     let roomBookingPayload: RoomBookingDetails | undefined;
-    let finalRoomNumber = orderType === 'room_service' ? roomNumber.trim() || undefined : undefined;
+    let finalRoomNumber: string | undefined = undefined;
+    const resolvedOrderType: OrderType =
+      orderKind === 'room'
+        ? 'room_booking'
+        : orderType === 'room_service'
+        ? 'dine_in'
+        : orderType;
 
     if (orderKind === 'room') {
       const targetRoomNum = selectedRoomObj?.roomNumber || roomNumber.trim();
@@ -738,7 +759,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       const payload = {
         venueType: effectiveVenue,
         orderKind,
-        orderType: orderKind === 'room' ? ('room_booking' as OrderType) : orderType,
+        orderType: resolvedOrderType,
         branchId: chosenBranch?.id || (actorCtx?.branchId && actorCtx.branchId !== 'all' ? actorCtx.branchId : undefined),
         branchName: chosenBranch?.name || actorCtx?.branchName,
         assignmentMode,
@@ -748,12 +769,12 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         customerName: customerName.trim() || undefined,
         customerPhone: customerPhone.trim() || undefined,
         tableNumber:
-          orderKind === 'menu' && (orderType === 'dine_in' || orderType === 'bar_counter')
+          orderKind === 'menu' && (resolvedOrderType === 'dine_in' || resolvedOrderType === 'bar_counter')
             ? tableNumber.trim() || undefined
             : undefined,
         roomNumber: finalRoomNumber,
         deliveryAddress:
-          orderKind === 'menu' && orderType === 'delivery' ? deliveryAddress.trim() || undefined : undefined,
+          orderKind === 'menu' && resolvedOrderType === 'delivery' ? deliveryAddress.trim() || undefined : undefined,
         roomBooking: roomBookingPayload,
         items: lines.map((l) => ({
           productId: l.productId,
@@ -1119,45 +1140,30 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   {effectiveVenue} Mode
                 </span>
               </div>
-
-
-
-              {activeOrderTypeMeta?.locationField === 'roomNumber' && (
-                <div className="space-y-2 pt-1">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                    {activeOrderTypeMeta.locationLabel} <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={roomNumber}
-                    onChange={(e) => setRoomNumber(e.target.value)}
-                    placeholder={activeOrderTypeMeta.locationPlaceholder}
-                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                  />
-                  {businessRooms.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {businessRooms.slice(0, 10).map((room) => {
-                        const selected =
-                          roomNumber.trim().toLowerCase() === room.roomNumber.trim().toLowerCase();
-                        return (
-                          <button
-                            key={room.id}
-                            type="button"
-                            onClick={() => setRoomNumber(room.roomNumber)}
-                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
-                              selected
-                                ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                            }`}
-                          >
-                            Room {room.roomNumber}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {orderTypeOptions
+                  .filter((opt) => opt.id !== 'room_booking' && opt.id !== 'room_service')
+                  .map((opt) => {
+                    const active = orderType === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setOrderType(opt.id);
+                          setFormError(null);
+                        }}
+                        className={`min-h-[38px] px-3 py-2 rounded-xl border text-xs font-extrabold transition cursor-pointer ${
+                          active
+                            ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-xs'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+              </div>
 
               {activeOrderTypeMeta?.locationField === 'tableNumber' && (
                 <div className="space-y-1.5 pt-1">

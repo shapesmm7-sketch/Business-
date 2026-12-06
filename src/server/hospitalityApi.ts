@@ -15,12 +15,14 @@ import {
   OrderPermissionKey,
   OrderRefundEntry,
   StaffOrderPermissions,
+  StaffQrPermissions,
   WorkerAllowedPages,
 } from '../types';
 import {
   DEFAULT_WORKER_ALLOWED_PAGES,
   FULL_OWNER_ALLOWED_PAGES,
   FULL_OWNER_ORDER_PERMISSIONS,
+  FULL_QR_ACCESS_PERMISSIONS,
   calculateOrderTotals,
   calculateRoomBookingCharge,
   canTransitionOrderStatus,
@@ -29,8 +31,18 @@ import {
   isOrderPreparingOrLater,
   resolveItemDepartment,
   resolveWorkerAllowedPages,
+  resolveWorkerQrPermissions,
 } from '../utils/orderHelpers';
 import { roundCurrency } from '../utils/unitConversion';
+import {
+  buildDeterministicOrderNotificationId,
+  buildLiveOrderNotificationPayload,
+  getKampalaDateRangeUtcBounds,
+  getKampalaMonthStartUtcIso,
+  getKampalaYearMonth,
+  getOrderNotificationTag,
+  isImportantOrderStatusEvent,
+} from '../utils/notificationHelpers';
 
 export interface HospitalitySharedDeps {
   corsHeaders: Record<string, string>;
@@ -43,6 +55,16 @@ export interface HospitalitySharedDeps {
   parseDeviceLabel: (ua?: string | null) => string;
   sessionInactivityMs: number;
   sessionMaxAgeMs: number;
+  sendPushNotifications?: (params: {
+    db: any;
+    ownerEmail: string;
+    recipientIds: string[];
+    title: string;
+    body: string;
+    order: BusinessOrder;
+    statusLabel: string;
+    tag: string;
+  }) => Promise<void>;
 }
 
 export interface ActorContext {
@@ -58,6 +80,7 @@ export interface ActorContext {
   departmentIds: string[];
   permissions: StaffOrderPermissions;
   allowedPages: WorkerAllowedPages;
+  qrPermissions: StaffQrPermissions;
   worker?: BusinessWorker;
 }
 
@@ -240,6 +263,21 @@ export async function ensureHospitalityD1Tables(db: any, executeD1Batch: Hospita
           )
         `),
         db.prepare(`CREATE INDEX IF NOT EXISTS idx_order_notif_user_created ON order_notifications(user_email, created_at)`),
+        db.prepare(`
+          CREATE TABLE IF NOT EXISTS push_device_tokens (
+            device_id TEXT PRIMARY KEY,
+            user_email TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            branch_id TEXT,
+            token TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            device_label TEXT,
+            enabled INTEGER DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_push_tokens_owner_actor ON push_device_tokens(user_email, actor_id, enabled)`),
       ];
 
       await executeD1Batch(db, statements, 25);
@@ -280,6 +318,20 @@ export async function ensureHospitalityD1Tables(db: any, executeD1Batch: Hospita
         `ALTER TABLE order_items ADD COLUMN category_name TEXT`,
         `ALTER TABLE order_items ADD COLUMN official_unit_price REAL`,
         `ALTER TABLE order_items ADD COLUMN is_room_charge INTEGER DEFAULT 0`,
+        `ALTER TABLE order_activity_logs ADD COLUMN previous_status TEXT`,
+        `ALTER TABLE order_activity_logs ADD COLUMN new_status TEXT`,
+        `ALTER TABLE order_activity_logs ADD COLUMN branch_id TEXT`,
+        `ALTER TABLE order_activity_logs ADD COLUMN idempotency_key TEXT`,
+        `ALTER TABLE order_notifications ADD COLUMN recipient_id TEXT`,
+        `ALTER TABLE order_notifications ADD COLUMN recipient_name TEXT`,
+        `ALTER TABLE order_notifications ADD COLUMN recipient_role TEXT`,
+        `ALTER TABLE order_notifications ADD COLUMN order_status TEXT`,
+        `ALTER TABLE order_notifications ADD COLUMN previous_status TEXT`,
+        `ALTER TABLE order_notifications ADD COLUMN branch_name TEXT`,
+        `ALTER TABLE order_notifications ADD COLUMN is_read INTEGER DEFAULT 0`,
+        `ALTER TABLE order_notifications ADD COLUMN read_at TEXT`,
+        `ALTER TABLE order_notifications ADD COLUMN last_event_key TEXT`,
+        `ALTER TABLE order_notifications ADD COLUMN updated_at TEXT`,
       ];
 
       for (const sql of alterStatements) {
@@ -290,9 +342,41 @@ export async function ensureHospitalityD1Tables(db: any, executeD1Batch: Hospita
         }
       }
 
+      // Safely deduplicate legacy pre-upgrade order_notifications rows before applying unique index
+      try {
+        const legacyRowsRes: any = await db
+          .prepare(`SELECT id, user_email, order_id, created_at FROM order_notifications WHERE recipient_id IS NULL ORDER BY created_at DESC`)
+          .all()
+          .catch(() => ({ results: [] }));
+        const seenLegacy = new Set<string>();
+        const deleteIds: string[] = [];
+        for (const lr of legacyRowsRes?.results || []) {
+          const key = `${String(lr.user_email || '').toLowerCase()}::${String(lr.order_id || '')}`;
+          if (seenLegacy.has(key)) {
+            deleteIds.push(String(lr.id));
+          } else {
+            seenLegacy.add(key);
+            await db
+              .prepare(`UPDATE order_notifications SET recipient_id = 'owner', updated_at = COALESCE(updated_at, created_at) WHERE id = ?`)
+              .bind(lr.id)
+              .run()
+              .catch(() => {});
+          }
+        }
+        for (const did of deleteIds) {
+          await db.prepare(`DELETE FROM order_notifications WHERE id = ?`).bind(did).run().catch(() => {});
+        }
+      } catch {
+        // Ignore legacy migration note
+      }
+
       try {
         await db.prepare(`CREATE INDEX IF NOT EXISTS idx_orders_client_req ON orders(user_email, client_request_id)`).run();
         await db.prepare(`CREATE INDEX IF NOT EXISTS idx_orders_branch ON orders(user_email, branch_id, updated_at)`).run();
+        await db.prepare(`CREATE INDEX IF NOT EXISTS idx_order_notif_user_updated ON order_notifications(user_email, updated_at)`).run();
+        await db.prepare(`CREATE INDEX IF NOT EXISTS idx_order_notif_updated_at ON order_notifications(updated_at)`).run();
+        await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_order_notif_unique_recipient ON order_notifications(user_email, order_id, recipient_id) WHERE recipient_id IS NOT NULL`).run();
+        await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_order_logs_idempotency ON order_activity_logs(user_email, order_id, idempotency_key) WHERE idempotency_key IS NOT NULL`).run();
       } catch {
         // Ignore index note
       }
@@ -379,6 +463,7 @@ export function parseWorkerRow(row: any): BusinessWorker {
     orderPermissions,
     guestPermissions,
     allowedPages: resolveWorkerAllowedPages({ allowedPages: embedded.allowedPages }),
+    qrPermissions: resolveWorkerQrPermissions({ allowedPages: embedded.allowedPages, qrPermissions: embedded.qrPermissions }),
     createdAt: embedded.createdAt || String(row?.updated_at || new Date().toISOString()),
     updatedAt: String(row?.updated_at || embedded.updatedAt || new Date().toISOString()),
   };
@@ -464,6 +549,7 @@ export async function resolveActorContext(
       departmentIds: Array.isArray(worker.departmentIds) ? worker.departmentIds : [],
       permissions: worker.orderPermissions || getRolePresetPermissions(worker.role),
       allowedPages: resolveWorkerAllowedPages(worker),
+      qrPermissions: resolveWorkerQrPermissions(worker),
       worker,
     };
   }
@@ -498,6 +584,7 @@ export async function resolveActorContext(
     departmentIds: [],
     permissions: FULL_OWNER_ORDER_PERMISSIONS,
     allowedPages: FULL_OWNER_ALLOWED_PAGES,
+    qrPermissions: FULL_QR_ACCESS_PERMISSIONS,
   };
 }
 
@@ -561,6 +648,17 @@ function getDefaultDepartments(ownerNow: string): BusinessDepartment[] {
   ];
 }
 
+export function getDefaultMenuCategories(nowIso: string): MenuCategory[] {
+  return [
+    { id: 'mcat-meals', name: 'Meals & Food', kind: 'food', sortOrder: 1, defaultDepartmentId: 'dept-kitchen', isActive: true, createdAt: nowIso, updatedAt: nowIso },
+    { id: 'mcat-soft-drinks', name: 'Drinks', kind: 'non_alcoholic_drink', sortOrder: 2, defaultDepartmentId: 'dept-bar', isActive: true, createdAt: nowIso, updatedAt: nowIso },
+    { id: 'mcat-alcohol', name: 'Beer & Cider', kind: 'alcoholic_drink', sortOrder: 3, defaultDepartmentId: 'dept-bar', isActive: true, createdAt: nowIso, updatedAt: nowIso },
+    { id: 'mcat-wines-liquors', name: 'Wines & Liquors', kind: 'alcoholic_drink', sortOrder: 4, defaultDepartmentId: 'dept-bar', isActive: true, createdAt: nowIso, updatedAt: nowIso },
+    { id: 'mcat-cocktails', name: 'Cocktails & Mocktails', kind: 'alcoholic_drink', sortOrder: 5, defaultDepartmentId: 'dept-bar', isActive: true, createdAt: nowIso, updatedAt: nowIso },
+    { id: 'mcat-snacks', name: 'Desserts & Sweets', kind: 'snack', sortOrder: 6, defaultDepartmentId: 'dept-kitchen', isActive: true, createdAt: nowIso, updatedAt: nowIso },
+  ];
+}
+
 export async function loadBusinessConfig(db: any, ownerEmail: string): Promise<{
   branches: BusinessBranch[];
   departments: BusinessDepartment[];
@@ -586,33 +684,34 @@ export async function loadBusinessConfig(db: any, ownerEmail: string): Promise<{
   if (rawDeptRows.length === 0) {
     departments = getDefaultDepartments(new Date().toISOString());
   }
-  let menuCategories: MenuCategory[] = (catRows?.results || []).map((r: any) => safeParseJson(r.category_json, null)).filter(Boolean);
+  const nowIso = new Date().toISOString();
+  const rawCatRows = catRows?.results || [];
+  const hasMenuSeededMarker = rawCatRows.some((r: any) => safeParseJson<any>(r.category_json, null)?._seededMarker);
+  let menuCategories: MenuCategory[] = rawCatRows
+    .map((r: any) => safeParseJson<any>(r.category_json, null))
+    .filter((c: any) => c && !c._seededMarker);
   if (menuCategories.length > 0) {
     const legacyRename: Record<string, { legacyNames: string[]; nextName: string; sortOrder: number }> = {
       'mcat-soft-drinks': { legacyNames: ['soda, water & juice'], nextName: 'Drinks', sortOrder: 2 },
       'mcat-alcohol': { legacyNames: ['beer, wine & spirits'], nextName: 'Beer & Cider', sortOrder: 3 },
       'mcat-snacks': { legacyNames: ['snacks & breakfast'], nextName: 'Desserts & Sweets', sortOrder: 6 },
     };
-    let migratedAny = false;
     menuCategories = menuCategories.map((c) => {
       const rule = legacyRename[c.id];
       if (rule && rule.legacyNames.includes(String(c.name || '').trim().toLowerCase())) {
-        migratedAny = true;
         return { ...c, name: rule.nextName, sortOrder: rule.sortOrder };
       }
       return c;
     });
-    if (migratedAny) {
-      const nowIso = new Date().toISOString();
-      const catIds = new Set(menuCategories.map((c) => c.id));
-      if (!catIds.has('mcat-wines-liquors')) {
-        menuCategories.push({ id: 'mcat-wines-liquors', name: 'Wines & Liquors', kind: 'alcoholic_drink', sortOrder: 4, defaultDepartmentId: 'dept-bar', isActive: true, createdAt: nowIso, updatedAt: nowIso });
+  }
+  if (!hasMenuSeededMarker) {
+    const existingIds = new Set(menuCategories.map((c) => c.id));
+    for (const defCat of getDefaultMenuCategories(nowIso)) {
+      if (!existingIds.has(defCat.id)) {
+        menuCategories.push(defCat);
       }
-      if (!catIds.has('mcat-cocktails')) {
-        menuCategories.push({ id: 'mcat-cocktails', name: 'Cocktails & Mocktails', kind: 'alcoholic_drink', sortOrder: 5, defaultDepartmentId: 'dept-bar', isActive: true, createdAt: nowIso, updatedAt: nowIso });
-      }
-      menuCategories.sort((a, b) => (a.sortOrder || 99) - (b.sortOrder || 99));
     }
+    menuCategories.sort((a, b) => (a.sortOrder || 99) - (b.sortOrder || 99));
   }
   const menuItems = (itemRows?.results || []).map((r: any) => safeParseJson(r.item_json, null)).filter(Boolean);
   const rooms = (roomRows?.results || []).map((r: any) => safeParseJson(r.room_json, null)).filter(Boolean);
@@ -812,8 +911,45 @@ async function appendOrderActivity(
   actor: ActorContext,
   action: string,
   summary: string,
-  details?: Record<string, any>
+  details?: Record<string, any>,
+  opts?: {
+    previousStatus?: string;
+    newStatus?: string;
+    idempotencyKey?: string;
+  }
 ): Promise<OrderActivityEntry> {
+  const newStatus = opts?.newStatus ?? order.status;
+  const previousStatus = opts?.previousStatus;
+  const idempotencyKey = opts?.idempotencyKey;
+
+  if (idempotencyKey) {
+    const existingLocal = (order.activityHistory || []).find((a) => a.idempotencyKey === idempotencyKey);
+    if (existingLocal) {
+      return existingLocal;
+    }
+    const existingRow: any = await db
+      .prepare(`SELECT id, created_at FROM order_activity_logs WHERE LOWER(user_email) = ? AND order_id = ? AND idempotency_key = ? LIMIT 1`)
+      .bind(ownerEmail, order.id, idempotencyKey)
+      .first()
+      .catch(() => null);
+    if (existingRow?.id) {
+      return {
+        id: String(existingRow.id),
+        at: String(existingRow.created_at || new Date().toISOString()),
+        action,
+        summary,
+        actorId: actor.actorId,
+        actorName: actor.actorName,
+        actorRole: actor.actorRole,
+        previousStatus,
+        newStatus,
+        branchId: order.branchId,
+        idempotencyKey,
+        details: { ...(details || {}), previousStatus, newStatus },
+      };
+    }
+  }
+
   const entry: OrderActivityEntry = {
     id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     at: new Date().toISOString(),
@@ -822,13 +958,19 @@ async function appendOrderActivity(
     actorId: actor.actorId,
     actorName: actor.actorName,
     actorRole: actor.actorRole,
-    details,
+    previousStatus,
+    newStatus,
+    branchId: order.branchId,
+    idempotencyKey,
+    details: { ...(details || {}), previousStatus, newStatus },
   };
   order.activityHistory = [...(order.activityHistory || []), entry];
   await db
     .prepare(
-      `INSERT INTO order_activity_logs (id, order_id, user_email, action, summary, actor_id, actor_name, actor_role, details_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO order_activity_logs (
+         id, order_id, user_email, action, summary, actor_id, actor_name, actor_role,
+         previous_status, new_status, branch_id, idempotency_key, details_json, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       entry.id,
@@ -839,7 +981,11 @@ async function appendOrderActivity(
       actor.actorId,
       actor.actorName,
       actor.actorRole,
-      details ? JSON.stringify(details) : null,
+      previousStatus || null,
+      newStatus || null,
+      order.branchId || null,
+      idempotencyKey || null,
+      entry.details ? JSON.stringify(entry.details) : null,
       entry.at
     )
     .run()
@@ -847,36 +993,325 @@ async function appendOrderActivity(
   return entry;
 }
 
-async function emitOrderNotification(
+interface ResolvedNotificationRecipient {
+  recipientId: string;
+  recipientName: string;
+  recipientRole: string;
+}
+
+function resolveAuthorizedOrderRecipients(params: {
+  workers: BusinessWorker[];
+  ownerName: string;
+  order: BusinessOrder;
+  extraWorkerIds?: string[];
+  extraDepartmentIds?: string[];
+  includeVerifiers?: boolean;
+}): ResolvedNotificationRecipient[] {
+  const { workers, ownerName, order, extraWorkerIds = [], extraDepartmentIds = [], includeVerifiers = false } = params;
+  const map = new Map<string, ResolvedNotificationRecipient>();
+
+  map.set('owner', {
+    recipientId: 'owner',
+    recipientName: ownerName || 'Owner / Admin',
+    recipientRole: 'Owner',
+  });
+
+  const targetDeptSet = new Set<string>([
+    ...((order.departmentTasks || []).map((t) => t.departmentId).filter(Boolean)),
+    ...extraDepartmentIds.filter(Boolean),
+  ]);
+
+  const directWorkerSet = new Set<string>(
+    [
+      order.createdByWorkerId,
+      order.staffId,
+      order.assignedAttendantId,
+      order.claimedByWorkerId,
+      ...(order.departmentTasks || []).map((t) => t.claimedByWorkerId),
+      ...extraWorkerIds,
+    ].filter((id): id is string => Boolean(id && id !== 'owner'))
+  );
+
+  for (const w of workers || []) {
+    if (!w || !w.id || w.isActive === false) continue;
+    // Branch restriction check
+    if (order.branchId && w.branchId && w.branchId !== 'all' && w.branchId !== order.branchId) {
+      continue;
+    }
+
+    const perms = w.orderPermissions || getRolePresetPermissions(w.role);
+    const isDirect = directWorkerSet.has(w.id);
+    const inTargetDept =
+      Array.isArray(w.departmentIds) &&
+      w.departmentIds.some((d) => targetDeptSet.has(d)) &&
+      Boolean(perms.viewDepartmentOrders || perms.viewOrders || perms.viewAllOrders || perms.acceptOrders || perms.prepareItems);
+    const isVerifier =
+      includeVerifiers && Boolean(perms.confirmPaymentVerification || perms.completePayments);
+    const isBranchManager = Boolean(perms.viewAllOrders);
+
+    if (isDirect || inTargetDept || isVerifier || isBranchManager) {
+      map.set(w.id, {
+        recipientId: w.id,
+        recipientName: w.name || 'Staff',
+        recipientRole: w.role || 'Staff',
+      });
+    }
+  }
+
+  return Array.from(map.values());
+}
+
+/**
+ * Maintains ONE updatable in-app notification per (ownerEmail, orderId, recipientId).
+ * Reuses & updates the existing record across status transitions without creating duplicate rows.
+ */
+async function upsertOrderNotificationsForOrder(
   db: any,
   ownerEmail: string,
-  notif: Omit<OrderNotificationItem, 'id' | 'createdAt'>
-): Promise<OrderNotificationItem> {
-  const full: OrderNotificationItem = {
-    ...notif,
-    id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    createdAt: new Date().toISOString(),
-  };
-  await db
+  actor: ActorContext,
+  order: BusinessOrder,
+  eventType: OrderNotificationItem['eventType'],
+  options?: {
+    previousStatus?: string;
+    reason?: string;
+    departmentName?: string;
+    forwardTargetName?: string;
+    extraWorkerIds?: string[];
+    extraDepartmentIds?: string[];
+    includeVerifiers?: boolean;
+    unresolvedRouting?: boolean;
+    cfg?: { workers: BusinessWorker[]; branches: BusinessBranch[] };
+    ctx?: any;
+    deps?: HospitalitySharedDeps;
+  }
+): Promise<OrderNotificationItem[]> {
+  const nowIso = new Date().toISOString();
+  const cfg = options?.cfg || (await loadBusinessConfig(db, ownerEmail));
+  const bizRow: any = await db
+    .prepare('SELECT business_name, owner_name FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+    .bind(ownerEmail)
+    .first()
+    .catch(() => null);
+  const businessName = String(bizRow?.business_name || 'Brivu Business').trim();
+  const ownerName = String(bizRow?.owner_name || ownerEmail.split('@')[0] || 'Owner / Admin').trim();
+  const branchObj = order.branchId ? cfg.branches.find((b) => b.id === order.branchId) : undefined;
+  const branchName = order.branchName || branchObj?.name || undefined;
+
+  const payload = buildLiveOrderNotificationPayload({
+    order,
+    eventType,
+    actorName: actor.actorName,
+    actorId: actor.actorId,
+    reason: options?.reason,
+    departmentName: options?.departmentName,
+    forwardTargetName: options?.forwardTargetName,
+    previousStatus: options?.previousStatus,
+  });
+
+  if (options?.unresolvedRouting) {
+    payload.message = `${payload.message} · Review routing rules`;
+  }
+
+  const includeVerifiers =
+    options?.includeVerifiers ||
+    order.status === 'Awaiting Payment Confirmation' ||
+    order.status === 'Served' ||
+    order.status === 'Completed';
+
+  const recipients = resolveAuthorizedOrderRecipients({
+    workers: cfg.workers,
+    ownerName,
+    order,
+    extraWorkerIds: options?.extraWorkerIds,
+    extraDepartmentIds: options?.extraDepartmentIds,
+    includeVerifiers,
+  });
+
+  const targetTag = getOrderNotificationTag(order.id);
+  const importantStatus = isImportantOrderStatusEvent(eventType, order.status);
+  const targetWorkerIds = recipients.filter((r) => r.recipientId !== 'owner').map((r) => r.recipientId);
+  const targetDepartmentIds = (order.departmentTasks || []).map((t) => t.departmentId).filter(Boolean);
+  const upserted: OrderNotificationItem[] = [];
+  const pushRecipientIds: string[] = [];
+
+  for (const recipient of recipients) {
+    const detId = buildDeterministicOrderNotificationId(ownerEmail, order.id, recipient.recipientId);
+    const existingRow: any = await db
+      .prepare(
+        `SELECT id, created_at, is_read, read_at, last_event_key, notification_json
+         FROM order_notifications
+         WHERE id = ? OR (LOWER(user_email) = ? AND order_id = ? AND recipient_id = ?)
+         LIMIT 1`
+      )
+      .bind(detId, ownerEmail, order.id, recipient.recipientId)
+      .first()
+      .catch(() => null);
+
+    const existingJson = existingRow?.notification_json
+      ? safeParseJson<OrderNotificationItem | null>(existingRow.notification_json, null)
+      : null;
+    const existingCreatedAt = String(existingRow?.created_at || existingJson?.createdAt || nowIso);
+    const prevEventKey = String(existingRow?.last_event_key || existingJson?.lastEventKey || '');
+    const statusOrEventAdvanced = prevEventKey !== payload.eventKey;
+
+    let nextIsRead = false;
+    let nextReadAt: string | undefined = undefined;
+    let nextReadByActorIds: string[] = [];
+
+    if (existingRow) {
+      const wasRead = Number(existingRow.is_read) === 1 || Boolean(existingJson?.isRead) || (existingJson?.readByActorIds || []).includes(recipient.recipientId);
+      if (importantStatus && statusOrEventAdvanced && recipient.recipientId !== actor.actorId) {
+        // Meaningful status progression alerts other recipients while updating the same single row
+        nextIsRead = false;
+        nextReadAt = undefined;
+        nextReadByActorIds = [];
+      } else {
+        // Idempotent retry, same-status edit, or actor's own action preserves existing read/unread state
+        nextIsRead = wasRead;
+        nextReadAt = wasRead ? (existingRow.read_at || existingJson?.readAt || nowIso) : undefined;
+        nextReadByActorIds = wasRead ? [recipient.recipientId] : [];
+      }
+    } else {
+      // First creation for this (order, recipient): mark unread so recipient receives initial order alert
+      nextIsRead = false;
+      nextReadByActorIds = [];
+    }
+
+    const item: OrderNotificationItem = {
+      id: existingRow?.id ? String(existingRow.id) : detId,
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      eventType,
+      orderStatus: payload.orderStatus,
+      previousStatus: options?.previousStatus,
+      title: payload.title,
+      message: payload.message,
+      recipientId: recipient.recipientId,
+      recipientName: recipient.recipientName,
+      recipientRole: recipient.recipientRole,
+      targetWorkerIds,
+      targetDepartmentIds,
+      targetOwner: true,
+      branchId: order.branchId,
+      branchName,
+      businessName,
+      isRead: nextIsRead,
+      readAt: nextReadAt,
+      readByActorIds: nextReadByActorIds,
+      lastActionById: actor.actorId,
+      lastActionByName: actor.actorName,
+      lastEventKey: payload.eventKey,
+      notificationTag: targetTag,
+      createdAt: existingCreatedAt,
+      updatedAt: nowIso,
+    };
+
+    await db
+      .prepare(
+        `INSERT INTO order_notifications (
+           id, user_email, order_id, order_number, event_type, title, message,
+           branch_id, branch_name, recipient_id, recipient_name, recipient_role,
+           order_status, previous_status, is_read, read_at, last_event_key,
+           notification_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           order_number = excluded.order_number,
+           event_type = excluded.event_type,
+           title = excluded.title,
+           message = excluded.message,
+           branch_id = excluded.branch_id,
+           branch_name = excluded.branch_name,
+           recipient_id = excluded.recipient_id,
+           recipient_name = excluded.recipient_name,
+           recipient_role = excluded.recipient_role,
+           order_status = excluded.order_status,
+           previous_status = excluded.previous_status,
+           is_read = excluded.is_read,
+           read_at = excluded.read_at,
+           last_event_key = excluded.last_event_key,
+           notification_json = excluded.notification_json,
+           updated_at = excluded.updated_at`
+      )
+      .bind(
+        item.id,
+        ownerEmail,
+        order.id,
+        order.orderNumber,
+        eventType,
+        item.title,
+        item.message,
+        order.branchId || null,
+        branchName || null,
+        recipient.recipientId,
+        recipient.recipientName,
+        recipient.recipientRole,
+        payload.orderStatus,
+        options?.previousStatus || null,
+        nextIsRead ? 1 : 0,
+        nextReadAt || null,
+        payload.eventKey,
+        JSON.stringify(item),
+        existingCreatedAt,
+        nowIso
+      )
+      .run()
+      .catch(() => {});
+
+    upserted.push(item);
+    if (!nextIsRead && recipient.recipientId !== actor.actorId && statusOrEventAdvanced) {
+      pushRecipientIds.push(recipient.recipientId);
+    }
+  }
+
+  if (importantStatus && pushRecipientIds.length > 0 && options?.deps?.sendPushNotifications) {
+    const pushPromise = options.deps
+      .sendPushNotifications({
+        db,
+        ownerEmail,
+        recipientIds: pushRecipientIds,
+        title: payload.title,
+        body: payload.message,
+        order,
+        statusLabel: payload.statusLabel,
+        tag: targetTag,
+      })
+      .catch(() => {});
+    if (options?.ctx?.waitUntil) {
+      options.ctx.waitUntil(pushPromise);
+    }
+  }
+
+  return upserted;
+}
+
+/**
+ * Automatic Monthly Notification Cleanup in East Africa Time (Africa/Kampala).
+ * Deletes ONLY in-app notification records from strictly prior Kampala calendar months.
+ * NEVER touches order_activity_logs, orders, order_payments, receipts, or financial records.
+ */
+export async function cleanupMonthlyOrderNotifications(
+  db: any,
+  referenceDate: Date = new Date()
+): Promise<{ deletedCount: number; monthKey: string; cutoffUtcIso: string }> {
+  const { monthKey } = getKampalaYearMonth(referenceDate);
+  const cutoffUtcIso = getKampalaMonthStartUtcIso(referenceDate);
+  if (!db || typeof db.prepare !== 'function') {
+    return { deletedCount: 0, monthKey, cutoffUtcIso };
+  }
+  const res: any = await db
     .prepare(
-      `INSERT INTO order_notifications (id, user_email, order_id, order_number, event_type, title, message, branch_id, notification_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `DELETE FROM order_notifications
+       WHERE COALESCE(NULLIF(updated_at, ''), created_at) < ?`
     )
-    .bind(
-      full.id,
-      ownerEmail,
-      full.orderId,
-      full.orderNumber,
-      full.eventType,
-      full.title,
-      full.message,
-      full.branchId || null,
-      JSON.stringify(full),
-      full.createdAt
-    )
+    .bind(cutoffUtcIso)
     .run()
-    .catch(() => {});
-  return full;
+    .catch(() => ({ meta: { changes: 0 } }));
+
+  return {
+    deletedCount: Number(res?.meta?.changes || 0),
+    monthKey,
+    cutoffUtcIso,
+  };
 }
 
 function canActorSeeOrder(actor: ActorContext, ord: BusinessOrder): boolean {
@@ -1079,6 +1514,7 @@ export async function handleHospitalityApiRequest(
       workerPermissions: worker.orderPermissions,
       guestPermissions: worker.guestPermissions,
       allowedPages: worker.allowedPages || DEFAULT_WORKER_ALLOWED_PAGES,
+      qrPermissions: worker.qrPermissions || resolveWorkerQrPermissions(worker),
       isActive: true,
     };
 
@@ -1154,16 +1590,24 @@ export async function handleHospitalityApiRequest(
 
       let pwHash: string | null = null;
       let pwSalt: string | null = null;
-      if (typeof body?.password === 'string' && body.password.trim().length >= 4) {
-        const res = await deps.hashPasswordPBKDF2(body.password.trim());
+      if (typeof body?.password === 'string' && body.password.trim().length > 0) {
+        const trimmedPw = body.password.trim();
+        if (trimmedPw.length < 4) {
+          return jsonResp({ ok: false, error: 'Device login password must be at least 4 characters.' }, 400, cors);
+        }
+        const res = await deps.hashPasswordPBKDF2(trimmedPw);
         pwHash = res.hashHex;
         pwSalt = res.saltHex;
       }
 
       let pinHash: string | null = null;
       let pinSalt: string | null = null;
-      if (typeof body?.pin === 'string' && body.pin.trim().length >= 4) {
-        const res = await deps.hashPasswordPBKDF2(body.pin.trim());
+      if (typeof body?.pin === 'string' && body.pin.trim().length > 0) {
+        const trimmedPin = body.pin.trim();
+        if (!/^\d{4,8}$/.test(trimmedPin)) {
+          return jsonResp({ ok: false, error: 'Quick Staff PIN must be 4 to 8 digits.' }, 400, cors);
+        }
+        const res = await deps.hashPasswordPBKDF2(trimmedPin);
         pinHash = res.hashHex;
         pinSalt = res.saltHex;
       }
@@ -1179,13 +1623,15 @@ export async function handleHospitalityApiRequest(
       const finalPinHash = pinHash || existing?.pin_hash || null;
       const finalPinSalt = pinSalt || existing?.pin_salt || null;
 
+      const resolvedAllowedPages = resolveWorkerAllowedPages(workerInput);
       const workerDoc: BusinessWorker = {
         ...workerInput,
         id,
         email: cleanEmail || undefined,
         isActive,
         orderPermissions: orderPerms,
-        allowedPages: resolveWorkerAllowedPages(workerInput),
+        allowedPages: resolvedAllowedPages,
+        qrPermissions: resolveWorkerQrPermissions({ ...workerInput, allowedPages: resolvedAllowedPages }),
         passwordConfigured: Boolean(finalPwHash),
         hasPinConfigured: Boolean(finalPinHash),
         inviteStatus: workerInput.inviteStatus || (isActive ? 'active' : 'deactivated'),
@@ -1587,10 +2033,70 @@ export async function handleHospitalityApiRequest(
       return jsonResp({ ok: false, error: 'Permission denied: manageMenus required.' }, 403, cors);
     }
 
+    const ensureOwnerMenuCategoriesSeeded = async () => {
+      const ownerCatRows: any = await db
+        .prepare('SELECT id, category_json FROM menu_categories WHERE LOWER(user_email) = ?')
+        .bind(actor.ownerEmail)
+        .all()
+        .catch(() => ({ results: [] }));
+      const rows = ownerCatRows?.results || [];
+      const hasMarker = rows.some((r: any) => safeParseJson<any>(r.category_json, null)?._seededMarker);
+      if (hasMarker) return;
+
+      const existingCatIds = new Set<string>();
+      for (const r of rows) {
+        const parsed = safeParseJson<any>(r.category_json, null);
+        if (parsed?.id) existingCatIds.add(String(parsed.id));
+        if (r.id) existingCatIds.add(String(r.id));
+      }
+
+      const nowSeed = new Date().toISOString();
+      const defaults = getDefaultMenuCategories(nowSeed);
+      const stmts: any[] = [];
+      for (const defCat of defaults) {
+        if (existingCatIds.has(defCat.id) || existingCatIds.has(`${actor.ownerEmail}::${defCat.id}`)) continue;
+        stmts.push(
+          db
+            .prepare(`
+              INSERT OR IGNORE INTO menu_categories (id, user_email, name, kind, sort_order, default_department_id, is_active, category_json, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `)
+            .bind(
+              `${actor.ownerEmail}::${defCat.id}`,
+              actor.ownerEmail,
+              defCat.name,
+              defCat.kind,
+              defCat.sortOrder,
+              defCat.defaultDepartmentId || null,
+              defCat.isActive ? 1 : 0,
+              JSON.stringify(defCat),
+              defCat.createdAt,
+              defCat.updatedAt
+            )
+        );
+      }
+      stmts.push(
+        db
+          .prepare(`
+            INSERT OR IGNORE INTO menu_categories (id, user_email, name, kind, sort_order, default_department_id, is_active, category_json, created_at, updated_at)
+            VALUES (?, ?, '__seeded__', 'food', 999, NULL, 0, ?, ?, ?)
+          `)
+          .bind(
+            `${actor.ownerEmail}::__mcats_seeded__`,
+            actor.ownerEmail,
+            JSON.stringify({ _seededMarker: true }),
+            nowSeed,
+            nowSeed
+          )
+      );
+      await deps.executeD1Batch(db, stmts);
+    };
+
     if (path === '/api/menu/categories' && method === 'POST') {
       const body: any = await request.json().catch(() => ({}));
       const c = body?.category || body;
       if (!c?.name) return jsonResp({ ok: false, error: 'Category name is required.' }, 400, cors);
+      await ensureOwnerMenuCategoriesSeeded();
       const nowIso = new Date().toISOString();
       const doc: MenuCategory = {
         ...c,
@@ -1600,17 +2106,58 @@ export async function handleHospitalityApiRequest(
         createdAt: c.createdAt || nowIso,
         updatedAt: nowIso,
       };
-      await db
-        .prepare(`
-          INSERT INTO menu_categories (id, user_email, name, kind, sort_order, default_department_id, is_active, category_json, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            name = excluded.name, kind = excluded.kind, sort_order = excluded.sort_order,
-            default_department_id = excluded.default_department_id, is_active = excluded.is_active,
-            category_json = excluded.category_json, updated_at = excluded.updated_at
-        `)
-        .bind(doc.id, actor.ownerEmail, doc.name, doc.kind || 'food', doc.sortOrder, doc.defaultDepartmentId || null, doc.isActive ? 1 : 0, JSON.stringify(doc), doc.createdAt, nowIso)
-        .run();
+      const ownerRowsRes: any = await db
+        .prepare('SELECT id, category_json FROM menu_categories WHERE LOWER(user_email) = ?')
+        .bind(actor.ownerEmail)
+        .all()
+        .catch(() => ({ results: [] }));
+      const ownerRows = ownerRowsRes?.results || [];
+      const existingOwnerRow = ownerRows.find((r: any) => {
+        if (r.id === doc.id || r.id === `${actor.ownerEmail}::${doc.id}`) return true;
+        const parsed = safeParseJson<any>(r.category_json, null);
+        return parsed && !parsed._seededMarker && parsed.id === doc.id;
+      });
+      if (existingOwnerRow) {
+        await db
+          .prepare(`
+            UPDATE menu_categories
+            SET name = ?, kind = ?, sort_order = ?, default_department_id = ?, is_active = ?, category_json = ?, updated_at = ?
+            WHERE id = ? AND LOWER(user_email) = ?
+          `)
+          .bind(
+            doc.name,
+            doc.kind || 'food',
+            doc.sortOrder,
+            doc.defaultDepartmentId || null,
+            doc.isActive ? 1 : 0,
+            JSON.stringify(doc),
+            nowIso,
+            existingOwnerRow.id,
+            actor.ownerEmail
+          )
+          .run();
+      } else {
+        const globalRow: any = await db
+          .prepare('SELECT user_email FROM menu_categories WHERE id = ? LIMIT 1')
+          .bind(doc.id)
+          .first()
+          .catch(() => null);
+        const targetRowId =
+          globalRow && String(globalRow.user_email || '').toLowerCase() !== actor.ownerEmail
+            ? `${actor.ownerEmail}::${doc.id}`
+            : doc.id;
+        await db
+          .prepare(`
+            INSERT INTO menu_categories (id, user_email, name, kind, sort_order, default_department_id, is_active, category_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              name = excluded.name, kind = excluded.kind, sort_order = excluded.sort_order,
+              default_department_id = excluded.default_department_id, is_active = excluded.is_active,
+              category_json = excluded.category_json, updated_at = excluded.updated_at
+          `)
+          .bind(targetRowId, actor.ownerEmail, doc.name, doc.kind || 'food', doc.sortOrder, doc.defaultDepartmentId || null, doc.isActive ? 1 : 0, JSON.stringify(doc), doc.createdAt, nowIso)
+          .run();
+      }
       return jsonResp({ ok: true, success: true, category: doc }, 200, cors);
     }
 
@@ -1648,7 +2195,30 @@ export async function handleHospitalityApiRequest(
 
     if (path.startsWith('/api/menu/categories/') && method === 'DELETE') {
       const cid = decodeURIComponent(path.replace('/api/menu/categories/', '').trim());
-      await db.prepare('DELETE FROM menu_categories WHERE id = ? AND LOWER(user_email) = ?').bind(cid, actor.ownerEmail).run();
+      await ensureOwnerMenuCategoriesSeeded();
+      const ownerRowsRes: any = await db
+        .prepare('SELECT id, category_json FROM menu_categories WHERE LOWER(user_email) = ?')
+        .bind(actor.ownerEmail)
+        .all()
+        .catch(() => ({ results: [] }));
+      const matchingIds = (ownerRowsRes?.results || [])
+        .filter((r: any) => {
+          if (r.id === cid || r.id === `${actor.ownerEmail}::${cid}`) return true;
+          const parsed = safeParseJson<any>(r.category_json, null);
+          return parsed && !parsed._seededMarker && parsed.id === cid;
+        })
+        .map((r: any) => r.id);
+      if (matchingIds.length > 0) {
+        const delStmts = matchingIds.map((rowId: string) =>
+          db.prepare('DELETE FROM menu_categories WHERE id = ? AND LOWER(user_email) = ?').bind(rowId, actor.ownerEmail)
+        );
+        await deps.executeD1Batch(db, delStmts);
+      } else {
+        await db
+          .prepare('DELETE FROM menu_categories WHERE (id = ? OR id = ?) AND LOWER(user_email) = ?')
+          .bind(cid, `${actor.ownerEmail}::${cid}`, actor.ownerEmail)
+          .run();
+      }
       return jsonResp({ ok: true, success: true, deletedId: cid }, 200, cors);
     }
 
@@ -1770,33 +2340,196 @@ export async function handleHospitalityApiRequest(
     }
   }
 
-  // 7. Live Sync & Notifications (/api/orders/live, /api/notifications/read)
+  // 7. Live Sync, Read/Unread Sync, Push Token Registration & Notification Export
+  if (path === '/api/notifications/push-token' && method === 'POST') {
+    const actor = await resolveActorContext(request, db, deps, ctx);
+    if (isActorError(actor)) return jsonResp({ ok: false, expired: actor.expired, error: actor.error }, actor.status, cors);
+    const body: any = await request.json().catch(() => ({}));
+    const deviceId = String(body?.deviceId || '').trim();
+    const token = String(body?.token || '').trim();
+    const platform = String(body?.platform || 'web').trim().slice(0, 24);
+    const deviceLabel = String(body?.deviceLabel || deps.parseDeviceLabel(request.headers.get('User-Agent'))).slice(0, 120);
+    if (!deviceId || !token) {
+      return jsonResp({ ok: false, error: 'deviceId and token are required.' }, 400, cors);
+    }
+    const nowIso = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT INTO push_device_tokens (device_id, user_email, actor_id, branch_id, token, platform, device_label, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+         ON CONFLICT(device_id) DO UPDATE SET
+           user_email = excluded.user_email,
+           actor_id = excluded.actor_id,
+           branch_id = excluded.branch_id,
+           token = excluded.token,
+           platform = excluded.platform,
+           device_label = excluded.device_label,
+           enabled = 1,
+           updated_at = excluded.updated_at`
+      )
+      .bind(deviceId, actor.ownerEmail, actor.actorId, actor.branchId || null, token, platform, deviceLabel, nowIso, nowIso)
+      .run()
+      .catch(() => {});
+    return jsonResp({ ok: true, success: true }, 200, cors);
+  }
+
+  if (path === '/api/notifications/push-token/disable' && method === 'POST') {
+    const actor = await resolveActorContext(request, db, deps, ctx);
+    if (isActorError(actor)) return jsonResp({ ok: false, expired: actor.expired, error: actor.error }, actor.status, cors);
+    const body: any = await request.json().catch(() => ({}));
+    const deviceId = String(body?.deviceId || '').trim();
+    if (deviceId) {
+      await db
+        .prepare(`UPDATE push_device_tokens SET enabled = 0, updated_at = ? WHERE device_id = ? AND LOWER(user_email) = ? AND actor_id = ?`)
+        .bind(new Date().toISOString(), deviceId, actor.ownerEmail, actor.actorId)
+        .run()
+        .catch(() => {});
+    }
+    return jsonResp({ ok: true, success: true }, 200, cors);
+  }
+
+  if (path === '/api/notifications/export' && method === 'GET') {
+    const actor = await resolveActorContext(request, db, deps, ctx);
+    if (isActorError(actor)) return jsonResp({ ok: false, expired: actor.expired, error: actor.error }, actor.status, cors);
+
+    const canExport =
+      actor.isOwner ||
+      hasActorPerm(actor, 'viewReports') ||
+      hasActorPerm(actor, 'manageWorkers') ||
+      hasActorPerm(actor, 'viewAllOrders');
+    if (!canExport) {
+      return jsonResp({ ok: false, error: 'Permission denied: administrator or manager report access required to export notification history.' }, 403, cors);
+    }
+
+    const fromParam = (url.searchParams.get('from') || '').trim();
+    const toParam = (url.searchParams.get('to') || '').trim();
+    const branchFilter = (url.searchParams.get('branchId') || '').trim();
+
+    if (branchFilter && branchFilter !== 'all' && !canActorAccessBranch(actor, branchFilter)) {
+      return jsonResp({ ok: false, error: 'Forbidden: cross-branch notification export denied.' }, 403, cors);
+    }
+
+    const { fromUtcIso, toUtcIso } = getKampalaDateRangeUtcBounds(fromParam, toParam);
+    const bizRow: any = await db
+      .prepare('SELECT business_name FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+      .bind(actor.ownerEmail)
+      .first()
+      .catch(() => null);
+    const businessName = String(bizRow?.business_name || 'Brivu Business').trim();
+
+    let sql = `SELECT * FROM order_notifications WHERE LOWER(user_email) = ?`;
+    const binds: any[] = [actor.ownerEmail];
+
+    if (branchFilter && branchFilter !== 'all') {
+      sql += ` AND branch_id = ?`;
+      binds.push(branchFilter);
+    } else if (!actor.isOwner && actor.branchId && actor.branchId !== 'all') {
+      sql += ` AND (branch_id = ? OR branch_id IS NULL OR branch_id = '')`;
+      binds.push(actor.branchId);
+    }
+    if (fromUtcIso) {
+      sql += ` AND COALESCE(NULLIF(updated_at, ''), created_at) >= ?`;
+      binds.push(fromUtcIso);
+    }
+    if (toUtcIso) {
+      sql += ` AND COALESCE(NULLIF(updated_at, ''), created_at) <= ?`;
+      binds.push(toUtcIso);
+    }
+
+    sql += ` ORDER BY COALESCE(NULLIF(updated_at, ''), created_at) DESC LIMIT 1000`;
+    const rowsRes: any = await db.prepare(sql).bind(...binds).all().catch(() => ({ results: [] }));
+    const records: OrderNotificationItem[] = [];
+
+    for (const r of rowsRes?.results || []) {
+      const parsed = safeParseJson<OrderNotificationItem | null>(r.notification_json, null);
+      const branchIdVal = r.branch_id || parsed?.branchId || undefined;
+      if (!canActorAccessBranch(actor, branchIdVal)) continue;
+
+      const isRead = Number(r.is_read) === 1 || Boolean(parsed?.isRead);
+      records.push({
+        ...(parsed || ({} as any)),
+        id: String(r.id),
+        orderId: String(r.order_id || parsed?.orderId || ''),
+        orderNumber: String(r.order_number || parsed?.orderNumber || ''),
+        eventType: (r.event_type || parsed?.eventType || 'order_created') as any,
+        orderStatus: r.order_status || parsed?.orderStatus || undefined,
+        previousStatus: r.previous_status || parsed?.previousStatus || undefined,
+        title: String(r.title || parsed?.title || ''),
+        message: String(r.message || parsed?.message || ''),
+        recipientId: r.recipient_id || parsed?.recipientId || undefined,
+        recipientName: r.recipient_name || parsed?.recipientName || undefined,
+        recipientRole: r.recipient_role || parsed?.recipientRole || undefined,
+        branchId: branchIdVal,
+        branchName: r.branch_name || parsed?.branchName || undefined,
+        businessName: parsed?.businessName || businessName,
+        isRead,
+        readAt: r.read_at || parsed?.readAt || undefined,
+        readByActorIds: parsed?.readByActorIds || (isRead && r.recipient_id ? [String(r.recipient_id)] : []),
+        createdAt: String(r.created_at || parsed?.createdAt || ''),
+        updatedAt: String(r.updated_at || parsed?.updatedAt || r.created_at || ''),
+      });
+    }
+
+    return jsonResp(
+      {
+        ok: true,
+        success: true,
+        businessName,
+        branchScope: branchFilter && branchFilter !== 'all' ? branchFilter : actor.branchName || actor.branchId || 'all',
+        exportedBy: actor.actorName,
+        timeZone: 'Africa/Kampala',
+        notifications: records,
+      },
+      200,
+      cors
+    );
+  }
+
   if (path === '/api/notifications/read' && method === 'POST') {
     const actor = await resolveActorContext(request, db, deps, ctx);
     if (isActorError(actor)) return jsonResp({ ok: false, expired: actor.expired, error: actor.error }, actor.status, cors);
     const body: any = await request.json().catch(() => ({}));
-    const ids: string[] = Array.isArray(body?.notificationIds) ? body.notificationIds : [];
+    const ids: string[] = Array.isArray(body?.notificationIds) ? body.notificationIds.map(String) : [];
+    const nowIso = new Date().toISOString();
+
     for (const nid of ids) {
       const row: any = await db
-        .prepare('SELECT notification_json FROM order_notifications WHERE id = ? AND LOWER(user_email) = ?')
+        .prepare(
+          `SELECT id, recipient_id, branch_id, notification_json
+           FROM order_notifications
+           WHERE id = ? AND LOWER(user_email) = ?`
+        )
         .bind(nid, actor.ownerEmail)
         .first()
         .catch(() => null);
-      if (row?.notification_json) {
-        const parsed = safeParseJson<OrderNotificationItem | null>(row.notification_json, null);
-        if (parsed) {
-          const readBy = new Set(parsed.readByActorIds || []);
-          readBy.add(actor.actorId);
-          parsed.readByActorIds = Array.from(readBy);
-          await db
-            .prepare('UPDATE order_notifications SET notification_json = ? WHERE id = ?')
-            .bind(JSON.stringify(parsed), nid)
-            .run()
-            .catch(() => {});
-        }
-      }
+      if (!row) continue;
+      if (row.recipient_id && row.recipient_id !== actor.actorId && !actor.isOwner) continue;
+      if (!canActorAccessBranch(actor, row.branch_id)) continue;
+
+      const parsed = safeParseJson<OrderNotificationItem | null>(row.notification_json, null);
+      const readBy = new Set(parsed?.readByActorIds || []);
+      readBy.add(actor.actorId);
+      const nextJson: OrderNotificationItem | null = parsed
+        ? {
+            ...parsed,
+            isRead: true,
+            readAt: nowIso,
+            readByActorIds: Array.from(readBy),
+            updatedAt: nowIso,
+          }
+        : null;
+
+      await db
+        .prepare(
+          `UPDATE order_notifications
+           SET is_read = 1, read_at = ?, updated_at = ?, notification_json = COALESCE(?, notification_json)
+           WHERE id = ? AND LOWER(user_email) = ?`
+        )
+        .bind(nowIso, nowIso, nextJson ? JSON.stringify(nextJson) : null, nid, actor.ownerEmail)
+        .run()
+        .catch(() => {});
     }
-    return jsonResp({ ok: true, success: true }, 200, cors);
+    return jsonResp({ ok: true, success: true, readAt: nowIso }, 200, cors);
   }
 
   if (path === '/api/orders/live' && method === 'GET') {
@@ -1804,6 +2537,7 @@ export async function handleHospitalityApiRequest(
     if (isActorError(actor)) return jsonResp({ ok: false, expired: actor.expired, error: actor.error }, actor.status, cors);
     const since = (url.searchParams.get('since') || '').trim();
     const serverTime = new Date().toISOString();
+    const kampalaMonthStart = getKampalaMonthStartUtcIso();
 
     let orderSql = 'SELECT order_json FROM orders WHERE LOWER(user_email) = ?';
     const orderBinds: any[] = [actor.ownerEmail];
@@ -1817,18 +2551,34 @@ export async function handleHospitalityApiRequest(
       .map((r: any) => safeParseJson<BusinessOrder | null>(r.order_json, null))
       .filter((o: BusinessOrder | null): o is BusinessOrder => Boolean(o && canActorSeeOrder(actor, o)));
 
-    let notifSql = 'SELECT notification_json FROM order_notifications WHERE LOWER(user_email) = ?';
-    const notifBinds: any[] = [actor.ownerEmail];
+    let notifSql = `SELECT * FROM order_notifications WHERE LOWER(user_email) = ? AND COALESCE(NULLIF(updated_at, ''), created_at) >= ?`;
+    const notifBinds: any[] = [actor.ownerEmail, kampalaMonthStart];
     if (since) {
-      notifSql += ' AND created_at > ?';
+      notifSql += ` AND COALESCE(NULLIF(updated_at, ''), created_at) > ?`;
       notifBinds.push(since);
     }
-    notifSql += ' ORDER BY created_at DESC LIMIT 80';
+    notifSql += ` ORDER BY COALESCE(NULLIF(updated_at, ''), created_at) DESC LIMIT 120`;
     const notifRows: any = await db.prepare(notifSql).bind(...notifBinds).all();
     const notifications = (notifRows?.results || [])
-      .map((r: any) => safeParseJson<OrderNotificationItem | null>(r.notification_json, null))
+      .map((r: any) => {
+        const parsed = safeParseJson<OrderNotificationItem | null>(r.notification_json, null);
+        if (!parsed) return null;
+        return {
+          ...parsed,
+          id: String(r.id || parsed.id),
+          recipientId: r.recipient_id || parsed.recipientId,
+          orderStatus: r.order_status || parsed.orderStatus,
+          isRead: r.is_read !== undefined && r.is_read !== null ? Number(r.is_read) === 1 : Boolean(parsed.isRead),
+          readAt: r.read_at || parsed.readAt,
+          updatedAt: r.updated_at || parsed.updatedAt || r.created_at || parsed.createdAt,
+        } as OrderNotificationItem;
+      })
       .filter((n: OrderNotificationItem | null): n is OrderNotificationItem => {
         if (!n) return false;
+        if (n.recipientId) {
+          if (n.recipientId !== actor.actorId) return false;
+          return canActorAccessBranch(actor, n.branchId);
+        }
         if (actor.isOwner) return true;
         if (!canActorAccessBranch(actor, n.branchId)) return false;
         const hitsWorker = (n.targetWorkerIds || []).includes(actor.actorId);
@@ -1841,6 +2591,7 @@ export async function handleHospitalityApiRequest(
         ok: true,
         success: true,
         serverTime,
+        kampalaMonthStart,
         orders: visibleOrders,
         notifications,
       },
@@ -1873,8 +2624,12 @@ export async function handleHospitalityApiRequest(
         binds.push(statusFilter);
       }
       if (orderTypeFilter && orderTypeFilter !== 'all') {
-        sql += ' AND order_type = ?';
-        binds.push(orderTypeFilter);
+        if (orderTypeFilter === 'dine_in') {
+          sql += ` AND order_type IN ('dine_in', 'room_service')`;
+        } else {
+          sql += ' AND order_type = ?';
+          binds.push(orderTypeFilter);
+        }
       }
       if (venueTypeFilter && venueTypeFilter !== 'all') {
         sql += ' AND venue_type = ?';
@@ -2203,9 +2958,22 @@ export async function handleHospitalityApiRequest(
         amountPaid: 0, // Never mark paid or record revenue silently on order creation unless authorized payment entry submitted separately
       });
 
+      const normalizedOrderType =
+        orderKind === 'room'
+          ? 'room_booking'
+          : incoming.orderType === 'room_service'
+          ? 'dine_in'
+          : incoming.orderType;
+
       const finalOrder: BusinessOrder = {
         ...incoming,
         orderKind,
+        orderType: normalizedOrderType,
+        tableNumber:
+          orderKind === 'menu' && (normalizedOrderType === 'dine_in' || normalizedOrderType === 'bar_counter')
+            ? incoming.tableNumber || incoming.roomNumber || undefined
+            : incoming.tableNumber,
+        roomNumber: orderKind === 'room' ? incoming.roomNumber : undefined,
         status: initialStatus,
         roomStatus: orderKind === 'room' ? (initialStatus as any) : undefined,
         branchId: requestedBranchId,
@@ -2242,34 +3010,30 @@ export async function handleHospitalityApiRequest(
         finalOrder,
         actor,
         'order_created',
-        `${actor.actorName} created ${orderKind === 'room' ? 'room order' : 'order'} ${finalOrder.orderNumber}`
+        `${actor.actorName} created ${orderKind === 'room' ? 'room order' : 'order'} ${finalOrder.orderNumber}`,
+        { orderNumber: finalOrder.orderNumber, assignedAttendantId, assignedAttendantName },
+        {
+          previousStatus: 'None',
+          newStatus: finalOrder.status,
+          idempotencyKey: `create:${finalOrder.id}`,
+        }
       );
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, finalOrder);
 
-      // Emit notifications to assigned attendant, department workers, creator & owner
-      await emitOrderNotification(db, actor.ownerEmail, {
-        orderId: finalOrder.id,
-        orderNumber: finalOrder.orderNumber,
-        eventType: assignedAttendantId ? 'order_assigned' : 'order_created',
-        title: `New Order ${finalOrder.orderNumber}`,
-        message: `${actor.actorName} created ${finalOrder.orderNumber}${assignedAttendantName ? ` → Assigned to ${assignedAttendantName}` : ''}`,
-        targetWorkerIds: [actor.actorId, assignedAttendantId].filter(Boolean) as string[],
-        targetDepartmentIds: (finalOrder.departmentTasks || []).map((t) => t.departmentId),
-        targetOwner: true,
-        branchId: finalOrder.branchId,
-      });
-
-      if (unresolvedRouting) {
-        await emitOrderNotification(db, actor.ownerEmail, {
-          orderId: finalOrder.id,
-          orderNumber: finalOrder.orderNumber,
-          eventType: 'unresolved_routing',
-          title: `Routing Review Needed (${finalOrder.orderNumber})`,
-          message: `One or more items used fallback department routing. Configure explicit menu/product routing rules.`,
-          targetOwner: true,
-          branchId: finalOrder.branchId,
-        });
-      }
+      await upsertOrderNotificationsForOrder(
+        db,
+        actor.ownerEmail,
+        actor,
+        finalOrder,
+        assignedAttendantId ? 'order_assigned' : 'order_created',
+        {
+          previousStatus: 'None',
+          unresolvedRouting,
+          cfg,
+          ctx,
+          deps,
+        }
+      );
 
       return jsonResp({ ok: true, success: true, order: finalOrder }, 200, cors);
     }
@@ -2450,16 +3214,24 @@ export async function handleHospitalityApiRequest(
         refundedAmount: currentOrder.refundedAmount,
       });
 
+      const normalizedEditOrderType =
+        currentOrder.orderKind !== 'room' && orderType === 'room_service' ? 'dine_in' : orderType;
+
       const updatedOrder: BusinessOrder = {
         ...currentOrder,
-        orderType,
+        orderType: normalizedEditOrderType,
         branchId,
         branchName: incoming.branchName !== undefined ? incoming.branchName : currentOrder.branchName,
         customerId: incoming.customerId !== undefined ? incoming.customerId : currentOrder.customerId,
         customerName: incoming.customerName !== undefined ? incoming.customerName : currentOrder.customerName,
         customerPhone: incoming.customerPhone !== undefined ? incoming.customerPhone : currentOrder.customerPhone,
         tableNumber: incoming.tableNumber !== undefined ? incoming.tableNumber : currentOrder.tableNumber,
-        roomNumber: incoming.roomNumber !== undefined ? incoming.roomNumber : currentOrder.roomNumber,
+        roomNumber:
+          currentOrder.orderKind === 'room' || normalizedEditOrderType === 'room_booking'
+            ? incoming.roomNumber !== undefined
+              ? incoming.roomNumber
+              : currentOrder.roomNumber
+            : undefined,
         deliveryAddress: incoming.deliveryAddress !== undefined ? incoming.deliveryAddress : currentOrder.deliveryAddress,
         assignmentMode: incoming.assignmentMode || currentOrder.assignmentMode,
         assignedAttendantId:
@@ -2480,9 +3252,21 @@ export async function handleHospitalityApiRequest(
         updatedOrder,
         actor,
         'order_edited',
-        `${actor.actorName} edited order ${updatedOrder.orderNumber}`
+        `${actor.actorName} edited order ${updatedOrder.orderNumber}`,
+        { itemCount: finalItems.length, totalAmount: updatedOrder.totalAmount },
+        {
+          previousStatus: currentOrder.status,
+          newStatus: updatedOrder.status,
+          idempotencyKey: `edit:${updatedOrder.id}:v${updatedOrder.version}`,
+        }
       );
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, updatedOrder);
+      await upsertOrderNotificationsForOrder(db, actor.ownerEmail, actor, updatedOrder, 'order_edited', {
+        previousStatus: currentOrder.status,
+        cfg,
+        ctx,
+        deps,
+      });
       return jsonResp({ ok: true, success: true, order: updatedOrder }, 200, cors);
     }
 
@@ -2563,6 +3347,7 @@ export async function handleHospitalityApiRequest(
         };
         taskList[targetTaskIdx] = updatedTask;
         currentOrder.departmentTasks = taskList;
+        const previousOrderStatus = currentOrder.status;
         if (!currentOrder.claimedByWorkerId) {
           currentOrder.claimedByWorkerId = actor.actorId;
           currentOrder.claimedByWorkerName = actor.actorName;
@@ -2580,17 +3365,26 @@ export async function handleHospitalityApiRequest(
         }
         currentOrder.updatedAt = nowIso;
         currentOrder.version = Number(currentOrder.version || 1) + 1;
-        await appendOrderActivity(db, actor.ownerEmail, currentOrder, actor, 'task_claimed', `${actor.actorName} claimed ${task.departmentName} task`);
+        await appendOrderActivity(
+          db,
+          actor.ownerEmail,
+          currentOrder,
+          actor,
+          'task_claimed',
+          `${actor.actorName} claimed ${task.departmentName} task`,
+          { taskId, departmentId: task.departmentId, departmentName: task.departmentName },
+          {
+            previousStatus: previousOrderStatus,
+            newStatus: currentOrder.status,
+            idempotencyKey: `claim:${orderId}:${taskId}:${actor.actorId}`,
+          }
+        );
         await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, currentOrder);
-        await emitOrderNotification(db, actor.ownerEmail, {
-          orderId: currentOrder.id,
-          orderNumber: currentOrder.orderNumber,
-          eventType: 'order_claimed',
-          title: `${task.departmentName} Claimed (${currentOrder.orderNumber})`,
-          message: `${actor.actorName} claimed ${task.departmentName} items on ${currentOrder.orderNumber}`,
-          targetWorkerIds: [currentOrder.staffId, currentOrder.assignedAttendantId].filter(Boolean) as string[],
-          targetOwner: true,
-          branchId: currentOrder.branchId,
+        await upsertOrderNotificationsForOrder(db, actor.ownerEmail, actor, currentOrder, 'order_claimed', {
+          previousStatus: previousOrderStatus,
+          departmentName: task.departmentName,
+          ctx,
+          deps,
         });
         return jsonResp({ ok: true, success: true, order: currentOrder, task: updatedTask }, 200, cors);
       }
@@ -2604,6 +3398,7 @@ export async function handleHospitalityApiRequest(
         if (!['Preparing', 'Ready', 'Served', 'Cancelled'].includes(nextTaskStatus)) {
           return jsonResp({ ok: false, error: 'Invalid task status.' }, 400, cors);
         }
+        const previousOrderStatus = currentOrder.status;
         const updatedTask: OrderDepartmentTask = {
           ...task,
           status: nextTaskStatus,
@@ -2630,17 +3425,34 @@ export async function handleHospitalityApiRequest(
         }
         currentOrder.updatedAt = nowIso;
         currentOrder.version = Number(currentOrder.version || 1) + 1;
-        await appendOrderActivity(db, actor.ownerEmail, currentOrder, actor, 'task_status', `${task.departmentName} marked ${nextTaskStatus} by ${actor.actorName}`);
+        await appendOrderActivity(
+          db,
+          actor.ownerEmail,
+          currentOrder,
+          actor,
+          'task_status',
+          `${task.departmentName} marked ${nextTaskStatus} by ${actor.actorName}`,
+          { taskId, departmentName: task.departmentName, taskStatus: nextTaskStatus },
+          {
+            previousStatus: previousOrderStatus,
+            newStatus: currentOrder.status,
+            idempotencyKey: `task_status:${orderId}:${taskId}:${nextTaskStatus}:v${Number(currentOrder.version) - 1}`,
+          }
+        );
         await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, currentOrder);
-        await emitOrderNotification(db, actor.ownerEmail, {
-          orderId: currentOrder.id,
-          orderNumber: currentOrder.orderNumber,
-          eventType: nextTaskStatus === 'Ready' ? 'order_ready' : 'order_preparing',
-          title: `${task.departmentName}: ${nextTaskStatus} (${currentOrder.orderNumber})`,
-          message: `${task.departmentName} items on ${currentOrder.orderNumber} are ${nextTaskStatus}`,
-          targetWorkerIds: [currentOrder.staffId, currentOrder.assignedAttendantId].filter(Boolean) as string[],
-          targetOwner: true,
-          branchId: currentOrder.branchId,
+        const derivedEvent: OrderNotificationItem['eventType'] =
+          currentOrder.status === 'Ready' || nextTaskStatus === 'Ready'
+            ? 'order_ready'
+            : nextTaskStatus === 'Served'
+            ? 'order_served'
+            : nextTaskStatus === 'Cancelled'
+            ? 'order_cancelled'
+            : 'order_preparing';
+        await upsertOrderNotificationsForOrder(db, actor.ownerEmail, actor, currentOrder, derivedEvent, {
+          previousStatus: previousOrderStatus,
+          departmentName: task.departmentName,
+          ctx,
+          deps,
         });
         return jsonResp({ ok: true, success: true, order: currentOrder, task: updatedTask }, 200, cors);
       }
@@ -2699,6 +3511,7 @@ export async function handleHospitalityApiRequest(
         reason: reason || undefined,
       };
 
+      const previousOrderStatus = currentOrder.status;
       currentOrder.forwardingHistory = [...(currentOrder.forwardingHistory || []), fwdEntry];
       if (toAttendantId) {
         currentOrder.assignedAttendantId = toAttendantId;
@@ -2726,19 +3539,22 @@ export async function handleHospitalityApiRequest(
       currentOrder.version = Number(currentOrder.version || 1) + 1;
 
       const summary = `${actor.actorName} forwarded ${currentOrder.orderNumber}${prevAttendantName ? ` from ${prevAttendantName}` : ''} to ${toAttendantName || toDepartmentName}${reason ? ` (${reason})` : ''}`;
-      await appendOrderActivity(db, actor.ownerEmail, currentOrder, actor, 'order_forwarded', summary, fwdEntry);
+      await appendOrderActivity(db, actor.ownerEmail, currentOrder, actor, 'order_forwarded', summary, fwdEntry, {
+        previousStatus: previousOrderStatus,
+        newStatus: currentOrder.status,
+        idempotencyKey: `fwd:${currentOrder.id}:v${Number(currentOrder.version) - 1}:${toAttendantId || ''}:${toDepartmentId || ''}`,
+      });
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, currentOrder);
 
-      await emitOrderNotification(db, actor.ownerEmail, {
-        orderId: currentOrder.id,
-        orderNumber: currentOrder.orderNumber,
-        eventType: 'order_forwarded',
-        title: `Order Forwarded: ${currentOrder.orderNumber}`,
-        message: summary,
-        targetWorkerIds: [prevAttendantId, toAttendantId, currentOrder.staffId].filter(Boolean) as string[],
-        targetDepartmentIds: toDepartmentId ? [toDepartmentId] : [],
-        targetOwner: true,
-        branchId: currentOrder.branchId,
+      await upsertOrderNotificationsForOrder(db, actor.ownerEmail, actor, currentOrder, 'order_forwarded', {
+        previousStatus: previousOrderStatus,
+        reason,
+        forwardTargetName: toAttendantName || toDepartmentName,
+        extraWorkerIds: [prevAttendantId, toAttendantId].filter(Boolean) as string[],
+        extraDepartmentIds: toDepartmentId ? [toDepartmentId] : [],
+        cfg,
+        ctx,
+        deps,
       });
 
       return jsonResp({ ok: true, success: true, order: currentOrder }, 200, cors);
@@ -2780,6 +3596,7 @@ export async function handleHospitalityApiRequest(
         return jsonResp({ ok: false, error: 'Cancellation reason is required.' }, 400, cors);
       }
 
+      const previousStatus = currentOrder.status;
       const nowIso = new Date().toISOString();
       currentOrder.status = nextStatus;
       if (currentOrder.orderKind === 'room' && ['Reserved', 'Checked In', 'Checked Out', 'Cancelled', 'No Show'].includes(nextStatus)) {
@@ -2838,34 +3655,40 @@ export async function handleHospitalityApiRequest(
         currentOrder,
         actor,
         `status_${nextStatus.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
-        `${actor.actorName} moved ${currentOrder.orderNumber} to ${nextStatus}${reason ? ` (${reason})` : ''}`
+        `${actor.actorName} moved ${currentOrder.orderNumber} from ${previousStatus} to ${nextStatus}${reason ? ` (${reason})` : ''}`,
+        { reason: reason || undefined },
+        {
+          previousStatus,
+          newStatus: nextStatus,
+          idempotencyKey: `status:${currentOrder.id}:${previousStatus}:${nextStatus}:v${Number(currentOrder.version) - 1}`,
+        }
       );
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, currentOrder);
 
-      const notifEvent =
+      const notifEvent: OrderNotificationItem['eventType'] =
         nextStatus === 'Awaiting Payment Confirmation'
           ? 'awaiting_payment_verification'
           : nextStatus === 'Checked In'
           ? 'room_checked_in'
           : nextStatus === 'Checked Out'
           ? 'room_checked_out'
+          : nextStatus === 'Preparing'
+          ? 'order_preparing'
           : nextStatus === 'Ready'
           ? 'order_ready'
           : nextStatus === 'Served'
           ? 'order_served'
+          : nextStatus === 'Completed'
+          ? 'order_completed'
           : nextStatus === 'Cancelled'
           ? 'order_cancelled'
           : 'order_accepted';
 
-      await emitOrderNotification(db, actor.ownerEmail, {
-        orderId: currentOrder.id,
-        orderNumber: currentOrder.orderNumber,
-        eventType: notifEvent as any,
-        title: `${currentOrder.orderNumber} → ${nextStatus}`,
-        message: `${actor.actorName} updated ${currentOrder.orderNumber} to ${nextStatus}`,
-        targetWorkerIds: [currentOrder.staffId, currentOrder.assignedAttendantId].filter(Boolean) as string[],
-        targetOwner: true,
-        branchId: currentOrder.branchId,
+      await upsertOrderNotificationsForOrder(db, actor.ownerEmail, actor, currentOrder, notifEvent, {
+        previousStatus,
+        reason,
+        ctx,
+        deps,
       });
 
       return jsonResp({ ok: true, success: true, order: currentOrder }, 200, cors);
@@ -2930,6 +3753,7 @@ export async function handleHospitalityApiRequest(
         .run()
         .catch(() => {});
 
+      const previousStatus = currentOrder.status;
       const canVerifyComplete = actor.isOwner || hasActorPerm(actor, 'completePayments') || hasActorPerm(actor, 'confirmPaymentVerification');
       if (finalizeCompletion && canVerifyComplete && nextTotals.balanceDue <= 0) {
         const compRes: any = await db
@@ -2963,19 +3787,27 @@ export async function handleHospitalityApiRequest(
         currentOrder,
         actor,
         'payment_recorded',
-        `${actor.actorName} recorded payment of ${amount} (${methodName}) on ${currentOrder.orderNumber}. Balance due: ${currentOrder.balanceDue}`
+        `${actor.actorName} recorded payment of ${amount} (${methodName}) on ${currentOrder.orderNumber}. Balance due: ${currentOrder.balanceDue}`,
+        { amount, method: methodName, balanceDue: currentOrder.balanceDue },
+        {
+          previousStatus,
+          newStatus: currentOrder.status,
+          idempotencyKey: `pay:${currentOrder.id}:${payEntry.id}`,
+        }
       );
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, currentOrder);
 
-      await emitOrderNotification(db, actor.ownerEmail, {
-        orderId: currentOrder.id,
-        orderNumber: currentOrder.orderNumber,
-        eventType: currentOrder.status === 'Awaiting Payment Confirmation' ? 'awaiting_payment_verification' : 'payment_recorded',
-        title: `Payment Recorded (${currentOrder.orderNumber})`,
-        message: `${actor.actorName} recorded ${amount} (${methodName}). Balance: ${currentOrder.balanceDue}`,
-        targetWorkerIds: [currentOrder.staffId, currentOrder.assignedAttendantId].filter(Boolean) as string[],
-        targetOwner: true,
-        branchId: currentOrder.branchId,
+      const payNotifEvent: OrderNotificationItem['eventType'] =
+        currentOrder.status === 'Completed'
+          ? 'order_completed'
+          : currentOrder.status === 'Awaiting Payment Confirmation'
+          ? 'awaiting_payment_verification'
+          : 'payment_recorded';
+      await upsertOrderNotificationsForOrder(db, actor.ownerEmail, actor, currentOrder, payNotifEvent, {
+        previousStatus,
+        includeVerifiers: true,
+        ctx,
+        deps,
       });
 
       return jsonResp({ ok: true, success: true, order: currentOrder, paymentEntry: payEntry }, 200, cors);
@@ -3035,6 +3867,7 @@ export async function handleHospitalityApiRequest(
         refundedAmount: currentOrder.refundedAmount || 0,
       });
 
+      const previousStatus = currentOrder.status;
       await deductD1InventoryForCompletedOrder(db, actor.ownerEmail, currentOrder);
       currentOrder.paymentMethod = payMethod;
       currentOrder.amountPaid = totals.amountPaid;
@@ -3060,19 +3893,21 @@ export async function handleHospitalityApiRequest(
         currentOrder,
         actor,
         'order_completed',
-        `${actor.actorName} verified payment & completed ${currentOrder.orderNumber}`
+        `${actor.actorName} verified payment & completed ${currentOrder.orderNumber}`,
+        { amountPaid: currentOrder.amountPaid, paymentMethod: payMethod },
+        {
+          previousStatus,
+          newStatus: 'Completed',
+          idempotencyKey: `complete:${currentOrder.id}`,
+        }
       );
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, currentOrder);
 
-      await emitOrderNotification(db, actor.ownerEmail, {
-        orderId: currentOrder.id,
-        orderNumber: currentOrder.orderNumber,
-        eventType: 'order_completed',
-        title: `Order Completed: ${currentOrder.orderNumber}`,
-        message: `${actor.actorName} verified & completed ${currentOrder.orderNumber}`,
-        targetWorkerIds: [currentOrder.staffId, currentOrder.assignedAttendantId].filter(Boolean) as string[],
-        targetOwner: true,
-        branchId: currentOrder.branchId,
+      await upsertOrderNotificationsForOrder(db, actor.ownerEmail, actor, currentOrder, 'order_completed', {
+        previousStatus,
+        includeVerifiers: true,
+        ctx,
+        deps,
       });
 
       return jsonResp({ ok: true, success: true, order: currentOrder }, 200, cors);
@@ -3125,17 +3960,21 @@ export async function handleHospitalityApiRequest(
         currentOrder,
         actor,
         'order_refunded',
-        `${actor.actorName} issued refund of ${amount} (${reason})`
+        `${actor.actorName} issued refund of ${amount} (${reason})`,
+        { amount, reason },
+        {
+          previousStatus: currentOrder.status,
+          newStatus: currentOrder.status,
+          idempotencyKey: `refund:${currentOrder.id}:${refundEntry.id}`,
+        }
       );
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, currentOrder);
-      await emitOrderNotification(db, actor.ownerEmail, {
-        orderId: currentOrder.id,
-        orderNumber: currentOrder.orderNumber,
-        eventType: 'order_refunded',
-        title: `Refund Issued (${currentOrder.orderNumber})`,
-        message: `${actor.actorName} refunded ${amount}: ${reason}`,
-        targetOwner: true,
-        branchId: currentOrder.branchId,
+      await upsertOrderNotificationsForOrder(db, actor.ownerEmail, actor, currentOrder, 'order_refunded', {
+        previousStatus: currentOrder.status,
+        reason,
+        includeVerifiers: true,
+        ctx,
+        deps,
       });
 
       return jsonResp({ ok: true, success: true, order: currentOrder, refundEntry }, 200, cors);

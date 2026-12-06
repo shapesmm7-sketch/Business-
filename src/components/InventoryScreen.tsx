@@ -102,18 +102,28 @@ import {
   Receipt,
   StaffGuestPermissions,
   StaffOrderPermissions,
+  StaffQrPermissions,
   ThermalPrinterDevice,
+  WorkerAllowedPages,
   WorkerPageKey,
 } from '../types';
 import { GUEST_PERMISSION_OPTIONS, DEFAULT_STAFF_GUEST_PERMISSIONS } from '../utils/guestHelpers';
 import {
   DEFAULT_STAFF_ORDER_PERMISSIONS,
+  DEFAULT_WORKER_ALLOWED_PAGES,
+  DEFAULT_WORKER_QR_PERMISSIONS,
+  FULL_OWNER_ALLOWED_PAGES,
   FULL_OWNER_ORDER_PERMISSIONS,
+  FULL_QR_ACCESS_PERMISSIONS,
   ORDER_PERMISSION_OPTIONS,
+  QR_PERMISSION_OPTIONS,
+  WORKER_PAGE_OPTIONS,
   WORKER_ROLE_PRESETS,
   getRolePresetPermissions,
   countEnabledWorkerPages,
   getFirstAllowedWorkerTarget,
+  resolveWorkerAllowedPages,
+  resolveWorkerQrPermissions,
 } from '../utils/orderHelpers';
 import { StorageService } from '../services/storage';
 import { CloudflareService } from '../services/cloudflareService';
@@ -845,12 +855,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [workerOrderPermissions, setWorkerOrderPermissions] = useState<StaffOrderPermissions>(() => ({
     ...DEFAULT_STAFF_ORDER_PERMISSIONS,
   }));
+  const [workerAllowedPages, setWorkerAllowedPages] = useState<WorkerAllowedPages>(() => ({
+    ...DEFAULT_WORKER_ALLOWED_PAGES,
+  }));
+  const [workerQrPermissions, setWorkerQrPermissions] = useState<StaffQrPermissions>(() => ({
+    ...DEFAULT_WORKER_QR_PERMISSIONS,
+  }));
   const [workerBranchIdInput, setWorkerBranchIdInput] = useState<string>('');
   const [workerDefaultAttendantIdInput, setWorkerDefaultAttendantIdInput] = useState<string>('');
   const [workerIsAttendantInput, setWorkerIsAttendantInput] = useState<boolean>(false);
   const [workerIsActiveInput, setWorkerIsActiveInput] = useState<boolean>(true);
   const [workerLoginPasswordInput, setWorkerLoginPasswordInput] = useState<string>('');
   const [workerLoginPinInput, setWorkerLoginPinInput] = useState<string>('');
+  const [isSavingWorker, setIsSavingWorker] = useState<boolean>(false);
   const [workerRolePreset, setWorkerRolePreset] = useState<string>('');
   const [branches] = useState(() => StorageService.getBranches());
   const [workerProfilePic, setWorkerProfilePic] = useState<string | undefined>(undefined);
@@ -1248,8 +1265,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     );
   }, [yearFilteredAgents, agentSearchQuery]);
 
-  const handleSaveWorker = (e: React.FormEvent) => {
+  const handleSaveWorker = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingWorker) return;
     if (!workerNameInput.trim()) {
       showToast('Please enter staff name');
       return;
@@ -1259,101 +1277,177 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       return;
     }
 
+    const trimmedPw = workerLoginPasswordInput.trim();
+    const trimmedPin = workerLoginPinInput.trim();
+    if (trimmedPw && trimmedPw.length < 4) {
+      showToast('Device login password must be at least 4 characters');
+      return;
+    }
+    if (trimmedPin && !/^\d{4,8}$/.test(trimmedPin)) {
+      showToast('Quick Staff PIN must be 4 to 8 digits');
+      return;
+    }
+
+    const existingWorkerRecord = editingWorkerId
+      ? workers.find((w) => w.id === editingWorkerId)
+      : undefined;
+
     const salaryNum = parseFloat(workerSalaryInput.replace(/,/g, '')) || 0;
     const chosenBranch = branches.find((b) => b.id === workerBranchIdInput);
     const chosenAttendant = workers.find((w) => w.id === workerDefaultAttendantIdInput);
+    const resolvedQrPerms = resolveWorkerQrPermissions({
+      allowedPages: workerAllowedPages,
+      qrPermissions: workerQrPermissions,
+    });
     const hospitalityFields = isHotelMode
       ? {
           guestPermissions: workerGuestPermissions,
           orderPermissions: workerOrderPermissions,
+          allowedPages: workerAllowedPages,
+          qrPermissions: resolvedQrPerms,
           branchId: workerBranchIdInput || undefined,
           branchName: chosenBranch?.name || undefined,
           defaultAttendantId: workerDefaultAttendantIdInput || undefined,
           defaultAttendantName: chosenAttendant?.name || undefined,
           isAttendant: workerIsAttendantInput,
           isActive: workerIsActiveInput,
+          passwordConfigured: Boolean(trimmedPw || existingWorkerRecord?.passwordConfigured),
+          hasPinConfigured: Boolean(trimmedPin || existingWorkerRecord?.hasPinConfigured),
         }
-      : {};
+      : {
+          passwordConfigured: Boolean(trimmedPw || existingWorkerRecord?.passwordConfigured),
+          hasPinConfigured: Boolean(trimmedPin || existingWorkerRecord?.hasPinConfigured),
+        };
 
-    let savedRecord: BusinessWorker | undefined;
-    if (editingWorkerId) {
-      StorageService.updateWorker(editingWorkerId, {
-        name: workerNameInput.trim(),
-        phone: workerPhoneInput.trim(),
-        email: workerEmailInput.trim() || undefined,
-        nin: workerNinInput.trim() || undefined,
-        homeAddress: workerAddressInput.trim() || undefined,
-        profilePic: workerProfilePic,
-        startDate: workerStartDateInput.trim() || undefined,
-        salary: salaryNum,
-        salaryPeriod: workerSalaryPeriod,
-        workDays: workerWorkDaysInput.trim() || undefined,
-        workHours: workerWorkHoursInput.trim() || undefined,
-        role: workerRoleInput.trim() || undefined,
-        notes: workerNotesInput.trim() || undefined,
-        ...hospitalityFields,
-      });
-      savedRecord = StorageService.getWorkers().find((w) => w.id === editingWorkerId);
-      if (workerProfilePic && GoogleDriveService.isConnected()) {
-        GoogleDriveService.syncStockQuietly().catch(() => {});
+    setIsSavingWorker(true);
+    try {
+      let savedRecord: BusinessWorker | undefined;
+      if (editingWorkerId) {
+        StorageService.updateWorker(editingWorkerId, {
+          name: workerNameInput.trim(),
+          phone: workerPhoneInput.trim(),
+          email: workerEmailInput.trim() || undefined,
+          nin: workerNinInput.trim() || undefined,
+          homeAddress: workerAddressInput.trim() || undefined,
+          profilePic: workerProfilePic,
+          startDate: workerStartDateInput.trim() || undefined,
+          salary: salaryNum,
+          salaryPeriod: workerSalaryPeriod,
+          workDays: workerWorkDaysInput.trim() || undefined,
+          workHours: workerWorkHoursInput.trim() || undefined,
+          role: workerRoleInput.trim() || undefined,
+          notes: workerNotesInput.trim() || undefined,
+          ...hospitalityFields,
+        });
+        savedRecord = StorageService.getWorkers().find((w) => w.id === editingWorkerId);
+        if (workerProfilePic && GoogleDriveService.isConnected()) {
+          GoogleDriveService.syncStockQuietly().catch(() => {});
+        }
+      } else {
+        savedRecord = StorageService.addWorker({
+          name: workerNameInput.trim(),
+          phone: workerPhoneInput.trim(),
+          email: workerEmailInput.trim() || undefined,
+          nin: workerNinInput.trim() || undefined,
+          homeAddress: workerAddressInput.trim() || undefined,
+          profilePic: workerProfilePic,
+          startDate: workerStartDateInput.trim() || undefined,
+          salary: salaryNum,
+          salaryPeriod: workerSalaryPeriod,
+          workDays: workerWorkDaysInput.trim() || undefined,
+          workHours: workerWorkHoursInput.trim() || undefined,
+          role: workerRoleInput.trim() || undefined,
+          notes: workerNotesInput.trim() || undefined,
+          ...hospitalityFields,
+        });
+        if (workerProfilePic && GoogleDriveService.isConnected()) {
+          GoogleDriveService.syncStockQuietly().catch(() => {});
+        }
       }
-      showToast(workerProfilePic ? 'Staff updated & photo backed up to Google Drive!' : 'Staff details updated!');
-    } else {
-      savedRecord = StorageService.addWorker({
-        name: workerNameInput.trim(),
-        phone: workerPhoneInput.trim(),
-        email: workerEmailInput.trim() || undefined,
-        nin: workerNinInput.trim() || undefined,
-        homeAddress: workerAddressInput.trim() || undefined,
-        profilePic: workerProfilePic,
-        startDate: workerStartDateInput.trim() || undefined,
-        salary: salaryNum,
-        salaryPeriod: workerSalaryPeriod,
-        workDays: workerWorkDaysInput.trim() || undefined,
-        workHours: workerWorkHoursInput.trim() || undefined,
-        role: workerRoleInput.trim() || undefined,
-        notes: workerNotesInput.trim() || undefined,
-        ...hospitalityFields,
-      });
-      if (workerProfilePic && GoogleDriveService.isConnected()) {
-        GoogleDriveService.syncStockQuietly().catch(() => {});
+
+      const hasCredentialsToSave = Boolean(trimmedPw || trimmedPin);
+      let d1Synced = false;
+      if (savedRecord && (isHotelMode || hasCredentialsToSave)) {
+        if (StorageService.getAuthSession()?.sessionToken) {
+          const d1Res = await CloudflareService.saveWorkerToD1(savedRecord, {
+            password: trimmedPw || undefined,
+            pin: trimmedPin || undefined,
+          });
+          if (!d1Res.success) {
+            showToast(d1Res.message || 'Staff saved locally, but failed to save password/PIN to Cloudflare D1.');
+            refreshData();
+            if (savedRecord && !editingWorkerId) {
+              setEditingWorkerId(savedRecord.id);
+            }
+            return;
+          }
+          d1Synced = true;
+          if (d1Res.worker) {
+            StorageService.updateWorker(savedRecord.id, d1Res.worker);
+          }
+        } else if (hasCredentialsToSave) {
+          showToast('Saved locally. Sign in to Cloudflare to enable Device Login Password & Quick PIN.');
+          refreshData();
+          return;
+        }
       }
-      showToast(workerProfilePic ? 'Staff added & photo saved to Google Drive!' : 'Staff member added!');
-    }
 
-    if (savedRecord && isHotelMode) {
-      CloudflareService.saveWorkerToD1(savedRecord, {
-        password: workerLoginPasswordInput.trim() || undefined,
-        pin: workerLoginPinInput.trim() || undefined,
-      }).catch(() => {});
-    }
-    AdMobService.showInterstitial('staff_saved');
+      if (hasCredentialsToSave && d1Synced) {
+        showToast(
+          editingWorkerId
+            ? 'Staff updated & login password/PIN saved to Cloudflare!'
+            : 'Staff added & login password/PIN saved to Cloudflare!'
+        );
+      } else if (editingWorkerId) {
+        showToast(
+          d1Synced
+            ? 'Staff details saved to Cloudflare!'
+            : workerProfilePic
+            ? 'Staff updated & photo backed up to Google Drive!'
+            : 'Staff details updated!'
+        );
+      } else {
+        showToast(
+          d1Synced
+            ? 'Staff member added & synced to Cloudflare!'
+            : workerProfilePic
+            ? 'Staff added & photo saved to Google Drive!'
+            : 'Staff member added!'
+        );
+      }
 
-    setEditingWorkerId(null);
-    setWorkerNameInput('');
-    setWorkerPhoneInput('');
-    setWorkerEmailInput('');
-    setWorkerNinInput('');
-    setWorkerAddressInput('');
-    setWorkerProfilePic(undefined);
-    setWorkerStartDateInput('');
-    setWorkerSalaryInput('');
-    setWorkerSalaryPeriod('monthly');
-    setWorkerWorkDaysInput('');
-    setWorkerWorkHoursInput('');
-    setWorkerRoleInput('');
-    setWorkerNotesInput('');
-    setWorkerGuestPermissions({ ...DEFAULT_STAFF_GUEST_PERMISSIONS });
-    setWorkerOrderPermissions({ ...DEFAULT_STAFF_ORDER_PERMISSIONS });
-    setWorkerBranchIdInput('');
-    setWorkerDefaultAttendantIdInput('');
-    setWorkerIsAttendantInput(false);
-    setWorkerIsActiveInput(true);
-    setWorkerLoginPasswordInput('');
-    setWorkerLoginPinInput('');
-    setWorkerRolePreset('');
-    setShowAddWorkerForm(false);
-    refreshData();
+      AdMobService.showInterstitial('staff_saved');
+
+      setEditingWorkerId(null);
+      setWorkerNameInput('');
+      setWorkerPhoneInput('');
+      setWorkerEmailInput('');
+      setWorkerNinInput('');
+      setWorkerAddressInput('');
+      setWorkerProfilePic(undefined);
+      setWorkerStartDateInput('');
+      setWorkerSalaryInput('');
+      setWorkerSalaryPeriod('monthly');
+      setWorkerWorkDaysInput('');
+      setWorkerWorkHoursInput('');
+      setWorkerRoleInput('');
+      setWorkerNotesInput('');
+      setWorkerGuestPermissions({ ...DEFAULT_STAFF_GUEST_PERMISSIONS });
+      setWorkerOrderPermissions({ ...DEFAULT_STAFF_ORDER_PERMISSIONS });
+      setWorkerAllowedPages({ ...DEFAULT_WORKER_ALLOWED_PAGES });
+      setWorkerQrPermissions({ ...DEFAULT_WORKER_QR_PERMISSIONS });
+      setWorkerBranchIdInput('');
+      setWorkerDefaultAttendantIdInput('');
+      setWorkerIsAttendantInput(false);
+      setWorkerIsActiveInput(true);
+      setWorkerLoginPasswordInput('');
+      setWorkerLoginPinInput('');
+      setWorkerRolePreset('');
+      setShowAddWorkerForm(false);
+      refreshData();
+    } finally {
+      setIsSavingWorker(false);
+    }
   };
 
   const handleEditWorker = (w: BusinessWorker) => {
@@ -1379,6 +1473,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ...DEFAULT_STAFF_ORDER_PERMISSIONS,
       ...(w.orderPermissions || {}),
     });
+    const resolvedPages = resolveWorkerAllowedPages(w);
+    setWorkerAllowedPages(resolvedPages);
+    setWorkerQrPermissions(resolveWorkerQrPermissions({ ...w, allowedPages: resolvedPages }));
     setWorkerBranchIdInput(w.branchId || '');
     setWorkerDefaultAttendantIdInput(w.defaultAttendantId || '');
     setWorkerIsAttendantInput(Boolean(w.isAttendant));
@@ -1422,6 +1519,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setWorkerNotesInput('');
     setWorkerGuestPermissions({ ...DEFAULT_STAFF_GUEST_PERMISSIONS });
     setWorkerOrderPermissions({ ...DEFAULT_STAFF_ORDER_PERMISSIONS });
+    setWorkerAllowedPages({ ...DEFAULT_WORKER_ALLOWED_PAGES });
+    setWorkerQrPermissions({ ...DEFAULT_WORKER_QR_PERMISSIONS });
     setWorkerBranchIdInput('');
     setWorkerDefaultAttendantIdInput('');
     setWorkerIsAttendantInput(false);
@@ -14612,35 +14711,223 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           </label>
                         </div>
 
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
-                            Device Login Password {editingWorkerId ? '(Leave blank to keep)' : '(Optional)'}
-                          </label>
-                          <input
-                            type="password"
-                            value={workerLoginPasswordInput}
-                            onChange={(e) => setWorkerLoginPasswordInput(e.target.value)}
-                            placeholder="Min 6 chars for worker login"
-                            minLength={workerLoginPasswordInput ? 6 : undefined}
-                            maxLength={128}
-                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
-                          />
-                        </div>
+                        {(() => {
+                          const editingWorkerRecord = editingWorkerId
+                            ? workers.find((w) => w.id === editingWorkerId)
+                            : undefined;
+                          return (
+                            <>
+                              <div className="space-y-1">
+                                <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1">
+                                  <span>
+                                    Device Login Password {editingWorkerRecord?.passwordConfigured ? '' : '(Optional)'}
+                                  </span>
+                                  {editingWorkerRecord?.passwordConfigured && (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9px] font-extrabold normal-case">
+                                      ✓ Saved in Cloudflare
+                                    </span>
+                                  )}
+                                </label>
+                                <input
+                                  type="password"
+                                  value={workerLoginPasswordInput}
+                                  onChange={(e) => setWorkerLoginPasswordInput(e.target.value)}
+                                  placeholder={
+                                    editingWorkerRecord?.passwordConfigured
+                                      ? '•••••• (Saved — enter new to change)'
+                                      : 'Min 4 chars for worker login'
+                                  }
+                                  minLength={workerLoginPasswordInput ? 4 : undefined}
+                                  maxLength={128}
+                                  className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                                />
+                              </div>
 
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
-                            Quick Staff PIN (4-8 digits)
-                          </label>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={workerLoginPinInput}
-                            onChange={(e) => setWorkerLoginPinInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 8))}
-                            placeholder="e.g. 1234"
-                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-semibold text-slate-800 dark:text-white"
-                          />
+                              <div className="space-y-1">
+                                <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1">
+                                  <span>Quick Staff PIN (4-8 digits)</span>
+                                  {editingWorkerRecord?.hasPinConfigured && (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9px] font-extrabold normal-case">
+                                      ✓ Saved in Cloudflare
+                                    </span>
+                                  )}
+                                </label>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={workerLoginPinInput}
+                                  onChange={(e) => setWorkerLoginPinInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 8))}
+                                  placeholder={
+                                    editingWorkerRecord?.hasPinConfigured
+                                      ? '•••• (Saved — enter new to change)'
+                                      : 'e.g. 1234'
+                                  }
+                                  className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-semibold text-slate-800 dark:text-white"
+                                />
+                              </div>
+                            </>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Visible Pages After Login + QR Code Permissions */}
+                  {isHotelMode && (
+                    <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                          <LayoutGrid className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Visible Pages &amp; QR Code Permissions</span>
+                        </span>
+                        <div className="flex items-center gap-2 text-[10px] font-bold">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWorkerAllowedPages({ ...DEFAULT_WORKER_ALLOWED_PAGES });
+                              setWorkerQrPermissions({ ...DEFAULT_WORKER_QR_PERMISSIONS });
+                            }}
+                            className="text-slate-500 hover:underline cursor-pointer"
+                          >
+                            Orders Only
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWorkerAllowedPages({ ...FULL_OWNER_ALLOWED_PAGES });
+                              setWorkerQrPermissions({ ...FULL_QR_ACCESS_PERMISSIONS });
+                            }}
+                            className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                          >
+                            Allow All Pages
+                          </button>
                         </div>
                       </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                        {WORKER_PAGE_OPTIONS.map((pageOpt) => {
+                          const enabled = Boolean(workerAllowedPages[pageOpt.key]);
+                          return (
+                            <button
+                              key={pageOpt.key}
+                              type="button"
+                              onClick={() => {
+                                const nextEnabled = !enabled;
+                                setWorkerAllowedPages((prev) => ({
+                                  ...prev,
+                                  [pageOpt.key]: nextEnabled,
+                                }));
+                                if (pageOpt.key === 'qrHosting') {
+                                  setWorkerQrPermissions(
+                                    nextEnabled ? { ...FULL_QR_ACCESS_PERMISSIONS } : { ...DEFAULT_WORKER_QR_PERMISSIONS }
+                                  );
+                                }
+                              }}
+                              className={`px-2.5 py-2 rounded-xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+                                enabled
+                                  ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-slate-900 dark:text-white'
+                                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              <span className="text-[11px] font-bold truncate">{pageOpt.label}</span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 ${
+                                  enabled
+                                    ? 'bg-[#0E6A33] text-white'
+                                    : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {enabled ? 'ON' : 'OFF'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {workerAllowedPages.qrHosting && (
+                        <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                              <Scan className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>QR Code Permissions (Upload, Edit &amp; Delete)</span>
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                              <button
+                                type="button"
+                                onClick={() => setWorkerQrPermissions({ ...FULL_QR_ACCESS_PERMISSIONS })}
+                                className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                              >
+                                Full QR Access
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setWorkerQrPermissions({
+                                    viewQrSection: true,
+                                    uploadQrPhotosAndItems: true,
+                                    editQrPhotosAndItems: true,
+                                    deleteQrPhotosAndItems: false,
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
+                              >
+                                Upload &amp; Edit (No Delete)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setWorkerQrPermissions({
+                                    viewQrSection: true,
+                                    uploadQrPhotosAndItems: true,
+                                    editQrPhotosAndItems: false,
+                                    deleteQrPhotosAndItems: false,
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
+                              >
+                                Upload Only
+                              </button>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {QR_PERMISSION_OPTIONS.map((opt) => {
+                              const enabled = Boolean(workerQrPermissions[opt.key]);
+                              return (
+                                <button
+                                  key={opt.key}
+                                  type="button"
+                                  onClick={() =>
+                                    setWorkerQrPermissions((prev) => ({
+                                      ...prev,
+                                      [opt.key]: opt.key === 'viewQrSection' ? true : !prev[opt.key],
+                                    }))
+                                  }
+                                  className={`px-2.5 py-2 rounded-xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+                                    enabled
+                                      ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-slate-900 dark:text-white'
+                                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <span className="text-[11px] font-bold block truncate">{opt.label}</span>
+                                    <span className="text-[9.5px] text-slate-500 dark:text-slate-400 block truncate">
+                                      {opt.description}
+                                    </span>
+                                  </div>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 ${
+                                      enabled
+                                        ? 'bg-[#0E6A33] text-white'
+                                        : 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                                    }`}
+                                  >
+                                    {enabled ? 'ALLOW' : 'DENY'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -14764,11 +15051,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-sky-600/20 transition active:scale-95"
+                    disabled={isSavingWorker}
+                    className="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-sky-600/20 transition active:scale-95"
                   >
-                    <Check className="w-3.5 h-3.5" />
+                    {isSavingWorker ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
                     <span>
-                      {editingWorkerId
+                      {isSavingWorker
+                        ? 'Saving to Cloudflare...'
+                        : editingWorkerId
                         ? (isServicesMode ? 'Update Worker' : 'Update Staff Member')
                         : (isServicesMode ? 'Save Worker' : 'Save Staff Member')}
                     </span>
@@ -14895,6 +15189,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               {worker.role && (
                                 <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 text-[10px] font-bold shrink-0">
                                   {worker.role}
+                                </span>
+                              )}
+                              {(worker.passwordConfigured || worker.hasPinConfigured) && (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9.5px] font-extrabold shrink-0">
+                                  {worker.passwordConfigured && worker.hasPinConfigured
+                                    ? '✓ Password & PIN Saved'
+                                    : worker.passwordConfigured
+                                    ? '✓ Password Saved'
+                                    : '✓ PIN Saved'}
                                 </span>
                               )}
                             </div>

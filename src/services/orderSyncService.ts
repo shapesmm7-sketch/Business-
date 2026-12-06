@@ -1,7 +1,13 @@
 import { BusinessOrder, OrderNotificationItem } from '../types';
 import { CloudflareService } from './cloudflareService';
 import { playOrderAlertSound } from './orderService';
+import { PushNotificationService } from './pushNotificationService';
 import { StorageService } from './storage';
+import {
+  getOrderNotificationTag,
+  isImportantOrderStatusEvent,
+  isNotificationInCurrentKampalaMonth,
+} from '../utils/notificationHelpers';
 
 export type OrderSyncConnectionState = 'online_synced' | 'syncing' | 'offline_queued' | 'error';
 
@@ -67,27 +73,97 @@ function mergeIncomingNotifications(incoming: OrderNotificationItem[]): void {
   if (!incoming || incoming.length === 0) return;
   const actor = StorageService.getActiveActorContext();
   const existing = StorageService.getOrderNotifications();
-  const existingIds = new Set(existing.map((n) => n.id));
-  const brandNew = incoming.filter((n) => !existingIds.has(n.id));
 
-  const map = new Map<string, OrderNotificationItem>();
-  existing.forEach((n) => map.set(n.id, n));
-  incoming.forEach((n) => map.set(n.id, n));
-  const merged = Array.from(map.values())
-    .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
-    .slice(0, 120);
+  const existingById = new Map<string, OrderNotificationItem>();
+  const existingByOrderRecip = new Map<string, OrderNotificationItem>();
+  for (const n of existing) {
+    existingById.set(n.id, n);
+    const recipKey = n.recipientId || (n.targetOwner ? 'owner' : 'staff');
+    existingByOrderRecip.set(`${n.orderId}::${recipKey}`, n);
+  }
+
+  const alertedUpdates: OrderNotificationItem[] = [];
+  const mergedMap = new Map<string, OrderNotificationItem>();
+
+  for (const n of existing) {
+    if (!isNotificationInCurrentKampalaMonth(n)) continue;
+    const recipKey = n.recipientId || (n.targetOwner ? 'owner' : 'staff');
+    mergedMap.set(`${n.orderId}::${recipKey}`, n);
+  }
+
+  for (const inc of incoming) {
+    if (!inc || !inc.orderId || !isNotificationInCurrentKampalaMonth(inc)) continue;
+    const recipKey = inc.recipientId || (inc.targetOwner ? 'owner' : 'staff');
+    const compositeKey = `${inc.orderId}::${recipKey}`;
+    const prev = existingById.get(inc.id) || existingByOrderRecip.get(compositeKey);
+
+    const prevTs = prev ? String(prev.updatedAt || prev.createdAt || '') : '';
+    const incTs = String(inc.updatedAt || inc.createdAt || '');
+    const statusAdvanced = Boolean(
+      prev &&
+        ((inc.lastEventKey && prev.lastEventKey !== inc.lastEventKey) ||
+          (inc.orderStatus && prev.orderStatus !== inc.orderStatus) ||
+          inc.eventType !== prev.eventType)
+    );
+
+    const nextRecord: OrderNotificationItem = prev
+      ? {
+          ...prev,
+          ...inc,
+          id: inc.id || prev.id,
+          createdAt: prev.createdAt && prev.createdAt < inc.createdAt ? prev.createdAt : inc.createdAt,
+          updatedAt: incTs >= prevTs ? inc.updatedAt || inc.createdAt : prev.updatedAt || prev.createdAt,
+        }
+      : inc;
+
+    mergedMap.set(compositeKey, nextRecord);
+
+    const targetedToMe =
+      inc.recipientId === actor.actorId ||
+      (actor.isOwner && (inc.recipientId === 'owner' || inc.targetOwner)) ||
+      (inc.targetWorkerIds || []).includes(actor.actorId) ||
+      (inc.targetDepartmentIds || []).some((d) => actor.departmentIds.includes(d));
+
+    const isUnreadForMe =
+      inc.isRead === false ||
+      (inc.isRead === undefined && !(inc.readByActorIds || []).includes(actor.actorId));
+
+    const actByOther = !inc.lastActionById || inc.lastActionById !== actor.actorId;
+    if (
+      targetedToMe &&
+      isUnreadForMe &&
+      actByOther &&
+      (!prev || (statusAdvanced && isImportantOrderStatusEvent(inc.eventType, inc.orderStatus)))
+    ) {
+      alertedUpdates.push(nextRecord);
+    }
+  }
+
+  const merged = Array.from(mergedMap.values())
+    .sort((a, b) =>
+      String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+    )
+    .slice(0, 150);
   StorageService.saveOrderNotifications(merged);
 
-  if (brandNew.length > 0 && typeof window !== 'undefined') {
-    const targetedToMe = brandNew.some((n) => {
-      if (actor.isOwner && n.targetOwner) return true;
-      if ((n.targetWorkerIds || []).includes(actor.actorId)) return true;
-      return (n.targetDepartmentIds || []).some((d) => actor.departmentIds.includes(d));
-    });
-    if (targetedToMe) {
-      playOrderAlertSound();
+  if (alertedUpdates.length > 0 && typeof window !== 'undefined') {
+    playOrderAlertSound();
+    const latest = alertedUpdates[0];
+    if (PushNotificationService.getSettings().pushEnabled) {
+      PushNotificationService.triggerSystemNotification(latest.title, {
+        body: latest.message,
+        icon: '/icon-192.png',
+        tag: latest.notificationTag || getOrderNotificationTag(latest.orderId),
+        renotify: true,
+        data: {
+          type: 'qr_order',
+          orderId: latest.orderId,
+          orderNumber: latest.orderNumber,
+          url: '/orders',
+        },
+      } as NotificationOptions);
     }
-    window.dispatchEvent(new CustomEvent('brivu_order_notification', { detail: brandNew[0] }));
+    window.dispatchEvent(new CustomEvent('brivu_order_notification', { detail: latest }));
   }
 }
 

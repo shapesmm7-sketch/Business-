@@ -7,6 +7,7 @@ import { doc, setDoc, updateDoc } from 'firebase/firestore';
 import { Capacitor } from '@capacitor/core';
 import { PushNotifications, Token, ActionPerformed, PushNotificationSchema } from '@capacitor/push-notifications';
 import { db, getFirebaseMessaging, firebaseConfig } from './firebase';
+import { getOrderNotificationTag } from '../utils/notificationHelpers';
 
 export interface NotificationTokenRecord {
   id: string;
@@ -23,9 +24,12 @@ export interface BusinessAlert {
   title: string;
   body: string;
   type: 'system' | 'low_stock' | 'sale' | 'debt_reminder' | 'staff' | 'qr_order';
+  orderId?: string;
+  tag?: string;
   isRead: boolean;
   actionUrl?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface NotificationSettings {
@@ -231,6 +235,17 @@ export class PushNotificationService {
           } catch (dbErr) {
             console.warn('[PushNotificationService] Could not sync Android token to Firestore:', dbErr);
           }
+
+          import('./cloudflareService')
+            .then(({ CloudflareService }) =>
+              CloudflareService.registerPushTokenInD1({
+                deviceId,
+                token: token.value,
+                platform: 'android',
+                deviceLabel: tokenRecord.deviceLabel,
+              })
+            )
+            .catch(() => {});
         });
 
         // Registration error callback
@@ -246,14 +261,26 @@ export class PushNotificationService {
           const body = notification.body || '';
           const alertType = (notification.data?.type as any) || 'system';
           const actionUrl = notification.data?.actionUrl || notification.data?.url;
+          const orderId = notification.data?.orderId ? String(notification.data.orderId) : undefined;
+          const tag = notification.data?.tag
+            ? String(notification.data.tag)
+            : orderId
+            ? getOrderNotificationTag(orderId)
+            : undefined;
 
-          // Save to local alert history and notify in-app badge
+          // Update/upsert local alert history without duplicating per order
           this.addAlert({
             title,
             body,
             type: alertType,
+            orderId,
+            tag,
             actionUrl,
           });
+
+          if ((alertType === 'qr_order' || orderId) && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+          }
         });
 
         // Notification tapped/clicked in Android system tray
@@ -359,6 +386,17 @@ export class PushNotificationService {
         console.warn('Could not sync token to Firestore (offline or rules):', firestoreErr);
       }
 
+      import('./cloudflareService')
+        .then(({ CloudflareService }) =>
+          CloudflareService.registerPushTokenInD1({
+            deviceId,
+            token,
+            platform: 'web',
+            deviceLabel: tokenRecord.deviceLabel,
+          })
+        )
+        .catch(() => {});
+
       // 6. Set up foreground message listener
       this.initForegroundListener();
 
@@ -385,22 +423,39 @@ export class PushNotificationService {
     try {
       this.foregroundUnsub = onMessage(messaging, (payload) => {
         console.log('[PushNotificationService] Foreground message received:', payload);
-        
+
         const title = payload.notification?.title || payload.data?.title || 'Brivu Alert';
         const body = payload.notification?.body || payload.data?.body || '';
-        
-        // Show in-app system notification banner
+        const orderId = payload.data?.orderId ? String(payload.data.orderId) : undefined;
+        const tag =
+          payload.data?.tag ||
+          (orderId ? getOrderNotificationTag(orderId) : undefined);
+
+        // Show OS notification with consistent per-order tag so existing alert is replaced
         this.triggerSystemNotification(title, {
           body,
-          icon: '/icon.svg',
-        });
+          icon: '/icon-192.png',
+          tag,
+          renotify: true,
+          data: {
+            ...(payload.data || {}),
+            url: payload.data?.actionUrl || (orderId ? '/orders' : '/'),
+          },
+        } as NotificationOptions);
 
-        // Add to alert history
+        // Upsert alert history (reuses existing order alert by tag/orderId)
         this.addAlert({
           title,
           body,
-          type: (payload.data?.type as any) || 'system',
+          type: (payload.data?.type as any) || (orderId ? 'qr_order' : 'system'),
+          orderId,
+          tag,
+          actionUrl: payload.data?.actionUrl || (orderId ? '/orders' : undefined),
         });
+
+        if (orderId && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+        }
 
         if (onMessageCallback) {
           onMessageCallback(payload);
@@ -455,12 +510,14 @@ export class PushNotificationService {
   }
 
   /**
-   * Dispatch a business notification alert (records in Firestore + LocalStorage + triggers OS notification)
+   * Dispatch a business notification alert (reuses/updates existing order alert when tag/orderId matches)
    */
   static async triggerBusinessAlert(params: {
     title: string;
     body: string;
     type: 'system' | 'low_stock' | 'sale' | 'debt_reminder' | 'staff' | 'qr_order';
+    orderId?: string;
+    tag?: string;
     actionUrl?: string;
   }): Promise<BusinessAlert> {
     const settings = this.getSettings();
@@ -473,6 +530,21 @@ export class PushNotificationService {
     if (params.type === 'qr_order' && !settings.qrOrderAlerts) return this.createAlertRecord(params);
 
     const alert = await this.addAlert(params);
+
+    if (settings.pushEnabled && params.type === 'qr_order') {
+      const resolvedTag = params.tag || (params.orderId ? getOrderNotificationTag(params.orderId) : undefined);
+      this.triggerSystemNotification(params.title, {
+        body: params.body,
+        icon: '/icon-192.png',
+        tag: resolvedTag,
+        renotify: true,
+        data: {
+          type: params.type,
+          orderId: params.orderId,
+          url: params.actionUrl || '/orders',
+        },
+      } as NotificationOptions);
+    }
 
     return alert;
   }
@@ -489,19 +561,42 @@ export class PushNotificationService {
   }
 
   /**
-   * Add alert to local list and sync to Firestore
+   * Upsert alert to local list (updates existing entry when tag or orderId matches)
    */
   static async addAlert(params: {
     title: string;
     body: string;
     type: 'system' | 'low_stock' | 'sale' | 'debt_reminder' | 'staff' | 'qr_order';
+    orderId?: string;
+    tag?: string;
     actionUrl?: string;
   }): Promise<BusinessAlert> {
-    const alert = this.createAlertRecord(params);
-
-    // Save locally
     const current = this.getLocalAlerts();
-    const updated = [alert, ...current].slice(0, 100); // keep last 100
+    const resolvedTag = params.tag || (params.orderId ? getOrderNotificationTag(params.orderId) : undefined);
+    const existingIdx = current.findIndex(
+      (a) =>
+        (resolvedTag && a.tag === resolvedTag) ||
+        (params.orderId && a.orderId === params.orderId)
+    );
+
+    const nowIso = new Date().toISOString();
+    const alert: BusinessAlert =
+      existingIdx >= 0
+        ? {
+            ...current[existingIdx],
+            title: params.title,
+            body: params.body,
+            type: params.type,
+            orderId: params.orderId || current[existingIdx].orderId,
+            tag: resolvedTag || current[existingIdx].tag,
+            actionUrl: params.actionUrl || current[existingIdx].actionUrl,
+            isRead: false,
+            updatedAt: nowIso,
+          }
+        : this.createAlertRecord({ ...params, tag: resolvedTag });
+
+    const remaining = existingIdx >= 0 ? current.filter((_, i) => i !== existingIdx) : current;
+    const updated = [alert, ...remaining].slice(0, 100);
     try {
       localStorage.setItem(LOCAL_ALERTS_KEY, JSON.stringify(updated));
       this.notifyListeners();
@@ -516,16 +611,22 @@ export class PushNotificationService {
     title: string;
     body: string;
     type: 'system' | 'low_stock' | 'sale' | 'debt_reminder' | 'staff' | 'qr_order';
+    orderId?: string;
+    tag?: string;
     actionUrl?: string;
   }): BusinessAlert {
+    const nowIso = new Date().toISOString();
     return {
       id: 'notif_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 7),
       title: params.title,
       body: params.body,
       type: params.type,
+      orderId: params.orderId,
+      tag: params.tag,
       isRead: false,
       actionUrl: params.actionUrl,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
   }
 
@@ -635,6 +736,11 @@ export class PushNotificationService {
     } catch {
       // offline safe
     }
+
+    import('./cloudflareService')
+      .then(({ CloudflareService }) => CloudflareService.disablePushTokenInD1(deviceId))
+      .catch(() => {});
+
     return true;
   }
 }

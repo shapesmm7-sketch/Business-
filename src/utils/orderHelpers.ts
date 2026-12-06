@@ -12,9 +12,11 @@ import {
   OrderPermissionKey,
   OrderStatus,
   OrderType,
+  QrPermissionKey,
   RoomOrderStatus,
   RoomStayType,
   StaffOrderPermissions,
+  StaffQrPermissions,
   WorkerAllowedPages,
   WorkerPageKey,
 } from '../types';
@@ -80,6 +82,67 @@ export function resolveWorkerAllowedPages(
     merged.orders = true;
   }
   return merged;
+}
+
+export const DEFAULT_WORKER_QR_PERMISSIONS: StaffQrPermissions = {
+  viewQrSection: false,
+  uploadQrPhotosAndItems: false,
+  editQrPhotosAndItems: false,
+  deleteQrPhotosAndItems: false,
+};
+
+export const FULL_QR_ACCESS_PERMISSIONS: StaffQrPermissions = {
+  viewQrSection: true,
+  uploadQrPhotosAndItems: true,
+  editQrPhotosAndItems: true,
+  deleteQrPhotosAndItems: true,
+};
+
+export const QR_PERMISSION_OPTIONS: {
+  key: QrPermissionKey;
+  label: string;
+  description: string;
+}[] = [
+  {
+    key: 'viewQrSection',
+    label: 'View QR Code Section',
+    description: 'View QR codes, share links, download PNG/PDF stands & preview customer pages',
+  },
+  {
+    key: 'uploadQrPhotosAndItems',
+    label: 'Upload Photos, Images & Add Items',
+    description: 'Upload menu/gallery photos, logos, cover banners & add new QR items, rooms, events or links',
+  },
+  {
+    key: 'editQrPhotosAndItems',
+    label: 'Edit QR Items, Photos & Details',
+    description: 'Edit existing QR items, photo titles/prices, business info, WiFi, contacts & QR colors',
+  },
+  {
+    key: 'deleteQrPhotosAndItems',
+    label: 'Delete QR Photos, Items & Pages',
+    description: 'Delete uploaded QR photos, menu items, categories, rooms, events, links or QR pages',
+  },
+];
+
+export function resolveWorkerQrPermissions(
+  worker?: Partial<BusinessWorker> | null,
+  authUser?: Partial<BrivuUser> | null
+): StaffQrPermissions {
+  const allowedPages = resolveWorkerAllowedPages(worker, authUser);
+  if (!allowedPages.qrHosting) {
+    return { ...DEFAULT_WORKER_QR_PERMISSIONS };
+  }
+  const explicit = worker?.qrPermissions || authUser?.qrPermissions;
+  if (!explicit) {
+    return { ...FULL_QR_ACCESS_PERMISSIONS };
+  }
+  return {
+    viewQrSection: explicit.viewQrSection !== false,
+    uploadQrPhotosAndItems: explicit.uploadQrPhotosAndItems !== false,
+    editQrPhotosAndItems: explicit.editQrPhotosAndItems !== false,
+    deleteQrPhotosAndItems: explicit.deleteQrPhotosAndItems !== false,
+  };
 }
 
 export function countEnabledWorkerPages(allowed: WorkerAllowedPages): number {
@@ -478,16 +541,16 @@ export const ORDER_TYPE_META: Record<OrderType, OrderTypeOption> = {
     label: 'Dine-in',
     shortLabel: 'Dine-in',
     locationField: 'tableNumber',
-    locationLabel: 'Table Number',
-    locationPlaceholder: 'e.g. Table 4',
+    locationLabel: 'Table / Area Name',
+    locationPlaceholder: 'e.g. Table 4 or Garden Area',
   },
   room_service: {
     id: 'room_service',
-    label: 'Room Service',
-    shortLabel: 'Room Service',
-    locationField: 'roomNumber',
-    locationLabel: 'Table / Room / Area name',
-    locationPlaceholder: 'e.g. Room 104, Table 3 or Garden Area',
+    label: 'Dine-in',
+    shortLabel: 'Dine-in',
+    locationField: 'tableNumber',
+    locationLabel: 'Table / Area Name',
+    locationPlaceholder: 'e.g. Table 4 or Garden Area',
   },
   bar_counter: {
     id: 'bar_counter',
@@ -523,7 +586,6 @@ export const ORDER_TYPE_META: Record<OrderType, OrderTypeOption> = {
 export function getVenueOrderTypeOptions(venueType: HospitalityVenueType): OrderTypeOption[] {
   if (venueType === 'hotel' || venueType === 'lodge') {
     return [
-      ORDER_TYPE_META.room_service,
       ORDER_TYPE_META.dine_in,
       ORDER_TYPE_META.takeaway,
       ORDER_TYPE_META.delivery,
@@ -548,9 +610,42 @@ export function getVenueOrderTypeOptions(venueType: HospitalityVenueType): Order
 }
 
 export function getDefaultOrderTypeForVenue(venueType: HospitalityVenueType): OrderType {
-  if (venueType === 'hotel' || venueType === 'lodge') return 'room_service';
   if (venueType === 'bar') return 'bar_counter';
   return 'dine_in';
+}
+
+export function getOrderTypeDisplayLabel(
+  order: Pick<BusinessOrder, 'orderKind' | 'orderType' | 'roomBooking'>
+): string {
+  if (order.orderKind === 'room' || order.orderType === 'room_booking' || order.roomBooking) {
+    return ORDER_TYPE_META.room_booking.label;
+  }
+  if (order.orderType === 'room_service') {
+    return ORDER_TYPE_META.dine_in.label;
+  }
+  return ORDER_TYPE_META[order.orderType]?.label || order.orderType;
+}
+
+export function formatMenuLocationName(rawLocation?: string): string {
+  const stripped = String(rawLocation || '')
+    .replace(/^(?:room|rm)\s+/i, '')
+    .trim();
+  if (!stripped) return '';
+  if (/^\d+[a-z]?$/i.test(stripped)) {
+    return `Table ${stripped}`;
+  }
+  return stripped;
+}
+
+export function sanitizeMenuOrderReceiptText(text?: string): string {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  return raw
+    .replace(/\bRoom Service\b/gi, 'Dine-in')
+    .replace(/\bRoom\s+(?=Table\b|Counter\b|Booth\b|Bar\b|Area\b|Garden\b|Patio\b|Lounge\b|Terrace\b|Balcony\b)/gi, '')
+    .replace(/(^|[·|(]\s*)Room\s+/gi, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 export function getVenueOrderCopy(venueType: HospitalityVenueType): {
@@ -576,10 +671,10 @@ export function getVenueOrderCopy(venueType: HospitalityVenueType): {
     };
   }
   return {
-    ticketTitle: 'KITCHEN / ROOM SERVICE TICKET',
+    ticketTitle: 'KITCHEN / BAR TICKET',
     prepLabel: 'Kitchen, Bar & Reception',
     stationLabel: venueType === 'lodge' ? 'Lodge & Dining Orders' : 'Hotel & Dining Orders',
-    subtitle: 'Room bookings, room service, restaurant tables, bar & takeaway orders',
+    subtitle: 'Room bookings, dining tables, bar counter, takeaway & delivery orders',
   };
 }
 
@@ -932,10 +1027,10 @@ export function generateUniqueOrderNumber(existingOrders: Pick<BusinessOrder, 'o
 }
 
 export function formatOrderLocationSummary(
-  order: Pick<BusinessOrder, 'orderType' | 'tableNumber' | 'roomNumber' | 'deliveryAddress' | 'roomBooking'>
+  order: Pick<BusinessOrder, 'orderKind' | 'orderType' | 'tableNumber' | 'roomNumber' | 'deliveryAddress' | 'roomBooking'>
 ): string {
   const typeMeta = ORDER_TYPE_META[order.orderType];
-  if (order.orderType === 'room_booking' || order.roomBooking) {
+  if (order.orderKind === 'room' || order.orderType === 'room_booking' || order.roomBooking) {
     const rNum = order.roomBooking?.roomNumber || order.roomNumber || '';
     const stayLabel =
       order.roomBooking?.stayType === 'short_stay'
@@ -945,14 +1040,13 @@ export function formatOrderLocationSummary(
         : 'Overnight';
     return rNum ? `Room ${rNum.replace(/^room\s+/i, '')} · ${stayLabel}` : `Room Booking · ${stayLabel}`;
   }
-  if (order.orderType === 'room_service') {
-    return order.roomNumber ? `Room ${order.roomNumber.replace(/^room\s+/i, '')}` : 'Room Service';
-  }
-  if (order.orderType === 'dine_in') {
-    return order.tableNumber ? `Table ${order.tableNumber.replace(/^table\s+/i, '')}` : 'Dine-in';
+  if (order.orderType === 'room_service' || order.orderType === 'dine_in') {
+    const loc = formatMenuLocationName(order.tableNumber || order.roomNumber);
+    return loc || 'Dine-in';
   }
   if (order.orderType === 'bar_counter') {
-    return order.tableNumber ? `Bar · ${order.tableNumber}` : 'Bar Counter';
+    const loc = formatMenuLocationName(order.tableNumber || order.roomNumber);
+    return loc ? `Bar · ${loc}` : 'Bar Counter';
   }
   if (order.orderType === 'delivery') {
     return order.deliveryAddress ? `Delivery · ${order.deliveryAddress}` : 'Delivery';

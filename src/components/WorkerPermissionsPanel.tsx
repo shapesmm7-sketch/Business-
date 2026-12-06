@@ -18,6 +18,7 @@ import {
   BusinessDepartment,
   BusinessWorker,
   StaffOrderPermissions,
+  StaffQrPermissions,
   WorkerAllowedPages,
 } from '../types';
 import { StorageService } from '../services/storage';
@@ -25,10 +26,14 @@ import { CloudflareService } from '../services/cloudflareService';
 import {
   DEFAULT_STAFF_ORDER_PERMISSIONS,
   DEFAULT_WORKER_ALLOWED_PAGES,
+  DEFAULT_WORKER_QR_PERMISSIONS,
   FULL_OWNER_ALLOWED_PAGES,
+  FULL_QR_ACCESS_PERMISSIONS,
   getRolePresetPermissions,
   ORDER_PERMISSION_OPTIONS,
+  QR_PERMISSION_OPTIONS,
   resolveWorkerAllowedPages,
+  resolveWorkerQrPermissions,
   WORKER_PAGE_OPTIONS,
   WORKER_ROLE_PRESETS,
 } from '../utils/orderHelpers';
@@ -74,6 +79,9 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
   );
   const [allowedPagesDraft, setAllowedPagesDraft] = useState<WorkerAllowedPages>(() => ({
     ...DEFAULT_WORKER_ALLOWED_PAGES,
+  }));
+  const [qrPermissionsDraft, setQrPermissionsDraft] = useState<StaffQrPermissions>(() => ({
+    ...DEFAULT_WORKER_QR_PERMISSIONS,
   }));
   const [isSaving, setIsSaving] = useState(false);
 
@@ -143,6 +151,7 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
     setPinInput('');
     setPermsDraft(getRolePresetPermissions('Waiter'));
     setAllowedPagesDraft({ ...DEFAULT_WORKER_ALLOWED_PAGES });
+    setQrPermissionsDraft({ ...DEFAULT_WORKER_QR_PERMISSIONS });
     setShowWorkerForm(false);
   };
 
@@ -163,7 +172,9 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
       ...DEFAULT_STAFF_ORDER_PERMISSIONS,
       ...(w.orderPermissions || getRolePresetPermissions(w.role)),
     });
-    setAllowedPagesDraft(resolveWorkerAllowedPages(w));
+    const resolvedPages = resolveWorkerAllowedPages(w);
+    setAllowedPagesDraft(resolvedPages);
+    setQrPermissionsDraft(resolveWorkerQrPermissions({ ...w, allowedPages: resolvedPages }));
     setShowWorkerForm(true);
   };
 
@@ -180,14 +191,29 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
   const handleSaveWorker = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageWorkers || !name.trim()) return;
+    const trimmedPw = passwordInput.trim();
+    const trimmedPin = pinInput.trim();
+    if (trimmedPw && trimmedPw.length < 4) {
+      showToast('Device login password must be at least 4 characters.');
+      return;
+    }
+    if (trimmedPin && !/^\d{4,8}$/.test(trimmedPin)) {
+      showToast('Quick Staff PIN must be 4 to 8 digits.');
+      return;
+    }
+    const existingWorker = editingWorkerId ? workers.find((w) => w.id === editingWorkerId) : undefined;
     setIsSaving(true);
     try {
       const selectedBranch = branches.find((b) => b.id === branchId);
+      const resolvedQrPerms = resolveWorkerQrPermissions({
+        allowedPages: allowedPagesDraft,
+        qrPermissions: qrPermissionsDraft,
+      });
       const patch = {
         name: name.trim(),
         phone: phone.trim() || 'N/A',
         email: email.trim().toLowerCase() || undefined,
-        salary: editingWorkerId ? (workers.find((w) => w.id === editingWorkerId)?.salary ?? 0) : 0,
+        salary: existingWorker?.salary ?? 0,
         role: role.trim() || 'Waiter',
         branchId: branchId || undefined,
         branchName: selectedBranch?.name || undefined,
@@ -197,6 +223,9 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
         isActive,
         orderPermissions: permsDraft,
         allowedPages: allowedPagesDraft,
+        qrPermissions: resolvedQrPerms,
+        passwordConfigured: Boolean(trimmedPw || existingWorker?.passwordConfigured),
+        hasPinConfigured: Boolean(trimmedPin || existingWorker?.hasPinConfigured),
       };
 
       let savedWorker: BusinessWorker;
@@ -207,19 +236,34 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
         savedWorker = StorageService.addWorker(patch);
       }
 
+      let syncedToCloud = false;
       if (StorageService.getAuthSession()?.sessionToken && savedWorker) {
         const res = await CloudflareService.saveWorkerToD1(savedWorker, {
-          password: passwordInput.trim() || undefined,
-          pin: pinInput.trim() || undefined,
+          password: trimmedPw || undefined,
+          pin: trimmedPin || undefined,
         });
-        if (!res.success && res.message) {
-          showToast(res.message);
+        if (!res.success) {
+          showToast(res.message || 'Worker saved locally, but failed to sync credentials to Cloudflare D1.');
+          onDataChanged();
+          return;
+        }
+        syncedToCloud = true;
+        if (res.worker) {
+          StorageService.updateWorker(savedWorker.id, res.worker);
         }
       }
 
       onDataChanged();
       resetWorkerForm();
-      showToast(editingWorkerId ? `Updated ${savedWorker.name}` : `Added worker ${savedWorker.name}`);
+      if (trimmedPw || trimmedPin) {
+        showToast(
+          syncedToCloud
+            ? `${savedWorker.name} & login credentials saved to Cloudflare D1!`
+            : `${savedWorker.name} saved locally (sign in to sync password/PIN to Cloudflare).`
+        );
+      } else {
+        showToast(editingWorkerId ? `Updated ${savedWorker.name}` : `Added worker ${savedWorker.name}`);
+      }
     } finally {
       setIsSaving(false);
     }
@@ -468,29 +512,52 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
             </div>
 
             <div>
-              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 flex items-center gap-1">
-                <Lock className="w-3 h-3" />
-                <span>{editingWorkerId ? 'Reset Login Password (Optional)' : 'Set Login Password'}</span>
+              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 flex items-center justify-between gap-1">
+                <span className="flex items-center gap-1">
+                  <Lock className="w-3 h-3" />
+                  <span>{editingWorkerId ? 'Device Login Password' : 'Set Login Password'}</span>
+                </span>
+                {editingWorkerId && workers.find((w) => w.id === editingWorkerId)?.passwordConfigured && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9.5px] font-extrabold">
+                    ✓ Saved in Cloudflare
+                  </span>
+                )}
               </label>
               <input
                 type="password"
                 value={passwordInput}
                 onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder="Min 4 chars for email + password login"
+                placeholder={
+                  editingWorkerId && workers.find((w) => w.id === editingWorkerId)?.passwordConfigured
+                    ? '•••••• (Saved — enter new to change)'
+                    : 'Min 4 chars for email + password login'
+                }
                 className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 flex items-center gap-1">
-                <KeyRound className="w-3 h-3" />
-                <span>Quick Staff PIN (Optional)</span>
+              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 flex items-center justify-between gap-1">
+                <span className="flex items-center gap-1">
+                  <KeyRound className="w-3 h-3" />
+                  <span>Quick Staff PIN (4-8 digits)</span>
+                </span>
+                {editingWorkerId && workers.find((w) => w.id === editingWorkerId)?.hasPinConfigured && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9.5px] font-extrabold">
+                    ✓ Saved in Cloudflare
+                  </span>
+                )}
               </label>
               <input
                 type="text"
+                inputMode="numeric"
                 value={pinInput}
-                onChange={(e) => setPinInput(e.target.value)}
-                placeholder="e.g. 1234"
+                onChange={(e) => setPinInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 8))}
+                placeholder={
+                  editingWorkerId && workers.find((w) => w.id === editingWorkerId)?.hasPinConfigured
+                    ? '•••• (Saved — enter new to change)'
+                    : 'e.g. 1234'
+                }
                 className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs tabular-nums"
               />
             </div>
@@ -559,14 +626,20 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setAllowedPagesDraft({ ...DEFAULT_WORKER_ALLOWED_PAGES })}
+                  onClick={() => {
+                    setAllowedPagesDraft({ ...DEFAULT_WORKER_ALLOWED_PAGES });
+                    setQrPermissionsDraft({ ...DEFAULT_WORKER_QR_PERMISSIONS });
+                  }}
                   className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
                 >
                   Orders Only
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAllowedPagesDraft({ ...FULL_OWNER_ALLOWED_PAGES })}
+                  onClick={() => {
+                    setAllowedPagesDraft({ ...FULL_OWNER_ALLOWED_PAGES });
+                    setQrPermissionsDraft({ ...FULL_QR_ACCESS_PERMISSIONS });
+                  }}
                   className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold text-[#0E6A33] dark:text-emerald-300 cursor-pointer"
                 >
                   Allow All
@@ -580,12 +653,18 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
                   <button
                     key={pageOpt.key}
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      const nextEnabled = !enabled;
                       setAllowedPagesDraft((prev) => ({
                         ...prev,
-                        [pageOpt.key]: !prev[pageOpt.key],
-                      }))
-                    }
+                        [pageOpt.key]: nextEnabled,
+                      }));
+                      if (pageOpt.key === 'qrHosting') {
+                        setQrPermissionsDraft(
+                          nextEnabled ? { ...FULL_QR_ACCESS_PERMISSIONS } : { ...DEFAULT_WORKER_QR_PERMISSIONS }
+                        );
+                      }
+                    }}
                     className={`p-2 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition ${
                       enabled
                         ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
@@ -611,6 +690,96 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
                 );
               })}
             </div>
+
+            {allowedPagesDraft.qrHosting && (
+              <div className="pt-2.5 mt-1 border-t border-slate-200/80 dark:border-slate-700/80 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[11px] font-extrabold text-slate-800 dark:text-white block">
+                      QR Code Permissions (Upload, Edit & Delete)
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                      Choose whether this worker can upload photos/items, edit details, or delete QR items/photos.
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setQrPermissionsDraft({ ...FULL_QR_ACCESS_PERMISSIONS })}
+                      className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold text-[#0E6A33] dark:text-emerald-300 cursor-pointer"
+                    >
+                      Full QR Access
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setQrPermissionsDraft({
+                          viewQrSection: true,
+                          uploadQrPhotosAndItems: true,
+                          editQrPhotosAndItems: true,
+                          deleteQrPhotosAndItems: false,
+                        })
+                      }
+                      className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+                    >
+                      Upload & Edit (No Delete)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setQrPermissionsDraft({
+                          viewQrSection: true,
+                          uploadQrPhotosAndItems: true,
+                          editQrPhotosAndItems: false,
+                          deleteQrPhotosAndItems: false,
+                        })
+                      }
+                      className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+                    >
+                      Upload Only
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {QR_PERMISSION_OPTIONS.map((opt) => {
+                    const enabled = Boolean(qrPermissionsDraft[opt.key]);
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() =>
+                          setQrPermissionsDraft((prev) => ({
+                            ...prev,
+                            [opt.key]: opt.key === 'viewQrSection' ? true : !prev[opt.key],
+                          }))
+                        }
+                        className={`p-2 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer ${
+                          enabled
+                            ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 opacity-75'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
+                            {opt.label}
+                          </div>
+                          <div className="text-[9.5px] text-slate-500 dark:text-slate-400 truncate">
+                            {opt.description}
+                          </div>
+                        </div>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold shrink-0 ${
+                            enabled ? 'bg-[#0E6A33] text-white' : 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          {enabled ? 'ALLOW' : 'DENY'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Granular Permissions */}
@@ -739,6 +908,15 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
                       {deptLabels.length > 0 && <span>· Depts: {deptLabels.join(', ')}</span>}
                     </div>
                     <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                      {(w.passwordConfigured || w.hasPinConfigured) && (
+                        <span className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/60 border border-sky-200/70 dark:border-sky-800/60 text-[9.5px] font-bold text-sky-700 dark:text-sky-300">
+                          {w.passwordConfigured && w.hasPinConfigured
+                            ? '✓ Password & PIN Saved'
+                            : w.passwordConfigured
+                            ? '✓ Password Saved'
+                            : '✓ PIN Saved'}
+                        </span>
+                      )}
                       <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
                         Visible Pages:
                       </span>

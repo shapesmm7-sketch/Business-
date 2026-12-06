@@ -59,6 +59,7 @@ import {
   BusinessProfile,
   StaffGuestPermissions,
   StaffOrderPermissions,
+  StaffQrPermissions,
   WorkerAllowedPages,
 } from '../types';
 import { StorageService } from '../services/storage';
@@ -67,11 +68,15 @@ import { GUEST_PERMISSION_OPTIONS, DEFAULT_STAFF_GUEST_PERMISSIONS } from '../ut
 import {
   DEFAULT_STAFF_ORDER_PERMISSIONS,
   DEFAULT_WORKER_ALLOWED_PAGES,
+  DEFAULT_WORKER_QR_PERMISSIONS,
   FULL_OWNER_ALLOWED_PAGES,
   FULL_OWNER_ORDER_PERMISSIONS,
+  FULL_QR_ACCESS_PERMISSIONS,
   getRolePresetPermissions,
   ORDER_PERMISSION_OPTIONS,
+  QR_PERMISSION_OPTIONS,
   resolveWorkerAllowedPages,
+  resolveWorkerQrPermissions,
   WORKER_PAGE_OPTIONS,
   WORKER_ROLE_PRESETS,
 } from '../utils/orderHelpers';
@@ -119,6 +124,9 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   const [allowedPagesDraft, setAllowedPagesDraft] = useState<WorkerAllowedPages>(() =>
     resolveWorkerAllowedPages(worker)
   );
+  const [qrPermissionsDraft, setQrPermissionsDraft] = useState<StaffQrPermissions>(() =>
+    resolveWorkerQrPermissions(worker)
+  );
   useEffect(() => {
     setGuestPermissionsDraft({
       ...DEFAULT_STAFF_GUEST_PERMISSIONS,
@@ -128,8 +136,10 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       ...DEFAULT_STAFF_ORDER_PERMISSIONS,
       ...(worker.orderPermissions || {}),
     });
-    setAllowedPagesDraft(resolveWorkerAllowedPages(worker));
-  }, [worker.id, worker.guestPermissions, worker.orderPermissions, worker.allowedPages]);
+    const resolvedPages = resolveWorkerAllowedPages(worker);
+    setAllowedPagesDraft(resolvedPages);
+    setQrPermissionsDraft(resolveWorkerQrPermissions({ ...worker, allowedPages: resolvedPages }));
+  }, [worker.id, worker.guestPermissions, worker.orderPermissions, worker.allowedPages, worker.qrPermissions]);
   const { terms: schoolTerms } = useSchoolTerms();
 
   // Staff Records State
@@ -4717,27 +4727,45 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <div>
-                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                      Device Login Password (Leave blank to keep)
+                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 flex items-center justify-between gap-1">
+                      <span>Device Login Password</span>
+                      {worker.passwordConfigured && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9.5px] font-extrabold">
+                          ✓ Saved in Cloudflare
+                        </span>
+                      )}
                     </label>
                     <input
                       type="password"
                       value={modalPasswordInput}
                       onChange={(e) => setModalPasswordInput(e.target.value)}
-                      placeholder="Min 6 chars for worker login"
+                      placeholder={
+                        worker.passwordConfigured
+                          ? '•••••• (Saved — enter new to change)'
+                          : 'Min 4 chars for worker login'
+                      }
                       className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                      Quick Staff PIN (4-8 digits)
+                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 flex items-center justify-between gap-1">
+                      <span>Quick Staff PIN (4-8 digits)</span>
+                      {worker.hasPinConfigured && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9.5px] font-extrabold">
+                          ✓ Saved in Cloudflare
+                        </span>
+                      )}
                     </label>
                     <input
                       type="text"
                       inputMode="numeric"
                       value={modalPinInput}
                       onChange={(e) => setModalPinInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 8))}
-                      placeholder="e.g. 1234"
+                      placeholder={
+                        worker.hasPinConfigured
+                          ? '•••• (Saved — enter new to change)'
+                          : 'e.g. 1234'
+                      }
                       className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono font-semibold text-slate-900 dark:text-white"
                     />
                   </div>
@@ -4745,27 +4773,44 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                     <button
                       type="button"
                       onClick={async () => {
-                        if (!modalPasswordInput.trim() && !modalPinInput.trim()) {
+                        const trimmedPw = modalPasswordInput.trim();
+                        const trimmedPin = modalPinInput.trim();
+                        if (!trimmedPw && !trimmedPin) {
                           showToast('Enter a password or PIN to save.');
                           return;
                         }
-                        const updated = { ...worker };
-                        StorageService.updateWorker(worker.id, {});
+                        if (trimmedPw && trimmedPw.length < 4) {
+                          showToast('Device login password must be at least 4 characters.');
+                          return;
+                        }
+                        if (trimmedPin && !/^\d{4,8}$/.test(trimmedPin)) {
+                          showToast('Quick Staff PIN must be 4 to 8 digits.');
+                          return;
+                        }
+                        const credFlags = {
+                          passwordConfigured: Boolean(trimmedPw || worker.passwordConfigured),
+                          hasPinConfigured: Boolean(trimmedPin || worker.hasPinConfigured),
+                        };
+                        const updated = { ...worker, ...credFlags };
+                        StorageService.updateWorker(worker.id, credFlags);
                         if (StorageService.getAuthSession()?.sessionToken) {
                           const res = await CloudflareService.saveWorkerToD1(updated, {
-                            password: modalPasswordInput.trim() || undefined,
-                            pin: modalPinInput.trim() || undefined,
+                            password: trimmedPw || undefined,
+                            pin: trimmedPin || undefined,
                           });
                           if (res.success) {
+                            const finalWorker = res.worker || updated;
+                            StorageService.updateWorker(worker.id, finalWorker);
                             showToast('Staff login credentials saved to Cloudflare D1!');
                             setModalPasswordInput('');
                             setModalPinInput('');
-                            if (res.worker) onWorkerUpdated?.(res.worker);
+                            onWorkerUpdated?.(finalWorker);
                           } else {
-                            showToast(res.message || 'Failed to save credentials to D1.');
+                            showToast(res.message || 'Failed to save credentials to Cloudflare D1.');
                           }
                         } else {
-                          showToast('Offline: saved locally.');
+                          onWorkerUpdated?.(updated);
+                          showToast('Sign in to sync password & PIN to Cloudflare D1.');
                         }
                       }}
                       className="px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold cursor-pointer"
@@ -4792,9 +4837,11 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       type="button"
                       onClick={() => {
                         const nextPages = { ...DEFAULT_WORKER_ALLOWED_PAGES };
+                        const nextQr = { ...DEFAULT_WORKER_QR_PERMISSIONS };
                         setAllowedPagesDraft(nextPages);
-                        const updated = { ...worker, allowedPages: nextPages };
-                        StorageService.updateWorker(worker.id, { allowedPages: nextPages });
+                        setQrPermissionsDraft(nextQr);
+                        const updated = { ...worker, allowedPages: nextPages, qrPermissions: nextQr };
+                        StorageService.updateWorker(worker.id, { allowedPages: nextPages, qrPermissions: nextQr });
                         if (StorageService.getAuthSession()?.sessionToken) {
                           void CloudflareService.saveWorkerToD1(updated);
                         }
@@ -4809,9 +4856,11 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       type="button"
                       onClick={() => {
                         const nextPages = { ...FULL_OWNER_ALLOWED_PAGES };
+                        const nextQr = { ...FULL_QR_ACCESS_PERMISSIONS };
                         setAllowedPagesDraft(nextPages);
-                        const updated = { ...worker, allowedPages: nextPages };
-                        StorageService.updateWorker(worker.id, { allowedPages: nextPages });
+                        setQrPermissionsDraft(nextQr);
+                        const updated = { ...worker, allowedPages: nextPages, qrPermissions: nextQr };
+                        StorageService.updateWorker(worker.id, { allowedPages: nextPages, qrPermissions: nextQr });
                         if (StorageService.getAuthSession()?.sessionToken) {
                           void CloudflareService.saveWorkerToD1(updated);
                         }
@@ -4837,9 +4886,16 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                             ...allowedPagesDraft,
                             [pageOpt.key]: !enabled,
                           };
+                          const nextQr =
+                            pageOpt.key === 'qrHosting'
+                              ? (!enabled ? { ...FULL_QR_ACCESS_PERMISSIONS } : { ...DEFAULT_WORKER_QR_PERMISSIONS })
+                              : qrPermissionsDraft;
                           setAllowedPagesDraft(updatedPages);
-                          const updated = { ...worker, allowedPages: updatedPages };
-                          StorageService.updateWorker(worker.id, { allowedPages: updatedPages });
+                          if (pageOpt.key === 'qrHosting') {
+                            setQrPermissionsDraft(nextQr);
+                          }
+                          const updated = { ...worker, allowedPages: updatedPages, qrPermissions: nextQr };
+                          StorageService.updateWorker(worker.id, { allowedPages: updatedPages, qrPermissions: nextQr });
                           if (StorageService.getAuthSession()?.sessionToken) {
                             void CloudflareService.saveWorkerToD1(updated);
                           }
@@ -4874,6 +4930,133 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                   })}
                 </div>
               </div>
+
+              {allowedPagesDraft.qrHosting && (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                    <div>
+                      <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                        <Scan className="w-4 h-4 text-emerald-600" />
+                        <span>QR Code Permissions</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Control whether {worker.name} can upload photos/items, edit QR details, or delete items & photos.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextQr = { ...FULL_QR_ACCESS_PERMISSIONS };
+                          setQrPermissionsDraft(nextQr);
+                          const updated = { ...worker, qrPermissions: nextQr };
+                          StorageService.updateWorker(worker.id, { qrPermissions: nextQr });
+                          if (StorageService.getAuthSession()?.sessionToken) {
+                            void CloudflareService.saveWorkerToD1(updated);
+                          }
+                          onWorkerUpdated?.(updated);
+                          showToast(`${worker.name}: Full QR Code access`);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 transition cursor-pointer"
+                      >
+                        Full QR Access
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextQr: StaffQrPermissions = {
+                            viewQrSection: true,
+                            uploadQrPhotosAndItems: true,
+                            editQrPhotosAndItems: true,
+                            deleteQrPhotosAndItems: false,
+                          };
+                          setQrPermissionsDraft(nextQr);
+                          const updated = { ...worker, qrPermissions: nextQr };
+                          StorageService.updateWorker(worker.id, { qrPermissions: nextQr });
+                          if (StorageService.getAuthSession()?.sessionToken) {
+                            void CloudflareService.saveWorkerToD1(updated);
+                          }
+                          onWorkerUpdated?.(updated);
+                          showToast(`${worker.name}: Upload & Edit (Delete blocked)`);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-200 transition cursor-pointer"
+                      >
+                        Upload & Edit (No Delete)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextQr: StaffQrPermissions = {
+                            viewQrSection: true,
+                            uploadQrPhotosAndItems: true,
+                            editQrPhotosAndItems: false,
+                            deleteQrPhotosAndItems: false,
+                          };
+                          setQrPermissionsDraft(nextQr);
+                          const updated = { ...worker, qrPermissions: nextQr };
+                          StorageService.updateWorker(worker.id, { qrPermissions: nextQr });
+                          if (StorageService.getAuthSession()?.sessionToken) {
+                            void CloudflareService.saveWorkerToD1(updated);
+                          }
+                          onWorkerUpdated?.(updated);
+                          showToast(`${worker.name}: Upload Only`);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-200 transition cursor-pointer"
+                      >
+                        Upload Only
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {QR_PERMISSION_OPTIONS.map((opt) => {
+                      const enabled = Boolean(qrPermissionsDraft[opt.key]);
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => {
+                            const nextQr: StaffQrPermissions = {
+                              ...qrPermissionsDraft,
+                              [opt.key]: opt.key === 'viewQrSection' ? true : !enabled,
+                            };
+                            setQrPermissionsDraft(nextQr);
+                            const updated = { ...worker, qrPermissions: nextQr };
+                            StorageService.updateWorker(worker.id, { qrPermissions: nextQr });
+                            if (StorageService.getAuthSession()?.sessionToken) {
+                              void CloudflareService.saveWorkerToD1(updated);
+                            }
+                            onWorkerUpdated?.(updated);
+                            showToast(`${opt.label}: ${nextQr[opt.key] ? 'Allowed' : 'Denied'}`);
+                          }}
+                          className={`p-2.5 rounded-2xl border text-left transition flex items-start justify-between gap-2 cursor-pointer ${
+                            enabled
+                              ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+                              : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/60 opacity-80'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {opt.label}
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug line-clamp-2">
+                              {opt.description}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold shrink-0 ${
+                              enabled
+                                ? 'bg-[#0E6A33] text-white'
+                                : 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                            }`}
+                          >
+                            {enabled ? 'ALLOW' : 'DENY'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">

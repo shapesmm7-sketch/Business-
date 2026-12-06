@@ -168,19 +168,34 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
   );
 
   const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
+  const [qrPerms, setQrPerms] = useState(() => ({
+    upload: StorageService.hasCurrentActorQrPermission('uploadQrPhotosAndItems'),
+    edit: StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems'),
+    del: StorageService.hasCurrentActorQrPermission('deleteQrPhotosAndItems'),
+  }));
   useEffect(() => {
-    const refreshPlan = () => setEntitlements(StorageService.getEntitlements());
-    window.addEventListener('brivu_subscription_changed', refreshPlan);
-    window.addEventListener('brivu_auth_changed', refreshPlan);
-    window.addEventListener('brivu_data_refreshed', refreshPlan);
-    window.addEventListener('storage', refreshPlan);
+    const refreshPlanAndPerms = () => {
+      setEntitlements(StorageService.getEntitlements());
+      setQrPerms({
+        upload: StorageService.hasCurrentActorQrPermission('uploadQrPhotosAndItems'),
+        edit: StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems'),
+        del: StorageService.hasCurrentActorQrPermission('deleteQrPhotosAndItems'),
+      });
+    };
+    window.addEventListener('brivu_subscription_changed', refreshPlanAndPerms);
+    window.addEventListener('brivu_auth_changed', refreshPlanAndPerms);
+    window.addEventListener('brivu_data_refreshed', refreshPlanAndPerms);
+    window.addEventListener('storage', refreshPlanAndPerms);
     return () => {
-      window.removeEventListener('brivu_subscription_changed', refreshPlan);
-      window.removeEventListener('brivu_auth_changed', refreshPlan);
-      window.removeEventListener('brivu_data_refreshed', refreshPlan);
-      window.removeEventListener('storage', refreshPlan);
+      window.removeEventListener('brivu_subscription_changed', refreshPlanAndPerms);
+      window.removeEventListener('brivu_auth_changed', refreshPlanAndPerms);
+      window.removeEventListener('brivu_data_refreshed', refreshPlanAndPerms);
+      window.removeEventListener('storage', refreshPlanAndPerms);
     };
   }, []);
+  const canUploadQr = qrPerms.upload;
+  const canEditQr = qrPerms.edit;
+  const canDeleteQr = qrPerms.del;
   const maxMenuImages = entitlements.maxMenuImages;
 
   const totalMenuPhotoCount = useMemo(
@@ -433,7 +448,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
   const handleSelectActiveMenuImage = (imgId: string) => {
     setSelectedMenuImgId(imgId);
-    if (menuImages.length > 1) {
+    if (menuImages.length > 1 && canEditQr) {
       const updated = menuImages.map((m) => ({
         ...m,
         badge: m.id === imgId ? 'active' : undefined,
@@ -444,6 +459,11 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
   // Upload one or more Hotel Menu Images directly to online image hosting so QR encodes the image URL itself
   const handleMenuImagesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to upload QR photos or items.');
+      e.target.value = '';
+      return;
+    }
     const files = Array.from(e.target.files || []) as File[];
     if (files.length === 0) return;
 
@@ -580,6 +600,11 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
   // Stage 2–5 menu photos locally before stitching into ONE scrollable WebP page
   const handleSelectStitchPages = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to upload QR photos or items.');
+      e.target.value = '';
+      return;
+    }
     const files = Array.from(e.target.files || []) as File[];
     e.target.value = '';
     if (files.length === 0) return;
@@ -684,6 +709,10 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
   };
 
   const handleStitchAndUploadMenu = async () => {
+    if (!canUploadQr) {
+      showToast('You do not have permission to upload QR photos or items.');
+      return;
+    }
     if (stagedStitchPages.length === 0) {
       showToast(`Select 2 to ${maxStitchBatch} ${isHotelMenuMode ? 'menu ' : ''}photos first.`);
       return;
@@ -878,6 +907,12 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
   // Replace ONE individual page inside a combined multi-page card, re-stitch, and keep the exact same QR link
   const handleReplaceStitchedPageSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit or replace QR photos.');
+      e.target.value = '';
+      replacingPageTargetRef.current = null;
+      return;
+    }
     const file = e.target.files?.[0];
     const targetInfo = replacingPageTargetRef.current;
     e.target.value = '';
@@ -1040,6 +1075,12 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
 
   // Replace an existing menu photo: deletes old photo (or overwrites exact slot) & shows new photo immediately
   const handleReplaceMenuImageSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit or replace QR photos.');
+      e.target.value = '';
+      replacingTargetRef.current = null;
+      return;
+    }
     const file = e.target.files?.[0];
     const targetImg = replacingTargetRef.current;
     e.target.value = '';
@@ -1142,6 +1183,10 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
   };
 
   const handleHostLocalMenuImageOnline = async (img: QRBusinessPhoto) => {
+    if (!canUploadQr && !canEditQr) {
+      showToast('You do not have permission to upload QR photos.');
+      return;
+    }
     if (!img.url || /^https?:\/\//i.test(img.url)) return;
     setReuploadingId(img.id);
     try {
@@ -1232,22 +1277,36 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
   };
 
   const handleRenameMenuImage = (id: string, title: string) => {
+    if (!canEditQr) return;
     const updated = menuImages.map((img) => (img.id === id ? { ...img, title } : img));
     onUpdatePage({ menuImages: updated }, false);
   };
 
   const handleSaveMenuImageTitle = () => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit QR details.');
+      return;
+    }
     onUpdatePage({ menuImages }, true);
     showToast(isHotelMenuMode ? 'Menu saved!' : 'Image saved!');
   };
 
   const handleDeleteMenuImage = (id: string) => {
+    if (!canDeleteQr) {
+      showToast('You do not have permission to delete QR photos or items.');
+      return;
+    }
     const target = menuImages.find((img) => img.id === id);
     if (!target) return;
     setMenuImageToDelete(target);
   };
 
   const handleConfirmDeleteMenuImage = async () => {
+    if (!canDeleteQr) {
+      setMenuImageToDelete(null);
+      showToast('You do not have permission to delete QR photos or items.');
+      return;
+    }
     if (!menuImageToDelete) return;
     const target = menuImageToDelete;
     const id = target.id;
@@ -1304,6 +1363,10 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
   };
 
   const handleSaveWifi = () => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit QR details.');
+      return;
+    }
     onUpdatePage(
       {
         wifiName: wifiName.trim(),
@@ -1316,6 +1379,10 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
   };
 
   const handleSaveContacts = () => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit QR details.');
+      return;
+    }
     onUpdatePage(
       {
         title: contactName.trim() || activePage.title,
@@ -1329,6 +1396,10 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
   };
 
   const handleSaveLocation = () => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit QR details.');
+      return;
+    }
     onUpdatePage(
       {
         address: address.trim(),
@@ -1340,6 +1411,10 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
   };
 
   const handleUseCurrentGps = () => {
+    if (!canEditQr) {
+      showToast('You do not have permission to edit QR details.');
+      return;
+    }
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       showToast('GPS location is not available on this device.');
       return;
@@ -1591,6 +1666,8 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
             </div>
           </div>
 
+          {canUploadQr ? (
+          <>
           {/* Mode Toggle: Upload One by One vs Combine 2-5 Photos on 1 Page */}
           <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80">
             <button
@@ -1824,6 +1901,13 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
               )}
             </div>
           )}
+          </>
+          ) : (
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+              <Lock className="w-4 h-4 text-slate-400 shrink-0" />
+              <span>View-only upload mode: you do not have permission to upload new {isHotelMenuMode ? 'menu photos' : 'images'}.</span>
+            </div>
+          )}
 
           {/* Uploaded Menu / Image List */}
           {menuImages.length > 0 && (
@@ -1832,14 +1916,16 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 <span className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
                   {isHotelMenuMode ? 'Uploaded Menu' : 'Uploaded Images'} ({totalMenuPhotoCount}/{maxMenuImages})
                 </span>
-                <button
-                  type="button"
-                  onClick={handleSaveMenuImageTitle}
-                  className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>Save Changes</span>
-                </button>
+                {canEditQr && (
+                  <button
+                    type="button"
+                    onClick={handleSaveMenuImageTitle}
+                    className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save Changes</span>
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1898,18 +1984,25 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                           type="text"
                           value={img.title || ''}
                           placeholder={`${isHotelMenuMode ? 'Menu Page' : 'Image'} ${idx + 1}`}
+                          readOnly={!canEditQr}
                           onChange={(e) => handleRenameMenuImage(img.id, e.target.value)}
-                          onBlur={handleSaveMenuImageTitle}
-                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                          onBlur={() => {
+                            if (canEditQr) handleSaveMenuImageTitle();
+                          }}
+                          className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500 ${
+                            !canEditQr ? 'opacity-75 cursor-default' : ''
+                          }`}
                         />
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteMenuImage(img.id)}
-                          className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition cursor-pointer"
-                          title={isHotelMenuMode ? 'Delete menu image' : 'Delete image'}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {canDeleteQr && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMenuImage(img.id)}
+                            className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 transition cursor-pointer"
+                            title={isHotelMenuMode ? 'Delete menu image' : 'Delete image'}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
 
                       {/* Replace individual pages inside a combined multi-page upload one by one */}
@@ -1920,7 +2013,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-black text-amber-800 dark:text-amber-300">
-                              Replace Individual Pages ({img.pageUrls!.length} Pages)
+                              {canEditQr ? `Replace Individual Pages (${img.pageUrls!.length} Pages)` : `Individual Pages (${img.pageUrls!.length} Pages)`}
                             </span>
                             <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                               Keeps same QR link
@@ -1959,22 +2052,24 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                                       <Maximize2 className="w-2.5 h-2.5" />
                                     </button>
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      replacingPageTargetRef.current = { photo: img, pageIndex: pIdx };
-                                      replacePageFileInputRef.current?.click();
-                                    }}
-                                    disabled={reuploadingId === img.id || Boolean(reuploadingPageKey)}
-                                    className="w-full py-1 px-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-50"
-                                  >
-                                    {isReplacingThisPage ? (
-                                      <Loader2 className="w-3 h-3 animate-spin text-amber-600" />
-                                    ) : (
-                                      <RefreshCw className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-                                    )}
-                                    <span>Replace P{pIdx + 1}</span>
-                                  </button>
+                                  {canEditQr && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        replacingPageTargetRef.current = { photo: img, pageIndex: pIdx };
+                                        replacePageFileInputRef.current?.click();
+                                      }}
+                                      disabled={reuploadingId === img.id || Boolean(reuploadingPageKey)}
+                                      className="w-full py-1 px-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-50"
+                                    >
+                                      {isReplacingThisPage ? (
+                                        <Loader2 className="w-3 h-3 animate-spin text-amber-600" />
+                                      ) : (
+                                        <RefreshCw className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                                      )}
+                                      <span>Replace P{pIdx + 1}</span>
+                                    </button>
+                                  )}
                                 </div>
                               );
                             })}
@@ -1983,43 +2078,47 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                       )}
 
                       {/* Replace photo while keeping the same single QR link */}
-                      <div className="flex flex-col gap-1.5" onClick={(ev) => ev.stopPropagation()}>
-                        {!isHostedLink && (
-                          <button
-                            type="button"
-                            onClick={() => handleHostLocalMenuImageOnline(img)}
-                            disabled={reuploadingId === img.id}
-                            className="w-full py-1.5 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60"
-                          >
-                            {reuploadingId === img.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Upload className="w-3.5 h-3.5" />
-                            )}
-                            <span>Host Photo Online for Image Link QR</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            replacingTargetRef.current = img;
-                            replaceFileInputRef.current?.click();
-                          }}
-                          disabled={reuploadingId === img.id}
-                          className="w-full py-1.5 px-2.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60"
-                        >
-                          {reuploadingId === img.id && !reuploadingPageKey ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <RefreshCw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                      {(canUploadQr || canEditQr) && (
+                        <div className="flex flex-col gap-1.5" onClick={(ev) => ev.stopPropagation()}>
+                          {!isHostedLink && (canUploadQr || canEditQr) && (
+                            <button
+                              type="button"
+                              onClick={() => handleHostLocalMenuImageOnline(img)}
+                              disabled={reuploadingId === img.id}
+                              className="w-full py-1.5 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                            >
+                              {reuploadingId === img.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5" />
+                              )}
+                              <span>Host Photo Online for Image Link QR</span>
+                            </button>
                           )}
-                          <span>
-                            {isCombinedEntry
-                              ? (isHostedLink ? 'Replace All with 1 Photo (Keep Same Link)' : 'Replace All with 1 Photo')
-                              : (isHostedLink ? 'Replace Photo (Keep Same Link)' : 'Replace Photo')}
-                          </span>
-                        </button>
-                      </div>
+                          {canEditQr && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                replacingTargetRef.current = img;
+                                replaceFileInputRef.current?.click();
+                              }}
+                              disabled={reuploadingId === img.id}
+                              className="w-full py-1.5 px-2.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                            >
+                              {reuploadingId === img.id && !reuploadingPageKey ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <RefreshCw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                              )}
+                              <span>
+                                {isCombinedEntry
+                                  ? (isHostedLink ? 'Replace All with 1 Photo (Keep Same Link)' : 'Replace All with 1 Photo')
+                                  : (isHostedLink ? 'Replace Photo (Keep Same Link)' : 'Replace Photo')}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -2047,6 +2146,12 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           </div>
 
           <div className="space-y-3 text-xs">
+            {!canEditQr && (
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>View-only mode: editing Wi-Fi details is disabled for your role.</span>
+              </div>
+            )}
             <div>
               <label className="font-bold text-slate-600 dark:text-slate-400 block mb-1">
                 {t('wifi_ssid', business?.language) || 'Wi-Fi Name (SSID)'}
@@ -2055,8 +2160,9 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 type="text"
                 placeholder="e.g. Hotel_Guest_WiFi"
                 value={wifiName}
+                disabled={!canEditQr}
                 onChange={(e) => setWifiName(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-70"
               />
             </div>
 
@@ -2068,7 +2174,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 <div className="relative">
                   <input
                     type="text"
-                    disabled={wifiSecurity === 'nopass'}
+                    disabled={!canEditQr || wifiSecurity === 'nopass'}
                     placeholder={wifiSecurity === 'nopass' ? 'Open network (no password)' : 'Password123'}
                     value={wifiSecurity === 'nopass' ? '' : wifiPassword}
                     onChange={(e) => setWifiPassword(e.target.value)}
@@ -2084,8 +2190,9 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 </label>
                 <select
                   value={wifiSecurity}
+                  disabled={!canEditQr}
                   onChange={(e) => setWifiSecurity(e.target.value as 'WPA' | 'WEP' | 'nopass')}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-70"
                 >
                   <option value="WPA">WPA / WPA2 (Recommended)</option>
                   <option value="WEP">WEP</option>
@@ -2094,14 +2201,16 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleSaveWifi}
-              className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition active:scale-98 cursor-pointer"
-            >
-              <Save className="w-4 h-4" />
-              <span>Save Wi-Fi Details</span>
-            </button>
+            {canEditQr && (
+              <button
+                type="button"
+                onClick={handleSaveWifi}
+                className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition active:scale-98 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>Save Wi-Fi Details</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -2124,6 +2233,12 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           </div>
 
           <div className="space-y-3 text-xs">
+            {!canEditQr && (
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>View-only mode: editing contact details is disabled for your role.</span>
+              </div>
+            )}
             <div>
               <label className="font-bold text-slate-600 dark:text-slate-400 block mb-1">
                 Business / Contact Name
@@ -2132,8 +2247,9 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 type="text"
                 placeholder="e.g. Grand Horizon Hotel"
                 value={contactName}
+                disabled={!canEditQr}
                 onChange={(e) => setContactName(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:opacity-70"
               />
             </div>
 
@@ -2145,8 +2261,9 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 type="email"
                 placeholder="reservations@hotel.com"
                 value={contactEmail}
+                disabled={!canEditQr}
                 onChange={(e) => setContactEmail(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:opacity-70"
               />
             </div>
 
@@ -2156,6 +2273,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 label={t('phone_number', business?.language) || 'Phone Number'}
                 icon={Phone}
                 value={contactPhone}
+                disabled={!canEditQr}
                 onChange={setContactPhone}
                 placeholder="700 123 456"
               />
@@ -2165,19 +2283,22 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 label={t('whatsapp_number', business?.language) || 'WhatsApp Number'}
                 icon={MessageCircle}
                 value={contactWhatsapp}
+                disabled={!canEditQr}
                 onChange={setContactWhatsapp}
                 placeholder="700 123 456"
               />
             </div>
 
-            <button
-              type="button"
-              onClick={handleSaveContacts}
-              className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition active:scale-98 cursor-pointer"
-            >
-              <Save className="w-4 h-4" />
-              <span>Save Email &amp; Contacts</span>
-            </button>
+            {canEditQr && (
+              <button
+                type="button"
+                onClick={handleSaveContacts}
+                className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition active:scale-98 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>Save Email &amp; Contacts</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -2200,6 +2321,12 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
           </div>
 
           <div className="space-y-3 text-xs">
+            {!canEditQr && (
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>View-only mode: editing location details is disabled for your role.</span>
+              </div>
+            )}
             <div>
               <label className="font-bold text-slate-600 dark:text-slate-400 block mb-1">
                 {t('physical_address', business?.language) || 'Physical Address / Street'}
@@ -2208,8 +2335,9 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 type="text"
                 placeholder="e.g. Plot 22 Kampala Road, Kampala"
                 value={address}
+                disabled={!canEditQr}
                 onChange={(e) => setAddress(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none disabled:opacity-70"
               />
             </div>
 
@@ -2218,38 +2346,43 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                 <label className="font-bold text-slate-600 dark:text-slate-400">
                   Google Maps Link (Optional)
                 </label>
-                <button
-                  type="button"
-                  onClick={handleUseCurrentGps}
-                  disabled={isGettingGps}
-                  className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                >
-                  {isGettingGps ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Navigation className="w-3 h-3" />
-                  )}
-                  <span>{isGettingGps ? 'Locating...' : 'Use Current GPS'}</span>
-                </button>
+                {canEditQr && (
+                  <button
+                    type="button"
+                    onClick={handleUseCurrentGps}
+                    disabled={isGettingGps}
+                    className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    {isGettingGps ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Navigation className="w-3 h-3" />
+                    )}
+                    <span>{isGettingGps ? 'Locating...' : 'Use Current GPS'}</span>
+                  </button>
+                )}
               </div>
               <input
                 type="url"
                 placeholder="https://maps.google.com/?q=..."
                 value={googleMapsUrl}
+                disabled={!canEditQr}
                 onChange={(e) => setGoogleMapsUrl(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none disabled:opacity-70"
               />
             </div>
 
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleSaveLocation}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition active:scale-98 cursor-pointer"
-              >
-                <Save className="w-4 h-4" />
-                <span>Save Location</span>
-              </button>
+              {canEditQr && (
+                <button
+                  type="button"
+                  onClick={handleSaveLocation}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition active:scale-98 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Save Location</span>
+                </button>
+              )}
 
               {qrPayload && (
                 <a
@@ -2371,7 +2504,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                     ? 'Upload your menu photo above to link it to this QR code.'
                     : 'Upload your image above to link it to this QR code.')}
             </span>
-            {activeMenuImage && (
+            {activeMenuImage && (canUploadQr || canEditQr) && (
               <button
                 type="button"
                 onClick={() => handleHostLocalMenuImageOnline(activeMenuImage)}
@@ -2396,16 +2529,18 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
         )}
 
         {/* Color Editor trigger */}
-        <div>
-          <button
-            type="button"
-            onClick={() => setIsEditingColors(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-bold transition cursor-pointer"
-          >
-            <Palette className="w-3.5 h-3.5" />
-            <span>QR Code &amp; Box Editor</span>
-          </button>
-        </div>
+        {canEditQr && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setIsEditingColors(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-bold transition cursor-pointer"
+            >
+              <Palette className="w-3.5 h-3.5" />
+              <span>QR Code &amp; Box Editor</span>
+            </button>
+          </div>
+        )}
 
         {/* Actions (Download, Copy, Share + optional Open Image / Maps) */}
         <div

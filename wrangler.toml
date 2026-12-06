@@ -27,4 +27,4 @@ database_name = "brivu-db"
 database_id = "add56248-d8bf-46ba-9373-9a65037c0e55"
 
 [triggers]
-crons = ["0 */6 * * *"]
+crons = ["0 0,6,12,18,21 * * *"]

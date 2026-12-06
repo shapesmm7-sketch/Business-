@@ -859,6 +859,15 @@ export type WorkerPageKey =
 
 export type WorkerAllowedPages = Record<WorkerPageKey, boolean>;
 
+export interface StaffQrPermissions {
+  viewQrSection: boolean;
+  uploadQrPhotosAndItems: boolean;
+  editQrPhotosAndItems: boolean;
+  deleteQrPhotosAndItems: boolean;
+}
+
+export type QrPermissionKey = keyof StaffQrPermissions;
+
 export type OrderType =
   | 'dine_in'
   | 'takeaway'
@@ -982,6 +991,10 @@ export interface OrderActivityEntry {
   actorId?: string;
   actorName?: string;
   actorRole?: string;
+  previousStatus?: OrderStatus | string;
+  newStatus?: OrderStatus | string;
+  branchId?: string;
+  idempotencyKey?: string;
   details?: Record<string, any>;
 }
 
@@ -1005,15 +1018,30 @@ export interface OrderNotificationItem {
     | 'order_refunded'
     | 'room_checked_in'
     | 'room_checked_out'
-    | 'unresolved_routing';
+    | 'unresolved_routing'
+    | 'order_edited';
+  orderStatus?: OrderStatus | string;
+  previousStatus?: OrderStatus | string;
   title: string;
   message: string;
+  recipientId?: string;
+  recipientName?: string;
+  recipientRole?: string;
   targetWorkerIds?: string[];
   targetDepartmentIds?: string[];
   targetOwner?: boolean;
   branchId?: string;
+  branchName?: string;
+  businessName?: string;
+  isRead?: boolean;
+  readAt?: string;
   readByActorIds?: string[];
+  lastActionById?: string;
+  lastActionByName?: string;
+  lastEventKey?: string;
+  notificationTag?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface OrderStatusHistoryEntry {
@@ -1145,6 +1173,7 @@ export interface BusinessWorker {
   guestPermissions?: StaffGuestPermissions;
   orderPermissions?: StaffOrderPermissions;
   allowedPages?: WorkerAllowedPages;
+  qrPermissions?: StaffQrPermissions;
   createdAt: string;
   updatedAt?: string;
 }
@@ -1639,6 +1668,7 @@ export interface BrivuUser {
   workerPermissions?: StaffOrderPermissions;
   guestPermissions?: StaffGuestPermissions;
   allowedPages?: WorkerAllowedPages;
+  qrPermissions?: StaffQrPermissions;
   isActive?: boolean;
 }
 

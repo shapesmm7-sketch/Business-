@@ -10,6 +10,7 @@ import {
   ClipboardList,
   Download,
   Eye,
+  FileText,
   Layers,
   Lock,
   Plus,
@@ -24,6 +25,7 @@ import {
   VolumeX,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import {
   BusinessBranch,
@@ -52,9 +54,9 @@ import {
   formatOrderLocationSummary,
   getNextActionLabel,
   getNextRecommendedStatus,
+  getOrderTypeDisplayLabel,
   getVenueOrderCopy,
   getVenueOrderTypeOptions,
-  ORDER_TYPE_META,
 } from '../utils/orderHelpers';
 import { CreateOrderModal } from './CreateOrderModal';
 import { OrderDetailModal, ORDER_STATUS_BADGE_MAP } from './OrderDetailModal';
@@ -65,6 +67,18 @@ import { DepartmentsRoutingSection } from './DepartmentsRoutingSection';
 import { WorkerPermissionsPanel } from './WorkerPermissionsPanel';
 import { StaffOrderPerformancePanel } from './StaffOrderPerformancePanel';
 import { ThermalPrinterSetupModal } from './BluetoothPrinterSettings';
+import {
+  canActorExportNotifications,
+  exportNotificationHistoryCsv,
+  exportNotificationHistoryPdf,
+  fetchExportableNotifications,
+} from '../services/notificationExportService';
+import {
+  formatKampalaTimestamp,
+  getKampalaYearMonth,
+  getOrderNotificationStatusLabel,
+  NotificationExportMeta,
+} from '../utils/notificationHelpers';
 
 type WorkspaceSectionTab = 'queue' | 'menu' | 'rooms' | 'departments' | 'workers' | 'performance' | 'activity';
 
@@ -131,6 +145,20 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
     }
   });
   const [showNotificationsDrawer, setShowNotificationsDrawer] = useState(false);
+
+  // Notification History Export Modal State
+  const kampalaToday = useMemo(() => getKampalaYearMonth(), []);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportFromDate, setExportFromDate] = useState<string>(
+    () => `${kampalaToday.monthKey}-01`
+  );
+  const [exportToDate, setExportToDate] = useState<string>(() => kampalaToday.dateStr);
+  const [exportBranchId, setExportBranchId] = useState<string>('all');
+  const [exportLoading, setExportLoading] = useState(false);
+  const [exportDownloading, setExportDownloading] = useState<'csv' | 'pdf' | null>(null);
+  const [exportPreviewRecords, setExportPreviewRecords] = useState<OrderNotificationItem[]>([]);
+  const [exportPreviewMeta, setExportPreviewMeta] = useState<NotificationExportMeta | null>(null);
+  const [exportPreviewError, setExportPreviewError] = useState<string | null>(null);
 
   const [activeOperatorId, setActiveOperatorId] = useState<string>(() => {
     if (!actorCtx.isOwner) return actorCtx.actorId;
@@ -273,18 +301,135 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
     });
   }, [orders, effectiveIsOwner, activeOperator, actorCtx, branchFilter]);
 
+  const canExportNotifications = useMemo(() => {
+    const perms = effectiveIsOwner ? undefined : activeOperator?.orderPermissions || actorCtx.permissions;
+    return canActorExportNotifications(effectiveIsOwner, perms);
+  }, [effectiveIsOwner, activeOperator, actorCtx.permissions]);
+
+  const visibleNotifications = useMemo(() => {
+    const opId = effectiveIsOwner ? 'owner' : activeOperator?.id || actorCtx.actorId;
+    const opBranch = effectiveIsOwner ? branchFilter : activeOperator?.branchId || actorCtx.branchId;
+    const opDepts = new Set(activeOperator?.departmentIds || actorCtx.departmentIds || []);
+    const byOrder = new Map<string, OrderNotificationItem>();
+
+    for (const n of notifications) {
+      if (!n || !n.orderId) continue;
+      if (opBranch && opBranch !== 'all' && n.branchId && n.branchId !== opBranch) continue;
+
+      const targeted =
+        effectiveIsOwner
+          ? n.recipientId === 'owner' || n.targetOwner || !n.recipientId
+          : n.recipientId === opId ||
+            (!n.recipientId &&
+              ((n.targetWorkerIds || []).includes(opId) ||
+                (n.targetDepartmentIds || []).some((d) => opDepts.has(d)) ||
+                canDo('viewAllOrders')));
+      if (!targeted) continue;
+
+      const prev = byOrder.get(n.orderId);
+      const nTs = String(n.updatedAt || n.createdAt || '');
+      const prevTs = prev ? String(prev.updatedAt || prev.createdAt || '') : '';
+      if (!prev || nTs >= prevTs) {
+        byOrder.set(n.orderId, n);
+      }
+    }
+
+    return Array.from(byOrder.values()).sort((a, b) =>
+      String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+    );
+  }, [notifications, effectiveIsOwner, activeOperator, actorCtx, branchFilter]);
+
   const unreadNotifications = useMemo(() => {
-    const me = activeOperator?.id || actorCtx.actorId || 'owner';
-    return notifications.filter((n) => !(n.readByActorIds || []).includes(me));
-  }, [notifications, activeOperator, actorCtx.actorId]);
+    const me = effectiveIsOwner ? 'owner' : activeOperator?.id || actorCtx.actorId || 'owner';
+    return visibleNotifications.filter((n) => {
+      if (Array.isArray(n.readByActorIds) && n.readByActorIds.includes(me)) return false;
+      if (n.recipientId === me && n.isRead === true) return false;
+      return true;
+    });
+  }, [visibleNotifications, effectiveIsOwner, activeOperator, actorCtx.actorId]);
 
   const handleMarkNotificationsRead = async (ids: string[]) => {
     if (ids.length === 0) return;
-    const me = activeOperator?.id || actorCtx.actorId || 'owner';
+    const me = effectiveIsOwner ? 'owner' : activeOperator?.id || actorCtx.actorId || 'owner';
     StorageService.markOrderNotificationsRead(ids, me);
     setNotifications(StorageService.getOrderNotifications());
     if (StorageService.getAuthSession()?.sessionToken) {
       await CloudflareService.markNotificationsReadInD1(ids).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    if (!showExportModal || !canExportNotifications) return;
+    let cancelled = false;
+    setExportLoading(true);
+    setExportPreviewError(null);
+    const perms = effectiveIsOwner ? undefined : activeOperator?.orderPermissions || actorCtx.permissions;
+    const actorBranch = effectiveIsOwner ? undefined : activeOperator?.branchId || actorCtx.branchId;
+    void fetchExportableNotifications({
+      fromDate: exportFromDate,
+      toDate: exportToDate,
+      branchId: effectiveIsOwner ? exportBranchId : actorBranch,
+      effectiveIsOwner,
+      actorBranchId: actorBranch,
+      actorName: actor.staffName,
+      permissions: perms,
+    }).then((res) => {
+      if (cancelled) return;
+      setExportLoading(false);
+      if (!res.success) {
+        setExportPreviewRecords([]);
+        setExportPreviewError(res.error || 'Could not load notifications.');
+      } else {
+        setExportPreviewRecords(res.records);
+        setExportPreviewMeta(res.meta);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    showExportModal,
+    canExportNotifications,
+    exportFromDate,
+    exportToDate,
+    exportBranchId,
+    effectiveIsOwner,
+    activeOperator,
+    actorCtx.permissions,
+    actorCtx.branchId,
+    actor.staffName,
+  ]);
+
+  const handleDownloadExport = async (format: 'csv' | 'pdf') => {
+    if (!canExportNotifications || exportDownloading) return;
+    setExportDownloading(format);
+    try {
+      const perms = effectiveIsOwner ? undefined : activeOperator?.orderPermissions || actorCtx.permissions;
+      const actorBranch = effectiveIsOwner ? undefined : activeOperator?.branchId || actorCtx.branchId;
+      const res = await fetchExportableNotifications({
+        fromDate: exportFromDate,
+        toDate: exportToDate,
+        branchId: effectiveIsOwner ? exportBranchId : actorBranch,
+        effectiveIsOwner,
+        actorBranchId: actorBranch,
+        actorName: actor.staffName,
+        permissions: perms,
+      });
+      if (!res.success) {
+        showToast(res.error || 'Export permission denied.');
+        return;
+      }
+      const saveRes =
+        format === 'csv'
+          ? await exportNotificationHistoryCsv(res.records, res.meta)
+          : await exportNotificationHistoryPdf(res.records, res.meta);
+      showToast(
+        saveRes.success
+          ? `Exported ${res.records.length} notification record(s) as ${format.toUpperCase()}.`
+          : saveRes.message || `Could not save ${format.toUpperCase()} export.`
+      );
+    } finally {
+      setExportDownloading(null);
     }
   };
 
@@ -382,7 +527,13 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
         if (activeTab === 'completed' && o.status !== 'Completed' && o.status !== 'Checked Out') return false;
         if (activeTab === 'cancelled' && o.status !== 'Cancelled' && o.status !== 'No Show') return false;
 
-        if (orderTypeFilter !== 'all' && o.orderType !== orderTypeFilter) return false;
+        if (orderTypeFilter !== 'all') {
+          if (orderTypeFilter === 'dine_in') {
+            if (o.orderType !== 'dine_in' && o.orderType !== 'room_service') return false;
+          } else if (o.orderType !== orderTypeFilter) {
+            return false;
+          }
+        }
 
         if (q) {
           const itemNames = (o.items || []).map((i) => i.itemName.toLowerCase()).join(' ');
@@ -402,7 +553,16 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
   }, [visibleOrders, activeTab, orderTypeFilter, searchQuery, activeOperator, actorCtx]);
 
   const consolidatedActivityFeed = useMemo(() => {
-    const entries: { id: string; at: string; orderNumber: string; orderId: string; summary: string }[] = [];
+    const entries: {
+      id: string;
+      at: string;
+      orderNumber: string;
+      orderId: string;
+      summary: string;
+      actorName?: string;
+      previousStatus?: string;
+      newStatus?: string;
+    }[] = [];
     for (const o of visibleOrders) {
       if (Array.isArray(o.activityHistory) && o.activityHistory.length > 0) {
         for (const act of o.activityHistory) {
@@ -412,6 +572,9 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
             orderNumber: o.orderNumber,
             orderId: o.id,
             summary: act.summary,
+            actorName: act.actorName,
+            previousStatus: act.previousStatus,
+            newStatus: act.newStatus,
           });
         }
       } else if (Array.isArray(o.statusHistory)) {
@@ -422,11 +585,13 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
             orderNumber: o.orderNumber,
             orderId: o.id,
             summary: `${sh.status}${sh.staffName ? ` · ${sh.staffName}` : ''}`,
+            actorName: sh.staffName,
+            newStatus: sh.status,
           });
         }
       }
     }
-    return entries.sort((a, b) => (b.at || '').localeCompare(a.at || '')).slice(0, 120);
+    return entries.sort((a, b) => (b.at || '').localeCompare(a.at || '')).slice(0, 150);
   }, [visibleOrders]);
 
   const handleQuickAdvance = async (order: BusinessOrder, e: React.MouseEvent) => {
@@ -582,30 +747,53 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
               </button>
 
               {showNotificationsDrawer && (
-                <div className="absolute left-0 sm:right-0 sm:left-auto mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl z-40 overflow-hidden">
-                  <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                    <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                      Order Alerts ({unreadNotifications.length} new)
-                    </span>
-                    {unreadNotifications.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleMarkNotificationsRead(unreadNotifications.map((n) => n.id))
-                        }
-                        className="text-[11px] font-bold text-[#0E6A33] hover:underline cursor-pointer"
-                      >
-                        Mark all read
-                      </button>
-                    )}
+                <div className="absolute left-0 sm:right-0 sm:left-auto mt-2 w-80 sm:w-96 max-w-[calc(100vw-2rem)] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl z-40 overflow-hidden">
+                  <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                        Order Alerts ({unreadNotifications.length} unread)
+                      </span>
+                      <div className="flex items-center gap-2.5">
+                        {unreadNotifications.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleMarkNotificationsRead(unreadNotifications.map((n) => n.id))
+                            }
+                            className="text-[11px] font-bold text-[#0E6A33] hover:underline cursor-pointer"
+                          >
+                            Mark all read
+                          </button>
+                        )}
+                        {canExportNotifications && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowNotificationsDrawer(false);
+                              setShowExportModal(true);
+                            }}
+                            className="text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:text-[#0E6A33] flex items-center gap-1 cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Export History</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-slate-400">
+                      1 live alert per order · Auto-cleaned 1st of each month (EAT)
+                    </p>
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                    {notifications.length === 0 ? (
+                    {visibleNotifications.length === 0 ? (
                       <div className="p-6 text-center text-xs text-slate-400">No order notifications yet.</div>
                     ) : (
-                      notifications.slice(0, 20).map((n) => {
-                        const me = activeOperator?.id || actorCtx.actorId || 'owner';
-                        const isUnread = !(n.readByActorIds || []).includes(me);
+                      visibleNotifications.slice(0, 30).map((n) => {
+                        const me = effectiveIsOwner ? 'owner' : activeOperator?.id || actorCtx.actorId || 'owner';
+                        const isUnread =
+                          !(n.readByActorIds || []).includes(me) &&
+                          !(n.recipientId === me && n.isRead === true);
+                        const statusLabel = getOrderNotificationStatusLabel(n.orderStatus || n.eventType);
                         return (
                           <button
                             key={n.id}
@@ -620,9 +808,19 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
                               isUnread ? 'bg-emerald-50/40 dark:bg-emerald-950/20' : ''
                             }`}
                           >
-                            <div className="text-xs font-bold text-slate-900 dark:text-white">{n.title}</div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                #{n.orderNumber}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-200 shrink-0">
+                                {statusLabel}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
                               {n.message}
+                            </div>
+                            <div className="text-[10px] text-slate-400 tabular-nums mt-0.5">
+                              Updated {formatKampalaTimestamp(n.updatedAt || n.createdAt)}
                             </div>
                           </button>
                         );
@@ -882,9 +1080,21 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
 
       {workspaceTab === 'activity' && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-          <div className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-            <Activity className="w-4 h-4 text-[#0E6A33]" />
-            <span>Consolidated Order & Dispatch Activity Log</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <Activity className="w-4 h-4 text-[#0E6A33]" />
+              <span>Consolidated Order & Dispatch Activity Log</span>
+            </div>
+            {canExportNotifications && (
+              <button
+                type="button"
+                onClick={() => setShowExportModal(true)}
+                className="min-h-[34px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#0E6A33]" />
+                <span>Export Notification History</span>
+              </button>
+            )}
           </div>
           {consolidatedActivityFeed.length === 0 ? (
             <p className="text-xs text-slate-400 text-center py-6">No order activity recorded yet.</p>
@@ -900,14 +1110,25 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
                   }}
                   className="w-full py-2.5 text-left flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/40 px-2 rounded-lg cursor-pointer"
                 >
-                  <div className="min-w-0 text-xs">
-                    <span className="font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums mr-1.5">
-                      #{ev.orderNumber}
-                    </span>
-                    <span className="text-slate-700 dark:text-slate-200">{ev.summary}</span>
+                  <div className="min-w-0 text-xs space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                        #{ev.orderNumber}
+                      </span>
+                      {ev.previousStatus && ev.newStatus && ev.previousStatus !== ev.newStatus ? (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                          {ev.previousStatus} → {ev.newStatus}
+                        </span>
+                      ) : ev.newStatus ? (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                          {ev.newStatus}
+                        </span>
+                      ) : null}
+                      <span className="text-slate-700 dark:text-slate-200">{ev.summary}</span>
+                    </div>
                   </div>
                   <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                    {new Date(ev.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                    {formatKampalaTimestamp(ev.at)}
                   </span>
                 </button>
               ))}
@@ -1090,7 +1311,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
                             {order.status}
                           </span>
                           <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold">
-                            {ORDER_TYPE_META[order.orderType]?.label || order.orderType}
+                            {getOrderTypeDisplayLabel(order)}
                           </span>
                           {order.branchName && (
                             <span className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
@@ -1343,6 +1564,125 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
           }
         }}
       />
+
+      {showExportModal && canExportNotifications && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Export Notification History"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Download className="w-4 h-4 text-[#0E6A33]" />
+                <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                  Export Notification History
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExportModal(false)}
+                aria-label="Close export dialog"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Download available order notification records before monthly cleanup (Africa/Kampala). Exporting never modifies or deletes records.
+              </p>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    From Date (EAT)
+                  </label>
+                  <input
+                    type="date"
+                    value={exportFromDate}
+                    onChange={(e) => setExportFromDate(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    To Date (EAT)
+                  </label>
+                  <input
+                    type="date"
+                    value={exportToDate}
+                    onChange={(e) => setExportToDate(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              {effectiveIsOwner && branches.length > 0 && (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    Branch Filter
+                  </label>
+                  <select
+                    value={exportBranchId}
+                    onChange={(e) => setExportBranchId(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
+                  >
+                    <option value="all">All Branches</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-xs">
+                {exportLoading ? (
+                  <span className="text-slate-500">Checking available notification records...</span>
+                ) : exportPreviewError ? (
+                  <span className="text-rose-600 font-semibold">{exportPreviewError}</span>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      Available records: <strong className="text-slate-900 dark:text-white tabular-nums">{exportPreviewRecords.length}</strong>
+                    </span>
+                    {exportPreviewMeta && (
+                      <span className="text-[11px] text-slate-400 truncate max-w-[180px]">
+                        {exportPreviewMeta.branchName}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={exportLoading || Boolean(exportDownloading)}
+                  onClick={() => void handleDownloadExport('csv')}
+                  className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <FileText className="w-4 h-4 text-[#0E6A33]" />
+                  <span>{exportDownloading === 'csv' ? 'Exporting...' : 'Export CSV'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportLoading || Boolean(exportDownloading)}
+                  onClick={() => void handleDownloadExport('pdf')}
+                  className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B572A] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{exportDownloading === 'pdf' ? 'Exporting...' : 'Export PDF'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

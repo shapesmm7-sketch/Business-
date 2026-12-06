@@ -1525,7 +1525,7 @@ export const CloudflareService = {
   },
 
   /**
-   * Fetches the user's tier-based storage quota and current usage (200 MB / 1 GB / 100 GB / Unlimited)
+   * Fetches the user's tier-based storage quota and current usage (200 MB / 1 GB / 30 GB / Unlimited)
    */
   async getStorageQuota(): Promise<StorageQuotaInfo> {
     const isAdmin = StorageService.isCurrentUserAdmin();
@@ -3132,6 +3132,90 @@ export const CloudflareService = {
       return { success: res.ok };
     } catch {
       return { success: false };
+    }
+  },
+
+  async registerPushTokenInD1(params: {
+    deviceId: string;
+    token: string;
+    platform: 'web' | 'android' | 'ios';
+    deviceLabel?: string;
+  }): Promise<{ success: boolean }> {
+    if (!StorageService.getAuthSession()?.sessionToken || !params.deviceId || !params.token) {
+      return { success: false };
+    }
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/notifications/push-token`, {
+        method: 'POST',
+        headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return { success: res.ok };
+    } catch {
+      return { success: false };
+    }
+  },
+
+  async disablePushTokenInD1(deviceId: string): Promise<{ success: boolean }> {
+    if (!StorageService.getAuthSession()?.sessionToken || !deviceId) {
+      return { success: false };
+    }
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/notifications/push-token/disable`, {
+        method: 'POST',
+        headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId }),
+      });
+      return { success: res.ok };
+    } catch {
+      return { success: false };
+    }
+  },
+
+  async exportNotificationHistoryFromD1(params: {
+    from?: string;
+    to?: string;
+    branchId?: string;
+  }): Promise<{
+    success: boolean;
+    businessName?: string;
+    branchScope?: string;
+    exportedBy?: string;
+    notifications?: OrderNotificationItem[];
+    status?: number;
+    message?: string;
+  }> {
+    if (!StorageService.getAuthSession()?.sessionToken) {
+      return { success: false, message: 'Unauthenticated' };
+    }
+    try {
+      const query = new URLSearchParams();
+      if (params.from) query.set('from', params.from);
+      if (params.to) query.set('to', params.to);
+      if (params.branchId && params.branchId !== 'all') query.set('branchId', params.branchId);
+      const qs = query.toString();
+      const res = await fetch(
+        `${this.getHospitalityBaseUrl()}/api/notifications/export${qs ? `?${qs}` : ''}`,
+        {
+          method: 'GET',
+          headers: this.getAuthHeaders(),
+          cache: 'no-store',
+        }
+      );
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, status: res.status, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return {
+        success: true,
+        businessName: parsed.data.businessName,
+        branchScope: parsed.data.branchScope,
+        exportedBy: parsed.data.exportedBy,
+        notifications: Array.isArray(parsed.data.notifications) ? parsed.data.notifications : [],
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
     }
   },
 
