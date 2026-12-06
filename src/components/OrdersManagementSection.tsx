@@ -1011,18 +1011,20 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={() => setWorkspaceTab('activity')}
-          className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-            workspaceTab === 'activity'
-              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
-              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
-          }`}
-        >
-          <Activity className="w-3.5 h-3.5" />
-          <span>Activity Log</span>
-        </button>
+        {(effectiveIsOwner || canDo('viewReports') || canDo('viewAllOrders') || canDo('manageDepartments') || canDo('manageWorkers')) && (
+          <button
+            type="button"
+            onClick={() => setWorkspaceTab('activity')}
+            className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              workspaceTab === 'activity'
+                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span>Activity Log</span>
+          </button>
+        )}
       </div>
 
       {/* Sub-Section Renderers */}
@@ -1055,7 +1057,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
         />
       )}
 
-      {workspaceTab === 'departments' && (
+      {workspaceTab === 'departments' && (effectiveIsOwner || canDo('manageDepartments')) && (
         <DepartmentsRoutingSection
           workers={workers}
           orders={orders}
@@ -1065,7 +1067,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
         />
       )}
 
-      {workspaceTab === 'workers' && (
+      {workspaceTab === 'workers' && (effectiveIsOwner || canDo('manageWorkers')) && (
         <WorkerPermissionsPanel
           workers={workers}
           canManageWorkers={effectiveIsOwner || canDo('manageWorkers')}
@@ -1074,11 +1076,11 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
         />
       )}
 
-      {workspaceTab === 'performance' && (
+      {workspaceTab === 'performance' && (effectiveIsOwner || canDo('viewReports')) && (
         <StaffOrderPerformancePanel currency={currency} orders={orders} workers={workers} />
       )}
 
-      {workspaceTab === 'activity' && (
+      {workspaceTab === 'activity' && (effectiveIsOwner || canDo('viewReports') || canDo('viewAllOrders') || canDo('manageDepartments') || canDo('manageWorkers')) && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
