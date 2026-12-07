@@ -2452,7 +2452,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
           {/* SMALL COMPACT BUTTONS MATCHING HOME STOCK & SALES CARDS */}
           <div
             className={`grid gap-2.5 sm:gap-3 pt-0.5 ${
-              typeConfig.showHotelMenu ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-3'
+              typeConfig.showHotelMenu ? 'grid-cols-3 sm:grid-cols-5' : 'grid-cols-3'
             }`}
           >
             <button
@@ -2518,6 +2518,27 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   />
                   <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
                     Menu{countMenuImagePhotos(activePage?.menuImages) > 0 ? ` (${countMenuImagePhotos(activePage?.menuImages)})` : ''}
+                  </span>
+                </button>
+
+                <button
+                  id="btn-text-qr-customer-orders-shortcut"
+                  type="button"
+                  onClick={() => {
+                    if (activePage) {
+                      CloudflareService.saveSingleQrPage(activePage, ownerEmail, { immediate: true }).catch(() => {});
+                    }
+                    onOpenCustomerView(activePage, 'menu');
+                  }}
+                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <CategoryPhotoIcon
+                    kind="orders"
+                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                    alt="Customer Orders"
+                  />
+                  <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
+                    Customer Orders
                   </span>
                 </button>
               </>

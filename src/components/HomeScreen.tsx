@@ -153,6 +153,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const productsButtons: HomeGridButton[] = [
     ...(hotelMenuShortcut ? [hotelMenuShortcut] : []),
     {
+      id: 'btn-home-shortcut-customer-orders',
+      label: 'Customer Orders',
+      iconKind: 'orders' as CategoryPhotoKind,
+      onClick: () => onNavigate('qr-hosting'),
+    },
+    {
       id: 'btn-home-shortcut-stock',
       label: hasCustomType ? typeConfig.inventoryLabels.stockTitle : (t('stock', lang) || 'Stock'),
       iconKind: 'stock',
