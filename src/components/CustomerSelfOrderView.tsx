@@ -1,0 +1,1785 @@
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import {
+  Utensils,
+  BedDouble,
+  ShoppingBag,
+  Clock,
+  CheckCircle2,
+  X,
+  Plus,
+  Minus,
+  Search,
+  RefreshCw,
+  Bell,
+  ArrowLeft,
+  AlertCircle,
+  MapPin,
+  Users,
+  Sparkles,
+  Check,
+  Loader2,
+  ClipboardList,
+} from 'lucide-react';
+import {
+  QRCodeHostedPage,
+  PublicCustomerMenuItem,
+  PublicCustomerRoom,
+  PublicCustomerOrderStatusView,
+  RoomStayType,
+  OrderStatus,
+} from '../types';
+import { CloudflareService } from '../services/cloudflareService';
+import { StorageService } from '../services/storage';
+import { PhoneInputField } from './PhoneInputField';
+import { formatNumber } from '../utils/i18n';
+
+const TRACKED_ORDERS_STORAGE_KEY = 'brivu_customer_tracked_orders_v1';
+
+interface StoredTrackedOrderRef {
+  orderId: string;
+  trackingToken: string;
+  orderNumber: string;
+  pageId: string;
+  createdAt: string;
+}
+
+interface CartLine {
+  key: string;
+  item: PublicCustomerMenuItem;
+  variant?: string;
+  unitPrice: number;
+  quantity: number;
+  specialInstructions?: string;
+}
+
+interface CustomerSelfOrderViewProps {
+  page: QRCodeHostedPage;
+  currency: string;
+  isMerchantPreview?: boolean;
+  initialSubTab?: 'menu' | 'rooms' | 'tracking';
+  initialTable?: string;
+  initialRoom?: string;
+  preselectedRoomId?: string;
+  onClose: () => void;
+}
+
+const MENU_STATUS_STEPS: Array<{ status: OrderStatus; label: string }> = [
+  { status: 'New', label: 'New Order' },
+  { status: 'Accepted', label: 'Accepted' },
+  { status: 'Preparing', label: 'Preparing' },
+  { status: 'Ready', label: 'Ready' },
+  { status: 'Served', label: 'Served' },
+  { status: 'Awaiting Payment Confirmation', label: 'Payment Check' },
+  { status: 'Completed', label: 'Completed' },
+];
+
+const ROOM_STATUS_STEPS: Array<{ status: OrderStatus; label: string }> = [
+  { status: 'Reserved', label: 'Reserved' },
+  { status: 'Checked In', label: 'Checked In' },
+  { status: 'Checked Out', label: 'Checked Out' },
+];
+
+function isTerminalStatus(status: OrderStatus): boolean {
+  return status === 'Completed' || status === 'Checked Out' || status === 'Cancelled' || status === 'No Show';
+}
+
+function getStatusDisplayLabel(status: OrderStatus): string {
+  switch (status) {
+    case 'New':
+      return 'New Order';
+    case 'Awaiting Payment Confirmation':
+      return 'Awaiting Payment Confirmation';
+    default:
+      return status;
+  }
+}
+
+function getStatusAccentClass(status: OrderStatus): string {
+  if (status === 'Cancelled' || status === 'No Show') {
+    return 'text-rose-700 dark:text-rose-300';
+  }
+  if (status === 'Completed' || status === 'Checked Out' || status === 'Ready' || status === 'Served') {
+    return 'text-emerald-700 dark:text-emerald-300';
+  }
+  if (status === 'Preparing' || status === 'Accepted' || status === 'Checked In' || status === 'Reserved') {
+    return 'text-amber-700 dark:text-amber-300';
+  }
+  return 'text-slate-700 dark:text-slate-300';
+}
+
+function readStoredTrackedOrders(): StoredTrackedOrderRef[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(TRACKED_ORDERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x) => x && typeof x.orderId === 'string' && typeof x.trackingToken === 'string')
+      .slice(0, 20);
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredTrackedOrders(refs: StoredTrackedOrderRef[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(TRACKED_ORDERS_STORAGE_KEY, JSON.stringify(refs.slice(0, 20)));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function buildLocalCatalogFallback(page: QRCodeHostedPage): {
+  menuCategories: string[];
+  menuItems: PublicCustomerMenuItem[];
+  rooms: PublicCustomerRoom[];
+} {
+  const officialCategories = StorageService.getMenuCategories() || [];
+  const officialItems = StorageService.getMenuItems() || [];
+  const officialRooms = StorageService.getBusinessRooms() || [];
+  const qrRooms = Array.isArray(page.roomsQrItems) && page.roomsQrItems.length > 0
+    ? page.roomsQrItems
+    : StorageService.getRoomsQrItems() || [];
+
+  const menuItemMap = new Map<string, PublicCustomerMenuItem>();
+  const categorySet = new Set<string>();
+
+  for (const cat of officialCategories) {
+    if (cat?.isActive !== false && cat?.name?.trim()) {
+      categorySet.add(cat.name.trim());
+    }
+  }
+
+  for (const item of officialItems) {
+    if (!item || item.isAvailable === false) continue;
+    const catName = (item.categoryName || 'General').trim();
+    if (catName) categorySet.add(catName);
+    menuItemMap.set(item.id, {
+      id: item.id,
+      source: 'menu_item',
+      menuItemId: item.id,
+      categoryId: item.categoryId,
+      categoryName: catName,
+      name: item.name,
+      description: item.description,
+      price: Number(item.price || 0),
+      variants: Array.isArray(item.variants)
+        ? item.variants.filter((v) => v.isAvailable !== false)
+        : undefined,
+      photoUrl: item.photoUrl,
+      departmentName: item.departmentName,
+      isAvailable: true,
+    });
+  }
+
+  for (const qItem of page.menuItems || []) {
+    if (!qItem || qItem.isAvailable === false) continue;
+    if (String(qItem.id || '').startsWith('prod-')) continue;
+    const existing = menuItemMap.get(qItem.id);
+    if (existing) {
+      menuItemMap.set(qItem.id, {
+        ...existing,
+        photoUrl: existing.photoUrl || qItem.photoUrl,
+        description: existing.description || qItem.description,
+        promoPrice: qItem.promoPrice,
+        hasPromo: qItem.hasPromo,
+        promoDescription: qItem.promoDescription,
+      });
+    } else {
+      const catName = (qItem.category || 'General').trim();
+      if (catName && catName.toLowerCase() !== 'all') categorySet.add(catName);
+      menuItemMap.set(qItem.id, {
+        id: qItem.id,
+        source: 'qr_item',
+        menuItemId: qItem.id,
+        categoryName: catName || 'General',
+        name: qItem.name,
+        description: qItem.description,
+        price: Number(qItem.price || 0),
+        promoPrice: qItem.promoPrice,
+        hasPromo: qItem.hasPromo,
+        promoDescription: qItem.promoDescription,
+        photoUrl: qItem.photoUrl,
+        isAvailable: true,
+      });
+    }
+  }
+
+  const roomMap = new Map<string, PublicCustomerRoom>();
+  for (const r of officialRooms) {
+    if (!r || r.isAvailable === false) continue;
+    const matchedQr = qrRooms.find(
+      (qr) =>
+        qr.id === r.id ||
+        qr.name.trim().toLowerCase() === r.name.trim().toLowerCase() ||
+        qr.name.trim().toLowerCase() === r.roomNumber.trim().toLowerCase()
+    );
+    roomMap.set(r.id, {
+      id: r.id,
+      source: 'business_room',
+      roomNumber: r.roomNumber || r.name,
+      name: r.name,
+      roomType: r.roomType || 'Standard',
+      description: r.description || matchedQr?.description,
+      photos:
+        Array.isArray(r.photos) && r.photos.length > 0
+          ? r.photos
+          : Array.isArray(matchedQr?.photos)
+          ? matchedQr.photos
+          : [],
+      overnightPrice: Number(r.overnightPrice || matchedQr?.pricePerNight || 0),
+      shortStayPrice: Number(r.shortStayPrice || 0),
+      shortStayDurationHours: Number(r.shortStayDurationHours || 4),
+      hourlyPrice: r.hourlyPrice !== undefined ? Number(r.hourlyPrice) : undefined,
+      occupancy: r.occupancy || matchedQr?.occupancy || '2 Guests',
+      bedType: r.bedType || matchedQr?.bedType,
+      amenities:
+        Array.isArray(r.amenities) && r.amenities.length > 0
+          ? r.amenities
+          : Array.isArray(matchedQr?.amenities)
+          ? matchedQr.amenities
+          : [],
+      isAvailable: true,
+    });
+  }
+
+  for (const qr of qrRooms) {
+    if (!qr || qr.isAvailable === false) continue;
+    const alreadyExists = Array.from(roomMap.values()).some(
+      (rm) =>
+        rm.id === qr.id ||
+        rm.name.trim().toLowerCase() === qr.name.trim().toLowerCase() ||
+        rm.roomNumber.trim().toLowerCase() === qr.name.trim().toLowerCase()
+    );
+    if (!alreadyExists) {
+      roomMap.set(qr.id, {
+        id: qr.id,
+        source: 'qr_room',
+        roomNumber: qr.name,
+        name: qr.name,
+        roomType: 'Standard',
+        description: qr.description,
+        photos: Array.isArray(qr.photos) ? qr.photos : [],
+        overnightPrice: Number(qr.pricePerNight || 0),
+        shortStayPrice: 0,
+        shortStayDurationHours: 4,
+        occupancy: qr.occupancy || '2 Guests',
+        bedType: qr.bedType,
+        amenities: Array.isArray(qr.amenities) ? qr.amenities : [],
+        isAvailable: true,
+      });
+    }
+  }
+
+  return {
+    menuCategories: Array.from(categorySet),
+    menuItems: Array.from(menuItemMap.values()),
+    rooms: Array.from(roomMap.values()),
+  };
+}
+
+function getDefaultCheckInDateTime(): string {
+  const now = new Date();
+  now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+  return now.toISOString().slice(0, 16);
+}
+
+export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
+  page,
+  currency,
+  isMerchantPreview = false,
+  initialSubTab,
+  initialTable,
+  initialRoom,
+  preselectedRoomId,
+  onClose,
+}) => {
+  const ownerEmailHint = useMemo(() => {
+    return (page.userEmail || page.email || '').toLowerCase().trim();
+  }, [page.userEmail, page.email]);
+
+  const [subTab, setSubTab] = useState<'menu' | 'rooms' | 'tracking'>(() => {
+    if (initialSubTab) return initialSubTab;
+    if (preselectedRoomId) return 'rooms';
+    return 'menu';
+  });
+
+  const [catalogLoading, setCatalogLoading] = useState<boolean>(true);
+  const [catalogError, setCatalogError] = useState<string>('');
+  const [orderingAllowed, setOrderingAllowed] = useState<boolean>(page.allowCustomerOrdering !== false);
+  const [resolvedCurrency, setResolvedCurrency] = useState<string>(currency || page.currency || 'UGX');
+  const [resolvedBusinessName, setResolvedBusinessName] = useState<string>(page.title || 'Brivu Business');
+  const [menuCategories, setMenuCategories] = useState<string[]>([]);
+  const [menuItems, setMenuItems] = useState<PublicCustomerMenuItem[]>([]);
+  const [rooms, setRooms] = useState<PublicCustomerRoom[]>([]);
+
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedVariantByItem, setSelectedVariantByItem] = useState<Record<string, string>>({});
+
+  // Cart State
+  const [cart, setCart] = useState<Record<string, CartLine>>({});
+  const [showCheckoutModal, setShowCheckoutModal] = useState<boolean>(false);
+  const [orderType, setOrderType] = useState<'dine_in' | 'bar_counter' | 'takeaway' | 'delivery'>('dine_in');
+  const [customerName, setCustomerName] = useState<string>('');
+  const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [tableNumber, setTableNumber] = useState<string>(initialTable || initialRoom || '');
+  const [deliveryAddress, setDeliveryAddress] = useState<string>('');
+  const [orderNotes, setOrderNotes] = useState<string>('');
+  const [isSubmittingMenu, setIsSubmittingMenu] = useState<boolean>(false);
+  const [menuSubmitError, setMenuSubmitError] = useState<string>('');
+  const menuRequestIdRef = useRef<string>('');
+
+  // Room Booking Drawer State
+  const [bookingRoom, setBookingRoom] = useState<PublicCustomerRoom | null>(null);
+  const [stayType, setStayType] = useState<RoomStayType>('overnight');
+  const [checkInDateTime, setCheckInDateTime] = useState<string>(() => getDefaultCheckInDateTime());
+  const [stayUnitsCount, setStayUnitsCount] = useState<number>(1);
+  const [guestsCount, setGuestsCount] = useState<number>(1);
+  const [roomGuestName, setRoomGuestName] = useState<string>('');
+  const [roomGuestPhone, setRoomGuestPhone] = useState<string>('');
+  const [roomNotes, setRoomNotes] = useState<string>('');
+  const [isSubmittingRoom, setIsSubmittingRoom] = useState<boolean>(false);
+  const [roomSubmitError, setRoomSubmitError] = useState<string>('');
+  const roomRequestIdRef = useRef<string>('');
+
+  // Live Tracking State
+  const [trackedRefs, setTrackedRefs] = useState<StoredTrackedOrderRef[]>(() => readStoredTrackedOrders());
+  const [trackedOrders, setTrackedOrders] = useState<PublicCustomerOrderStatusView[]>([]);
+  const [trackingLoading, setTrackingLoading] = useState<boolean>(false);
+  const [statusBanner, setStatusBanner] = useState<string>('');
+  const [alertsEnabled, setAlertsEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return false;
+    return Notification.permission === 'granted';
+  });
+  const previousStatusMapRef = useRef<Record<string, OrderStatus>>({});
+
+  // Load Public Catalog (reusing official admin Menu & Room data)
+  const loadCatalog = useCallback(async () => {
+    setCatalogLoading(true);
+    setCatalogError('');
+
+    const res = await CloudflareService.fetchPublicQrCatalog(page.id, ownerEmailHint);
+    if (res.success) {
+      setOrderingAllowed(res.allowCustomerOrdering !== false);
+      if (res.currency) setResolvedCurrency(res.currency);
+      if (res.businessName) setResolvedBusinessName(res.businessName);
+      const liveItems = res.menuItems || [];
+      const liveRooms = res.rooms || [];
+      const liveCats = res.menuCategories || [];
+
+      if (isMerchantPreview && liveItems.length === 0 && liveRooms.length === 0) {
+        const localFallback = buildLocalCatalogFallback(page);
+        setMenuCategories(localFallback.menuCategories);
+        setMenuItems(localFallback.menuItems);
+        setRooms(localFallback.rooms);
+      } else {
+        setMenuCategories(liveCats);
+        setMenuItems(liveItems);
+        setRooms(liveRooms);
+      }
+      setCatalogLoading(false);
+      return;
+    }
+
+    if (isMerchantPreview) {
+      const localFallback = buildLocalCatalogFallback(page);
+      setMenuCategories(localFallback.menuCategories);
+      setMenuItems(localFallback.menuItems);
+      setRooms(localFallback.rooms);
+      setCatalogLoading(false);
+      return;
+    }
+
+    setCatalogError(res.message || 'Unable to load menu & rooms right now.');
+    setCatalogLoading(false);
+  }, [page, ownerEmailHint, isMerchantPreview]);
+
+  useEffect(() => {
+    loadCatalog();
+  }, [loadCatalog]);
+
+  // If a specific room was clicked on the Rooms QR page, auto-open its booking drawer once rooms load
+  useEffect(() => {
+    if (!preselectedRoomId || rooms.length === 0) return;
+    const match = rooms.find(
+      (r) =>
+        r.id === preselectedRoomId ||
+        r.roomNumber.trim().toLowerCase() === preselectedRoomId.trim().toLowerCase() ||
+        r.name.trim().toLowerCase() === preselectedRoomId.trim().toLowerCase()
+    );
+    if (match) {
+      openRoomBooking(match);
+    }
+  }, [preselectedRoomId, rooms]);
+
+  // Refresh tracked orders from token-scoped public endpoint
+  const refreshTrackedOrders = useCallback(async (refsToCheck?: StoredTrackedOrderRef[]) => {
+    const targetRefs = refsToCheck || trackedRefs;
+    if (targetRefs.length === 0) {
+      setTrackedOrders([]);
+      return;
+    }
+    setTrackingLoading(true);
+    const res = await CloudflareService.trackPublicCustomerOrders(
+      targetRefs.map((r) => ({ orderId: r.orderId, trackingToken: r.trackingToken }))
+    );
+    setTrackingLoading(false);
+    if (!res.success || !res.orders) return;
+
+    const orderedList = [...res.orders].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    // Detect live status updates to notify customer clearly
+    for (const ord of orderedList) {
+      const prev = previousStatusMapRef.current[ord.orderId];
+      if (prev && prev !== ord.status) {
+        const msg = `Order #${ord.orderNumber} is now ${getStatusDisplayLabel(ord.status)}`;
+        setStatusBanner(msg);
+        if (alertsEnabled && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          try {
+            new Notification(resolvedBusinessName, {
+              body: msg,
+              tag: `brivu-cust-order-${ord.orderId}`,
+            });
+          } catch {
+            // Browser notifications unsupported in this context
+          }
+        }
+      }
+      previousStatusMapRef.current[ord.orderId] = ord.status;
+    }
+
+    setTrackedOrders(orderedList);
+  }, [trackedRefs, alertsEnabled, resolvedBusinessName]);
+
+  useEffect(() => {
+    if (trackedRefs.length === 0) return;
+    refreshTrackedOrders(trackedRefs);
+  }, [trackedRefs.length]);
+
+  // Live polling every 8 seconds while customer has any active in-progress order
+  useEffect(() => {
+    if (trackedRefs.length === 0) return;
+    const hasActiveOrder =
+      trackedOrders.length === 0 ||
+      trackedOrders.some((o) => !isTerminalStatus(o.status));
+    if (!hasActiveOrder) return;
+
+    const timer = window.setInterval(() => {
+      refreshTrackedOrders();
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [trackedRefs.length, trackedOrders, refreshTrackedOrders]);
+
+  const handleEnableBrowserAlerts = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    try {
+      const perm = await Notification.requestPermission();
+      setAlertsEnabled(perm === 'granted');
+    } catch {
+      // Ignore permission rejection
+    }
+  };
+
+  // Filtered Menu Categories & Items
+  const allCategories = useMemo(() => {
+    const set = new Set<string>(['All']);
+    menuCategories.forEach((c) => {
+      if (c && c.trim() && c.trim().toLowerCase() !== 'all') set.add(c.trim());
+    });
+    menuItems.forEach((item) => {
+      if (item.categoryName && item.categoryName.trim() && item.categoryName.trim().toLowerCase() !== 'all') {
+        set.add(item.categoryName.trim());
+      }
+    });
+    return Array.from(set);
+  }, [menuCategories, menuItems]);
+
+  const filteredMenuItems = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    return menuItems.filter((item) => {
+      if (item.isAvailable === false) return false;
+      const matchesCat =
+        selectedCategory === 'All' ||
+        item.categoryName.toLowerCase() === selectedCategory.toLowerCase();
+      const matchesSearch =
+        !q ||
+        item.name.toLowerCase().includes(q) ||
+        item.categoryName.toLowerCase().includes(q) ||
+        (item.description && item.description.toLowerCase().includes(q));
+      return matchesCat && matchesSearch;
+    });
+  }, [menuItems, selectedCategory, searchQuery]);
+
+  // Cart Calculations
+  const cartLines = useMemo(() => Object.values(cart), [cart]);
+  const totalCartCount = useMemo(() => cartLines.reduce((sum, l) => sum + l.quantity, 0), [cartLines]);
+  const totalCartAmount = useMemo(
+    () => cartLines.reduce((sum, l) => sum + l.quantity * l.unitPrice, 0),
+    [cartLines]
+  );
+
+  const getEffectiveItemPrice = (item: PublicCustomerMenuItem, variantName?: string): number => {
+    if (variantName && Array.isArray(item.variants) && item.variants.length > 0) {
+      const matched = item.variants.find((v) => v.name === variantName && v.isAvailable !== false);
+      if (matched) return Number(matched.price || 0);
+    }
+    if (item.hasPromo && item.promoPrice !== undefined && item.promoPrice > 0) {
+      return Number(item.promoPrice);
+    }
+    return Number(item.price || 0);
+  };
+
+  const getLineKey = (itemId: string, variantName?: string) =>
+    variantName ? `${itemId}::${variantName}` : itemId;
+
+  const handleAddToCart = (item: PublicCustomerMenuItem) => {
+    const availableVariants = (item.variants || []).filter((v) => v.isAvailable !== false);
+    const chosenVariant =
+      availableVariants.length > 0
+        ? selectedVariantByItem[item.id] || availableVariants[0].name
+        : undefined;
+    const unitPrice = getEffectiveItemPrice(item, chosenVariant);
+    const key = getLineKey(item.id, chosenVariant);
+
+    menuRequestIdRef.current = '';
+    setCart((prev) => {
+      const existing = prev[key];
+      return {
+        ...prev,
+        [key]: {
+          key,
+          item,
+          variant: chosenVariant,
+          unitPrice,
+          quantity: existing ? existing.quantity + 1 : 1,
+          specialInstructions: existing?.specialInstructions,
+        },
+      };
+    });
+  };
+
+  const handleDecrementLine = (key: string) => {
+    menuRequestIdRef.current = '';
+    setCart((prev) => {
+      const existing = prev[key];
+      if (!existing) return prev;
+      if (existing.quantity <= 1) {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      return {
+        ...prev,
+        [key]: { ...existing, quantity: existing.quantity - 1 },
+      };
+    });
+  };
+
+  const handleLineNotesChange = (key: string, val: string) => {
+    setCart((prev) => {
+      const existing = prev[key];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [key]: { ...existing, specialInstructions: val },
+      };
+    });
+  };
+
+  const handleSubmitMenuOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmittingMenu || cartLines.length === 0) return;
+    setMenuSubmitError('');
+
+    if (orderType === 'delivery' && !deliveryAddress.trim()) {
+      setMenuSubmitError('Please enter your delivery address.');
+      return;
+    }
+
+    if (!menuRequestIdRef.current) {
+      menuRequestIdRef.current = `qr_menu_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    setIsSubmittingMenu(true);
+    const res = await CloudflareService.submitPublicCustomerOrder({
+      pageId: page.id,
+      ownerEmailHint: ownerEmailHint || undefined,
+      clientRequestId: menuRequestIdRef.current,
+      orderKind: 'menu',
+      orderType,
+      customerName: customerName.trim() || undefined,
+      customerPhone: customerPhone.trim() || undefined,
+      tableNumber:
+        orderType === 'dine_in' || orderType === 'bar_counter'
+          ? (tableNumber.trim() || initialTable || undefined)
+          : undefined,
+      roomNumber: initialRoom || undefined,
+      deliveryAddress: orderType === 'delivery' ? deliveryAddress.trim() : undefined,
+      notes: orderNotes.trim() || undefined,
+      items: cartLines.map((l) => ({
+        menuItemId: l.item.menuItemId || l.item.id,
+        itemName: l.item.name,
+        quantity: l.quantity,
+        variant: l.variant,
+        specialInstructions: l.specialInstructions?.trim() || undefined,
+      })),
+    });
+    setIsSubmittingMenu(false);
+
+    if (!res.success || !res.order) {
+      setMenuSubmitError(res.message || 'Could not place order. Please try again.');
+      return;
+    }
+
+    const newRef: StoredTrackedOrderRef = {
+      orderId: res.order.orderId,
+      trackingToken: res.order.trackingToken,
+      orderNumber: res.order.orderNumber,
+      pageId: page.id,
+      createdAt: res.order.createdAt,
+    };
+    const nextRefs = [newRef, ...trackedRefs.filter((r) => r.orderId !== newRef.orderId)].slice(0, 20);
+    writeStoredTrackedOrders(nextRefs);
+    setTrackedRefs(nextRefs);
+    previousStatusMapRef.current[res.order.orderId] = res.order.status;
+    setTrackedOrders((prev) => [res.order!, ...prev.filter((o) => o.orderId !== res.order!.orderId)]);
+
+    setCart({});
+    menuRequestIdRef.current = '';
+    setShowCheckoutModal(false);
+    setOrderNotes('');
+    setStatusBanner(`Order #${res.order.orderNumber} sent to ${resolvedBusinessName}!`);
+    setSubTab('tracking');
+  };
+
+  // Room Booking Helpers
+  const openRoomBooking = (room: PublicCustomerRoom) => {
+    setBookingRoom(room);
+    setRoomSubmitError('');
+    roomRequestIdRef.current = '';
+    if (room.overnightPrice > 0) setStayType('overnight');
+    else if (room.shortStayPrice > 0) setStayType('short_stay');
+    else if ((room.hourlyPrice || 0) > 0) setStayType('hourly');
+    else setStayType('overnight');
+    setStayUnitsCount(1);
+    setGuestsCount(1);
+    setCheckInDateTime(getDefaultCheckInDateTime());
+    setRoomNotes('');
+  };
+
+  const computedRoomRate = useMemo(() => {
+    if (!bookingRoom) return 0;
+    if (stayType === 'short_stay' && bookingRoom.shortStayPrice > 0) return bookingRoom.shortStayPrice;
+    if (stayType === 'hourly' && (bookingRoom.hourlyPrice || 0) > 0) return Number(bookingRoom.hourlyPrice);
+    return Number(bookingRoom.overnightPrice || 0);
+  }, [bookingRoom, stayType]);
+
+  const computedRoomCheckoutIso = useMemo(() => {
+    if (!bookingRoom) return new Date().toISOString();
+    const start = new Date(checkInDateTime);
+    const baseMs = Number.isFinite(start.getTime()) ? start.getTime() : Date.now();
+    const units = Math.max(1, stayUnitsCount);
+    if (stayType === 'short_stay') {
+      const hours = Math.max(1, bookingRoom.shortStayDurationHours || 4) * units;
+      return new Date(baseMs + hours * 3600000).toISOString();
+    }
+    if (stayType === 'hourly') {
+      return new Date(baseMs + units * 3600000).toISOString();
+    }
+    return new Date(baseMs + units * 86400000).toISOString();
+  }, [bookingRoom, checkInDateTime, stayUnitsCount, stayType]);
+
+  const computedRoomEstimate = computedRoomRate * Math.max(1, stayUnitsCount);
+
+  const handleSubmitRoomBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bookingRoom || isSubmittingRoom) return;
+    setRoomSubmitError('');
+
+    const startDate = new Date(checkInDateTime);
+    if (!Number.isFinite(startDate.getTime())) {
+      setRoomSubmitError('Please pick a valid check-in date and time.');
+      return;
+    }
+
+    if (!roomRequestIdRef.current) {
+      roomRequestIdRef.current = `qr_room_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    setIsSubmittingRoom(true);
+    const res = await CloudflareService.submitPublicCustomerOrder({
+      pageId: page.id,
+      ownerEmailHint: ownerEmailHint || undefined,
+      clientRequestId: roomRequestIdRef.current,
+      orderKind: 'room',
+      orderType: 'room_booking',
+      customerName: roomGuestName.trim() || undefined,
+      customerPhone: roomGuestPhone.trim() || undefined,
+      roomNumber: bookingRoom.roomNumber,
+      notes: roomNotes.trim() || undefined,
+      roomBooking: {
+        roomId: bookingRoom.id,
+        roomNumber: bookingRoom.roomNumber,
+        stayType,
+        checkInAt: startDate.toISOString(),
+        expectedCheckoutAt: computedRoomCheckoutIso,
+        guestsCount: Math.max(1, guestsCount),
+      },
+    });
+    setIsSubmittingRoom(false);
+
+    if (!res.success || !res.order) {
+      setRoomSubmitError(res.message || 'Could not submit room booking. Please try again.');
+      return;
+    }
+
+    const newRef: StoredTrackedOrderRef = {
+      orderId: res.order.orderId,
+      trackingToken: res.order.trackingToken,
+      orderNumber: res.order.orderNumber,
+      pageId: page.id,
+      createdAt: res.order.createdAt,
+    };
+    const nextRefs = [newRef, ...trackedRefs.filter((r) => r.orderId !== newRef.orderId)].slice(0, 20);
+    writeStoredTrackedOrders(nextRefs);
+    setTrackedRefs(nextRefs);
+    previousStatusMapRef.current[res.order.orderId] = res.order.status;
+    setTrackedOrders((prev) => [res.order!, ...prev.filter((o) => o.orderId !== res.order!.orderId)]);
+
+    roomRequestIdRef.current = '';
+    setBookingRoom(null);
+    setStatusBanner(`Room booking #${res.order.orderNumber} reserved with ${resolvedBusinessName}!`);
+    setSubTab('tracking');
+  };
+
+  const activeOrderCount = trackedOrders.filter((o) => !isTerminalStatus(o.status)).length;
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans pb-28">
+      {/* Top Sticky Header */}
+      <header className="sticky top-0 z-40 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-xs">
+        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition cursor-pointer shrink-0"
+              aria-label="Back to QR page"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+                Customer Orders
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {resolvedBusinessName}
+                {(initialTable || initialRoom) ? ` · ${initialTable || initialRoom}` : ''}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSubTab('tracking')}
+            className={`min-h-[44px] px-3.5 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer shrink-0 ${
+              subTab === 'tracking'
+                ? 'bg-emerald-600 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <ClipboardList className="w-4 h-4" />
+            <span>My Orders</span>
+            {trackedRefs.length > 0 && (
+              <span className="tabular-nums font-mono">({activeOrderCount > 0 ? activeOrderCount : trackedRefs.length})</span>
+            )}
+          </button>
+        </div>
+
+        {/* Sub-Navigation Tabs */}
+        <div className="max-w-4xl mx-auto px-4 pb-2.5 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSubTab('menu')}
+            className={`min-h-[44px] flex-1 sm:flex-initial sm:px-5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+              subTab === 'menu'
+                ? 'bg-slate-900 dark:bg-emerald-600 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Utensils className="w-4 h-4" />
+            <span>Menu</span>
+            <span className="text-xs opacity-75 tabular-nums">({menuItems.length})</span>
+          </button>
+
+          {(rooms.length > 0 || subTab === 'rooms') && (
+            <button
+              type="button"
+              onClick={() => setSubTab('rooms')}
+              className={`min-h-[44px] flex-1 sm:flex-initial sm:px-5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+                subTab === 'rooms'
+                  ? 'bg-slate-900 dark:bg-emerald-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              <BedDouble className="w-4 h-4" />
+              <span>Rooms</span>
+              <span className="text-xs opacity-75 tabular-nums">({rooms.length})</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setSubTab('tracking')}
+            className={`min-h-[44px] flex-1 sm:flex-initial sm:px-5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+              subTab === 'tracking'
+                ? 'bg-slate-900 dark:bg-emerald-600 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Clock className="w-4 h-4" />
+            <span>Live Status</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Status Update Banner */}
+      {statusBanner && (
+        <div className="max-w-4xl w-full mx-auto px-4 pt-4">
+          <div className="rounded-2xl bg-emerald-600 text-white px-4 py-3 flex items-center justify-between gap-3 shadow-sm">
+            <div className="flex items-center gap-2.5 text-xs sm:text-sm font-bold min-w-0">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span className="truncate">{statusBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStatusBanner('')}
+              className="p-1.5 rounded-lg hover:bg-white/15 shrink-0 cursor-pointer"
+              aria-label="Dismiss status notice"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <main className="max-w-4xl w-full mx-auto px-4 pt-4 flex-1">
+        {!orderingAllowed ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-3 mt-4">
+            <AlertCircle className="w-10 h-10 text-amber-500 mx-auto" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Customer Self-Ordering is Currently Disabled
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              This business is not accepting direct online QR self-orders at the moment. Please contact staff or return to the QR page.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] px-5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-sm font-bold cursor-pointer"
+            >
+              Return to QR Page
+            </button>
+          </div>
+        ) : catalogLoading ? (
+          <div className="py-16 text-center space-y-3">
+            <Loader2 className="w-8 h-8 text-emerald-600 animate-spin mx-auto" />
+            <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+              Loading live menu and rooms...
+            </p>
+          </div>
+        ) : catalogError ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-3 mt-4">
+            <AlertCircle className="w-10 h-10 text-rose-500 mx-auto" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">Unable to Load Menu</h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400">{catalogError}</p>
+            <button
+              type="button"
+              onClick={loadCatalog}
+              className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Retry</span>
+            </button>
+          </div>
+        ) : subTab === 'menu' ? (
+          <div className="space-y-4">
+            {/* Search & Categories */}
+            <div className="space-y-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search dishes, drinks, categories..."
+                  className="w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    aria-label="Clear search"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {allCategories.length > 1 && (
+                <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+                  {allCategories.map((cat) => {
+                    const active = selectedCategory.toLowerCase() === cat.toLowerCase();
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setSelectedCategory(cat)}
+                        className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                          active
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Menu Grid */}
+            {filteredMenuItems.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-2">
+                <Utensils className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-300">No available menu items</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {searchQuery
+                    ? 'Try clearing your search or choosing another category.'
+                    : 'Items added by the business owner in Brivu Menu will appear here.'}
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {filteredMenuItems.map((item) => {
+                  const availableVariants = (item.variants || []).filter((v) => v.isAvailable !== false);
+                  const activeVariant =
+                    availableVariants.length > 0
+                      ? selectedVariantByItem[item.id] || availableVariants[0].name
+                      : undefined;
+                  const effectivePrice = getEffectiveItemPrice(item, activeVariant);
+                  const lineKey = getLineKey(item.id, activeVariant);
+                  const inCart = cart[lineKey];
+                  const showPromo = !activeVariant && item.hasPromo && item.promoPrice && item.promoPrice < item.price;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 flex gap-3.5 shadow-2xs"
+                    >
+                      {item.photoUrl ? (
+                        <img
+                          src={item.photoUrl}
+                          alt={item.name}
+                          className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 shrink-0"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 shrink-0">
+                          <Utensils className="w-6 h-6" />
+                        </div>
+                      )}
+
+                      <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug">
+                              {item.name}
+                            </h3>
+                          </div>
+                          <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                            {item.categoryName}
+                            {item.departmentName ? ` · ${item.departmentName}` : ''}
+                            {showPromo && item.promoDescription ? ` · ${item.promoDescription}` : ''}
+                          </p>
+                          {item.description && (
+                            <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 line-clamp-2 leading-relaxed">
+                              {item.description}
+                            </p>
+                          )}
+
+                          {/* Variant Selection */}
+                          {availableVariants.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 mt-2">
+                              {availableVariants.map((v) => {
+                                const selected = activeVariant === v.name;
+                                return (
+                                  <button
+                                    key={v.id || v.name}
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedVariantByItem((prev) => ({
+                                        ...prev,
+                                        [item.id]: v.name,
+                                      }))
+                                    }
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                                      selected
+                                        ? 'bg-slate-900 dark:bg-emerald-600 text-white'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {v.name} · {resolvedCurrency} {formatNumber(v.price)}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <div className="flex items-baseline gap-2">
+                            <span className="text-sm sm:text-base font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                              {resolvedCurrency} {formatNumber(effectivePrice)}
+                            </span>
+                            {showPromo && (
+                              <span className="text-xs text-slate-400 line-through tabular-nums">
+                                {resolvedCurrency} {formatNumber(item.price)}
+                              </span>
+                            )}
+                          </div>
+
+                          {inCart ? (
+                            <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 rounded-xl p-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDecrementLine(lineKey)}
+                                className="w-9 h-9 rounded-lg bg-white dark:bg-slate-700 text-slate-700 dark:text-white flex items-center justify-center font-bold cursor-pointer"
+                                aria-label="Decrease quantity"
+                              >
+                                <Minus className="w-4 h-4" />
+                              </button>
+                              <span className="w-7 text-center text-sm font-bold tabular-nums">
+                                {inCart.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleAddToCart(item)}
+                                className="w-9 h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center font-bold cursor-pointer"
+                                aria-label="Increase quantity"
+                              >
+                                <Plus className="w-4 h-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleAddToCart(item)}
+                              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                            >
+                              <Plus className="w-4 h-4" />
+                              <span>Add</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : subTab === 'rooms' ? (
+          <div className="space-y-4">
+            {rooms.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-2">
+                <BedDouble className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-300">No Rooms Available Right Now</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Rooms published by the property administrator will appear here for booking.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {rooms.map((room) => {
+                  const firstPhoto = room.photos?.[0];
+                  return (
+                    <div
+                      key={room.id}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-2xs"
+                    >
+                      {firstPhoto ? (
+                        <img
+                          src={firstPhoto}
+                          alt={room.name}
+                          className="w-full aspect-video object-cover bg-slate-100 dark:bg-slate-800"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-full aspect-video bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
+                          <BedDouble className="w-10 h-10" />
+                        </div>
+                      )}
+
+                      <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
+                                {room.name}
+                              </h3>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                Room {room.roomNumber} · {room.roomType} · {room.occupancy}
+                                {room.bedType ? ` · ${room.bedType}` : ''}
+                              </p>
+                            </div>
+                            <span
+                              className={`text-xs font-bold shrink-0 ${
+                                room.isCurrentlyOccupied
+                                  ? 'text-amber-700 dark:text-amber-300'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {room.liveAvailabilityLabel || (room.isCurrentlyOccupied ? 'Booked Now' : 'Available')}
+                            </span>
+                          </div>
+
+                          {room.description && (
+                            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-3">
+                              {room.description}
+                            </p>
+                          )}
+
+                          {room.amenities && room.amenities.length > 0 && (
+                            <p className="text-xs text-slate-600 dark:text-slate-300">
+                              Amenities: {room.amenities.join(' · ')}
+                            </p>
+                          )}
+
+                          <div className="pt-1 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs">
+                            {room.overnightPrice > 0 && (
+                              <span className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                {resolvedCurrency} {formatNumber(room.overnightPrice)} / night
+                              </span>
+                            )}
+                            {room.shortStayPrice > 0 && (
+                              <span className="font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                                {resolvedCurrency} {formatNumber(room.shortStayPrice)} / {room.shortStayDurationHours || 4}h stay
+                              </span>
+                            )}
+                            {(room.hourlyPrice || 0) > 0 && (
+                              <span className="font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                                {resolvedCurrency} {formatNumber(room.hourlyPrice || 0)} / hour
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => openRoomBooking(room)}
+                          className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+                        >
+                          <BedDouble className="w-4 h-4" />
+                          <span>Order / Book Room</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          /* TAB 3: LIVE ORDER STATUS TRACKING */
+          <div className="space-y-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  Live Order Updates
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Track preparation and service status in real time from this browser.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {typeof window !== 'undefined' && 'Notification' in window && !alertsEnabled && (
+                  <button
+                    type="button"
+                    onClick={handleEnableBrowserAlerts}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Bell className="w-4 h-4" />
+                    <span>Enable Alerts</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => refreshTrackedOrders()}
+                  disabled={trackingLoading}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-4 h-4 ${trackingLoading ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+              </div>
+            </div>
+
+            {trackedOrders.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-3">
+                <Clock className="w-9 h-9 text-slate-300 dark:text-slate-600 mx-auto" />
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                  No orders placed from this browser yet
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                  Select items from Menu or choose a room under Rooms to place an order and see live updates here.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('menu')}
+                  className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold cursor-pointer"
+                >
+                  Browse Menu
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {trackedOrders.map((ord) => {
+                  const steps = ord.orderKind === 'room' ? ROOM_STATUS_STEPS : MENU_STATUS_STEPS;
+                  const currentIdx = steps.findIndex((s) => s.status === ord.status);
+                  const cancelled = ord.status === 'Cancelled' || ord.status === 'No Show';
+
+                  return (
+                    <div
+                      key={ord.orderId}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-base font-bold text-slate-900 dark:text-white tabular-nums">
+                              Order #{ord.orderNumber}
+                            </span>
+                            <span className={`text-xs font-bold ${getStatusAccentClass(ord.status)}`}>
+                              · {getStatusDisplayLabel(ord.status)}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            {new Date(ord.createdAt).toLocaleString()}
+                            {ord.tableNumber ? ` · ${ord.tableNumber}` : ''}
+                            {ord.roomNumber ? ` · Room ${ord.roomNumber}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="text-right">
+                          <div className="text-base font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                            {ord.currency || resolvedCurrency} {formatNumber(ord.totalAmount)}
+                          </div>
+                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 capitalize">
+                            Payment: {ord.paymentStatus.replace(/_/g, ' ')}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Step Progress */}
+                      {cancelled ? (
+                        <div className="rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 p-3 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                          Status: {ord.status}
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-1">
+                            {steps.map((step, idx) => {
+                              const doneOrCurrent = currentIdx >= idx;
+                              return (
+                                <div
+                                  key={step.status}
+                                  className={`h-2 flex-1 rounded-full transition-colors ${
+                                    doneOrCurrent
+                                      ? 'bg-emerald-600 dark:bg-emerald-500'
+                                      : 'bg-slate-200 dark:bg-slate-800'
+                                  }`}
+                                  title={step.label}
+                                />
+                              );
+                            })}
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                            <span>Current Stage: <strong className="text-slate-800 dark:text-slate-200">{getStatusDisplayLabel(ord.status)}</strong></span>
+                            <span className="tabular-nums">
+                              Step {Math.max(1, currentIdx + 1)} of {steps.length}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Department Kitchen/Bar/Reception Progress */}
+                      {ord.departmentStages && ord.departmentStages.length > 0 && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          Stations:{' '}
+                          {ord.departmentStages.map((ds) => `${ds.departmentName}: ${ds.status}`).join(' · ')}
+                        </p>
+                      )}
+
+                      {/* Items Breakdown */}
+                      <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                        {ord.items.map((it) => (
+                          <div key={it.id} className="flex items-center justify-between gap-2 text-xs sm:text-sm">
+                            <span className="text-slate-700 dark:text-slate-200">
+                              <span className="font-bold tabular-nums">{it.quantity}×</span> {it.itemName}
+                              {it.variant ? ` (${it.variant})` : ''}
+                            </span>
+                            <span className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums shrink-0">
+                              {ord.currency || resolvedCurrency} {formatNumber(it.subtotal)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Fixed Bottom Cart Summary Bar (strictly compact height) */}
+      {subTab === 'menu' && totalCartCount > 0 && !showCheckoutModal && (
+        <div className="fixed bottom-0 inset-x-0 z-40 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shadow-lg">
+          <div className="max-w-4xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                {totalCartCount} item{totalCartCount === 1 ? '' : 's'} in order
+              </p>
+              <p className="text-base font-bold text-slate-900 dark:text-white tabular-nums">
+                {resolvedCurrency} {formatNumber(totalCartAmount)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuSubmitError('');
+                setShowCheckoutModal(true);
+              }}
+              className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold inline-flex items-center gap-2 transition cursor-pointer shrink-0"
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span>Review &amp; Place Order</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Menu Checkout Drawer / Modal */}
+      {showCheckoutModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/75 backdrop-blur-xs">
+          <div className="bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Confirm Your Order
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {totalCartCount} item{totalCartCount === 1 ? '' : 's'} · {resolvedCurrency} {formatNumber(totalCartAmount)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCheckoutModal(false)}
+                className="min-w-[44px] min-h-[44px] rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitMenuOrder} className="p-5 space-y-4 overflow-y-auto flex-1">
+              {/* Cart Items List */}
+              <div className="space-y-2.5 bg-slate-50 dark:bg-slate-800/50 rounded-2xl p-3 border border-slate-200 dark:border-slate-800">
+                {cartLines.map((line) => (
+                  <div key={line.key} className="space-y-1.5 border-b last:border-b-0 border-slate-200 dark:border-slate-700 pb-2.5 last:pb-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {line.item.name}
+                          {line.variant ? ` (${line.variant})` : ''}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          {resolvedCurrency} {formatNumber(line.unitPrice)} each
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleDecrementLine(line.key)}
+                          className="w-8 h-8 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 flex items-center justify-center cursor-pointer"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="text-xs font-bold w-5 text-center tabular-nums">{line.quantity}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleAddToCart(line.item)}
+                          className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      value={line.specialInstructions || ''}
+                      onChange={(e) => handleLineNotesChange(line.key, e.target.value)}
+                      placeholder="Optional item note (e.g. no onions, cold)..."
+                      className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {/* Order Type */}
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5">
+                  Order Type
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: 'dine_in', label: 'Dine-in' },
+                      { id: 'bar_counter', label: 'Bar Counter' },
+                      { id: 'takeaway', label: 'Takeaway' },
+                      { id: 'delivery', label: 'Delivery' },
+                    ] as Array<{ id: 'dine_in' | 'bar_counter' | 'takeaway' | 'delivery'; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setOrderType(opt.id)}
+                      className={`min-h-[44px] px-3 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        orderType === opt.id
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {(orderType === 'dine_in' || orderType === 'bar_counter') && (
+                <div>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    Table / Spot / Room Number {initialTable || initialRoom ? '(From QR Scan)' : '(Optional)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={tableNumber}
+                    onChange={(e) => setTableNumber(e.target.value)}
+                    placeholder="e.g. Table 4, Counter 2, Garden Seat"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+              )}
+
+              {orderType === 'delivery' && (
+                <div>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    Delivery Address *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={deliveryAddress}
+                    onChange={(e) => setDeliveryAddress(e.target.value)}
+                    placeholder="Street, building, or room/house details"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    Your Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="Guest name"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <PhoneInputField
+                    label="Phone Number (Optional)"
+                    value={customerPhone}
+                    onChange={setCustomerPhone}
+                    compact
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                  Special Notes (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={orderNotes}
+                  onChange={(e) => setOrderNotes(e.target.value)}
+                  placeholder="Any preparation instructions or requests..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white resize-none"
+                />
+              </div>
+
+              {menuSubmitError && (
+                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-3 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  {menuSubmitError}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 block">Order Total</span>
+                  <span className="text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    {resolvedCurrency} {formatNumber(totalCartAmount)}
+                  </span>
+                </div>
+                <button
+                  type="submit"
+                  disabled={isSubmittingMenu}
+                  className="min-h-[48px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {isSubmittingMenu ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Sending...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4" />
+                      <span>Place Order</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Room Booking Drawer / Modal */}
+      {bookingRoom && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/75 backdrop-blur-xs">
+          <div className="bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                  Book {bookingRoom.name}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Room {bookingRoom.roomNumber} · {bookingRoom.occupancy}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBookingRoom(null)}
+                className="min-w-[44px] min-h-[44px] rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitRoomBooking} className="p-5 space-y-4 overflow-y-auto flex-1">
+              {/* Stay Rate Option */}
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5">
+                  Stay Package
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {bookingRoom.overnightPrice > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStayType('overnight')}
+                      className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold text-left transition cursor-pointer ${
+                        stayType === 'overnight'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      <div>Overnight</div>
+                      <div className="tabular-nums opacity-90">
+                        {resolvedCurrency} {formatNumber(bookingRoom.overnightPrice)} / night
+                      </div>
+                    </button>
+                  )}
+                  {bookingRoom.shortStayPrice > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStayType('short_stay')}
+                      className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold text-left transition cursor-pointer ${
+                        stayType === 'short_stay'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      <div>Short Stay</div>
+                      <div className="tabular-nums opacity-90">
+                        {resolvedCurrency} {formatNumber(bookingRoom.shortStayPrice)} / {bookingRoom.shortStayDurationHours || 4}h
+                      </div>
+                    </button>
+                  )}
+                  {(bookingRoom.hourlyPrice || 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStayType('hourly')}
+                      className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold text-left transition cursor-pointer ${
+                        stayType === 'hourly'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      <div>Hourly</div>
+                      <div className="tabular-nums opacity-90">
+                        {resolvedCurrency} {formatNumber(bookingRoom.hourlyPrice || 0)} / hour
+                      </div>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    Check-in Date &amp; Time
+                  </label>
+                  <input
+                    type="datetime-local"
+                    required
+                    value={checkInDateTime}
+                    onChange={(e) => setCheckInDateTime(e.target.value)}
+                    className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    {stayType === 'short_stay' ? 'Sessions' : stayType === 'hourly' ? 'Hours' : 'Nights'}
+                  </label>
+                  <div className="min-h-[44px] flex items-center justify-between px-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                    <button
+                      type="button"
+                      onClick={() => setStayUnitsCount((n) => Math.max(1, n - 1))}
+                      className="w-9 h-9 rounded-lg bg-white dark:bg-slate-700 flex items-center justify-center cursor-pointer"
+                    >
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <span className="text-sm font-bold tabular-nums">{stayUnitsCount}</span>
+                    <button
+                      type="button"
+                      onClick={() => setStayUnitsCount((n) => Math.min(60, n + 1))}
+                      className="w-9 h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    Guest Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={roomGuestName}
+                    onChange={(e) => setRoomGuestName(e.target.value)}
+                    placeholder="Full name"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    Number of Guests
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={guestsCount}
+                    onChange={(e) => setGuestsCount(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <PhoneInputField
+                  label="Phone Number (Optional)"
+                  value={roomGuestPhone}
+                  onChange={setRoomGuestPhone}
+                  compact
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                  Special Requests (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={roomNotes}
+                  onChange={(e) => setRoomNotes(e.target.value)}
+                  placeholder="Arrival notes or room preferences..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white resize-none"
+                />
+              </div>
+
+              {roomSubmitError && (
+                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-3 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  {roomSubmitError}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 block">Total Stay Amount</span>
+                  <span className="text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    {resolvedCurrency} {formatNumber(computedRoomEstimate)}
+                  </span>
+                </div>
+                <button
+                  type="submit"
+                  disabled={isSubmittingRoom}
+                  className="min-h-[48px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {isSubmittingRoom ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Booking...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4" />
+                      <span>Confirm Room Order</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -24,6 +24,7 @@ import { roundCurrency } from './unitConversion';
 
 export const DEFAULT_WORKER_ALLOWED_PAGES: WorkerAllowedPages = {
   orders: true,
+  services: false,
   sales: false,
   stock: false,
   qrHosting: false,
@@ -38,6 +39,7 @@ export const DEFAULT_WORKER_ALLOWED_PAGES: WorkerAllowedPages = {
 
 export const FULL_OWNER_ALLOWED_PAGES: WorkerAllowedPages = {
   orders: true,
+  services: true,
   sales: true,
   stock: true,
   qrHosting: true,
@@ -56,6 +58,7 @@ export const WORKER_PAGE_OPTIONS: {
   description: string;
 }[] = [
   { key: 'orders', label: 'Orders', description: 'Orders dispatch, menu & room orders' },
+  { key: 'services', label: 'Facilities & Services', description: 'Pool, sauna, gym, spa, conference & customer usage' },
   { key: 'sales', label: 'Sales', description: 'Record & view business sales' },
   { key: 'stock', label: 'Stock', description: 'View & manage stock inventory' },
   { key: 'qrHosting', label: 'QR Code', description: 'Host QR code, menu & rooms QR' },
@@ -153,10 +156,11 @@ export function countEnabledWorkerPages(allowed: WorkerAllowedPages): number {
 
 export function getFirstAllowedWorkerTarget(allowed: WorkerAllowedPages): {
   screen: 'inventory' | 'qr-hosting' | 'receipts-invoices';
-  tab?: 'orders' | 'sales' | 'stock' | 'shoppingList' | 'expense' | 'debts' | 'report' | 'customers' | 'workers';
+  tab?: 'orders' | 'services' | 'sales' | 'stock' | 'shoppingList' | 'expense' | 'debts' | 'report' | 'customers' | 'workers';
   category?: 'products' | 'money' | 'people';
 } {
   if (allowed.orders) return { screen: 'inventory', tab: 'orders', category: 'products' };
+  if (allowed.services) return { screen: 'inventory', tab: 'services', category: 'products' };
   if (allowed.sales) return { screen: 'inventory', tab: 'sales', category: 'products' };
   if (allowed.stock) return { screen: 'inventory', tab: 'stock', category: 'products' };
   if (allowed.qrHosting) return { screen: 'qr-hosting' };
@@ -194,12 +198,21 @@ export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
   manageDepartments: false,
   printTicketsAndReceipts: true,
   viewReports: false,
+  viewDepartments: false,
+  viewWorkers: false,
+  viewPerformance: false,
+  viewActivityLog: false,
   deleteOrders: false,
   deleteStock: false,
   deleteStaff: false,
   deleteGuests: false,
   deleteSales: false,
   deleteDebts: false,
+  viewFacilities: false,
+  manageFacilities: false,
+  recordFacilityUsage: true,
+  editFacilityPayments: false,
+  deleteFacilities: false,
 };
 
 export const FULL_OWNER_ORDER_PERMISSIONS: StaffOrderPermissions = {
@@ -232,6 +245,11 @@ export const FULL_OWNER_ORDER_PERMISSIONS: StaffOrderPermissions = {
   deleteGuests: true,
   deleteSales: true,
   deleteDebts: true,
+  viewFacilities: true,
+  manageFacilities: true,
+  recordFacilityUsage: true,
+  editFacilityPayments: true,
+  deleteFacilities: true,
 };
 
 export const ORDER_PERMISSION_OPTIONS: {
@@ -335,9 +353,19 @@ export const ORDER_PERMISSION_OPTIONS: {
     description: 'Configure Kitchen/Bar workstations and routing rules',
   },
   {
+    key: 'viewDepartments',
+    label: 'View Departments Tab',
+    description: 'View department workstations and routing setup',
+  },
+  {
     key: 'manageWorkers',
     label: 'Manage Workers',
     description: 'Add/activate workers, permissions, and attendant assignments',
+  },
+  {
+    key: 'viewWorkers',
+    label: 'View Workers Tab',
+    description: 'View staff directory and attendant assignments',
   },
   {
     key: 'printTicketsAndReceipts',
@@ -348,6 +376,16 @@ export const ORDER_PERMISSION_OPTIONS: {
     key: 'viewReports',
     label: 'View Performance & Reports',
     description: 'View staff performance metrics and branch sales summaries',
+  },
+  {
+    key: 'viewPerformance',
+    label: 'View Performance Tab',
+    description: 'View staff order performance metrics and statistics',
+  },
+  {
+    key: 'viewActivityLog',
+    label: 'View Activity Log Tab',
+    description: 'View consolidated order and dispatch activity history',
   },
   {
     key: 'deleteOrders',
@@ -378,6 +416,31 @@ export const ORDER_PERMISSION_OPTIONS: {
     key: 'deleteDebts',
     label: 'Delete Debt Records',
     description: 'Allow deleting customer debt records',
+  },
+  {
+    key: 'viewFacilities',
+    label: 'View Facilities & Analytics',
+    description: 'View hotel facilities dashboard, revenue analytics, and customer usage logs',
+  },
+  {
+    key: 'manageFacilities',
+    label: 'Create & Edit Facilities',
+    description: 'Create custom facilities, change prices, pricing methods, and assign workers',
+  },
+  {
+    key: 'recordFacilityUsage',
+    label: 'Record Facility Usage',
+    description: 'Check guests or external customers into pool, sauna, gym, spa, or conference rooms',
+  },
+  {
+    key: 'editFacilityPayments',
+    label: 'Edit / Verify Facility Payments',
+    description: 'Modify completed or verified facility payment records',
+  },
+  {
+    key: 'deleteFacilities',
+    label: 'Delete Facilities & Usage',
+    description: 'Allow deleting configured facilities or customer usage records',
   },
 ];
 
@@ -419,6 +482,7 @@ export function getRolePresetPermissions(role?: string): StaffOrderPermissions {
       deleteGuests: false,
       deleteSales: false,
       deleteDebts: false,
+      deleteFacilities: false,
     };
   }
   if (normalized.includes('cashier') || normalized.includes('attendant')) {
@@ -439,6 +503,8 @@ export function getRolePresetPermissions(role?: string): StaffOrderPermissions {
       cancelOrders: false,
       refundOrders: false,
       printTicketsAndReceipts: true,
+      viewFacilities: true,
+      recordFacilityUsage: true,
     };
   }
   if (normalized.includes('reception')) {
@@ -454,6 +520,8 @@ export function getRolePresetPermissions(role?: string): StaffOrderPermissions {
       completePayments: true,
       manageRooms: true,
       printTicketsAndReceipts: true,
+      viewFacilities: true,
+      recordFacilityUsage: true,
     };
   }
   if (normalized.includes('chef') || normalized.includes('kitchen') || normalized.includes('cook') || normalized.includes('bar')) {
@@ -624,6 +692,19 @@ export function getOrderTypeDisplayLabel(
     return ORDER_TYPE_META.dine_in.label;
   }
   return ORDER_TYPE_META[order.orderType]?.label || order.orderType;
+}
+
+export function isCustomerOrder(
+  order?: Pick<BusinessOrder, 'orderSource' | 'staffId' | 'createdByWorkerId'> | null
+): boolean {
+  if (!order) return false;
+  return order.orderSource === 'customer_qr' || order.staffId === 'customer_qr';
+}
+
+export function getOrderSourceLabel(
+  order?: Pick<BusinessOrder, 'orderSource' | 'staffId' | 'createdByWorkerId'> | null
+): 'CUSTOMER ORDER' | 'STAFF ORDER' {
+  return isCustomerOrder(order) ? 'CUSTOMER ORDER' : 'STAFF ORDER';
 }
 
 export function formatMenuLocationName(rawLocation?: string): string {

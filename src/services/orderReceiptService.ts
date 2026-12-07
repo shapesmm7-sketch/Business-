@@ -2,7 +2,9 @@ import { BusinessOrder, OrderItem, PaymentMethod, Receipt, ReceiptItem } from '.
 import {
   formatMenuLocationName,
   formatOrderLocationSummary,
+  getOrderSourceLabel,
   getOrderTypeDisplayLabel,
+  isCustomerOrder,
   sanitizeMenuOrderReceiptText,
 } from '../utils/orderHelpers';
 import { roundCurrency } from '../utils/unitConversion';
@@ -79,10 +81,13 @@ export function buildReceiptFromOrder(order: BusinessOrder): Receipt {
           .join(', ')}`
       : '';
 
+  const sourceLabel = getOrderSourceLabel(order);
   const typeLabel = getOrderTypeDisplayLabel(order);
   const locationSummary = formatOrderLocationSummary(order);
   const orderLocationHeader =
-    locationSummary && locationSummary !== typeLabel ? `${typeLabel} (${locationSummary})` : typeLabel;
+    locationSummary && locationSummary !== typeLabel
+      ? `${sourceLabel} · ${typeLabel} (${locationSummary})`
+      : `${sourceLabel} · ${typeLabel}`;
   const cleanMenuLoc = formatMenuLocationName(order.tableNumber || order.roomNumber);
 
   return {
@@ -95,7 +100,7 @@ export function buildReceiptFromOrder(order: BusinessOrder): Receipt {
       order.customerName ||
       (isRoomOrder && order.roomNumber
         ? `Room ${order.roomNumber.replace(/^room\s+/i, '')}`
-        : cleanMenuLoc || 'Walk-in Guest'),
+        : cleanMenuLoc || (isCustomerOrder(order) ? 'Customer (QR)' : 'Walk-in Guest')),
     customerPhone: order.customerPhone,
     servedByWorkerId: order.assignedAttendantId || order.staffId,
     servedByName: order.assignedAttendantName || order.staffName,

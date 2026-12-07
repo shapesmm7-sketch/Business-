@@ -3,6 +3,8 @@ import {
   ensureHospitalityD1Tables,
   handleHospitalityApiRequest,
   loadBusinessConfig,
+  loadFacilitiesFromD1,
+  loadFacilityUsagesFromD1,
   parseWorkerRow,
   upsertOrderToD1,
 } from './server/hospitalityApi';
@@ -1447,6 +1449,8 @@ export function hasRealUserContent(data: any): boolean {
   if (Array.isArray(backup.orders) && backup.orders.length > 0) return true;
   if (Array.isArray(backup.menuItems) && backup.menuItems.length > 0) return true;
   if (Array.isArray(backup.businessRooms) && backup.businessRooms.length > 0) return true;
+  if (Array.isArray(backup.hotelFacilities) && backup.hotelFacilities.length > 0) return true;
+  if (Array.isArray(backup.facilityUsages) && backup.facilityUsages.length > 0) return true;
   if (Array.isArray(backup.branches) && backup.branches.length > 0) return true;
   if (Array.isArray(backup.departments) && backup.departments.length > 0) return true;
   if (
@@ -3067,6 +3071,7 @@ export function sanitizePublicQrPage(rawPage: any): any {
     wifiPassword: rawPage.wifiPassword || undefined,
     wifiSecurity: rawPage.wifiSecurity || undefined,
     allowWhatsAppOrdering: rawPage.allowWhatsAppOrdering !== false,
+    allowCustomerOrdering: rawPage.allowCustomerOrdering !== false,
     announcement: isEvtType ? '' : (rawPage.announcement || ''),
     customSocialLinks: cleanCustomSocials,
     socialLinks: rawPage.socialLinks || undefined,
@@ -7363,7 +7368,10 @@ export default {
       url.pathname.startsWith('/api/rooms/') ||
       url.pathname.startsWith('/api/notifications/') ||
       url.pathname === '/api/orders' ||
-      url.pathname.startsWith('/api/orders/')
+      url.pathname.startsWith('/api/orders/') ||
+      url.pathname.startsWith('/api/public/qr-catalog/') ||
+      url.pathname === '/api/public/customer-orders' ||
+      url.pathname.startsWith('/api/public/customer-orders/')
     ) {
       const db = getD1Database(env);
       if (db) {
@@ -7381,6 +7389,18 @@ export default {
         sessionInactivityMs: BRIVU_SESSION_INACTIVITY_MS,
         sessionMaxAgeMs: BRIVU_SESSION_MAX_AGE_MS,
         sendPushNotifications: (pushParams) => sendFcmPushForRecipients(env, pushParams),
+        resolveQrContext: async (pageId, emailHint) => {
+          const resolvedPage = await resolveHostedQrPage(env, pageId, emailHint, { skipCache: true });
+          const resolvedEmail = String(resolvedPage?.userEmail || resolvedPage?.email || emailHint || '')
+            .toLowerCase()
+            .trim();
+          if (!resolvedPage && !resolvedEmail) return null;
+          return {
+            ownerEmail: resolvedEmail,
+            page: resolvedPage,
+            expired: Boolean(resolvedPage?.qrExpired || resolvedPage?.graceExpired),
+          };
+        },
       });
       if (hospResp) return hospResp;
     }
@@ -7453,6 +7473,7 @@ export default {
           const now = new Date().toISOString();
 
           await ensureD1Tables(db);
+          await ensureHospitalityD1Tables(db, executeD1Batch);
           await ensureUserTrialStart(db, userEmail, body?.installDate || backupData?.installDate);
 
           const syncTrialState = await getUserTrialState(db, userEmail);
@@ -7811,6 +7832,28 @@ export default {
                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                   ON CONFLICT(id) DO UPDATE SET room_number = excluded.room_number, name = excluded.name, room_type = excluded.room_type, branch_id = excluded.branch_id, overnight_price = excluded.overnight_price, short_stay_price = excluded.short_stay_price, short_stay_hours = excluded.short_stay_hours, hourly_price = excluded.hourly_price, is_available = excluded.is_available, room_json = excluded.room_json, updated_at = excluded.updated_at
                 `).bind(rm.id, userEmail, rm.roomNumber || rm.name, rm.name || 'Room', rm.roomType || 'Standard', rm.branchId || null, Number(rm.overnightPrice || 0), Number(rm.shortStayPrice || 0), Number(rm.shortStayDurationHours || 4), Number(rm.hourlyPrice || 0), rm.isAvailable === false ? 0 : 1, JSON.stringify(rm), rm.createdAt || now, now)
+              );
+            }
+          }
+          for (const fac of (Array.isArray(backupData.hotelFacilities) ? backupData.hotelFacilities : [])) {
+            if (fac?.id && fac?.name) {
+              batchStatements.push(
+                db.prepare(`
+                  INSERT INTO hotel_facilities (id, user_email, name, preset_key, pricing_method, price, is_available, branch_id, facility_json, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, preset_key = excluded.preset_key, pricing_method = excluded.pricing_method, price = excluded.price, is_available = excluded.is_available, branch_id = excluded.branch_id, facility_json = excluded.facility_json, updated_at = excluded.updated_at
+                `).bind(fac.id, userEmail, fac.name, fac.presetKey || 'custom', fac.pricingMethod || 'per_person', Number(fac.price || 0), fac.isAvailable === false ? 0 : 1, fac.branchId || null, JSON.stringify(fac), fac.createdAt || now, fac.updatedAt || now)
+              );
+            }
+          }
+          for (const fu of (Array.isArray(backupData.facilityUsages) ? backupData.facilityUsages : [])) {
+            if (fu?.id && fu?.facilityId && fu?.customerName) {
+              batchStatements.push(
+                db.prepare(`
+                  INSERT INTO facility_usages (id, user_email, facility_id, facility_name, customer_name, customer_type, payment_status, total_amount, amount_paid, usage_date, used_at, assigned_worker_id, registered_by_worker_id, branch_id, usage_json, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(id) DO UPDATE SET facility_id = excluded.facility_id, facility_name = excluded.facility_name, customer_name = excluded.customer_name, customer_type = excluded.customer_type, payment_status = excluded.payment_status, total_amount = excluded.total_amount, amount_paid = excluded.amount_paid, usage_date = excluded.usage_date, used_at = excluded.used_at, assigned_worker_id = excluded.assigned_worker_id, branch_id = excluded.branch_id, usage_json = excluded.usage_json, updated_at = excluded.updated_at
+                `).bind(fu.id, userEmail, fu.facilityId, fu.facilityName || 'Facility', fu.customerName, fu.customerType || 'external', fu.paymentStatus || 'unpaid', Number(fu.totalAmount || 0), Number(fu.amountPaid || 0), fu.usageDate || now.slice(0, 10), fu.usedAt || now, fu.assignedWorkerId || null, fu.registeredByWorkerId || null, fu.branchId || null, JSON.stringify(fu), fu.createdAt || now, fu.updatedAt || now)
               );
             }
           }
@@ -8585,6 +8628,38 @@ export default {
                   }
                 }
                 backupData.workers = Array.from(wMap.values());
+              }
+              const [d1Facilities, d1FacilityUsages] = await Promise.all([
+                loadFacilitiesFromD1(db, userEmail).catch(() => []),
+                loadFacilityUsagesFromD1(db, userEmail).catch(() => []),
+              ]);
+              if (d1Facilities.length > 0) {
+                const facMap = new Map<string, any>();
+                for (const f of (Array.isArray(backupData.hotelFacilities) ? backupData.hotelFacilities : [])) {
+                  if (f?.id) facMap.set(f.id, f);
+                }
+                for (const f of d1Facilities) {
+                  if (!f?.id) continue;
+                  const prev = facMap.get(f.id);
+                  const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+                  const rowTs = f?.updatedAt ? new Date(f.updatedAt).getTime() : 0;
+                  if (!prev || rowTs >= prevTs) facMap.set(f.id, f);
+                }
+                backupData.hotelFacilities = Array.from(facMap.values());
+              }
+              if (d1FacilityUsages.length > 0) {
+                const usageMap = new Map<string, any>();
+                for (const u of (Array.isArray(backupData.facilityUsages) ? backupData.facilityUsages : [])) {
+                  if (u?.id) usageMap.set(u.id, u);
+                }
+                for (const u of d1FacilityUsages) {
+                  if (!u?.id) continue;
+                  const prev = usageMap.get(u.id);
+                  const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+                  const rowTs = u?.updatedAt ? new Date(u.updatedAt).getTime() : 0;
+                  if (!prev || rowTs >= prevTs) usageMap.set(u.id, u);
+                }
+                backupData.facilityUsages = Array.from(usageMap.values());
               }
             } catch (_) {}
 

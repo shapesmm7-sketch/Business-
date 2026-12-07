@@ -2,7 +2,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Receipt, ThermalPrinterDevice, BusinessProfile, BusinessOrder, OrderItem } from '../types';
 import { resolveEffectiveBusinessProfile } from './pdfGenerator';
 import { StorageService } from './storage';
-import { formatOrderLocationSummary, getOrderTypeDisplayLabel, getVenueOrderCopy } from '../utils/orderHelpers';
+import { formatOrderLocationSummary, getOrderSourceLabel, getOrderTypeDisplayLabel, getVenueOrderCopy } from '../utils/orderHelpers';
 
 export interface AndroidBluetoothPrinter {
   name: string;
@@ -1409,6 +1409,7 @@ export class BluetoothPrinterService {
           <div style="font-size: 18px; font-weight: 900; margin-top: 4px;">#${escapeHtml(order.orderNumber)}</div>
         </div>
         <div style="font-size: 12px; line-height: 1.5; border-bottom: 1px dashed #64748b; padding-bottom: 8px; margin-bottom: 10px;">
+          <div><strong>Source:</strong> ${escapeHtml(getOrderSourceLabel(order))}${order.qrLabel ? ` (${escapeHtml(order.qrLabel)})` : ''}</div>
           <div><strong>Type:</strong> ${escapeHtml(typeLabel)}</div>
           <div><strong>Destination:</strong> ${escapeHtml(locationStr)}</div>
           ${order.customerName ? `<div><strong>Guest:</strong> ${escapeHtml(order.customerName)}</div>` : ''}
@@ -1492,6 +1493,7 @@ export class BluetoothPrinterService {
 
     pushString('='.repeat(cols) + '\n');
     pushBytes(0x1b, 0x61, 0x00); // Left
+    pushString(`Source: ${getOrderSourceLabel(order)}${order.qrLabel ? ` (${order.qrLabel})` : ''}\n`);
     pushString(`Type: ${typeLabel}\n`);
     pushString(`Dest: ${locationStr}\n`);
     if (order.customerName) pushString(`Guest: ${order.customerName}\n`);

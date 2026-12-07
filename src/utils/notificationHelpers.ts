@@ -229,15 +229,22 @@ export function buildLiveOrderNotificationPayload(params: {
   const { order, eventType, actorName, reason, departmentName, forwardTargetName, previousStatus } = params;
   const statusLabel = getOrderNotificationStatusLabel(order.status);
   const tagNote = departmentName ? ` (${departmentName})` : '';
+  const isCustOrder = order.orderSource === 'customer_qr' || order.staffId === 'customer_qr';
+  const sourceBadge = isCustOrder ? 'CUSTOMER ORDER' : 'STAFF ORDER';
+  const locText = order.tableNumber
+    ? ` · ${order.tableNumber}`
+    : order.roomNumber
+    ? ` · Room ${String(order.roomNumber).replace(/^room\s+/i, '')}`
+    : '';
 
-  let title = `Order #${order.orderNumber} · ${statusLabel}`;
-  let message = `${actorName} updated #${order.orderNumber} to ${statusLabel}`;
+  let title = `${isCustOrder ? 'Customer ' : ''}Order #${order.orderNumber} · ${statusLabel}`;
+  let message = `${actorName} updated #${order.orderNumber} to ${statusLabel} (${sourceBadge})`;
 
   switch (eventType) {
     case 'order_created':
     case 'order_assigned':
-      title = `New Order #${order.orderNumber} · ${statusLabel}`;
-      message = `${actorName} created #${order.orderNumber} (${(order.items || []).length} item${(order.items || []).length === 1 ? '' : 's'})${
+      title = `${isCustOrder ? 'New Customer Order' : 'New Order'} #${order.orderNumber} · ${statusLabel}`;
+      message = `${isCustOrder ? (order.customerName ? `Guest ${order.customerName}` : 'QR Customer') : actorName} placed #${order.orderNumber} (${(order.items || []).length} item${(order.items || []).length === 1 ? '' : 's'}${locText}) · ${sourceBadge}${
         order.assignedAttendantName ? ` → Assigned to ${order.assignedAttendantName}` : ''
       }`;
       break;

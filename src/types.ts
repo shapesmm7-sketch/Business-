@@ -369,6 +369,9 @@ export interface InventorySale {
   remainingStock?: number; // Stock balance remaining (in base units) right after this sale
   sourceOrderId?: string;
   sourceOrderNumber?: string;
+  sourceFacilityUsageId?: string;
+  sourceFacilityId?: string;
+  sourceFacilityName?: string;
 }
 
 export interface Supplier {
@@ -477,6 +480,9 @@ export interface InventoryDebt {
   settledAt?: string;
   sourceOrderId?: string;
   sourceOrderNumber?: string;
+  sourceFacilityUsageId?: string;
+  sourceFacilityId?: string;
+  sourceFacilityName?: string;
 }
 
 export interface ProductCategory {
@@ -834,18 +840,28 @@ export interface StaffOrderPermissions {
   manageDepartments?: boolean;
   printTicketsAndReceipts: boolean;
   viewReports?: boolean;
+  viewDepartments?: boolean;
+  viewWorkers?: boolean;
+  viewPerformance?: boolean;
+  viewActivityLog?: boolean;
   deleteOrders?: boolean;
   deleteStock?: boolean;
   deleteStaff?: boolean;
   deleteGuests?: boolean;
   deleteSales?: boolean;
   deleteDebts?: boolean;
+  viewFacilities?: boolean;
+  manageFacilities?: boolean;
+  recordFacilityUsage?: boolean;
+  editFacilityPayments?: boolean;
+  deleteFacilities?: boolean;
 }
 
 export type OrderPermissionKey = keyof StaffOrderPermissions;
 
 export type WorkerPageKey =
   | 'orders'
+  | 'services'
   | 'sales'
   | 'stock'
   | 'qrHosting'
@@ -877,6 +893,8 @@ export type OrderType =
   | 'room_booking';
 
 export type OrderKind = 'menu' | 'room';
+
+export type OrderSource = 'staff' | 'customer_qr';
 
 export type OrderStatus =
   | 'Pending'
@@ -1040,6 +1058,7 @@ export interface OrderNotificationItem {
   lastActionByName?: string;
   lastEventKey?: string;
   notificationTag?: string;
+  orderSource?: OrderSource;
   createdAt: string;
   updatedAt?: string;
 }
@@ -1067,6 +1086,10 @@ export interface BusinessOrder {
   orderNumber: string;
   clientRequestId?: string;
   orderKind?: OrderKind;
+  orderSource?: OrderSource;
+  qrPageId?: string;
+  qrLabel?: string;
+  customerTrackingToken?: string;
   venueType: HospitalityVenueType;
   orderType: OrderType;
   status: OrderStatus;
@@ -1267,7 +1290,97 @@ export interface SchoolTermConfig {
   endDate: string; // YYYY-MM-DD or ''
 }
 
-export type InventoryTab = 'add' | 'sales' | 'orders' | 'stock' | 'expense' | 'debts' | 'shoppingList' | 'report' | 'customers' | 'agents' | 'workers' | 'classes';
+export type InventoryTab = 'add' | 'sales' | 'orders' | 'services' | 'stock' | 'expense' | 'debts' | 'shoppingList' | 'report' | 'customers' | 'agents' | 'workers' | 'classes';
+
+export type FacilityPricingMethod = 'per_person' | 'per_session' | 'per_hour';
+
+export type FacilityPaymentStatus = 'paid' | 'unpaid' | 'partial';
+
+export type FacilityPresetKey =
+  | 'swimming_pool'
+  | 'sauna'
+  | 'steam_bath'
+  | 'gym'
+  | 'spa_massage'
+  | 'conference_facilities'
+  | 'custom';
+
+export interface HotelFacility {
+  id: string;
+  name: string;
+  presetKey?: FacilityPresetKey;
+  description?: string;
+  price: number;
+  pricingMethod: FacilityPricingMethod;
+  isAvailable: boolean;
+  assignedWorkerIds: string[];
+  assignedWorkerNames?: string[];
+  branchId?: string;
+  branchName?: string;
+  createdByWorkerId?: string;
+  createdByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FacilityActivityEntry {
+  id: string;
+  at: string;
+  action:
+    | 'usage_recorded'
+    | 'usage_updated'
+    | 'payment_recorded'
+    | 'payment_verified'
+    | 'debt_created'
+    | 'debt_settled'
+    | 'payment_reverted'
+    | 'usage_deleted';
+  summary: string;
+  actorId: string;
+  actorName: string;
+  actorRole?: string;
+  previousStatus?: FacilityPaymentStatus;
+  newStatus?: FacilityPaymentStatus;
+  amountDelta?: number;
+}
+
+export interface FacilityUsageRecord {
+  id: string;
+  facilityId: string;
+  facilityName: string;
+  pricingMethod: FacilityPricingMethod;
+  unitPrice: number;
+  unitsCount: number; // number of persons, sessions, or hours
+  totalAmount: number;
+  amountPaid: number;
+  paymentStatus: FacilityPaymentStatus;
+  paymentMethod?: string;
+  customerType: 'resident' | 'external';
+  customerId?: string;
+  guestVisitId?: string;
+  customerName: string;
+  customerPhone?: string;
+  roomNumber?: string;
+  usageDate: string; // YYYY-MM-DD
+  usageTime: string; // HH:mm
+  usedAt: string; // ISO datetime
+  assignedWorkerId?: string;
+  assignedWorkerName?: string;
+  registeredByWorkerId: string;
+  registeredByName: string;
+  paymentProcessedByWorkerId?: string;
+  paymentProcessedByName?: string;
+  paidAt?: string;
+  notes?: string;
+  salesRecorded?: boolean;
+  salesTransactionId?: string;
+  debtId?: string;
+  branchId?: string;
+  branchName?: string;
+  activityHistory?: FacilityActivityEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface AppBackupData {
   version: number;
@@ -1318,6 +1431,8 @@ export interface AppBackupData {
   menuItems?: MenuItem[];
   businessRooms?: BusinessRoom[];
   orderNotifications?: OrderNotificationItem[];
+  hotelFacilities?: HotelFacility[];
+  facilityUsages?: FacilityUsageRecord[];
 }
 
 export type SocialPlatform =
@@ -1508,6 +1623,7 @@ export interface QRCodeHostedPage {
   language?: string;
   announcement?: string;
   allowWhatsAppOrdering?: boolean;
+  allowCustomerOrdering?: boolean;
   // QR Code and Box Color Customization
   qrDarkColor?: string;
   qrLightColor?: string;
@@ -1516,6 +1632,96 @@ export interface QRCodeHostedPage {
   qrBoxBorderColor?: string;
   qrExpired?: boolean;
   graceExpired?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicCustomerMenuItem {
+  id: string;
+  source: 'menu_item' | 'qr_item';
+  menuItemId?: string;
+  categoryId?: string;
+  categoryName: string;
+  name: string;
+  description?: string;
+  price: number;
+  promoPrice?: number;
+  hasPromo?: boolean;
+  promoDescription?: string;
+  variants?: MenuItemVariant[];
+  photoUrl?: string;
+  departmentName?: string;
+  isAvailable: boolean;
+}
+
+export interface PublicCustomerRoom {
+  id: string;
+  source: 'business_room' | 'qr_room';
+  roomNumber: string;
+  name: string;
+  roomType: string;
+  description?: string;
+  photos: string[];
+  overnightPrice: number;
+  shortStayPrice: number;
+  shortStayDurationHours: number;
+  hourlyPrice?: number;
+  occupancy: string;
+  bedType?: string;
+  amenities: string[];
+  isAvailable: boolean;
+  isCurrentlyOccupied?: boolean;
+  liveAvailabilityLabel?: string;
+}
+
+export interface PublicCustomerOrderStatusView {
+  orderId: string;
+  orderNumber: string;
+  trackingToken: string;
+  orderKind: OrderKind;
+  orderType: OrderType;
+  orderSource: 'customer_qr';
+  status: OrderStatus;
+  paymentStatus: OrderPaymentStatus;
+  totalAmount: number;
+  amountPaid: number;
+  balanceDue: number;
+  currency?: string;
+  tableNumber?: string;
+  roomNumber?: string;
+  deliveryAddress?: string;
+  customerName?: string;
+  notes?: string;
+  items: Array<{
+    id: string;
+    itemName: string;
+    quantity: number;
+    unitPrice: number;
+    subtotal: number;
+    variant?: string;
+    unitName?: string;
+    isRoomCharge?: boolean;
+    departmentName?: string;
+    specialInstructions?: string;
+  }>;
+  roomBooking?: {
+    roomNumber: string;
+    roomName?: string;
+    stayType: RoomStayType;
+    checkInAt: string;
+    expectedCheckoutAt: string;
+    unitsCount: number;
+    totalStayPrice: number;
+    pricingRuleApplied: string;
+  };
+  departmentStages?: Array<{
+    departmentName: string;
+    status: string;
+  }>;
+  statusHistory: Array<{
+    status: OrderStatus;
+    at: string;
+  }>;
   createdAt: string;
   updatedAt: string;
 }

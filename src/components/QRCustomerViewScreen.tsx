@@ -45,6 +45,7 @@ import { QRHostingService } from '../services/qrHostingService';
 import { StorageService } from '../services/storage';
 import { PhoneInputField } from './PhoneInputField';
 import { TouchZoomLightbox, LightboxImageItem } from './TouchZoomLightbox';
+import { CustomerSelfOrderView } from './CustomerSelfOrderView';
 import { t, formatNumber } from '../utils/i18n';
 
 export const cleanForbiddenWords = (text: string): string => {
@@ -96,6 +97,19 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
     : (page.currency || 'UGX');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [showCustomerOrders, setShowCustomerOrders] = useState<boolean>(() => {
+    if (page.allowCustomerOrdering === false) return false;
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('tab') === 'customer-orders' || params.get('order') === '1') {
+        return true;
+      }
+    }
+    return false;
+  });
+  const [customerOrdersSubTab, setCustomerOrdersSubTab] = useState<'menu' | 'rooms' | 'tracking'>('menu');
+  const [customerOrdersRoomId, setCustomerOrdersRoomId] = useState<string | undefined>(undefined);
+
   const [activeTab, setActiveTab] = useState<'menu' | 'photos' | 'about' | 'menu-images'>(() => {
     if (initialPhotoId) return 'photos';
     if (initialItemId) return 'menu';
@@ -611,6 +625,34 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
     );
   }
 
+  const scannedTableParam = searchParams.get('table') || searchParams.get('t') || '';
+  const scannedRoomParam = searchParams.get('room') || searchParams.get('roomNumber') || '';
+  const isCustomerOrderingEnabled = page.allowCustomerOrdering !== false;
+
+  const openCustomerOrdering = (subTab: 'menu' | 'rooms' | 'tracking' = 'menu', roomId?: string) => {
+    setCustomerOrdersSubTab(subTab);
+    setCustomerOrdersRoomId(roomId);
+    setShowCustomerOrders(true);
+  };
+
+  if (showCustomerOrders && isCustomerOrderingEnabled) {
+    return (
+      <CustomerSelfOrderView
+        page={page}
+        currency={effectivePageCurrency}
+        isMerchantPreview={isMerchantPreview}
+        initialSubTab={customerOrdersSubTab}
+        initialTable={scannedTableParam || undefined}
+        initialRoom={scannedRoomParam || undefined}
+        preselectedRoomId={customerOrdersRoomId}
+        onClose={() => {
+          setShowCustomerOrders(false);
+          setCustomerOrdersRoomId(undefined);
+        }}
+      />
+    );
+  }
+
   // Dedicated Rooms & Prices Customer View
   if (isRoomPage) {
     const initialQrObj = typeof window !== 'undefined' ? (window as any).__INITIAL_QR_PAGE__ : null;
@@ -769,14 +811,24 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
 
             {/* Quick Reception Actions */}
             <div className="flex flex-wrap gap-2 mt-5 pt-4 border-t border-white/10">
+              {isCustomerOrderingEnabled && (
+                <button
+                  type="button"
+                  onClick={() => openCustomerOrdering('rooms')}
+                  className="flex-1 min-w-[110px] min-h-[44px] flex flex-col items-center justify-center py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition text-center shadow-sm cursor-pointer"
+                >
+                  <ShoppingBag className="w-4 h-4 mb-1" />
+                  <span className="text-[11px]">Customer Orders</span>
+                </button>
+              )}
               {defaultWaDigits && (
                 <a
                   href={`https://wa.me/${defaultWaDigits}?text=${encodeURIComponent(`Hello ${page.title || ''}, I would like to inquire about room availability.`)}`}
                   target="_blank"
                   rel="noreferrer"
-                  className="flex-1 min-w-[90px] flex flex-col items-center justify-center py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition text-center shadow-sm"
+                  className="flex-1 min-w-[90px] min-h-[44px] flex flex-col items-center justify-center py-2 px-2 rounded-xl bg-white/15 hover:bg-white/25 text-white font-bold text-xs transition text-center shadow-sm"
                 >
-                  <MessageCircle className="w-4 h-4 mb-1" />
+                  <MessageCircle className="w-4 h-4 mb-1 text-emerald-300" />
                   <span className="text-[11px]">WhatsApp Reception</span>
                 </a>
               )}
@@ -963,15 +1015,29 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                         </div>
                       )}
 
-                      {/* Book -> WhatsApp Button */}
-                      <div className="pt-2">
+                      {/* Book via Brivu Customer Orders + WhatsApp fallback */}
+                      <div className="pt-2 flex flex-col sm:flex-row gap-2">
+                        {isCustomerOrderingEnabled && (
+                          <button
+                            type="button"
+                            onClick={() => openCustomerOrdering('rooms', room.id)}
+                            className="flex-1 min-h-[44px] py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-600/25 active:scale-98 transition cursor-pointer"
+                          >
+                            <ShoppingBag className="w-4 h-4" />
+                            <span>Customer Orders · Book Room</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openBookingModal(room)}
-                          className="w-full py-3.5 px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-600/25 active:scale-98 transition cursor-pointer"
+                          className={`${
+                            isCustomerOrderingEnabled
+                              ? 'sm:w-auto py-3 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+                              : 'w-full py-3.5 px-5 bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/25'
+                          } min-h-[44px] rounded-2xl font-bold text-sm flex items-center justify-center gap-2 active:scale-98 transition cursor-pointer`}
                         >
                           <MessageCircle className="w-4 h-4" />
-                          <span>Book Room on WhatsApp</span>
+                          <span>{isCustomerOrderingEnabled ? 'WhatsApp' : 'Book Room on WhatsApp'}</span>
                         </button>
                       </div>
                     </div>
@@ -2924,12 +2990,23 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
             </div>
           </div>
 
-          {/* Quick Contact Buttons Bar */}
-          <div className="grid grid-cols-3 gap-2 mt-5 pt-4 border-t border-white/10">
+          {/* Quick Contact & Customer Orders Buttons Bar */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-5 pt-4 border-t border-white/10">
+            {isCustomerOrderingEnabled && (
+              <button
+                type="button"
+                onClick={() => openCustomerOrdering('menu')}
+                className="min-h-[44px] flex flex-col items-center justify-center py-2 px-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition active:scale-98 text-center shadow-sm cursor-pointer"
+              >
+                <ShoppingBag className="w-4 h-4 mb-1" />
+                <span className="truncate w-full text-[11px]">Customer Orders</span>
+              </button>
+            )}
+
             {page.phone && (
               <a
                 href={`tel:${page.phone}`}
-                className="flex flex-col items-center justify-center py-2 px-1 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-xs transition active:scale-98 text-center"
+                className="min-h-[44px] flex flex-col items-center justify-center py-2 px-1 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-xs transition active:scale-98 text-center"
               >
                 <Phone className="w-4 h-4 mb-1 text-emerald-400" />
                 <span className="truncate w-full text-[11px]">Call Venue</span>
@@ -2941,7 +3018,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                 href={`https://wa.me/${page.whatsapp.replace(/[^0-9]/g, '')}`}
                 target="_blank"
                 rel="noreferrer"
-                className="flex flex-col items-center justify-center py-2 px-1 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-xs transition active:scale-98 text-center"
+                className="min-h-[44px] flex flex-col items-center justify-center py-2 px-1 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-xs transition active:scale-98 text-center"
               >
                 <MessageCircle className="w-4 h-4 mb-1 text-emerald-400" />
                 <span className="truncate w-full text-[11px]">WhatsApp</span>
@@ -2953,7 +3030,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                 href={page.googleMapsUrl || `https://maps.google.com/?q=${encodeURIComponent(page.address)}`}
                 target="_blank"
                 rel="noreferrer"
-                className="flex flex-col items-center justify-center py-2 px-1 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-xs transition active:scale-98 text-center"
+                className="min-h-[44px] flex flex-col items-center justify-center py-2 px-1 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-xs transition active:scale-98 text-center"
               >
                 <MapPin className="w-4 h-4 mb-1 text-emerald-400" />
                 <span className="truncate w-full text-[11px]">Directions</span>
@@ -3022,16 +3099,29 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
             </button>
           </div>
 
-          {/* Quick tray trigger */}
-          {page.allowWhatsAppOrdering && totalTrayCount > 0 && (
-            <button
-              onClick={() => setShowOrderTrayModal(true)}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs active:scale-95 transition"
-            >
-              <ShoppingBag className="w-3.5 h-3.5" />
-              <span>Tray ({totalTrayCount})</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {isCustomerOrderingEnabled && (
+              <button
+                type="button"
+                onClick={() => openCustomerOrdering('menu')}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs active:scale-95 transition cursor-pointer"
+              >
+                <ShoppingBag className="w-3.5 h-3.5" />
+                <span>Customer Orders</span>
+              </button>
+            )}
+
+            {/* Quick tray trigger */}
+            {page.allowWhatsAppOrdering && totalTrayCount > 0 && (
+              <button
+                onClick={() => setShowOrderTrayModal(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold shadow-xs active:scale-95 transition"
+              >
+                <ShoppingBag className="w-3.5 h-3.5" />
+                <span>Tray ({totalTrayCount})</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

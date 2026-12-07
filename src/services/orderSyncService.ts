@@ -279,6 +279,51 @@ export const OrderSyncService = {
           StorageService.saveWorkers(workersRes.workers);
           catalogChanged = true;
         }
+        const isHotelBiz =
+          StorageService.getProfile()?.businessType === 'hotels-restaurant' ||
+          StorageService.getHotelFacilities().length > 0;
+        if (isHotelBiz) {
+          const [facRes, facUsageRes] = await Promise.all([
+            CloudflareService.fetchFacilitiesFromD1().catch(() => ({ success: false as const })),
+            CloudflareService.fetchFacilityUsagesFromD1().catch(() => ({ success: false as const })),
+          ]);
+          let facChanged = false;
+          if (facRes.success && Array.isArray(facRes.facilities)) {
+            const localMap = new Map(StorageService.getHotelFacilities().map((f) => [f.id, f]));
+            for (const inc of facRes.facilities) {
+              const prev = localMap.get(inc.id);
+              const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : -1;
+              const incTs = inc?.updatedAt ? new Date(inc.updatedAt).getTime() : 0;
+              if (!prev || incTs >= prevTs) {
+                localMap.set(inc.id, inc);
+                facChanged = true;
+              }
+            }
+            if (facChanged) {
+              StorageService.saveHotelFacilities(Array.from(localMap.values()));
+            }
+          }
+          if (facUsageRes.success && Array.isArray(facUsageRes.usages)) {
+            const localUsageMap = new Map(StorageService.getFacilityUsages().map((u) => [u.id, u]));
+            let usageChanged = false;
+            for (const inc of facUsageRes.usages) {
+              const prev = localUsageMap.get(inc.id);
+              const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : -1;
+              const incTs = inc?.updatedAt ? new Date(inc.updatedAt).getTime() : 0;
+              if (!prev || incTs >= prevTs) {
+                localUsageMap.set(inc.id, inc);
+                usageChanged = true;
+              }
+            }
+            if (usageChanged) {
+              StorageService.saveFacilityUsages(Array.from(localUsageMap.values()));
+              facChanged = true;
+            }
+          }
+          if (facChanged && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+          }
+        }
         if (catalogChanged && typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
         }

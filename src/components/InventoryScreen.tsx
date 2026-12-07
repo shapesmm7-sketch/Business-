@@ -106,6 +106,9 @@ import {
   ThermalPrinterDevice,
   WorkerAllowedPages,
   WorkerPageKey,
+  GuestVisit,
+  HotelFacility,
+  FacilityUsageRecord,
 } from '../types';
 import { GUEST_PERMISSION_OPTIONS, DEFAULT_STAFF_GUEST_PERMISSIONS } from '../utils/guestHelpers';
 import {
@@ -136,6 +139,8 @@ import { StaffManageModal } from './StaffManageModal';
 import { AgentManageModal } from './AgentManageModal';
 import { GuestManagementSection } from './GuestManagementSection';
 import { OrdersManagementSection } from './OrdersManagementSection';
+import { FacilitiesManagementSection } from './FacilitiesManagementSection';
+import { computeFacilityAnalytics } from '../services/facilityService';
 import { PhoneInputField } from './PhoneInputField';
 import { jsPDF } from 'jspdf';
 import { BluetoothPrinterService } from '../services/bluetoothPrinterService';
@@ -211,7 +216,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     if (explicitCat !== undefined) return explicitCat;
     if (tab === 'expense' || tab === 'debts' || tab === 'report') return 'money';
     if (tab === 'customers' || tab === 'agents' || tab === 'workers' || tab === 'classes') return 'people';
-    if (tab === 'stock' || tab === 'sales' || tab === 'orders' || tab === 'shoppingList') return 'products';
+    if (tab === 'stock' || tab === 'sales' || tab === 'orders' || tab === 'services' || tab === 'shoppingList') return 'products';
     return null;
   };
 
@@ -238,6 +243,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     if (actorCtx.worker && actorCtx.worker.isActive === false) return false;
     const mapTabToPage: Partial<Record<InventoryTab, WorkerPageKey>> = {
       orders: 'orders',
+      services: 'services',
       sales: 'sales',
       stock: 'stock',
       shoppingList: 'shoppingList',
@@ -292,6 +298,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           title: 'Orders',
           subtitle: 'Kitchen, bar, table & room service orders',
           photoKind: 'orders',
+        };
+      case 'services':
+        return {
+          title: 'Facilities & Services',
+          subtitle: 'Pool, sauna, gym, spa, conference & guest usage',
+          photoKind: 'hotel-services',
         };
       case 'shoppingList':
         return {
@@ -360,6 +372,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [schoolStudentRecords, setSchoolStudentRecords] = useState<SectorRecord[]>(() =>
     StorageService.getSectorRecords('school').filter((r) => r.sectionKey === 'students')
   );
+  const [guestVisits, setGuestVisits] = useState<GuestVisit[]>(() => StorageService.getGuestVisits());
+  const [hotelFacilities, setHotelFacilities] = useState<HotelFacility[]>(() => StorageService.getHotelFacilities());
+  const [facilityUsages, setFacilityUsages] = useState<FacilityUsageRecord[]>(() => StorageService.getFacilityUsages());
 
   const stockDisplayMode: StockDisplayMode = appSettings.stockDisplayMode || 'both';
   const allowNegativeInventory = Boolean(appSettings.allowNegativeInventory);
@@ -393,6 +408,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       setSchoolStudentRecords(
         StorageService.getSectorRecords('school').filter((r) => r.sectionKey === 'students')
       );
+      setGuestVisits(StorageService.getGuestVisits());
+      setHotelFacilities(StorageService.getHotelFacilities());
+      setFacilityUsages(StorageService.getFacilityUsages());
       setCustomers(StorageService.getCustomers());
       setAgents(StorageService.getAgents());
       setWorkers(StorageService.getWorkers());
@@ -408,6 +426,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     window.addEventListener('brivu_data_refreshed', handleSync);
     window.addEventListener('brivu_inventory_changed', handleSync);
     window.addEventListener('brivu_staff_changed', handleSync);
+    window.addEventListener('brivu_facilities_changed', handleSync);
+    window.addEventListener('brivu_guests_changed', handleSync);
     window.addEventListener('storage', handleSync);
     return () => {
       window.removeEventListener('brivu_auth_changed', handleSync);
@@ -416,6 +436,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       window.removeEventListener('brivu_data_refreshed', handleSync);
       window.removeEventListener('brivu_inventory_changed', handleSync);
       window.removeEventListener('brivu_staff_changed', handleSync);
+      window.removeEventListener('brivu_facilities_changed', handleSync);
+      window.removeEventListener('brivu_guests_changed', handleSync);
       window.removeEventListener('storage', handleSync);
     };
   }, []);
@@ -997,6 +1019,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSchoolStudentRecords(
       StorageService.getSectorRecords('school').filter((r) => r.sectionKey === 'students')
     );
+    setGuestVisits(StorageService.getGuestVisits());
+    setHotelFacilities(StorageService.getHotelFacilities());
+    setFacilityUsages(StorageService.getFacilityUsages());
     setAppSettings(StorageService.getSettings());
     setStats(StorageService.getInventoryStats());
   };
@@ -4178,6 +4203,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     };
   }, [sales, expenses, debts, shoppingList, reportTimeFilter, reportSelectedYear, reportCustomFilterDate, isSchoolMode, activeSchoolTerm, schoolTerms]);
 
+  const facilityReportAnalytics = useMemo(() => {
+    return computeFacilityAnalytics({
+      facilities: hotelFacilities,
+      usages: facilityUsages,
+      debts,
+      timeframe: reportTimeFilter,
+      customYear: reportSelectedYear,
+      customDate: reportCustomFilterDate,
+    });
+  }, [hotelFacilities, facilityUsages, debts, reportTimeFilter, reportSelectedYear, reportCustomFilterDate]);
+
   // Dynamic Chart Breakdown according to active timeframe filter
   const reportChartData = useMemo(() => {
     const now = new Date();
@@ -4983,6 +5019,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           ['Current Stock Value', `${stockAnalytics.totalItems} available units`, `${currency} ${stockAnalytics.totalCostValue.toLocaleString()}`],
           ['Agent Consignment Owed', `${agentPeriodAnalytics.totalRemainingBalance.toLocaleString()} pending`, `${currency} ${agentPeriodAnalytics.totalRemainingBalance.toLocaleString()}`],
           ['Customer Debt Balance', `${unpaidDebtsCount} unpaid balances`, `${currency} ${totalOutstandingDebts.toLocaleString()}`],
+          ...(isHotelMode && (hotelFacilities.length > 0 || facilityUsages.length > 0)
+            ? [
+                ['Facility Revenue Received', `${facilityReportAnalytics.totalPaidUsers} paid users (included in Sales)`, `${currency} ${facilityReportAnalytics.totalRevenueReceived.toLocaleString()}`],
+                ['Facility Customer Usage', `${facilityReportAnalytics.totalCustomersUsingFacilities} total facility visits`, `${facilityReportAnalytics.totalPaidUsers} paid`],
+                ['Outstanding Facility Debts', 'Unpaid/partial facility balances (excluded from revenue)', `${currency} ${facilityReportAnalytics.totalOutstandingDebt.toLocaleString()}`],
+              ]
+            : []),
         ];
       }
 
@@ -6449,6 +6492,59 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         y += 4;
       });
 
+      if (isHotelMode && facilityReportAnalytics.facilityBreakdown.length > 0) {
+        y += 8;
+        if (y > 240) {
+          doc.addPage();
+          y = 20;
+        }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.text('Hotel Facilities & Services Performance', margin, y);
+        y += 5;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.text(
+          `Paid Revenue Received: ${currency} ${facilityReportAnalytics.totalRevenueReceived.toLocaleString()} (${facilityReportAnalytics.totalPaidUsers} paid users) | Outstanding Debts: ${currency} ${facilityReportAnalytics.totalOutstandingDebt.toLocaleString()}`,
+          margin,
+          y
+        );
+        y += 6;
+        doc.setFont('courier', 'bold');
+        doc.text('FACILITY', margin, y);
+        doc.text('USERS', margin + 62, y);
+        doc.text('PAID', margin + 85, y);
+        doc.text('REVENUE', margin + 112, y);
+        doc.text('UNPAID DEBT', margin + 152, y);
+        y += 2;
+        doc.line(margin, y, pageWidth - margin, y);
+        y += 4;
+        doc.setFont('courier', 'normal');
+        facilityReportAnalytics.facilityBreakdown.forEach((fb) => {
+          if (y > 270) {
+            doc.addPage();
+            y = 20;
+            doc.setFont('courier', 'bold');
+            doc.text('FACILITY', margin, y);
+            doc.text('USERS', margin + 62, y);
+            doc.text('PAID', margin + 85, y);
+            doc.text('REVENUE', margin + 112, y);
+            doc.text('UNPAID DEBT', margin + 152, y);
+            y += 2;
+            doc.line(margin, y, pageWidth - margin, y);
+            y += 4;
+            doc.setFont('courier', 'normal');
+          }
+          const fName = fb.facilityName.length > 26 ? fb.facilityName.substring(0, 24) + '..' : fb.facilityName;
+          doc.text(fName, margin, y);
+          doc.text(String(fb.totalCustomers), margin + 62, y);
+          doc.text(String(fb.paidUsers), margin + 85, y);
+          doc.text(`${fb.revenueReceived.toLocaleString()}`, margin + 112, y);
+          doc.text(`${fb.outstandingDebt.toLocaleString()}`, margin + 152, y);
+          y += 4;
+        });
+      }
+
       const pdfFilename = `Business_Report_${reportTimeFilter === 'custom-year' ? reportSelectedYear : reportTimeFilter}_${new Date().toISOString().split('T')[0]}.pdf`;
       applyReportFooter(doc);
       const res = await saveJsPdf(doc, pdfFilename, 'Business Report');
@@ -7696,6 +7792,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   {(
                     [
                       { tab: 'orders' as InventoryTab, category: 'products' as const, kind: 'orders' as CategoryPhotoKind, label: 'Orders', id: 'btn-inv-card-orders' },
+                      ...(isHotelMode || actorCtx.allowedPages.services
+                        ? [{ tab: 'services' as InventoryTab, category: 'products' as const, kind: 'hotel-services' as CategoryPhotoKind, label: 'Facilities & Services', id: 'btn-inv-card-services' }]
+                        : []),
                       { tab: 'sales' as InventoryTab, category: 'products' as const, kind: 'sales' as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.salesTitle : 'Sales', id: 'btn-inv-card-sales' },
                       { tab: 'stock' as InventoryTab, category: 'products' as const, kind: 'stock' as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.stockTitle : (t('stock', business?.language) || 'Stock'), id: 'btn-inv-card-stock' },
                       { tab: 'shoppingList' as InventoryTab, category: 'products' as const, kind: 'shopping-list' as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.shoppingTitle : 'List', id: 'btn-inv-card-list' },
@@ -7803,6 +7902,28 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     />
                     <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
                       Orders
+                    </span>
+                  </button>
+                )}
+
+                {isHotelMode && isTabAllowedForActor('services') && (
+                  <button
+                    id="btn-inv-card-services"
+                    type="button"
+                    onClick={() => {
+                      setLocalEntryOrigin('inventory');
+                      setCurrentCategory('products');
+                      setActiveTab('services');
+                    }}
+                    className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <CategoryPhotoIcon
+                      kind="hotel-services"
+                      className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                      alt="Facilities & Services"
+                    />
+                    <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
+                      Facilities & Services
                     </span>
                   </button>
                 )}
@@ -9568,6 +9689,29 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             }}
             onDataChanged={refreshData}
             showToast={showToast}
+          />
+        )}
+
+        {/* ==================================================================== */}
+        {/* SECTION 2C: HOTEL FACILITIES & SERVICES TAB                         */}
+        {/* ==================================================================== */}
+        {currentCategory === 'products' && activeTab === 'services' && isTabAllowedForActor('services') && (
+          <FacilitiesManagementSection
+            currency={currency}
+            workers={workers}
+            customers={customers}
+            guestVisits={guestVisits}
+            debts={debts}
+            onDataChanged={refreshData}
+            onOpenDebtsTab={() => {
+              setCurrentCategory('money');
+              setActiveTab('debts');
+            }}
+            onOpenSalesTab={() => {
+              setCurrentCategory('products');
+              setActiveTab('sales');
+            }}
+            notify={(_, msg) => showToast(msg)}
           />
         )}
 
@@ -11983,6 +12127,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   )}
                                   <span className="truncate">{debt.productTaken}</span>
                                 </span>
+                                {debt.sourceFacilityName && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/60 border border-teal-200/70 dark:border-teal-800/60 text-teal-700 dark:text-teal-300 font-bold text-[9px] shrink-0">
+                                    Facility: {debt.sourceFacilityName}
+                                  </span>
+                                )}
                                 {debt.additionalFees && debt.additionalFees.length > 0 && debt.additionalFees.map((extra) => (
                                   <span
                                     key={extra.id}
@@ -13103,7 +13252,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {currentCategory === 'money' && activeTab === 'report' && isTabAllowedForActor('report') && (
           <div className="space-y-3.5 animate-fadeIn">
-            {sales.length === 0 ? (
+            {sales.length === 0 && (!isHotelMode || facilityUsages.length === 0) ? (
               <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 text-center border border-sky-100 dark:border-slate-800 shadow-lg space-y-3">
                 <div className="w-12 h-12 rounded-2xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 flex items-center justify-center mx-auto">
                   <BarChart3 className="w-6 h-6" />
@@ -13382,6 +13531,95 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
               );
             })()}
+
+            {isHotelMode && (hotelFacilities.length > 0 || facilityUsages.length > 0) && (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-extrabold text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Hotel Facilities &amp; Services Performance
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Paid facility revenue is included in Sales; unpaid amounts remain in Debts only.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCurrentCategory('products');
+                      setActiveTab('services');
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-[#0E6A33] dark:text-emerald-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
+                  >
+                    Open Facilities
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/50">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 block">
+                      Facility Revenue
+                    </span>
+                    <span className="text-sm font-black text-emerald-900 dark:text-emerald-200 font-mono tabular-nums">
+                      {currency} {facilityReportAnalytics.totalRevenueReceived.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                      Paid Users
+                    </span>
+                    <span className="text-sm font-black text-slate-900 dark:text-white font-mono tabular-nums">
+                      {facilityReportAnalytics.totalPaidUsers} / {facilityReportAnalytics.totalCustomersUsingFacilities}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/50">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300 block">
+                      Unpaid Debts
+                    </span>
+                    <span className="text-sm font-black text-amber-900 dark:text-amber-200 font-mono tabular-nums">
+                      {currency} {facilityReportAnalytics.totalOutstandingDebt.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+
+                {facilityReportAnalytics.facilityBreakdown.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-[11px]">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-400 uppercase text-[10px]">
+                          <th className="py-1.5 pr-2 font-bold">Facility</th>
+                          <th className="py-1.5 px-2 font-bold text-right">Users</th>
+                          <th className="py-1.5 px-2 font-bold text-right">Paid</th>
+                          <th className="py-1.5 px-2 font-bold text-right">Revenue</th>
+                          <th className="py-1.5 pl-2 font-bold text-right">Debt</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                        {facilityReportAnalytics.facilityBreakdown.map((fb) => (
+                          <tr key={fb.facilityId}>
+                            <td className="py-1.5 pr-2 font-semibold text-slate-800 dark:text-slate-200">
+                              {fb.facilityName}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {fb.totalCustomers}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {fb.paidUsers}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono tabular-nums font-bold text-emerald-600 dark:text-emerald-400">
+                              {currency} {fb.revenueReceived.toLocaleString()}
+                            </td>
+                            <td className="py-1.5 pl-2 text-right font-mono tabular-nums font-semibold text-amber-600 dark:text-amber-400">
+                              {currency} {fb.outstandingDebt.toLocaleString()}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* DAILY / PERIOD BREAKDOWN Chart Card */}
             <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-lg border border-sky-100 dark:border-slate-800 space-y-4">

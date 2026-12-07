@@ -171,6 +171,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             iconKind: 'orders' as CategoryPhotoKind,
             onClick: () => openInventoryTab('orders', 'products'),
           },
+          {
+            id: 'btn-home-shortcut-services',
+            label: 'Facilities & Services',
+            iconKind: 'hotel-services' as CategoryPhotoKind,
+            onClick: () => openInventoryTab('services', 'products'),
+          },
         ]
       : []),
     {
@@ -333,6 +339,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               label: hasCustomType ? typeConfig.inventoryLabels.shoppingTitle : 'List',
               iconKind: 'shopping-list' as CategoryPhotoKind,
               onClick: () => openInventoryTab('shoppingList', 'products'),
+            },
+          ]
+        : []),
+      ...(ap.services
+        ? [
+            {
+              id: 'btn-worker-home-services',
+              label: 'Facilities & Services',
+              iconKind: 'hotel-services' as CategoryPhotoKind,
+              onClick: () => openInventoryTab('services', 'products'),
             },
           ]
         : []),

@@ -4,6 +4,11 @@ import {
   BusinessOrder,
   BusinessRoom,
   BusinessWorker,
+  FacilityActivityEntry,
+  FacilityPaymentStatus,
+  FacilityPricingMethod,
+  FacilityUsageRecord,
+  HotelFacility,
   MenuCategory,
   MenuItem,
   OrderActivityEntry,
@@ -14,11 +19,16 @@ import {
   OrderPaymentEntry,
   OrderPermissionKey,
   OrderRefundEntry,
+  PublicCustomerMenuItem,
+  PublicCustomerOrderStatusView,
+  PublicCustomerRoom,
+  RoomStayType,
   StaffOrderPermissions,
   StaffQrPermissions,
   WorkerAllowedPages,
 } from '../types';
 import {
+  DEFAULT_STAFF_ORDER_PERMISSIONS,
   DEFAULT_WORKER_ALLOWED_PAGES,
   FULL_OWNER_ALLOWED_PAGES,
   FULL_OWNER_ORDER_PERMISSIONS,
@@ -26,6 +36,7 @@ import {
   calculateOrderTotals,
   calculateRoomBookingCharge,
   canTransitionOrderStatus,
+  generateUniqueOrderNumber,
   getRolePresetPermissions,
   intervalsOverlap,
   isOrderPreparingOrLater,
@@ -65,6 +76,14 @@ export interface HospitalitySharedDeps {
     statusLabel: string;
     tag: string;
   }) => Promise<void>;
+  resolveQrContext?: (
+    pageId: string,
+    emailHint?: string
+  ) => Promise<{
+    ownerEmail: string;
+    page?: any;
+    expired?: boolean;
+  } | null>;
 }
 
 export interface ActorContext {
@@ -278,6 +297,45 @@ export async function ensureHospitalityD1Tables(db: any, executeD1Batch: Hospita
           )
         `),
         db.prepare(`CREATE INDEX IF NOT EXISTS idx_push_tokens_owner_actor ON push_device_tokens(user_email, actor_id, enabled)`),
+        db.prepare(`
+          CREATE TABLE IF NOT EXISTS hotel_facilities (
+            id TEXT PRIMARY KEY,
+            user_email TEXT NOT NULL,
+            name TEXT NOT NULL,
+            preset_key TEXT DEFAULT 'custom',
+            pricing_method TEXT NOT NULL DEFAULT 'per_person',
+            price REAL NOT NULL DEFAULT 0,
+            is_available INTEGER DEFAULT 1,
+            branch_id TEXT,
+            facility_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_hotel_facilities_user ON hotel_facilities(user_email)`),
+        db.prepare(`
+          CREATE TABLE IF NOT EXISTS facility_usages (
+            id TEXT PRIMARY KEY,
+            user_email TEXT NOT NULL,
+            facility_id TEXT NOT NULL,
+            facility_name TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            customer_type TEXT NOT NULL DEFAULT 'external',
+            payment_status TEXT NOT NULL DEFAULT 'paid',
+            total_amount REAL NOT NULL DEFAULT 0,
+            amount_paid REAL NOT NULL DEFAULT 0,
+            usage_date TEXT NOT NULL,
+            used_at TEXT NOT NULL,
+            assigned_worker_id TEXT,
+            registered_by_worker_id TEXT,
+            branch_id TEXT,
+            usage_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_facility_usages_user_date ON facility_usages(user_email, usage_date)`),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_facility_usages_fac ON facility_usages(user_email, facility_id)`),
       ];
 
       await executeD1Batch(db, statements, 25);
@@ -1381,6 +1439,318 @@ async function deductD1InventoryForCompletedOrder(
   order.stockDeducted = true;
 }
 
+function constantTimeEqualStr(a?: string | null, b?: string | null): boolean {
+  const sA = String(a || '');
+  const sB = String(b || '');
+  if (!sA || !sB || sA.length !== sB.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sA.length; i++) {
+    diff |= sA.charCodeAt(i) ^ sB.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function isQrItemPromoActiveNow(item: any): boolean {
+  if (!item?.hasPromo || !(Number(item?.promoPrice) > 0)) return false;
+  const today = new Date().toISOString().split('T')[0];
+  if (item.promoStartDate && today < String(item.promoStartDate)) return false;
+  if (item.promoEndDate && today > String(item.promoEndDate)) return false;
+  return true;
+}
+
+function normalizeVenueTypeFromProfile(rawType?: string): 'hotel' | 'bar' | 'restaurant' | 'lodge' | 'cafeteria' {
+  const clean = String(rawType || '').toLowerCase().trim();
+  if (clean.includes('bar') || clean.includes('pub') || clean.includes('lounge') || clean.includes('club')) return 'bar';
+  if (clean.includes('lodge') || clean.includes('resort')) return 'lodge';
+  if (clean.includes('cafeteria') || clean.includes('cafe') || clean.includes('coffee')) return 'cafeteria';
+  if (clean.includes('restaurant') || clean.includes('food') || clean.includes('eatery')) return 'restaurant';
+  return 'hotel';
+}
+
+function buildPublicCustomerOrderStatusView(
+  order: BusinessOrder,
+  currency?: string
+): PublicCustomerOrderStatusView {
+  return {
+    orderId: order.id,
+    orderNumber: order.orderNumber,
+    trackingToken: String(order.customerTrackingToken || ''),
+    orderKind: order.orderKind || (order.orderType === 'room_booking' ? 'room' : 'menu'),
+    orderType: order.orderType,
+    orderSource: 'customer_qr',
+    status: order.status,
+    paymentStatus: order.paymentStatus || 'unpaid',
+    totalAmount: Number(order.totalAmount || 0),
+    amountPaid: Number(order.amountPaid || 0),
+    balanceDue: Number(order.balanceDue ?? order.totalAmount ?? 0),
+    currency: currency || undefined,
+    tableNumber: order.tableNumber || undefined,
+    roomNumber: order.roomNumber || undefined,
+    deliveryAddress: order.deliveryAddress || undefined,
+    customerName: order.customerName || undefined,
+    notes: order.notes || undefined,
+    items: (order.items || []).map((it) => ({
+      id: it.id,
+      itemName: it.itemName,
+      quantity: Number(it.quantity || 1),
+      unitPrice: Number(it.unitPrice || 0),
+      subtotal: Number(it.subtotal || 0),
+      variant: it.variant || undefined,
+      unitName: it.unitName || undefined,
+      isRoomCharge: Boolean(it.isRoomCharge),
+      departmentName: it.departmentName || undefined,
+      specialInstructions: it.specialInstructions || undefined,
+    })),
+    roomBooking: order.roomBooking
+      ? {
+          roomNumber: order.roomBooking.roomNumber,
+          roomName: order.roomBooking.roomName,
+          stayType: order.roomBooking.stayType,
+          checkInAt: order.roomBooking.checkInAt,
+          expectedCheckoutAt: order.roomBooking.expectedCheckoutAt,
+          unitsCount: Number(order.roomBooking.unitsCount || 1),
+          totalStayPrice: Number(order.roomBooking.totalStayPrice || 0),
+          pricingRuleApplied: order.roomBooking.pricingRuleApplied,
+        }
+      : undefined,
+    departmentStages: (order.departmentTasks || []).map((t) => ({
+      departmentName: t.departmentName,
+      status: t.status,
+    })),
+    statusHistory: (order.statusHistory || []).map((h) => ({
+      status: h.status,
+      at: h.at,
+    })),
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+  };
+}
+
+function buildPublicCatalogSnapshot(params: {
+  cfg: {
+    departments: BusinessDepartment[];
+    menuCategories: MenuCategory[];
+    menuItems: MenuItem[];
+    rooms: BusinessRoom[];
+  };
+  qrPage: any;
+  activeRoomOrders: BusinessOrder[];
+}): {
+  menuCategories: Array<{ id: string; name: string; kind?: string; sortOrder: number }>;
+  menuItems: PublicCustomerMenuItem[];
+  rooms: PublicCustomerRoom[];
+} {
+  const { cfg, qrPage, activeRoomOrders } = params;
+  const deptById = new Map((cfg.departments || []).map((d) => [d.id, d.name]));
+  const activeCategories = (cfg.menuCategories || []).filter((c) => c && c.isActive !== false);
+  const catById = new Map(activeCategories.map((c) => [c.id, c]));
+
+  const qrMenuItemsRaw: any[] = Array.isArray(qrPage?.menuItems)
+    ? qrPage.menuItems.filter((it: any) => {
+        if (!it || !it.name) return false;
+        const sid = String(it.id || '');
+        if (
+          sid.startsWith('prod-') ||
+          sid.startsWith('rsvp-') ||
+          sid.startsWith('web-') ||
+          sid.startsWith('soc-') ||
+          sid.startsWith('room-item-')
+        ) {
+          return false;
+        }
+        return true;
+      })
+    : [];
+
+  const qrItemById = new Map<string, any>(qrMenuItemsRaw.map((it) => [String(it.id), it]));
+  const qrItemByName = new Map<string, any>(
+    qrMenuItemsRaw.map((it) => [String(it.name || '').trim().toLowerCase(), it])
+  );
+
+  const menuItems: PublicCustomerMenuItem[] = [];
+  const coveredNames = new Set<string>();
+  const extraCatNames = new Set<string>();
+
+  for (const m of cfg.menuItems || []) {
+    if (!m || m.isAvailable === false) continue;
+    const catObj = catById.get(m.categoryId);
+    const catName = String(m.categoryName || catObj?.name || 'Menu').trim();
+    const normName = String(m.name || '').trim().toLowerCase();
+    const matchedQr = (m.qrMenuItemId && qrItemById.get(m.qrMenuItemId)) || qrItemByName.get(normName);
+    const activePromo = matchedQr && isQrItemPromoActiveNow(matchedQr);
+    coveredNames.add(normName);
+
+    menuItems.push({
+      id: m.id,
+      source: 'menu_item',
+      menuItemId: m.id,
+      categoryId: m.categoryId || undefined,
+      categoryName: catName,
+      name: m.name,
+      description: m.description || matchedQr?.description || undefined,
+      price: Number(m.price || 0),
+      hasPromo: activePromo ? true : undefined,
+      promoPrice: activePromo ? Number(matchedQr.promoPrice) : undefined,
+      promoDescription: activePromo ? matchedQr.promoDescription : undefined,
+      variants: Array.isArray(m.variants)
+        ? m.variants
+            .filter((v) => v && v.isAvailable !== false)
+            .map((v) => ({
+              id: v.id,
+              name: v.name,
+              price: Number(v.price || 0),
+              isAvailable: true,
+            }))
+        : undefined,
+      photoUrl: m.photoUrl || matchedQr?.photoUrl || undefined,
+      departmentName: m.departmentName || (m.departmentId ? deptById.get(m.departmentId) : undefined),
+      isAvailable: true,
+    });
+  }
+
+  for (const qItem of qrMenuItemsRaw) {
+    if (qItem.isAvailable === false) continue;
+    const normName = String(qItem.name || '').trim().toLowerCase();
+    if (!normName || coveredNames.has(normName)) continue;
+    coveredNames.add(normName);
+    const catName = String(qItem.category || 'Menu').trim() || 'Menu';
+    if (!activeCategories.some((c) => c.name.trim().toLowerCase() === catName.toLowerCase())) {
+      extraCatNames.add(catName);
+    }
+    const activePromo = isQrItemPromoActiveNow(qItem);
+    menuItems.push({
+      id: String(qItem.id),
+      source: 'qr_item',
+      menuItemId: String(qItem.id),
+      categoryName: catName,
+      name: String(qItem.name),
+      description: qItem.description ? String(qItem.description) : undefined,
+      price: Number(qItem.price || 0),
+      hasPromo: activePromo ? true : undefined,
+      promoPrice: activePromo ? Number(qItem.promoPrice) : undefined,
+      promoDescription: activePromo ? qItem.promoDescription : undefined,
+      photoUrl: qItem.photoUrl || undefined,
+      isAvailable: true,
+    });
+  }
+
+  const menuCategories: Array<{ id: string; name: string; kind?: string; sortOrder: number }> = [
+    ...activeCategories.map((c) => ({
+      id: c.id,
+      name: c.name,
+      kind: c.kind,
+      sortOrder: Number(c.sortOrder || 99),
+    })),
+    ...Array.from(extraCatNames).map((name, idx) => ({
+      id: `qrcat_${idx}_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+      name,
+      kind: 'other',
+      sortOrder: 200 + idx,
+    })),
+  ];
+
+  // Build unified public Rooms from business_rooms + roomsQrItems photo enrichment (never requiring double upload)
+  const qrRoomsRaw: any[] = Array.isArray(qrPage?.roomsQrItems) ? qrPage.roomsQrItems : [];
+  const qrRoomByNumOrName = new Map<string, any>();
+  for (const qrRm of qrRoomsRaw) {
+    if (!qrRm) continue;
+    const kName = String(qrRm.name || '').trim().toLowerCase();
+    if (kName) qrRoomByNumOrName.set(kName, qrRm);
+    const kId = String(qrRm.id || '').trim();
+    if (kId) qrRoomByNumOrName.set(kId, qrRm);
+  }
+
+  const nowMs = Date.now();
+  const occupiedRoomKeys = new Set<string>();
+  for (const ord of activeRoomOrders || []) {
+    if (!ord || !['Reserved', 'Checked In'].includes(String(ord.status || ''))) continue;
+    const startStr = ord.roomBooking?.actualCheckInAt || ord.roomBooking?.checkInAt;
+    const endStr = ord.roomBooking?.actualCheckoutAt || ord.roomBooking?.expectedCheckoutAt;
+    const isNow =
+      ord.status === 'Checked In' ||
+      (startStr && endStr && intervalsOverlap(nowMs, nowMs + 60 * 60 * 1000, startStr, endStr));
+    if (!isNow) continue;
+    if (ord.roomBooking?.roomId) occupiedRoomKeys.add(String(ord.roomBooking.roomId));
+    if (ord.roomBooking?.roomNumber) occupiedRoomKeys.add(String(ord.roomBooking.roomNumber).trim().toLowerCase());
+    if (ord.roomNumber) occupiedRoomKeys.add(String(ord.roomNumber).trim().toLowerCase());
+  }
+
+  const rooms: PublicCustomerRoom[] = [];
+  const coveredRooms = new Set<string>();
+  for (const rm of cfg.rooms || []) {
+    if (!rm || rm.isAvailable === false) continue;
+    const rNumKey = String(rm.roomNumber || '').trim().toLowerCase();
+    const rNameKey = String(rm.name || '').trim().toLowerCase();
+    const matchedQr =
+      (rm.linkedQrRoomId && qrRoomByNumOrName.get(rm.linkedQrRoomId)) ||
+      (rm.qrRoomId && qrRoomByNumOrName.get(rm.qrRoomId)) ||
+      qrRoomByNumOrName.get(rNameKey) ||
+      qrRoomByNumOrName.get(`room ${rNumKey}`);
+    const photos =
+      Array.isArray(rm.photos) && rm.photos.length > 0
+        ? rm.photos.filter(Boolean)
+        : Array.isArray(matchedQr?.photos)
+        ? matchedQr.photos.filter(Boolean)
+        : [];
+    const isOccupied = occupiedRoomKeys.has(rm.id) || occupiedRoomKeys.has(rNumKey);
+    if (rNumKey) coveredRooms.add(rNumKey);
+    if (rNameKey) coveredRooms.add(rNameKey);
+
+    rooms.push({
+      id: rm.id,
+      source: 'business_room',
+      roomNumber: rm.roomNumber,
+      name: rm.name || `Room ${rm.roomNumber}`,
+      roomType: rm.roomType || 'Standard',
+      description: rm.description || matchedQr?.description || undefined,
+      photos,
+      overnightPrice: Number(rm.overnightPrice || 0),
+      shortStayPrice: Number(rm.shortStayPrice || 0),
+      shortStayDurationHours: Number(rm.shortStayDurationHours || 4),
+      hourlyPrice: rm.hourlyPrice ? Number(rm.hourlyPrice) : undefined,
+      occupancy: rm.occupancy || '2 Guests',
+      bedType: rm.bedType || matchedQr?.bedType || undefined,
+      amenities: Array.isArray(rm.amenities) && rm.amenities.length > 0
+        ? rm.amenities
+        : Array.isArray(matchedQr?.amenities)
+        ? matchedQr.amenities
+        : [],
+      isAvailable: true,
+      isCurrentlyOccupied: isOccupied,
+      liveAvailabilityLabel: isOccupied ? 'Currently Occupied (Book Next Slot)' : 'Available Now',
+    });
+  }
+
+  // Fallback to Rooms QR items only when no BusinessRoom records exist for those rooms
+  for (const qRm of qrRoomsRaw) {
+    if (!qRm || qRm.isAvailable === false) continue;
+    const qNameKey = String(qRm.name || '').trim().toLowerCase();
+    const strippedNum = qNameKey.replace(/^room\s+/i, '').trim();
+    if (coveredRooms.has(qNameKey) || coveredRooms.has(strippedNum)) continue;
+    const isOccupied = occupiedRoomKeys.has(String(qRm.id)) || occupiedRoomKeys.has(strippedNum);
+    rooms.push({
+      id: String(qRm.id),
+      source: 'qr_room',
+      roomNumber: strippedNum || qRm.name || String(qRm.id),
+      name: String(qRm.name || 'Room'),
+      roomType: qRm.bedType || 'Standard',
+      description: qRm.description ? String(qRm.description) : undefined,
+      photos: Array.isArray(qRm.photos) ? qRm.photos.filter(Boolean) : [],
+      overnightPrice: Number(qRm.pricePerNight || 0),
+      shortStayPrice: 0,
+      shortStayDurationHours: 4,
+      occupancy: String(qRm.occupancy || '2 Guests'),
+      bedType: qRm.bedType || undefined,
+      amenities: Array.isArray(qRm.amenities) ? qRm.amenities : [],
+      isAvailable: true,
+      isCurrentlyOccupied: isOccupied,
+      liveAvailabilityLabel: isOccupied ? 'Currently Occupied (Book Next Slot)' : 'Available Now',
+    });
+  }
+
+  return { menuCategories, menuItems, rooms };
+}
+
 export async function handleHospitalityApiRequest(
   request: Request,
   url: URL,
@@ -1391,6 +1761,597 @@ export async function handleHospitalityApiRequest(
   const path = url.pathname;
   const method = request.method.toUpperCase();
   const cors = deps.corsHeaders;
+
+  // 0. PUBLIC QR CUSTOMER CATALOG, SELF-ORDERING & LIVE ORDER TRACKING (NO AUTH REQUIRED, STRICT WHITELIST + TOKEN SCOPING)
+  if (path.startsWith('/api/public/qr-catalog/') && method === 'GET') {
+    if (!db) return jsonResp({ ok: false, error: 'Database not bound on server.' }, 503, cors);
+    await ensureHospitalityD1Tables(db, deps.executeD1Batch);
+    const pageId = decodeURIComponent(path.replace('/api/public/qr-catalog/', '')).trim();
+    const emailHint = (url.searchParams.get('email') || url.searchParams.get('u') || '').toLowerCase().trim();
+    const resolved = deps.resolveQrContext ? await deps.resolveQrContext(pageId, emailHint) : null;
+    if (!resolved || !resolved.ownerEmail) {
+      return jsonResp({ ok: false, error: 'Business QR catalog not found.' }, 404, cors);
+    }
+    if (resolved.expired || resolved.page?.qrExpired || resolved.page?.graceExpired) {
+      return jsonResp({ ok: false, expired: true, error: 'This QR menu is currently inactive.' }, 403, cors);
+    }
+
+    const ownerEmail = resolved.ownerEmail.toLowerCase().trim();
+    const allowCustomerOrdering = resolved.page?.allowCustomerOrdering !== false;
+    const allowWhatsAppOrdering = resolved.page?.allowWhatsAppOrdering !== false;
+
+    const [cfg, bizRow, activeRoomRows] = await Promise.all([
+      loadBusinessConfig(db, ownerEmail),
+      db
+        .prepare('SELECT business_name, business_type, currency FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+        .bind(ownerEmail)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(`SELECT order_json FROM orders WHERE LOWER(user_email) = ? AND order_kind = 'room' AND status IN ('Reserved', 'Checked In')`)
+        .bind(ownerEmail)
+        .all()
+        .catch(() => ({ results: [] })),
+    ]);
+
+    const activeRoomOrders: BusinessOrder[] = (activeRoomRows?.results || [])
+      .map((r: any) => safeParseJson<BusinessOrder | null>(r.order_json, null))
+      .filter((o: BusinessOrder | null): o is BusinessOrder => Boolean(o));
+
+    const currency = String(resolved.page?.currency || bizRow?.currency || 'UGX');
+    const businessName = String(resolved.page?.title || bizRow?.business_name || 'Brivu Business');
+    const venueType = normalizeVenueTypeFromProfile(bizRow?.business_type);
+
+    if (!allowCustomerOrdering) {
+      return jsonResp(
+        {
+          ok: true,
+          allowCustomerOrdering: false,
+          allowWhatsAppOrdering,
+          currency,
+          businessName,
+          venueType,
+          menuCategories: [],
+          menuItems: [],
+          rooms: [],
+        },
+        200,
+        cors
+      );
+    }
+
+    const catalog = buildPublicCatalogSnapshot({
+      cfg,
+      qrPage: resolved.page,
+      activeRoomOrders,
+    });
+
+    return jsonResp(
+      {
+        ok: true,
+        allowCustomerOrdering: true,
+        allowWhatsAppOrdering,
+        currency,
+        businessName,
+        venueType,
+        menuCategories: catalog.menuCategories,
+        menuItems: catalog.menuItems,
+        rooms: catalog.rooms,
+      },
+      200,
+      cors
+    );
+  }
+
+  if (path === '/api/public/customer-orders' && method === 'POST') {
+    if (!db) return jsonResp({ ok: false, error: 'Database not bound on server.' }, 503, cors);
+    await ensureHospitalityD1Tables(db, deps.executeD1Batch);
+    const body: any = await request.json().catch(() => ({}));
+    const pageId = String(body?.pageId || '').trim();
+    const emailHint = String(body?.ownerEmailHint || body?.email || '').toLowerCase().trim();
+    const clientRequestId = String(body?.clientRequestId || '').trim().slice(0, 120);
+
+    if (!pageId) {
+      return jsonResp({ ok: false, error: 'QR page identifier is required.' }, 400, cors);
+    }
+    const resolved = deps.resolveQrContext ? await deps.resolveQrContext(pageId, emailHint) : null;
+    if (!resolved || !resolved.ownerEmail) {
+      return jsonResp({ ok: false, error: 'Business QR page not found.' }, 404, cors);
+    }
+    if (resolved.expired || resolved.page?.qrExpired || resolved.page?.graceExpired) {
+      return jsonResp({ ok: false, expired: true, error: 'This QR page is currently inactive.' }, 403, cors);
+    }
+    if (resolved.page?.allowCustomerOrdering === false) {
+      return jsonResp({ ok: false, error: 'Customer self-ordering is disabled for this business.' }, 403, cors);
+    }
+
+    const ownerEmail = resolved.ownerEmail.toLowerCase().trim();
+    const bizRow: any = await db
+      .prepare('SELECT business_name, business_type, currency FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+      .bind(ownerEmail)
+      .first()
+      .catch(() => null);
+    const currency = String(resolved.page?.currency || bizRow?.currency || 'UGX');
+
+    // Idempotency guard to prevent accidental double-taps or network retries creating duplicate orders
+    if (clientRequestId) {
+      const dupRow: any = await db
+        .prepare('SELECT order_json FROM orders WHERE LOWER(user_email) = ? AND client_request_id = ? LIMIT 1')
+        .bind(ownerEmail, clientRequestId)
+        .first()
+        .catch(() => null);
+      if (dupRow?.order_json) {
+        const existingOrd = safeParseJson<BusinessOrder | null>(dupRow.order_json, null);
+        if (existingOrd) {
+          return jsonResp(
+            {
+              ok: true,
+              success: true,
+              idempotent: true,
+              order: buildPublicCustomerOrderStatusView(existingOrd, currency),
+            },
+            200,
+            cors
+          );
+        }
+      }
+    }
+
+    const cfg = await loadBusinessConfig(db, ownerEmail);
+    const catalog = buildPublicCatalogSnapshot({
+      cfg,
+      qrPage: resolved.page,
+      activeRoomOrders: [],
+    });
+    const nowIso = new Date().toISOString();
+    const venueType = normalizeVenueTypeFromProfile(bizRow?.business_type);
+    const defaultBranch = cfg.branches.find((b) => b.isDefault && b.isActive !== false) || cfg.branches.find((b) => b.isActive !== false);
+
+    const rawCustomerName = String(body?.customerName || '').trim().slice(0, 80);
+    const rawCustomerPhone = String(body?.customerPhone || '').trim().slice(0, 32);
+    const rawTableNumber = String(body?.tableNumber || '').trim().slice(0, 60);
+    const rawRoomNumber = String(body?.roomNumber || '').trim().slice(0, 60);
+    const rawDeliveryAddress = String(body?.deliveryAddress || '').trim().slice(0, 160);
+    const rawNotes = String(body?.notes || '').trim().slice(0, 400);
+    const reqKind: 'menu' | 'room' = body?.orderKind === 'room' || body?.roomBooking ? 'room' : 'menu';
+
+    const orderId = `custord_${Date.now()}_${deps.generateSecureToken(6)}`;
+    const todayPrefix = `ORD-${nowIso.slice(0, 10).replace(/-/g, '')}-`;
+    const recentNumsRes: any = await db
+      .prepare('SELECT order_number FROM orders WHERE LOWER(user_email) = ? AND order_number LIKE ? ORDER BY created_at DESC LIMIT 250')
+      .bind(ownerEmail, `${todayPrefix}%`)
+      .all()
+      .catch(() => ({ results: [] }));
+    const existingNums = (recentNumsRes?.results || []).map((r: any) => ({ orderNumber: String(r.order_number || '') }));
+    const orderNumber = generateUniqueOrderNumber(existingNums);
+    const customerTrackingToken = deps.generateSecureToken(24);
+
+    let finalItems: OrderItem[] = [];
+    let roomBooking: BusinessOrder['roomBooking'] = undefined;
+    let normalizedOrderType: BusinessOrder['orderType'] = 'dine_in';
+    let initialStatus: BusinessOrder['status'] = 'New';
+    let branchId = defaultBranch?.id;
+    let branchName = defaultBranch?.name;
+
+    if (reqKind === 'room') {
+      const rbIn = body?.roomBooking || {};
+      const targetRoomId = String(rbIn.roomId || '').trim();
+      const targetRoomNum = String(rbIn.roomNumber || rawRoomNumber || '').trim();
+      const pubRoom = catalog.rooms.find(
+        (rm) =>
+          (targetRoomId && rm.id === targetRoomId) ||
+          (targetRoomNum && rm.roomNumber.trim().toLowerCase() === targetRoomNum.toLowerCase()) ||
+          (targetRoomNum && rm.name.trim().toLowerCase() === targetRoomNum.toLowerCase())
+      );
+      if (!pubRoom || !pubRoom.isAvailable) {
+        return jsonResp({ ok: false, error: 'Selected room is unavailable for customer booking.' }, 400, cors);
+      }
+
+      const d1Room = cfg.rooms.find((r) => r.id === pubRoom.id);
+      if (d1Room?.branchId) {
+        branchId = d1Room.branchId;
+        branchName = d1Room.branchName || cfg.branches.find((b) => b.id === d1Room.branchId)?.name || branchName;
+      }
+
+      const checkInAt = String(rbIn.checkInAt || nowIso);
+      const expectedCheckoutAt = String(
+        rbIn.expectedCheckoutAt ||
+          new Date(new Date(checkInAt).getTime() + 86400000).toISOString()
+      );
+      const startMs = new Date(checkInAt).getTime();
+      const endMs = new Date(expectedCheckoutAt).getTime();
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+        return jsonResp({ ok: false, error: 'Check-out date & time must be after check-in.' }, 400, cors);
+      }
+
+      // Check overlapping active bookings for this room
+      const activeRoomRows: any = await db
+        .prepare(`SELECT id, order_json FROM orders WHERE LOWER(user_email) = ? AND order_kind = 'room' AND status NOT IN ('Checked Out', 'Cancelled', 'No Show')`)
+        .bind(ownerEmail)
+        .all()
+        .catch(() => ({ results: [] }));
+      for (const r of activeRoomRows?.results || []) {
+        const other = safeParseJson<BusinessOrder | null>(r.order_json, null);
+        if (!other?.roomBooking) continue;
+        const sameRoom =
+          other.roomBooking.roomId === pubRoom.id ||
+          String(other.roomBooking.roomNumber || '').trim().toLowerCase() === pubRoom.roomNumber.trim().toLowerCase();
+        if (sameRoom) {
+          const otherStart = other.roomBooking.actualCheckInAt || other.roomBooking.checkInAt;
+          const otherEnd = other.roomBooking.actualCheckoutAt || other.roomBooking.expectedCheckoutAt;
+          if (intervalsOverlap(checkInAt, expectedCheckoutAt, otherStart, otherEnd)) {
+            return jsonResp(
+              {
+                ok: false,
+                conflict: true,
+                error: `${pubRoom.name} is already booked during your selected dates (${other.orderNumber}). Please choose another room or time.`,
+              },
+              409,
+              cors
+            );
+          }
+        }
+      }
+
+      const stayType: RoomStayType =
+        rbIn.stayType === 'short_stay' && pubRoom.shortStayPrice > 0
+          ? 'short_stay'
+          : rbIn.stayType === 'hourly' && (pubRoom.hourlyPrice || 0) > 0
+          ? 'hourly'
+          : 'overnight';
+
+      const roomShapeForCharge: BusinessRoom = d1Room || {
+        id: pubRoom.id,
+        roomNumber: pubRoom.roomNumber,
+        name: pubRoom.name,
+        roomType: pubRoom.roomType,
+        photos: pubRoom.photos,
+        overnightPrice: pubRoom.overnightPrice,
+        shortStayPrice: pubRoom.shortStayPrice,
+        shortStayDurationHours: pubRoom.shortStayDurationHours,
+        hourlyPrice: pubRoom.hourlyPrice,
+        occupancy: pubRoom.occupancy,
+        amenities: pubRoom.amenities,
+        isAvailable: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const charge = calculateRoomBookingCharge({
+        room: roomShapeForCharge,
+        stayType,
+        checkInAt,
+        expectedCheckoutAt,
+      });
+
+      const receptionDept =
+        cfg.departments.find((d) => d.isActive !== false && (d.code.includes('reception') || d.name.toLowerCase().includes('reception'))) ||
+        cfg.departments.find((d) => d.isActive !== false && d.defaultFallback) ||
+        cfg.departments[0];
+
+      roomBooking = {
+        roomId: pubRoom.id,
+        roomNumber: pubRoom.roomNumber,
+        roomName: pubRoom.name,
+        roomType: pubRoom.roomType,
+        stayType,
+        checkInAt,
+        expectedCheckoutAt,
+        guestsCount: Math.max(1, Math.min(20, Number(rbIn.guestsCount) || 1)),
+        pricingRuleApplied: charge.pricingRuleApplied,
+        officialRate: charge.officialRate,
+        unitsCount: charge.unitsCount,
+        totalStayPrice: charge.totalStayPrice,
+        additionalRequests: rawNotes || undefined,
+      };
+      normalizedOrderType = 'room_booking';
+      initialStatus = 'Reserved';
+      finalItems = [
+        {
+          id: `${orderId}_room_0`,
+          itemName: `${pubRoom.name} (${charge.pricingRuleApplied})`,
+          quantity: charge.unitsCount,
+          unitName: stayType === 'short_stay' ? 'Stay' : stayType === 'hourly' ? 'Hour' : 'Night',
+          unitPrice: roundCurrency(charge.officialRate),
+          officialUnitPrice: roundCurrency(charge.officialRate),
+          subtotal: roundCurrency(charge.totalStayPrice),
+          departmentId: receptionDept?.id || 'dept-reception',
+          departmentName: receptionDept?.name || 'Hotel Reception',
+          isRoomCharge: true,
+        },
+      ];
+    } else {
+      const rawItems = Array.isArray(body?.items) ? body.items : [];
+      if (rawItems.length === 0 || rawItems.length > 50) {
+        return jsonResp({ ok: false, error: 'Select between 1 and 50 available items to place an order.' }, 400, cors);
+      }
+
+      const menuMap = new Map(cfg.menuItems.map((m) => [m.id, m]));
+      const pubMenuMap = new Map(catalog.menuItems.map((m) => [m.id, m]));
+
+      for (let idx = 0; idx < rawItems.length; idx++) {
+        const rawIt = rawItems[idx] || {};
+        const lookupId = String(rawIt.menuItemId || rawIt.id || '').trim();
+        const pubItem = pubMenuMap.get(lookupId);
+        if (!pubItem || !pubItem.isAvailable) {
+          return jsonResp(
+            { ok: false, error: `"${String(rawIt.itemName || 'Selected item')}" is no longer available.` },
+            400,
+            cors
+          );
+        }
+
+        const officialMenu = menuMap.get(lookupId);
+        let unitPrice = pubItem.hasPromo && pubItem.promoPrice ? Number(pubItem.promoPrice) : Number(pubItem.price || 0);
+        let selectedVariantName: string | undefined = undefined;
+        if (rawIt.variant && Array.isArray(pubItem.variants) && pubItem.variants.length > 0) {
+          const vMatch = pubItem.variants.find(
+            (v) => v.name.trim().toLowerCase() === String(rawIt.variant).trim().toLowerCase() && v.isAvailable !== false
+          );
+          if (!vMatch) {
+            return jsonResp({ ok: false, error: `Selected option for "${pubItem.name}" is unavailable.` }, 400, cors);
+          }
+          unitPrice = Number(vMatch.price || 0);
+          selectedVariantName = vMatch.name;
+        }
+
+        const qty = Math.min(99, Math.max(1, Math.round(Number(rawIt.quantity) || 1)));
+        const resolvedDept = resolveItemDepartment({
+          item: {
+            departmentId: officialMenu?.departmentId,
+            departmentName: officialMenu?.departmentName || pubItem.departmentName,
+            menuItemId: officialMenu?.id || pubItem.id,
+            productId: officialMenu?.linkedProductId,
+            categoryId: officialMenu?.categoryId || pubItem.categoryId,
+            categoryName: officialMenu?.categoryName || pubItem.categoryName,
+            itemName: pubItem.name,
+            isRoomCharge: false,
+          },
+          departments: cfg.departments,
+          menuCategories: cfg.menuCategories,
+          menuItems: cfg.menuItems,
+        });
+
+        finalItems.push({
+          id: `${orderId}_item_${idx}`,
+          menuItemId: pubItem.id,
+          productId: officialMenu?.linkedProductId,
+          unitId: officialMenu?.linkedUnitId,
+          unitName: officialMenu?.linkedUnitName,
+          conversionToBase: officialMenu?.conversionToBase || 1,
+          categoryId: officialMenu?.categoryId || pubItem.categoryId,
+          categoryName: pubItem.categoryName,
+          departmentId: resolvedDept.departmentId,
+          departmentName: resolvedDept.departmentName,
+          itemName: pubItem.name,
+          quantity: qty,
+          unitPrice: roundCurrency(unitPrice),
+          officialUnitPrice: roundCurrency(unitPrice),
+          variant: selectedVariantName,
+          specialInstructions: rawIt.specialInstructions ? String(rawIt.specialInstructions).trim().slice(0, 160) : undefined,
+          subtotal: roundCurrency(qty * unitPrice),
+          recipeIngredients: officialMenu?.recipeIngredients,
+          ...(resolvedDept.unresolvedRouting ? { _unresolvedRouting: true } : {}),
+        } as OrderItem & { _unresolvedRouting?: boolean });
+      }
+
+      const rawType = String(body?.orderType || '').trim();
+      normalizedOrderType =
+        rawType === 'takeaway' || rawType === 'delivery' || rawType === 'bar_counter'
+          ? (rawType as BusinessOrder['orderType'])
+          : 'dine_in';
+      initialStatus = 'New';
+    }
+
+    let unresolvedRouting = false;
+    const tasksByDept = new Map<string, OrderDepartmentTask>();
+    for (const it of finalItems as Array<OrderItem & { _unresolvedRouting?: boolean }>) {
+      if (it._unresolvedRouting) unresolvedRouting = true;
+      delete it._unresolvedRouting;
+      const deptId = it.departmentId || 'dept-counter';
+      const deptName = it.departmentName || 'Restaurant Counter';
+      const prevTask = tasksByDept.get(deptId);
+      if (prevTask) {
+        prevTask.itemIds.push(it.id);
+        prevTask.itemsSnapshot.push(it);
+      } else {
+        tasksByDept.set(deptId, {
+          id: `task_${orderId}_${deptId}`,
+          orderId,
+          orderNumber,
+          departmentId: deptId,
+          departmentName: deptName,
+          branchId,
+          itemIds: [it.id],
+          itemsSnapshot: [it],
+          status: 'Pending',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+    }
+
+    const totals = calculateOrderTotals({
+      items: finalItems,
+      discountAmount: 0,
+      additionalCharges: 0,
+      deliveryFee: 0,
+      orderType: normalizedOrderType,
+      amountPaid: 0,
+    });
+
+    const finalOrder: BusinessOrder = {
+      id: orderId,
+      orderNumber,
+      clientRequestId: clientRequestId || undefined,
+      orderKind: reqKind,
+      orderSource: 'customer_qr',
+      qrPageId: pageId,
+      qrLabel: rawTableNumber || rawRoomNumber || undefined,
+      customerTrackingToken,
+      venueType,
+      orderType: normalizedOrderType,
+      status: initialStatus,
+      roomStatus: reqKind === 'room' ? (initialStatus as any) : undefined,
+      branchId,
+      branchName,
+      assignmentMode: 'department_broadcast',
+      customerName: rawCustomerName || undefined,
+      customerPhone: rawCustomerPhone || undefined,
+      tableNumber:
+        reqKind === 'menu' && (normalizedOrderType === 'dine_in' || normalizedOrderType === 'bar_counter')
+          ? rawTableNumber || rawRoomNumber || undefined
+          : undefined,
+      roomNumber: reqKind === 'room' ? (roomBooking?.roomNumber || rawRoomNumber || undefined) : undefined,
+      deliveryAddress: reqKind === 'menu' && normalizedOrderType === 'delivery' ? rawDeliveryAddress || undefined : undefined,
+      staffId: 'customer_qr',
+      staffName: rawCustomerName ? `Guest: ${rawCustomerName}` : 'QR Customer',
+      items: finalItems,
+      departmentTasks: Array.from(tasksByDept.values()),
+      roomBooking,
+      ...totals,
+      notes: rawNotes || undefined,
+      stockDeducted: false,
+      salesRecorded: false,
+      unresolvedRouting,
+      version: 1,
+      statusHistory: [
+        {
+          status: initialStatus,
+          at: nowIso,
+          staffId: 'customer_qr',
+          staffName: rawCustomerName ? `Customer (${rawCustomerName})` : 'Customer Self-Order (QR)',
+        },
+      ],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const customerActor: ActorContext = {
+      ok: true,
+      sessionId: 'public_qr',
+      ownerEmail,
+      isOwner: false,
+      actorId: 'customer_qr',
+      actorName: rawCustomerName ? `Customer: ${rawCustomerName}` : 'Customer (QR Self-Order)',
+      actorRole: 'Customer',
+      branchId: branchId || 'all',
+      branchName,
+      departmentIds: [],
+      permissions: DEFAULT_STAFF_ORDER_PERMISSIONS,
+      allowedPages: DEFAULT_WORKER_ALLOWED_PAGES,
+      qrPermissions: {
+        viewQrSection: false,
+        uploadQrPhotosAndItems: false,
+        editQrPhotosAndItems: false,
+        deleteQrPhotosAndItems: false,
+      },
+    };
+
+    await appendOrderActivity(
+      db,
+      ownerEmail,
+      finalOrder,
+      customerActor,
+      'order_created',
+      `Customer placed QR self-order #${finalOrder.orderNumber}${rawCustomerName ? ` (${rawCustomerName})` : ''}`,
+      { orderNumber: finalOrder.orderNumber, orderSource: 'customer_qr', qrPageId: pageId },
+      {
+        previousStatus: 'None',
+        newStatus: finalOrder.status,
+        idempotencyKey: `create:${finalOrder.id}`,
+      }
+    );
+
+    await upsertOrderToD1(db, deps.executeD1Batch, ownerEmail, finalOrder);
+
+    await upsertOrderNotificationsForOrder(
+      db,
+      ownerEmail,
+      customerActor,
+      finalOrder,
+      'order_created',
+      {
+        previousStatus: 'None',
+        unresolvedRouting,
+        cfg,
+        ctx,
+        deps,
+      }
+    );
+
+    return jsonResp(
+      {
+        ok: true,
+        success: true,
+        order: buildPublicCustomerOrderStatusView(finalOrder, currency),
+      },
+      201,
+      cors
+    );
+  }
+
+  if (path === '/api/public/customer-orders/track' && method === 'POST') {
+    if (!db) return jsonResp({ ok: false, error: 'Database not bound on server.' }, 503, cors);
+    await ensureHospitalityD1Tables(db, deps.executeD1Batch);
+    const body: any = await request.json().catch(() => ({}));
+    const refs = Array.isArray(body?.orders) ? body.orders.slice(0, 20) : [];
+    const results: PublicCustomerOrderStatusView[] = [];
+
+    for (const ref of refs) {
+      const oid = String(ref?.orderId || '').trim();
+      const token = String(ref?.trackingToken || '').trim();
+      if (!oid || !token) continue;
+      const row: any = await db
+        .prepare('SELECT user_email, order_json FROM orders WHERE id = ? LIMIT 1')
+        .bind(oid)
+        .first()
+        .catch(() => null);
+      if (!row?.order_json) continue;
+      const ord = safeParseJson<BusinessOrder | null>(row.order_json, null);
+      if (!ord || ord.orderSource !== 'customer_qr') continue;
+      if (!constantTimeEqualStr(ord.customerTrackingToken, token)) continue;
+      const bizRow: any = await db
+        .prepare('SELECT currency FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+        .bind(String(row.user_email || '').toLowerCase().trim())
+        .first()
+        .catch(() => null);
+      results.push(buildPublicCustomerOrderStatusView(ord, bizRow?.currency ? String(bizRow.currency) : undefined));
+    }
+
+    return jsonResp({ ok: true, orders: results }, 200, cors);
+  }
+
+  if (path.startsWith('/api/public/customer-orders/') && method === 'GET') {
+    if (!db) return jsonResp({ ok: false, error: 'Database not bound on server.' }, 503, cors);
+    await ensureHospitalityD1Tables(db, deps.executeD1Batch);
+    const oid = decodeURIComponent(path.replace('/api/public/customer-orders/', '')).trim();
+    const token = String(url.searchParams.get('token') || '').trim();
+    if (!oid || !token) {
+      return jsonResp({ ok: false, error: 'Order tracking token is required.' }, 403, cors);
+    }
+    const row: any = await db
+      .prepare('SELECT user_email, order_json FROM orders WHERE id = ? LIMIT 1')
+      .bind(oid)
+      .first()
+      .catch(() => null);
+    if (!row?.order_json) {
+      return jsonResp({ ok: false, error: 'Order not found.' }, 404, cors);
+    }
+    const ord = safeParseJson<BusinessOrder | null>(row.order_json, null);
+    if (!ord || ord.orderSource !== 'customer_qr' || !constantTimeEqualStr(ord.customerTrackingToken, token)) {
+      return jsonResp({ ok: false, error: 'Invalid or expired tracking token.' }, 403, cors);
+    }
+    const bizRow: any = await db
+      .prepare('SELECT currency FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+      .bind(String(row.user_email || '').toLowerCase().trim())
+      .first()
+      .catch(() => null);
+    return jsonResp(
+      { ok: true, order: buildPublicCustomerOrderStatusView(ord, bizRow?.currency ? String(bizRow.currency) : undefined) },
+      200,
+      cors
+    );
+  }
 
   // 1. Worker Login (Email + Password or PIN)
   if (path === '/api/worker/login' && method === 'POST') {
@@ -2337,6 +3298,341 @@ export async function handleHospitalityApiRequest(
     if (roomId && method === 'DELETE') {
       await db.prepare('DELETE FROM business_rooms WHERE id = ? AND LOWER(user_email) = ?').bind(roomId, actor.ownerEmail).run();
       return jsonResp({ ok: true, success: true, deletedId: roomId }, 200, cors);
+    }
+  }
+
+  // 6B. Hotel Facilities & Customer Usage Records (/api/facilities, /api/facility-usages)
+  if (path === '/api/facilities' || path.startsWith('/api/facilities/')) {
+    const actor = await resolveActorContext(request, db, deps, ctx);
+    if (isActorError(actor)) return jsonResp({ ok: false, expired: actor.expired, error: actor.error }, actor.status, cors);
+
+    if (path === '/api/facilities' && method === 'GET') {
+      const canRead =
+        actor.isOwner ||
+        actor.allowedPages?.services ||
+        actor.allowedPages?.report ||
+        hasActorPerm(actor, 'viewFacilities') ||
+        hasActorPerm(actor, 'manageFacilities') ||
+        hasActorPerm(actor, 'recordFacilityUsage');
+      if (!canRead) {
+        return jsonResp({ ok: false, error: 'Permission denied: services access required.' }, 403, cors);
+      }
+      const list = await loadFacilitiesFromD1(db, actor.ownerEmail);
+      const filtered = list.filter((f) => canActorAccessBranch(actor, f.branchId));
+      return jsonResp({ ok: true, success: true, facilities: filtered }, 200, cors);
+    }
+
+    if (path === '/api/facilities' && method === 'POST') {
+      if (!actor.isOwner && !hasActorPerm(actor, 'manageFacilities')) {
+        return jsonResp({ ok: false, error: 'Permission denied: manageFacilities required.' }, 403, cors);
+      }
+      const body: any = await request.json().catch(() => ({}));
+      const raw = body?.facility || body;
+      const name = String(raw?.name || '').trim();
+      if (!name) {
+        return jsonResp({ ok: false, error: 'Facility name is required.' }, 400, cors);
+      }
+      if (raw?.branchId && !canActorAccessBranch(actor, raw.branchId)) {
+        return jsonResp({ ok: false, error: 'Forbidden: cross-branch write denied.' }, 403, cors);
+      }
+      const validMethods: FacilityPricingMethod[] = ['per_person', 'per_session', 'per_hour'];
+      const pricingMethod: FacilityPricingMethod = validMethods.includes(raw?.pricingMethod)
+        ? raw.pricingMethod
+        : 'per_person';
+      const nowIso = new Date().toISOString();
+      const doc: HotelFacility = {
+        id: String(raw.id || `fac_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+        name,
+        presetKey: raw.presetKey || 'custom',
+        description: String(raw.description || '').trim() || undefined,
+        price: roundCurrency(Math.max(0, Number(raw.price) || 0)),
+        pricingMethod,
+        isAvailable: raw.isAvailable !== false,
+        assignedWorkerIds: Array.isArray(raw.assignedWorkerIds) ? raw.assignedWorkerIds.map(String) : [],
+        assignedWorkerNames: Array.isArray(raw.assignedWorkerNames) ? raw.assignedWorkerNames.map(String) : [],
+        branchId: raw.branchId ? String(raw.branchId) : undefined,
+        branchName: raw.branchName ? String(raw.branchName) : undefined,
+        createdByWorkerId: raw.createdByWorkerId || actor.actorId,
+        createdByName: raw.createdByName || actor.actorName,
+        createdAt: raw.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+      await db
+        .prepare(`
+          INSERT INTO hotel_facilities (
+            id, user_email, name, preset_key, pricing_method, price, is_available,
+            branch_id, facility_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name, preset_key = excluded.preset_key, pricing_method = excluded.pricing_method,
+            price = excluded.price, is_available = excluded.is_available, branch_id = excluded.branch_id,
+            facility_json = excluded.facility_json, updated_at = excluded.updated_at
+        `)
+        .bind(
+          doc.id,
+          actor.ownerEmail,
+          doc.name,
+          doc.presetKey || 'custom',
+          doc.pricingMethod,
+          doc.price,
+          doc.isAvailable ? 1 : 0,
+          doc.branchId || null,
+          JSON.stringify(doc),
+          doc.createdAt,
+          nowIso
+        )
+        .run();
+      return jsonResp({ ok: true, success: true, facility: doc }, 200, cors);
+    }
+
+    const facId = decodeURIComponent(path.replace('/api/facilities/', '').trim());
+    if (facId && method === 'DELETE') {
+      if (!actor.isOwner && !hasActorPerm(actor, 'deleteFacilities')) {
+        return jsonResp({ ok: false, error: 'Permission denied: deleteFacilities required.' }, 403, cors);
+      }
+      const existingRow: any = await db
+        .prepare('SELECT branch_id FROM hotel_facilities WHERE id = ? AND LOWER(user_email) = ?')
+        .bind(facId, actor.ownerEmail)
+        .first()
+        .catch(() => null);
+      if (existingRow && !canActorAccessBranch(actor, existingRow.branch_id)) {
+        return jsonResp({ ok: false, error: 'Forbidden: cross-branch delete denied.' }, 403, cors);
+      }
+      await db.prepare('DELETE FROM hotel_facilities WHERE id = ? AND LOWER(user_email) = ?').bind(facId, actor.ownerEmail).run();
+      return jsonResp({ ok: true, success: true, deletedId: facId }, 200, cors);
+    }
+  }
+
+  if (path === '/api/facility-usages' || path.startsWith('/api/facility-usages/')) {
+    const actor = await resolveActorContext(request, db, deps, ctx);
+    if (isActorError(actor)) return jsonResp({ ok: false, expired: actor.expired, error: actor.error }, actor.status, cors);
+
+    if (path === '/api/facility-usages' && method === 'GET') {
+      const canRead =
+        actor.isOwner ||
+        actor.allowedPages?.services ||
+        actor.allowedPages?.report ||
+        actor.allowedPages?.sales ||
+        actor.allowedPages?.debts ||
+        hasActorPerm(actor, 'viewFacilities') ||
+        hasActorPerm(actor, 'recordFacilityUsage') ||
+        hasActorPerm(actor, 'manageFacilities');
+      if (!canRead) {
+        return jsonResp({ ok: false, error: 'Permission denied: services access required.' }, 403, cors);
+      }
+      const facFilter = url.searchParams.get('facilityId')?.trim() || '';
+      const allUsages = await loadFacilityUsagesFromD1(db, actor.ownerEmail);
+      const filtered = allUsages.filter((u) => {
+        if (!canActorAccessBranch(actor, u.branchId)) return false;
+        if (facFilter && u.facilityId !== facFilter) return false;
+        return true;
+      });
+      return jsonResp({ ok: true, success: true, usages: filtered }, 200, cors);
+    }
+
+    if (path === '/api/facility-usages' && method === 'POST') {
+      const body: any = await request.json().catch(() => ({}));
+      const raw = body?.usage || body;
+      const usageId = String(raw?.id || `fusage_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+      const facilityId = String(raw?.facilityId || '').trim();
+      const customerName = String(raw?.customerName || '').trim();
+      if (!facilityId || !customerName) {
+        return jsonResp({ ok: false, error: 'facilityId and customerName are required.' }, 400, cors);
+      }
+
+      const existingRow: any = await db
+        .prepare('SELECT branch_id, usage_json FROM facility_usages WHERE id = ? AND LOWER(user_email) = ?')
+        .bind(usageId, actor.ownerEmail)
+        .first()
+        .catch(() => null);
+
+      const existingDoc = existingRow?.usage_json
+        ? safeParseJson<FacilityUsageRecord | null>(existingRow.usage_json, null)
+        : null;
+
+      if (existingRow && !canActorAccessBranch(actor, existingRow.branch_id || existingDoc?.branchId)) {
+        return jsonResp({ ok: false, error: 'Forbidden: cross-branch write denied.' }, 403, cors);
+      }
+      if (raw?.branchId && !canActorAccessBranch(actor, raw.branchId)) {
+        return jsonResp({ ok: false, error: 'Forbidden: cross-branch write denied.' }, 403, cors);
+      }
+
+      if (existingDoc) {
+        if (existingDoc.paymentStatus === 'paid') {
+          const canEditPaid =
+            actor.isOwner ||
+            hasActorPerm(actor, 'editFacilityPayments') ||
+            hasActorPerm(actor, 'confirmPaymentVerification');
+          if (!canEditPaid) {
+            return jsonResp(
+              { ok: false, error: 'Permission denied: cannot modify completed/paid facility usage records.' },
+              403,
+              cors
+            );
+          }
+        } else {
+          const canEditOpen =
+            actor.isOwner ||
+            hasActorPerm(actor, 'recordFacilityUsage') ||
+            hasActorPerm(actor, 'editFacilityPayments') ||
+            hasActorPerm(actor, 'manageFacilities');
+          if (!canEditOpen) {
+            return jsonResp({ ok: false, error: 'Permission denied: cannot update facility usage.' }, 403, cors);
+          }
+        }
+      } else {
+        const canCreate =
+          actor.isOwner ||
+          hasActorPerm(actor, 'recordFacilityUsage') ||
+          hasActorPerm(actor, 'manageFacilities');
+        if (!canCreate) {
+          return jsonResp({ ok: false, error: 'Permission denied: recordFacilityUsage required.' }, 403, cors);
+        }
+      }
+
+      const facilityRow: any = await db
+        .prepare('SELECT facility_json, price, name, pricing_method FROM hotel_facilities WHERE id = ? AND LOWER(user_email) = ?')
+        .bind(facilityId, actor.ownerEmail)
+        .first()
+        .catch(() => null);
+      const facilityDoc = facilityRow?.facility_json
+        ? safeParseJson<HotelFacility | null>(facilityRow.facility_json, null)
+        : null;
+
+      const canOverridePrice = actor.isOwner || hasActorPerm(actor, 'overridePrices');
+      const unitsCount = Math.max(0.5, Number(raw.unitsCount) || 1);
+      const officialPrice = facilityDoc ? Number(facilityDoc.price || 0) : Number(facilityRow?.price || raw.unitPrice || 0);
+      const unitPrice = canOverridePrice
+        ? roundCurrency(Math.max(0, Number(raw.unitPrice ?? officialPrice) || 0))
+        : roundCurrency(Math.max(0, officialPrice));
+      const totalAmount = roundCurrency(unitPrice * unitsCount);
+
+      const validStatuses: FacilityPaymentStatus[] = ['paid', 'unpaid', 'partial'];
+      const requestedStatus: FacilityPaymentStatus = validStatuses.includes(raw.paymentStatus)
+        ? raw.paymentStatus
+        : 'unpaid';
+      let amountPaid = 0;
+      let paymentStatus: FacilityPaymentStatus = requestedStatus;
+      if (requestedStatus === 'paid') {
+        amountPaid = totalAmount;
+      } else if (requestedStatus === 'partial') {
+        amountPaid = roundCurrency(Math.max(0, Math.min(totalAmount, Number(raw.amountPaid) || 0)));
+        if (totalAmount > 0 && amountPaid >= totalAmount) {
+          paymentStatus = 'paid';
+          amountPaid = totalAmount;
+        } else if (amountPaid <= 0) {
+          paymentStatus = 'unpaid';
+          amountPaid = 0;
+        }
+      }
+      const nowIso = new Date().toISOString();
+      const usageDate = String(raw.usageDate || nowIso.slice(0, 10));
+      const usageTime = String(raw.usageTime || '12:00');
+      const usedAt = String(raw.usedAt || `${usageDate}T${usageTime}:00`);
+
+      const history: FacilityActivityEntry[] = Array.isArray(raw.activityHistory)
+        ? raw.activityHistory
+        : existingDoc?.activityHistory || [];
+
+      const doc: FacilityUsageRecord = {
+        ...existingDoc,
+        ...raw,
+        id: usageId,
+        facilityId,
+        facilityName: String(raw.facilityName || facilityDoc?.name || facilityRow?.name || 'Facility Service').trim(),
+        pricingMethod: (facilityDoc?.pricingMethod || raw.pricingMethod || 'per_person') as FacilityPricingMethod,
+        unitPrice,
+        unitsCount,
+        totalAmount,
+        customerType: raw.customerType === 'resident' ? 'resident' : 'external',
+        customerId: raw.customerId ? String(raw.customerId) : undefined,
+        customerName,
+        customerPhone: raw.customerPhone ? String(raw.customerPhone) : undefined,
+        roomNumber: raw.roomNumber ? String(raw.roomNumber) : undefined,
+        guestVisitId: raw.guestVisitId ? String(raw.guestVisitId) : undefined,
+        usageDate,
+        usageTime,
+        usedAt,
+        assignedWorkerId: raw.assignedWorkerId ? String(raw.assignedWorkerId) : undefined,
+        assignedWorkerName: raw.assignedWorkerName ? String(raw.assignedWorkerName) : undefined,
+        registeredByWorkerId: existingDoc?.registeredByWorkerId || raw.registeredByWorkerId || actor.actorId,
+        registeredByName: existingDoc?.registeredByName || raw.registeredByName || actor.actorName,
+        paymentProcessedByWorkerId:
+          amountPaid > 0
+            ? raw.paymentProcessedByWorkerId || actor.actorId
+            : existingDoc?.paymentProcessedByWorkerId,
+        paymentProcessedByName:
+          amountPaid > 0
+            ? raw.paymentProcessedByName || actor.actorName
+            : existingDoc?.paymentProcessedByName,
+        paymentStatus,
+        paymentMethod: amountPaid > 0 ? String(raw.paymentMethod || 'Cash') : undefined,
+        amountPaid,
+        paidAt: paymentStatus === 'paid' ? existingDoc?.paidAt || raw.paidAt || nowIso : undefined,
+        salesRecorded: paymentStatus === 'paid',
+        salesTransactionId: paymentStatus === 'paid' ? raw.salesTransactionId || existingDoc?.salesTransactionId : undefined,
+        debtId: paymentStatus === 'paid' ? undefined : raw.debtId || existingDoc?.debtId,
+        notes: raw.notes ? String(raw.notes).trim() : undefined,
+        branchId: raw.branchId ? String(raw.branchId) : existingDoc?.branchId,
+        branchName: raw.branchName ? String(raw.branchName) : existingDoc?.branchName,
+        activityHistory: history,
+        createdAt: existingDoc?.createdAt || raw.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      await db
+        .prepare(`
+          INSERT INTO facility_usages (
+            id, user_email, facility_id, facility_name, customer_name, customer_type,
+            payment_status, total_amount, amount_paid, usage_date, used_at,
+            assigned_worker_id, registered_by_worker_id, branch_id, usage_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            facility_id = excluded.facility_id, facility_name = excluded.facility_name,
+            customer_name = excluded.customer_name, customer_type = excluded.customer_type,
+            payment_status = excluded.payment_status, total_amount = excluded.total_amount,
+            amount_paid = excluded.amount_paid, usage_date = excluded.usage_date,
+            used_at = excluded.used_at, assigned_worker_id = excluded.assigned_worker_id,
+            branch_id = excluded.branch_id, usage_json = excluded.usage_json, updated_at = excluded.updated_at
+        `)
+        .bind(
+          doc.id,
+          actor.ownerEmail,
+          doc.facilityId,
+          doc.facilityName,
+          doc.customerName,
+          doc.customerType,
+          doc.paymentStatus,
+          doc.totalAmount,
+          doc.amountPaid,
+          doc.usageDate,
+          doc.usedAt,
+          doc.assignedWorkerId || null,
+          doc.registeredByWorkerId || null,
+          doc.branchId || null,
+          JSON.stringify(doc),
+          doc.createdAt,
+          nowIso
+        )
+        .run();
+      return jsonResp({ ok: true, success: true, usage: doc }, 200, cors);
+    }
+
+    const usageId = decodeURIComponent(path.replace('/api/facility-usages/', '').trim());
+    if (usageId && method === 'DELETE') {
+      if (!actor.isOwner && !hasActorPerm(actor, 'deleteFacilities')) {
+        return jsonResp({ ok: false, error: 'Permission denied: deleteFacilities required.' }, 403, cors);
+      }
+      const existingRow: any = await db
+        .prepare('SELECT branch_id FROM facility_usages WHERE id = ? AND LOWER(user_email) = ?')
+        .bind(usageId, actor.ownerEmail)
+        .first()
+        .catch(() => null);
+      if (existingRow && !canActorAccessBranch(actor, existingRow.branch_id)) {
+        return jsonResp({ ok: false, error: 'Forbidden: cross-branch delete denied.' }, 403, cors);
+      }
+      await db.prepare('DELETE FROM facility_usages WHERE id = ? AND LOWER(user_email) = ?').bind(usageId, actor.ownerEmail).run();
+      return jsonResp({ ok: true, success: true, deletedId: usageId }, 200, cors);
     }
   }
 
@@ -3990,6 +5286,7 @@ export async function handleHospitalityApiRequest(
     const needsBackupData = Boolean(
       allowed.stock ||
       allowed.sales ||
+      allowed.services ||
       allowed.qrHosting ||
       allowed.receipts ||
       allowed.customers ||
@@ -4021,7 +5318,7 @@ export async function handleHospitalityApiRequest(
     if (allowed.expense || allowed.report) {
       pagesData.inventoryExpenses = Array.isArray(backup.inventoryExpenses) ? backup.inventoryExpenses : [];
     }
-    if (allowed.debts || allowed.report) {
+    if (allowed.debts || allowed.report || allowed.services) {
       pagesData.inventoryDebts = Array.isArray(backup.inventoryDebts) ? backup.inventoryDebts : [];
     }
     if (allowed.shoppingList) {
@@ -4030,12 +5327,41 @@ export async function handleHospitalityApiRequest(
     if (allowed.receipts) {
       pagesData.receipts = Array.isArray(backup.receipts) ? backup.receipts : [];
     }
-    if (allowed.customers) {
+    if (allowed.customers || allowed.services) {
       pagesData.customers = Array.isArray(backup.customers) ? backup.customers : [];
       pagesData.guestVisits = Array.isArray(backup.guestVisits) ? backup.guestVisits : [];
-      pagesData.guestRoomAssignments = Array.isArray(backup.guestRoomAssignments) ? backup.guestRoomAssignments : [];
-      pagesData.guestAmenities = Array.isArray(backup.guestAmenities) ? backup.guestAmenities : [];
-      pagesData.guestRequests = Array.isArray(backup.guestRequests) ? backup.guestRequests : [];
+      if (allowed.customers) {
+        pagesData.guestRoomAssignments = Array.isArray(backup.guestRoomAssignments) ? backup.guestRoomAssignments : [];
+        pagesData.guestAmenities = Array.isArray(backup.guestAmenities) ? backup.guestAmenities : [];
+        pagesData.guestRequests = Array.isArray(backup.guestRequests) ? backup.guestRequests : [];
+      }
+    }
+    if (allowed.services || allowed.report) {
+      const [d1Facs, d1Usages] = await Promise.all([
+        loadFacilitiesFromD1(db, actor.ownerEmail).catch(() => []),
+        loadFacilityUsagesFromD1(db, actor.ownerEmail).catch(() => []),
+      ]);
+      const facMap = new Map<string, HotelFacility>();
+      for (const f of (Array.isArray(backup.hotelFacilities) ? backup.hotelFacilities : [])) {
+        if (f?.id) facMap.set(f.id, f);
+      }
+      for (const f of d1Facs) {
+        if (!f?.id) continue;
+        const prev = facMap.get(f.id);
+        if (!prev || String(f.updatedAt || '') >= String(prev.updatedAt || '')) facMap.set(f.id, f);
+      }
+      pagesData.hotelFacilities = Array.from(facMap.values()).filter((f) => canActorAccessBranch(actor, f.branchId));
+
+      const usageMap = new Map<string, FacilityUsageRecord>();
+      for (const u of (Array.isArray(backup.facilityUsages) ? backup.facilityUsages : [])) {
+        if (u?.id) usageMap.set(u.id, u);
+      }
+      for (const u of d1Usages) {
+        if (!u?.id) continue;
+        const prev = usageMap.get(u.id);
+        if (!prev || String(u.updatedAt || '') >= String(prev.updatedAt || '')) usageMap.set(u.id, u);
+      }
+      pagesData.facilityUsages = Array.from(usageMap.values()).filter((u) => canActorAccessBranch(actor, u.branchId));
     }
     if (allowed.qrHosting) {
       pagesData.qrHostedPages = Array.isArray(backup.qrHostedPages) ? backup.qrHostedPages : [];
@@ -4049,4 +5375,51 @@ export async function handleHospitalityApiRequest(
   }
 
   return null;
+}
+
+export async function loadFacilitiesFromD1(db: any, ownerEmail: string): Promise<HotelFacility[]> {
+  if (!db) return [];
+  const rows: any = await db
+    .prepare('SELECT id, name, preset_key, pricing_method, price, is_available, branch_id, facility_json, created_at, updated_at FROM hotel_facilities WHERE LOWER(user_email) = ? ORDER BY name ASC')
+    .bind(ownerEmail.toLowerCase().trim())
+    .all()
+    .catch(() => ({ results: [] }));
+  const out: HotelFacility[] = [];
+  for (const r of rows?.results || []) {
+    const parsed = safeParseJson<HotelFacility | null>(r.facility_json, null);
+    if (parsed && parsed.id) {
+      out.push(parsed);
+    } else if (r.id) {
+      out.push({
+        id: String(r.id),
+        name: String(r.name || 'Facility'),
+        presetKey: (r.preset_key || 'custom') as any,
+        pricingMethod: (r.pricing_method || 'per_person') as FacilityPricingMethod,
+        price: Number(r.price || 0),
+        isAvailable: Number(r.is_available ?? 1) !== 0,
+        assignedWorkerIds: [],
+        branchId: r.branch_id || undefined,
+        createdAt: String(r.created_at || new Date().toISOString()),
+        updatedAt: String(r.updated_at || new Date().toISOString()),
+      });
+    }
+  }
+  return out;
+}
+
+export async function loadFacilityUsagesFromD1(db: any, ownerEmail: string): Promise<FacilityUsageRecord[]> {
+  if (!db) return [];
+  const rows: any = await db
+    .prepare('SELECT id, usage_json, updated_at FROM facility_usages WHERE LOWER(user_email) = ? ORDER BY used_at DESC LIMIT 1000')
+    .bind(ownerEmail.toLowerCase().trim())
+    .all()
+    .catch(() => ({ results: [] }));
+  const out: FacilityUsageRecord[] = [];
+  for (const r of rows?.results || []) {
+    const parsed = safeParseJson<FacilityUsageRecord | null>(r.usage_json, null);
+    if (parsed && parsed.id) {
+      out.push(parsed);
+    }
+  }
+  return out;
 }

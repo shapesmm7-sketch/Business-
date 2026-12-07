@@ -128,13 +128,21 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
   }, [business.email]);
 
   const roomsHubUrl = useMemo(() => {
-    return QRHostingService.getCustomerRoomsHubUrl(business.name, ownerEmail || business.email);
-  }, [business.name, business.email, ownerEmail]);
+    return QRHostingService.getCustomerRoomsHubUrl(
+      business.name,
+      ownerEmail || business.email,
+      qrLabelForPrint.trim() || undefined
+    );
+  }, [business.name, business.email, ownerEmail, qrLabelForPrint]);
 
   const activeUrl = isAllSelected
     ? roomsHubUrl
     : activeRoom
-    ? QRHostingService.getCustomerRoomUrl(activeRoom.id, ownerEmail || business.email)
+    ? QRHostingService.getCustomerRoomUrl(
+        activeRoom.id,
+        ownerEmail || business.email,
+        qrLabelForPrint.trim() || activeRoom.name
+      )
     : '';
 
   const activeDarkColor = isAllSelected ? allQrColors.darkColor : activeRoom?.darkColor || '#059669';

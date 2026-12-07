@@ -65,6 +65,9 @@ import {
   WorkerPageKey,
   StaffQrPermissions,
   QrPermissionKey,
+  HotelFacility,
+  FacilityUsageRecord,
+  FacilityActivityEntry,
 } from '../types';
 import { PushNotificationService } from './pushNotificationService';
 import { CloudflareService } from './cloudflareService';
@@ -160,6 +163,8 @@ const STORAGE_KEYS = {
   BUSINESS_ROOMS: 'brivu_business_rooms_v1',
   ORDER_NOTIFICATIONS: 'brivu_order_notifications_v1',
   OFFLINE_ORDER_QUEUE: 'brivu_offline_order_queue_v1',
+  HOTEL_FACILITIES: 'brivu_hotel_facilities_v1',
+  FACILITY_USAGES: 'brivu_facility_usages_v1',
 };
 
 export const ADMIN_LIFETIME_EMAILS = [
@@ -1443,6 +1448,8 @@ export const StorageService = {
       menuItems: this.getMenuItems(),
       businessRooms: this.getBusinessRooms(),
       orderNotifications: this.getOrderNotifications(),
+      hotelFacilities: this.getHotelFacilities(),
+      facilityUsages: this.getFacilityUsages(),
     };
   },
 
@@ -1534,6 +1541,8 @@ export const StorageService = {
       (Array.isArray(backupData.menuCategories) && backupData.menuCategories.length > 0) ||
       (Array.isArray(backupData.menuItems) && backupData.menuItems.length > 0) ||
       (Array.isArray(backupData.businessRooms) && backupData.businessRooms.length > 0) ||
+      (Array.isArray(backupData.hotelFacilities) && backupData.hotelFacilities.length > 0) ||
+      (Array.isArray(backupData.facilityUsages) && backupData.facilityUsages.length > 0) ||
       (Array.isArray((backupData as any).files) && (backupData as any).files.length > 0) ||
       hasProfileContent;
     if (!hasAnyContent) {
@@ -2445,6 +2454,18 @@ export const StorageService = {
           mergeByIdPreservingLocalNonMatching(this.getOrderNotifications(), backupData.orderNotifications, replaceExisting).slice(0, 150)
         );
       }
+      if (Array.isArray(backupData.hotelFacilities) && backupData.hotelFacilities.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.HOTEL_FACILITIES,
+          mergeByIdPreservingLocalNonMatching(this.getHotelFacilities(), backupData.hotelFacilities, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.facilityUsages) && backupData.facilityUsages.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.FACILITY_USAGES,
+          mergeByIdPreservingLocalNonMatching(this.getFacilityUsages(), backupData.facilityUsages, replaceExisting)
+        );
+      }
       const recCount = Array.isArray(incomingReceipts) ? incomingReceipts.length : 0;
       const prodCount = Array.isArray(incomingProducts) ? incomingProducts.length : 0;
       return {
@@ -3051,6 +3072,35 @@ export const StorageService = {
       return this.recordInventorySale(cleanSaleData);
     }
     const sales = this.getInventorySales();
+    // Deduplicate sales tied to the same facility usage record
+    if (cleanSaleData.sourceFacilityUsageId) {
+      const existingIdx = sales.findIndex(
+        (s) => s.sourceFacilityUsageId === cleanSaleData.sourceFacilityUsageId
+      );
+      if (existingIdx >= 0) {
+        const prev = sales[existingIdx];
+        const totalPrice = roundCurrency(
+          cleanSaleData.totalPrice !== undefined
+            ? cleanSaleData.totalPrice
+            : cleanSaleData.quantity * cleanSaleData.sellingPrice
+        );
+        const updatedSale: InventorySale = {
+          ...prev,
+          ...cleanSaleData,
+          id: prev.id,
+          totalPrice,
+          profit: totalPrice,
+          createdAt: prev.createdAt,
+        };
+        sales[existingIdx] = updatedSale;
+        writeToStorage(STORAGE_KEYS.INVENTORY_SALES, sales);
+        this.syncStaffSaleForInventorySale(updatedSale);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+        }
+        return updatedSale;
+      }
+    }
     const conv = cleanSaleData.conversionToBase && cleanSaleData.conversionToBase > 0 ? cleanSaleData.conversionToBase : 1;
     const baseUnitsDeducted = cleanSaleData.baseUnitsDeducted !== undefined && cleanSaleData.baseUnitsDeducted > 0
       ? roundStockQty(cleanSaleData.baseUnitsDeducted)
@@ -3273,6 +3323,25 @@ export const StorageService = {
     }
   ): InventoryDebt {
     const debts = this.getInventoryDebts();
+    // Prevent duplicate debt records for the same facility usage record
+    if (debtData.sourceFacilityUsageId) {
+      const existingIdx = debts.findIndex(
+        (d) => d.sourceFacilityUsageId === debtData.sourceFacilityUsageId
+      );
+      if (existingIdx >= 0) {
+        const updatedDebt: InventoryDebt = {
+          ...debts[existingIdx],
+          ...debtData,
+          id: debts[existingIdx].id,
+          createdAt: debts[existingIdx].createdAt,
+          status: debtData.status || debts[existingIdx].status,
+          paidAmount: debtData.paidAmount !== undefined ? debtData.paidAmount : (debts[existingIdx].paidAmount || 0),
+        };
+        debts[existingIdx] = updatedDebt;
+        writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, debts);
+        return updatedDebt;
+      }
+    }
     const newDebt: InventoryDebt = {
       ...debtData,
       id: `debt-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -3295,20 +3364,181 @@ export const StorageService = {
     return newDebt;
   },
 
-  updateInventoryDebt(id: string, updates: Partial<InventoryDebt>): boolean {
+  syncFacilityUsageFromDebt(debt: InventoryDebt, options?: { deleted?: boolean }): void {
+    if (!debt) return;
+    const usages = this.getFacilityUsages();
+    const idx = usages.findIndex(
+      (u) =>
+        (debt.sourceFacilityUsageId && u.id === debt.sourceFacilityUsageId) ||
+        (u.debtId && u.debtId === debt.id)
+    );
+    if (idx < 0) return;
+
+    const current = usages[idx];
+    const nowIso = new Date().toISOString();
+    const actorCtx = this.getActiveActorContext();
+
+    if (options?.deleted) {
+      const nextUsage: FacilityUsageRecord = {
+        ...current,
+        debtId: undefined,
+        updatedAt: nowIso,
+      };
+      usages[idx] = nextUsage;
+      writeToStorage(STORAGE_KEYS.FACILITY_USAGES, usages);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+      }
+      return;
+    }
+
+    const prevStatus = current.paymentStatus;
+    if (debt.status === 'paid') {
+      // Create or reuse exactly 1 InventorySale so facility revenue & Paid Users update immediately without duplicates
+      const unitLabel =
+        current.pricingMethod === 'per_hour'
+          ? 'hr'
+          : current.pricingMethod === 'per_person'
+          ? 'person'
+          : 'session';
+      const existingSale = this.getInventorySales().find(
+        (s) =>
+          (current.salesTransactionId && s.id === current.salesTransactionId) ||
+          s.sourceFacilityUsageId === current.id
+      );
+      const settledSale =
+        existingSale ||
+        this.recordCompletedOrderSale({
+          skipStockAdjustment: true,
+          productName: `${current.facilityName} · Facility Service`,
+          quantity: current.unitsCount || 1,
+          unitName: unitLabel,
+          costPrice: 0,
+          sellingPrice: current.unitPrice,
+          totalPrice: current.totalAmount,
+          profit: current.totalAmount,
+          customerName: current.customerName,
+          servedByWorkerId: current.assignedWorkerId || current.registeredByWorkerId,
+          servedByName: current.assignedWorkerName || current.registeredByName,
+          date: (debt.settledAt || nowIso).slice(0, 10),
+          sourceFacilityUsageId: current.id,
+          sourceFacilityId: current.facilityId,
+          sourceFacilityName: current.facilityName,
+        });
+
+      const actEntry: FacilityActivityEntry = {
+        id: `fact_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        at: nowIso,
+        action: 'debt_settled',
+        summary: `${actorCtx.actorName} settled facility debt for ${current.customerName} (${current.facilityName})`,
+        actorId: actorCtx.actorId,
+        actorName: actorCtx.actorName,
+        actorRole: actorCtx.actorRole,
+        previousStatus: prevStatus,
+        newStatus: 'paid',
+        amountDelta: roundCurrency(Math.max(0, current.totalAmount - (current.amountPaid || 0))),
+      };
+      const updatedUsage: FacilityUsageRecord = {
+        ...current,
+        paymentStatus: 'paid',
+        amountPaid: current.totalAmount,
+        paidAt: debt.settledAt || nowIso,
+        paymentProcessedByWorkerId: actorCtx.actorId,
+        paymentProcessedByName: actorCtx.actorName,
+        salesRecorded: true,
+        salesTransactionId: settledSale.id,
+        debtId: debt.id,
+        updatedAt: nowIso,
+        activityHistory:
+          prevStatus === 'paid'
+            ? current.activityHistory || []
+            : [...(current.activityHistory || []), actEntry],
+      };
+      usages[idx] = updatedUsage;
+      writeToStorage(STORAGE_KEYS.FACILITY_USAGES, usages);
+      if (StorageService.getAuthSession()?.sessionToken) {
+        void CloudflareService.saveFacilityUsageToD1(updatedUsage).catch(() => {});
+      }
+    } else {
+      // Unpaid or incomplete partial debt must NEVER count as received facility revenue
+      const linkedSales = this.getInventorySales().filter(
+        (s) =>
+          (current.salesTransactionId && s.id === current.salesTransactionId) ||
+          s.sourceFacilityUsageId === current.id
+      );
+      for (const s of linkedSales) {
+        this.deleteInventorySale(s.id, false);
+      }
+
+      const nextStatus = debt.status === 'partial' ? 'partial' : 'unpaid';
+      const nextPaid =
+        nextStatus === 'partial'
+          ? Math.min(current.totalAmount, roundCurrency(Number(debt.paidAmount || 0)))
+          : 0;
+      const actEntry: FacilityActivityEntry = {
+        id: `fact_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        at: nowIso,
+        action: nextStatus === 'partial' ? 'payment_recorded' : 'payment_reverted',
+        summary:
+          nextStatus === 'partial'
+            ? `${actorCtx.actorName} recorded partial facility debt payment (${nextPaid.toLocaleString()})`
+            : `${actorCtx.actorName} marked facility debt as unpaid (${current.facilityName})`,
+        actorId: actorCtx.actorId,
+        actorName: actorCtx.actorName,
+        actorRole: actorCtx.actorRole,
+        previousStatus: prevStatus,
+        newStatus: nextStatus,
+      };
+      const updatedUsage: FacilityUsageRecord = {
+        ...current,
+        paymentStatus: nextStatus,
+        amountPaid: nextPaid,
+        paidAt: undefined,
+        salesRecorded: false,
+        salesTransactionId: undefined,
+        debtId: debt.id,
+        updatedAt: nowIso,
+        activityHistory:
+          prevStatus === nextStatus && current.amountPaid === nextPaid
+            ? current.activityHistory || []
+            : [...(current.activityHistory || []), actEntry],
+      };
+      usages[idx] = updatedUsage;
+      writeToStorage(STORAGE_KEYS.FACILITY_USAGES, usages);
+      if (StorageService.getAuthSession()?.sessionToken) {
+        void CloudflareService.saveFacilityUsageToD1(updatedUsage).catch(() => {});
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+  },
+
+  updateInventoryDebt(id: string, updates: Partial<InventoryDebt>, skipFacilitySync = false): boolean {
     const debts = this.getInventoryDebts();
     const idx = debts.findIndex((d) => d.id === id);
     if (idx === -1) return false;
     debts[idx] = { ...debts[idx], ...updates };
-    return writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, debts);
+    const ok = writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, debts);
+    if (ok && !skipFacilitySync) {
+      this.syncFacilityUsageFromDebt(debts[idx]);
+    }
+    return ok;
   },
 
-  deleteInventoryDebt(id: string): void {
-    const debts = this.getInventoryDebts().filter((d) => d.id !== id);
+  deleteInventoryDebt(id: string, skipFacilitySync = false): void {
+    const allDebts = this.getInventoryDebts();
+    const target = allDebts.find((d) => d.id === id);
+    const debts = allDebts.filter((d) => d.id !== id);
     writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, debts);
+    if (target && !skipFacilitySync) {
+      this.syncFacilityUsageFromDebt(target, { deleted: true });
+    }
   },
 
-  markInventoryDebtPaid(id: string, paidAmount?: number): void {
+  markInventoryDebtPaid(id: string, paidAmount?: number, skipFacilitySync = false): void {
     const debts = this.getInventoryDebts();
     const debt = debts.find((d) => d.id === id);
     if (debt) {
@@ -3321,6 +3551,9 @@ export const StorageService = {
         debt.settledAt = new Date().toISOString();
       }
       writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, debts);
+      if (!skipFacilitySync) {
+        this.syncFacilityUsageFromDebt(debt);
+      }
     }
   },
 
@@ -5281,8 +5514,17 @@ export const StorageService = {
       writeToStorage(STORAGE_KEYS.SOCIALS_QR, pagesData.socialsQrItems);
       updated = true;
     }
+    if (Array.isArray(pagesData.hotelFacilities)) {
+      writeToStorage(STORAGE_KEYS.HOTEL_FACILITIES, pagesData.hotelFacilities);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.facilityUsages)) {
+      writeToStorage(STORAGE_KEYS.FACILITY_USAGES, pagesData.facilityUsages);
+      updated = true;
+    }
     if (updated && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
       window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
     }
   },
@@ -5836,6 +6078,63 @@ export const StorageService = {
       }
     }
     return ok;
+  },
+
+  getHotelFacilities(): HotelFacility[] {
+    return readFromStorage<HotelFacility[]>(STORAGE_KEYS.HOTEL_FACILITIES, []);
+  },
+
+  saveHotelFacilities(facilities: HotelFacility[]): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.HOTEL_FACILITIES, facilities);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  saveHotelFacility(facility: HotelFacility): boolean {
+    const all = this.getHotelFacilities();
+    const idx = all.findIndex((f) => f.id === facility.id);
+    const next = idx >= 0
+      ? all.map((f) => (f.id === facility.id ? facility : f))
+      : [facility, ...all];
+    return this.saveHotelFacilities(next);
+  },
+
+  deleteHotelFacility(id: string): boolean {
+    const next = this.getHotelFacilities().filter((f) => f.id !== id);
+    return this.saveHotelFacilities(next);
+  },
+
+  getFacilityUsages(): FacilityUsageRecord[] {
+    return readFromStorage<FacilityUsageRecord[]>(STORAGE_KEYS.FACILITY_USAGES, []);
+  },
+
+  saveFacilityUsages(usages: FacilityUsageRecord[]): boolean {
+    const sorted = [...usages].sort(
+      (a, b) => new Date(b.usedAt || b.createdAt || 0).getTime() - new Date(a.usedAt || a.createdAt || 0).getTime()
+    );
+    const ok = writeToStorage(STORAGE_KEYS.FACILITY_USAGES, sorted);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  saveFacilityUsage(usage: FacilityUsageRecord): boolean {
+    const all = this.getFacilityUsages();
+    const idx = all.findIndex((u) => u.id === usage.id);
+    const next = idx >= 0
+      ? all.map((u) => (u.id === usage.id ? usage : u))
+      : [usage, ...all];
+    return this.saveFacilityUsages(next);
+  },
+
+  deleteFacilityUsage(id: string): boolean {
+    const next = this.getFacilityUsages().filter((u) => u.id !== id);
+    return this.saveFacilityUsages(next);
   },
 
   isAdminEmail(email?: string | null): boolean {
@@ -6521,6 +6820,8 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, []);
     writeToStorage(STORAGE_KEYS.ORDER_NOTIFICATIONS, []);
     writeToStorage(STORAGE_KEYS.OFFLINE_ORDER_QUEUE, []);
+    writeToStorage(STORAGE_KEYS.HOTEL_FACILITIES, []);
+    writeToStorage(STORAGE_KEYS.FACILITY_USAGES, []);
   },
 
   /**

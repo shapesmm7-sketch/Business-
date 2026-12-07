@@ -106,12 +106,23 @@ export class QRHostingService {
   /**
    * Generates a clean Cloudflare-hosted URL for customer scanning with optional specific tab targeting and owner email
    */
-  static getCustomerPageUrl(pageId: string, targetTab?: string, emailOverride?: string): string {
+  static getCustomerPageUrl(
+    pageId: string,
+    targetTab?: string,
+    emailOverride?: string,
+    context?: { table?: string; room?: string }
+  ): string {
     const base = this.getWorkerBaseUrl();
     const email = this.resolveOwnerEmail(emailOverride);
     const queryParts: string[] = [];
     if (targetTab && targetTab !== 'all') {
       queryParts.push(`tab=${encodeURIComponent(targetTab)}`);
+    }
+    if (context?.table && context.table.trim()) {
+      queryParts.push(`table=${encodeURIComponent(context.table.trim())}`);
+    }
+    if (context?.room && context.room.trim()) {
+      queryParts.push(`room=${encodeURIComponent(context.room.trim())}`);
     }
     if (email) {
       queryParts.push(`email=${encodeURIComponent(email)}`);
@@ -192,23 +203,37 @@ export class QRHostingService {
   /**
    * Generates direct Cloudflare-hosted URL for a single Room page with owner email
    */
-  static getCustomerRoomUrl(roomId: string, emailOverride?: string): string {
+  static getCustomerRoomUrl(roomId: string, emailOverride?: string, roomLabel?: string): string {
     const base = this.getWorkerBaseUrl();
     const email = this.resolveOwnerEmail(emailOverride);
-    const emailParam = email ? `?email=${encodeURIComponent(email)}` : '';
-    return `${base}/qr/${encodeURIComponent(roomId)}${emailParam}`;
+    const params: string[] = [];
+    if (roomLabel && roomLabel.trim()) {
+      params.push(`room=${encodeURIComponent(roomLabel.trim())}`);
+    }
+    if (email) {
+      params.push(`email=${encodeURIComponent(email)}`);
+    }
+    const query = params.length > 0 ? `?${params.join('&')}` : '';
+    return `${base}/qr/${encodeURIComponent(roomId)}${query}`;
   }
 
   /**
    * Generates direct Cloudflare-hosted URL for the unified Rooms & Prices Hub page with owner email
    */
-  static getCustomerRoomsHubUrl(businessName?: string, emailOverride?: string): string {
+  static getCustomerRoomsHubUrl(businessName?: string, emailOverride?: string, roomLabel?: string): string {
     const base = this.getWorkerBaseUrl();
     const cleanName = (businessName || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const hubId = `rooms-hub-${cleanName}`;
     const email = this.resolveOwnerEmail(emailOverride);
-    const emailParam = email ? `?email=${encodeURIComponent(email)}` : '';
-    return `${base}/qr/${encodeURIComponent(hubId)}${emailParam}`;
+    const params: string[] = [];
+    if (roomLabel && roomLabel.trim()) {
+      params.push(`room=${encodeURIComponent(roomLabel.trim())}`);
+    }
+    if (email) {
+      params.push(`email=${encodeURIComponent(email)}`);
+    }
+    const query = params.length > 0 ? `?${params.join('&')}` : '';
+    return `${base}/qr/${encodeURIComponent(hubId)}${query}`;
   }
 
   /**
@@ -989,9 +1014,14 @@ export class QRHostingService {
   /**
    * Helper to copy general customer page URL to clipboard with owner email
    */
-  static async copyCustomerUrl(pageId: string, targetTab?: string, emailOverride?: string): Promise<boolean> {
+  static async copyCustomerUrl(
+    pageId: string,
+    targetTab?: string,
+    emailOverride?: string,
+    context?: { table?: string; room?: string }
+  ): Promise<boolean> {
     try {
-      const url = this.getCustomerPageUrl(pageId, targetTab, emailOverride);
+      const url = this.getCustomerPageUrl(pageId, targetTab, emailOverride, context);
       if (navigator.clipboard) {
         await navigator.clipboard.writeText(url);
         return true;
@@ -1234,8 +1264,9 @@ export class QRHostingService {
 
     currentY += 8;
 
-    // QR Code generation for specific target URL with custom colors
-    const customerUrl = this.getCustomerPageUrl(page.id, targetTab, page.userEmail || page.email);
+    // QR Code generation for specific target URL with custom colors & optional table/location association
+    const tableCtx = tableNumber && tableNumber.trim() ? { table: tableNumber.trim() } : undefined;
+    const customerUrl = this.getCustomerPageUrl(page.id, targetTab, page.userEmail || page.email, tableCtx);
     const darkColor = page.qrDarkColor || '#000000';
     const lightColor = page.qrLightColor || '#ffffff';
     const eyeColor = page.qrEyeColor || darkColor;

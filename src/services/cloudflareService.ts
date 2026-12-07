@@ -8,12 +8,17 @@ import {
   CloudflareConfig,
   CloudflareFileRecord,
   CloudflareSyncResponse,
+  FacilityUsageRecord,
+  HotelFacility,
   MenuCategory,
   MenuItem,
   OrderDepartmentTask,
   OrderNotificationItem,
   OrderPaymentEntry,
   OrderRefundEntry,
+  PublicCustomerMenuItem,
+  PublicCustomerOrderStatusView,
+  PublicCustomerRoom,
   Receipt,
   BrivuUser,
   BrivuAuthConfig,
@@ -271,6 +276,8 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
     menuCategories: syncInventoryDetails ? (data.menuCategories || []) : [],
     menuItems: syncInventoryDetails ? (data.menuItems || []) : [],
     businessRooms: syncInventoryDetails ? (data.businessRooms || []) : [],
+    hotelFacilities: syncInventoryDetails ? (data.hotelFacilities || []) : [],
+    facilityUsages: syncInventoryDetails ? (data.facilityUsages || []) : [],
     // Keep QR Code hosted pages, websites, socials, events, and QR gallery/menu photos synced as-is
     qrHostedPages: (data.qrHostedPages || []).map((page) => ({
       ...page,
@@ -1179,6 +1186,8 @@ export const CloudflareService = {
         menuCategories: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.menuCategories : undefined,
         menuItems: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.menuItems : undefined,
         businessRooms: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.businessRooms : undefined,
+        hotelFacilities: syncInventoryDetails ? rawBackupData.hotelFacilities : undefined,
+        facilityUsages: syncInventoryDetails ? rawBackupData.facilityUsages : undefined,
         qrHostedPages: blockExpiredQrRestore ? undefined : rawBackupData.qrHostedPages,
         websitesQrItems: blockExpiredQrRestore ? undefined : rawBackupData.websitesQrItems,
         socialsQrItems: blockExpiredQrRestore ? undefined : rawBackupData.socialsQrItems,
@@ -3059,6 +3068,119 @@ export const CloudflareService = {
     }
   },
 
+  async fetchFacilitiesFromD1(): Promise<{ success: boolean; facilities?: HotelFacility[]; message?: string }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/facilities`, {
+        method: 'GET',
+        headers: this.getAuthHeaders(),
+        cache: 'no-store',
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true, facilities: parsed.data.facilities || [] };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async saveFacilityToD1(facility: HotelFacility): Promise<{ success: boolean; facility?: HotelFacility; message?: string }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/facilities`, {
+        method: 'POST',
+        headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ facility }),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true, facility: parsed.data.facility };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async deleteFacilityInD1(id: string): Promise<{ success: boolean; message?: string }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/facilities/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: this.getAuthHeaders(),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async fetchFacilityUsagesFromD1(facilityId?: string): Promise<{ success: boolean; usages?: FacilityUsageRecord[]; message?: string }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const qs = facilityId ? `?facilityId=${encodeURIComponent(facilityId)}` : '';
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/facility-usages${qs}`, {
+        method: 'GET',
+        headers: this.getAuthHeaders(),
+        cache: 'no-store',
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true, usages: parsed.data.usages || [] };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async saveFacilityUsageToD1(usage: FacilityUsageRecord): Promise<{ success: boolean; usage?: FacilityUsageRecord; message?: string }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/facility-usages`, {
+        method: 'POST',
+        headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ usage }),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true, usage: parsed.data.usage };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async deleteFacilityUsageInD1(id: string): Promise<{ success: boolean; message?: string }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/facility-usages/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: this.getAuthHeaders(),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
   async fetchOrdersFromD1(filters?: { status?: string; orderType?: string; branchId?: string }): Promise<{
     success: boolean;
     orders?: BusinessOrder[];
@@ -3515,6 +3637,220 @@ export const CloudflareService = {
       return { success: true };
     } catch (err: any) {
       return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async fetchPublicQrCatalog(
+    pageId: string,
+    emailOverride?: string,
+    timeoutMs = 6000
+  ): Promise<{
+    success: boolean;
+    expired?: boolean;
+    allowCustomerOrdering?: boolean;
+    allowWhatsAppOrdering?: boolean;
+    currency?: string;
+    businessName?: string;
+    venueType?: string;
+    menuCategories?: string[];
+    menuItems?: PublicCustomerMenuItem[];
+    rooms?: PublicCustomerRoom[];
+    message?: string;
+  }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
+    const effectiveWorkerUrl = isWorkerHostOrigin(currentOrigin)
+      ? currentOrigin
+      : (config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+
+    if (!effectiveWorkerUrl || !pageId) {
+      return { success: false, message: 'Public catalog unavailable' };
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const cleanEmail = (emailOverride || '').toLowerCase().trim();
+      const params = new URLSearchParams();
+      if (cleanEmail) params.set('email', cleanEmail);
+      params.set('_t', String(Date.now()));
+      const res = await fetch(
+        `${normalizeUrl(effectiveWorkerUrl)}/api/public/qr-catalog/${encodeURIComponent(pageId)}?${params.toString()}`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        }
+      );
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        return {
+          success: false,
+          expired: Boolean(parsed.data?.expired),
+          message: parsed.data?.error || `HTTP ${res.status}`,
+        };
+      }
+      return {
+        success: true,
+        allowCustomerOrdering: parsed.data.allowCustomerOrdering !== false,
+        allowWhatsAppOrdering: parsed.data.allowWhatsAppOrdering !== false,
+        currency: parsed.data.currency,
+        businessName: parsed.data.businessName,
+        venueType: parsed.data.venueType,
+        menuCategories: Array.isArray(parsed.data.menuCategories)
+          ? parsed.data.menuCategories
+              .map((c: any) => (typeof c === 'string' ? c : String(c?.name || '')))
+              .filter(Boolean)
+          : [],
+        menuItems: Array.isArray(parsed.data.menuItems) ? parsed.data.menuItems : [],
+        rooms: Array.isArray(parsed.data.rooms) ? parsed.data.rooms : [],
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Unable to load catalog' };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  },
+
+  async submitPublicCustomerOrder(payload: {
+    pageId: string;
+    ownerEmailHint?: string;
+    clientRequestId?: string;
+    orderKind: 'menu' | 'room';
+    orderType?: 'dine_in' | 'bar_counter' | 'takeaway' | 'delivery' | 'room_booking';
+    customerName?: string;
+    customerPhone?: string;
+    tableNumber?: string;
+    roomNumber?: string;
+    deliveryAddress?: string;
+    notes?: string;
+    items?: Array<{
+      menuItemId: string;
+      itemName?: string;
+      quantity: number;
+      variant?: string;
+      specialInstructions?: string;
+    }>;
+    roomBooking?: {
+      roomId?: string;
+      roomNumber?: string;
+      stayType: 'overnight' | 'short_stay' | 'hourly';
+      checkInAt: string;
+      expectedCheckoutAt: string;
+      guestsCount?: number;
+    };
+  }): Promise<{
+    success: boolean;
+    status?: number;
+    conflict?: boolean;
+    expired?: boolean;
+    idempotent?: boolean;
+    order?: PublicCustomerOrderStatusView;
+    message?: string;
+  }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
+    const effectiveWorkerUrl = isWorkerHostOrigin(currentOrigin)
+      ? currentOrigin
+      : (config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+
+    if (!effectiveWorkerUrl) {
+      return { success: false, message: 'Order service URL unavailable' };
+    }
+
+    try {
+      const res = await fetch(`${normalizeUrl(effectiveWorkerUrl)}/api/public/customer-orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        return {
+          success: false,
+          status: res.status,
+          conflict: Boolean(parsed.data?.conflict),
+          expired: Boolean(parsed.data?.expired),
+          message: parsed.data?.error || `Unable to submit order (HTTP ${res.status})`,
+        };
+      }
+      return {
+        success: true,
+        status: res.status,
+        idempotent: Boolean(parsed.data?.idempotent),
+        order: parsed.data.order as PublicCustomerOrderStatusView,
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable while sending order' };
+    }
+  },
+
+  async fetchPublicCustomerOrder(
+    orderId: string,
+    trackingToken: string
+  ): Promise<{ success: boolean; status?: number; order?: PublicCustomerOrderStatusView; message?: string }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
+    const effectiveWorkerUrl = isWorkerHostOrigin(currentOrigin)
+      ? currentOrigin
+      : (config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+
+    if (!effectiveWorkerUrl || !orderId || !trackingToken) {
+      return { success: false, message: 'Missing order tracking reference' };
+    }
+
+    try {
+      const params = new URLSearchParams({ token: trackingToken, _t: String(Date.now()) });
+      const res = await fetch(
+        `${normalizeUrl(effectiveWorkerUrl)}/api/public/customer-orders/${encodeURIComponent(orderId)}?${params.toString()}`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+        }
+      );
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        return {
+          success: false,
+          status: res.status,
+          message: parsed.data?.error || `HTTP ${res.status}`,
+        };
+      }
+      return { success: true, order: parsed.data.order as PublicCustomerOrderStatusView };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Unable to refresh order status' };
+    }
+  },
+
+  async trackPublicCustomerOrders(
+    orders: Array<{ orderId: string; trackingToken: string }>
+  ): Promise<{ success: boolean; orders?: PublicCustomerOrderStatusView[]; message?: string }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
+    const effectiveWorkerUrl = isWorkerHostOrigin(currentOrigin)
+      ? currentOrigin
+      : (config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+
+    if (!effectiveWorkerUrl || orders.length === 0) {
+      return { success: true, orders: [] };
+    }
+
+    try {
+      const res = await fetch(`${normalizeUrl(effectiveWorkerUrl)}/api/public/customer-orders/track`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orders }),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return {
+        success: true,
+        orders: Array.isArray(parsed.data.orders) ? (parsed.data.orders as PublicCustomerOrderStatusView[]) : [],
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Unable to track orders' };
     }
   },
 };

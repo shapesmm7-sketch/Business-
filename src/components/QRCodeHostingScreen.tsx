@@ -396,6 +396,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     currency: business.currency || 'UGX',
     announcement: '',
     allowWhatsAppOrdering: true,
+    allowCustomerOrdering: true,
     socialLinks: { instagram: '', facebook: '', website: business.website || '' },
     photos: [],
     menuCategories: ['All'],
@@ -474,15 +475,17 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     if (!activePage) return '';
     const cleanBizName = (business.name || activePage.title || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const cleanId = activePage.id?.startsWith('business-') ? activePage.id : `business-hub-${cleanBizName}`;
-    return QRHostingService.getCustomerPageUrl(cleanId, qrScope, ownerEmail);
-  }, [activePage, qrScope, ownerEmail, business.name]);
+    const tableCtx = tableNumberForPrint.trim() ? { table: tableNumberForPrint.trim() } : undefined;
+    return QRHostingService.getCustomerPageUrl(cleanId, qrScope, ownerEmail, tableCtx);
+  }, [activePage, qrScope, ownerEmail, business.name, tableNumberForPrint]);
 
   const quickQrCustomerUrl = useMemo(() => {
     if (!activePage) return '';
     const cleanBizName = (business.name || activePage.title || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const cleanId = activePage.id?.startsWith('business-') ? activePage.id : `business-hub-${cleanBizName}`;
-    return QRHostingService.getCustomerPageUrl(cleanId, quickQrScope, ownerEmail);
-  }, [activePage, quickQrScope, ownerEmail, business.name]);
+    const tableCtx = quickQrTableNumber.trim() ? { table: quickQrTableNumber.trim() } : undefined;
+    return QRHostingService.getCustomerPageUrl(cleanId, quickQrScope, ownerEmail, tableCtx);
+  }, [activePage, quickQrScope, ownerEmail, business.name, quickQrTableNumber]);
 
   const itemQrCustomerUrl = useMemo(() => {
     if (!activePage || !itemQrModalItem) return '';
@@ -729,10 +732,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     };
   }, [ownerEmail]);
 
-  // Refresh Main QR Code when active page or scope changes
+  // Refresh Main QR Code when active page, scope, or table label changes
   useEffect(() => {
     if (!activePage) return;
-    const url = QRHostingService.getCustomerPageUrl(activePage.id, qrScope, ownerEmail);
+    const tableCtx = tableNumberForPrint.trim() ? { table: tableNumberForPrint.trim() } : undefined;
+    const url = QRHostingService.getCustomerPageUrl(activePage.id, qrScope, ownerEmail, tableCtx);
     QRHostingService.generateQrCodeDataUrl(url, {
       width: 600,
       margin: 1.5,
@@ -744,12 +748,13 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     })
       .then((data) => setQrDataUrl(data))
       .catch((err) => console.error(err));
-  }, [activePage?.id, activePage?.qrDarkColor, activePage?.qrLightColor, activePage?.qrEyeColor, qrScope, ownerEmail]);
+  }, [activePage?.id, activePage?.qrDarkColor, activePage?.qrLightColor, activePage?.qrEyeColor, qrScope, ownerEmail, tableNumberForPrint]);
 
   // Refresh Quick QR Modal QR Code
   useEffect(() => {
     if (!activePage || !showQuickQrModal) return;
-    const url = QRHostingService.getCustomerPageUrl(activePage.id, quickQrScope, ownerEmail);
+    const tableCtx = quickQrTableNumber.trim() ? { table: quickQrTableNumber.trim() } : undefined;
+    const url = QRHostingService.getCustomerPageUrl(activePage.id, quickQrScope, ownerEmail, tableCtx);
     QRHostingService.generateQrCodeDataUrl(url, {
       width: 600,
       margin: 1.5,
@@ -761,7 +766,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     })
       .then((data) => setQuickQrDataUrl(data))
       .catch((err) => console.error(err));
-  }, [activePage?.id, activePage?.qrDarkColor, activePage?.qrLightColor, activePage?.qrEyeColor, quickQrScope, showQuickQrModal, ownerEmail]);
+  }, [activePage?.id, activePage?.qrDarkColor, activePage?.qrLightColor, activePage?.qrEyeColor, quickQrScope, showQuickQrModal, ownerEmail, quickQrTableNumber]);
 
   // Refresh Item QR Code when item modal is open
   useEffect(() => {
@@ -837,6 +842,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
       openingHours: '',
       currency: business.currency || 'UGX',
       allowWhatsAppOrdering: true,
+      allowCustomerOrdering: true,
       photos: [],
       menuCategories: ['All'],
       menuItems: [],
@@ -988,7 +994,8 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   const handleCopyLink = async () => {
     if (!activePage) return;
     CloudflareService.saveSingleQrPage(activePage, ownerEmail, { immediate: true }).catch(() => {});
-    const success = await QRHostingService.copyCustomerUrl(activePage.id, qrScope, ownerEmail);
+    const tableCtx = tableNumberForPrint.trim() ? { table: tableNumberForPrint.trim() } : undefined;
+    const success = await QRHostingService.copyCustomerUrl(activePage.id, qrScope, ownerEmail, tableCtx);
     if (success) {
       setIsCopied(true);
       setTimeout(() => setIsCopied(false), 2000);
@@ -998,7 +1005,8 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   const handleCopyQuickQrLink = async () => {
     if (!activePage) return;
     CloudflareService.saveSingleQrPage(activePage, ownerEmail, { immediate: true }).catch(() => {});
-    const success = await QRHostingService.copyCustomerUrl(activePage.id, quickQrScope, ownerEmail);
+    const tableCtx = quickQrTableNumber.trim() ? { table: quickQrTableNumber.trim() } : undefined;
+    const success = await QRHostingService.copyCustomerUrl(activePage.id, quickQrScope, ownerEmail, tableCtx);
     if (success) {
       setQuickQrCopied(true);
       setTimeout(() => setQuickQrCopied(false), 2000);
@@ -1110,7 +1118,9 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   const handleShareLink = async (scope: QRScope) => {
     if (!activePage) return;
     CloudflareService.saveSingleQrPage(activePage, ownerEmail, { immediate: true }).catch(() => {});
-    const url = QRHostingService.getCustomerPageUrl(activePage.id, scope, ownerEmail);
+    const activeLabel = scope === quickQrScope ? quickQrTableNumber.trim() : tableNumberForPrint.trim();
+    const tableCtx = activeLabel ? { table: activeLabel } : undefined;
+    const url = QRHostingService.getCustomerPageUrl(activePage.id, scope, ownerEmail, tableCtx);
     const scopeObj = SCOPE_OPTIONS.find((s) => s.id === scope);
     const title = `${activePage.title} - ${scopeObj?.label || 'QR Menu'}`;
     const text = `Scan or visit ${activePage.title} digital page:`;
@@ -3144,13 +3154,32 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               </div>
             </div>
 
+            {/* Customer Self-Ordering (Brivu Orders) Toggle */}
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
+              <div>
+                <p className="font-bold text-slate-800 dark:text-slate-200">
+                  Allow Customer Self-Ordering (Brivu Orders)
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Shows a "Customer Orders" button on your public QR page so guests can order menu items or rooms straight into Brivu Orders and track status live.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!canEditQr}
+                checked={activePage.allowCustomerOrdering !== false}
+                onChange={(e) => handleUpdateActivePage({ allowCustomerOrdering: e.target.checked })}
+                className="w-5 h-5 rounded text-emerald-600 focus:ring-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
+              />
+            </div>
+
             {/* WhatsApp Ordering Toggle */}
-            <div className="flex items-center justify-between p-3.5 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800">
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800">
               <div>
                 <p className="font-bold text-slate-800 dark:text-slate-200">
                   {t('allow_whatsapp_orders', business?.language) || 'Allow WhatsApp Orders for Items'}
                 </p>
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {t('whatsapp_orders_desc', business?.language) || 'Customers can tap items, add table number, and send order straight to your WhatsApp'}
                 </p>
               </div>
@@ -3159,7 +3188,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 disabled={!canEditQr}
                 checked={activePage.allowWhatsAppOrdering !== false}
                 onChange={(e) => handleUpdateActivePage({ allowWhatsAppOrdering: e.target.checked })}
-                className="w-5 h-5 rounded text-emerald-600 focus:ring-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                className="w-5 h-5 rounded text-emerald-600 focus:ring-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
               />
             </div>
 

@@ -54,9 +54,11 @@ import {
   formatOrderLocationSummary,
   getNextActionLabel,
   getNextRecommendedStatus,
+  getOrderSourceLabel,
   getOrderTypeDisplayLabel,
   getVenueOrderCopy,
   getVenueOrderTypeOptions,
+  isCustomerOrder,
 } from '../utils/orderHelpers';
 import { CreateOrderModal } from './CreateOrderModal';
 import { OrderDetailModal, ORDER_STATUS_BADGE_MAP } from './OrderDetailModal';
@@ -84,6 +86,7 @@ type WorkspaceSectionTab = 'queue' | 'menu' | 'rooms' | 'departments' | 'workers
 
 type OrderTabFilter =
   | 'all'
+  | 'customer_orders'
   | 'my_orders'
   | 'assigned_to_me'
   | 'my_department'
@@ -437,6 +440,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
   const counts = useMemo(() => {
     const opId = activeOperator?.id || actorCtx.actorId;
     const opDepts = new Set(activeOperator?.departmentIds || actorCtx.departmentIds || []);
+    let customerOrders = 0;
     let myOrders = 0;
     let assignedToMe = 0;
     let myDept = 0;
@@ -452,6 +456,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
     let openBillTotal = 0;
 
     for (const o of visibleOrders) {
+      if (isCustomerOrder(o)) customerOrders++;
       if (o.createdByWorkerId === opId || o.staffId === opId) myOrders++;
       if (o.assignedAttendantId === opId || o.claimedByWorkerId === opId) assignedToMe++;
       if ((o.departmentTasks || []).some((t) => opDepts.has(t.departmentId) || t.status === 'Pending')) myDept++;
@@ -475,6 +480,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
 
     return {
       all: visibleOrders.length,
+      customerOrders,
       myOrders,
       assignedToMe,
       myDept,
@@ -499,6 +505,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
     return [...visibleOrders]
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
       .filter((o) => {
+        if (activeTab === 'customer_orders' && !isCustomerOrder(o)) return false;
         if (activeTab === 'my_orders' && o.createdByWorkerId !== opId && o.staffId !== opId) return false;
         if (
           activeTab === 'assigned_to_me' &&
@@ -966,7 +973,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
           </button>
         )}
 
-        {(effectiveIsOwner || canDo('manageDepartments')) && (
+        {(effectiveIsOwner || canDo('viewDepartments') || canDo('manageDepartments')) && (
           <button
             type="button"
             onClick={() => setWorkspaceTab('departments')}
@@ -981,7 +988,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
           </button>
         )}
 
-        {(effectiveIsOwner || canDo('manageWorkers')) && (
+        {(effectiveIsOwner || canDo('viewWorkers') || canDo('manageWorkers')) && (
           <button
             type="button"
             onClick={() => setWorkspaceTab('workers')}
@@ -996,7 +1003,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
           </button>
         )}
 
-        {(effectiveIsOwner || canDo('viewReports')) && (
+        {(effectiveIsOwner || canDo('viewPerformance') || canDo('viewReports')) && (
           <button
             type="button"
             onClick={() => setWorkspaceTab('performance')}
@@ -1011,7 +1018,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
           </button>
         )}
 
-        {(effectiveIsOwner || canDo('viewReports') || canDo('viewAllOrders') || canDo('manageDepartments') || canDo('manageWorkers')) && (
+        {(effectiveIsOwner || canDo('viewActivityLog') || canDo('viewReports') || canDo('viewAllOrders') || canDo('manageDepartments') || canDo('manageWorkers')) && (
           <button
             type="button"
             onClick={() => setWorkspaceTab('activity')}
@@ -1057,7 +1064,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
         />
       )}
 
-      {workspaceTab === 'departments' && (effectiveIsOwner || canDo('manageDepartments')) && (
+      {workspaceTab === 'departments' && (effectiveIsOwner || canDo('viewDepartments') || canDo('manageDepartments')) && (
         <DepartmentsRoutingSection
           workers={workers}
           orders={orders}
@@ -1067,7 +1074,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
         />
       )}
 
-      {workspaceTab === 'workers' && (effectiveIsOwner || canDo('manageWorkers')) && (
+      {workspaceTab === 'workers' && (effectiveIsOwner || canDo('viewWorkers') || canDo('manageWorkers')) && (
         <WorkerPermissionsPanel
           workers={workers}
           canManageWorkers={effectiveIsOwner || canDo('manageWorkers')}
@@ -1076,11 +1083,11 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
         />
       )}
 
-      {workspaceTab === 'performance' && (effectiveIsOwner || canDo('viewReports')) && (
+      {workspaceTab === 'performance' && (effectiveIsOwner || canDo('viewPerformance') || canDo('viewReports')) && (
         <StaffOrderPerformancePanel currency={currency} orders={orders} workers={workers} />
       )}
 
-      {workspaceTab === 'activity' && (effectiveIsOwner || canDo('viewReports') || canDo('viewAllOrders') || canDo('manageDepartments') || canDo('manageWorkers')) && (
+      {workspaceTab === 'activity' && (effectiveIsOwner || canDo('viewActivityLog') || canDo('viewReports') || canDo('viewAllOrders') || canDo('manageDepartments') || canDo('manageWorkers')) && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
@@ -1183,6 +1190,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
             {(
               [
                 { id: 'all', label: 'All Orders', count: counts.all },
+                { id: 'customer_orders', label: 'Customer Orders', count: counts.customerOrders },
                 { id: 'my_orders', label: 'My Orders', count: counts.myOrders },
                 { id: 'assigned_to_me', label: 'Assigned to Me', count: counts.assignedToMe },
                 { id: 'my_department', label: 'Dept Queue', count: counts.myDept },
@@ -1314,6 +1322,15 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
                           </span>
                           <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold">
                             {getOrderTypeDisplayLabel(order)}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-black tracking-wide ${
+                              isCustomerOrder(order)
+                                ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {getOrderSourceLabel(order)}
                           </span>
                           {order.branchName && (
                             <span className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">

@@ -682,7 +682,7 @@ export const BrivuAuthService = {
     const ctx = StorageService.getActiveActorContext();
     const ap = ctx.allowedPages;
     const needsExtraPagesData = Boolean(
-      ap.stock || ap.sales || ap.qrHosting || ap.receipts || ap.customers || ap.expense || ap.debts || ap.report || ap.shoppingList
+      ap.stock || ap.sales || ap.services || ap.qrHosting || ap.receipts || ap.customers || ap.expense || ap.debts || ap.report || ap.shoppingList
     );
     if (needsExtraPagesData) {
       const pagesRes = await CloudflareService.fetchWorkerPagesData().catch(() => ({ success: false as const }));

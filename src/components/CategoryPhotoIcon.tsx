@@ -51,6 +51,7 @@ export type CategoryPhotoKind =
   | 'events'
   | 'hotel-menu'
   | 'hotel-rooms'
+  | 'hotel-services'
   | 'menu-photos'
   | 'image-qr'
   | 'staff'
@@ -114,6 +115,8 @@ const FallbackLucide: React.FC<{ kind: CategoryPhotoKind }> = ({ kind }) => {
     case 'hotel-menu':
     case 'hotel-rooms':
       return <BedDouble className={cls} />;
+    case 'hotel-services':
+      return <Wrench className={cls} />;
     case 'menu-photos':
       return <Utensils className={cls} />;
     case 'image-qr':
@@ -401,6 +404,34 @@ const renderDimensionalObjectSvg = (kind: CategoryPhotoKind): React.ReactElement
                 104
               </text>
             </g>
+          </g>
+        </svg>
+      );
+
+    case 'hotel-services':
+      return (
+        <svg viewBox="0 0 80 80" className="w-full h-full" aria-hidden="true">
+          <defs>
+            <linearGradient id="cphiPoolGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#0EA5E9" />
+              <stop offset="100%" stopColor="#0284C7" />
+            </linearGradient>
+            <linearGradient id="cphiDeckGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#FFFFFF" />
+              <stop offset="100%" stopColor="#E6ECF0" />
+            </linearGradient>
+            <filter id="cphiSvcShadow" x="-15%" y="-15%" width="130%" height="140%">
+              <feDropShadow dx="0" dy="3.5" stdDeviation="2.5" floodColor="#0F172A" floodOpacity="0.18" />
+            </filter>
+          </defs>
+          <g filter="url(#cphiSvcShadow)">
+            <rect x="11" y="16" width="58" height="48" rx="9" fill="url(#cphiDeckGrad)" stroke="#CBD5E1" strokeWidth="1" />
+            <rect x="16" y="34" width="48" height="24" rx="6" fill="url(#cphiPoolGrad)" />
+            <path d="M19 42C23 39 27 45 31 42C35 39 39 45 43 42C47 39 51 45 55 42C58 40 60 42 61 42" fill="none" stroke="#E0F2FE" strokeWidth="2.2" strokeLinecap="round" />
+            <path d="M19 50C23 47 27 53 31 50C35 47 39 53 43 50C47 47 51 53 55 50C58 48 60 50 61 50" fill="none" stroke="#BAE6FD" strokeWidth="2" strokeLinecap="round" />
+            <path d="M26 24C26 21.8 27.8 20 30 20H50C52.2 20 54 21.8 54 24V28H26V24Z" fill="#0E6A33" />
+            <rect x="33" y="14" width="14" height="6" rx="2.5" fill="#10B981" />
+            <circle cx="58" cy="24" r="4" fill="#F59E0B" />
           </g>
         </svg>
       );
