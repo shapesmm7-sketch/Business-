@@ -2844,19 +2844,32 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               )}
             </div>
 
-            {/* Dedicated QR Code & Box Editor Button Near QR Code */}
-            {canEditQr && (
-              <div className="mt-3.5 flex items-center justify-center">
+            {/* Dedicated QR Code & Box Editor / Customer Orders Buttons Near QR Code */}
+            <div className="mt-3.5 flex items-center justify-center gap-2 flex-wrap">
+              {canEditQr && (
                 <button
                   type="button"
                   onClick={() => setIsEditingQrColors(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-xs font-bold transition active:scale-95 shadow-xs"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-xs font-bold transition active:scale-95 shadow-xs cursor-pointer"
                 >
-                  <Palette className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <Palette className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>{t('qr_box_editor', business?.language) || 'QR Code & Box Editor'}</span>
                 </button>
-              </div>
-            )}
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (activePage) {
+                    CloudflareService.saveSingleQrPage(activePage, ownerEmail, { immediate: true }).catch(() => {});
+                  }
+                  onOpenCustomerView(activePage, 'menu');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition active:scale-95 shadow-xs cursor-pointer"
+              >
+                <Utensils className="w-3.5 h-3.5" />
+                <span>Customer Orders</span>
+              </button>
+            </div>
 
             {/* Direct URL Box */}
             <div className="mt-4 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs max-w-md mx-auto">

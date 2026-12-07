@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Scan,
   Lock,
+  Utensils,
 } from 'lucide-react';
 import { ActiveScreen, BusinessProfile, Receipt, InventoryTab, QrCategoryId } from '../types';
 import { t } from '../utils/i18n';
@@ -466,6 +467,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
         <ChevronRight className="w-5 h-5 text-white/90 shrink-0 group-hover:translate-x-0.5 transition-transform" />
       </button>
+
+
 
       {/* QUICK ACTIONS HEADER */}
       <div className="space-y-4 pt-1">
