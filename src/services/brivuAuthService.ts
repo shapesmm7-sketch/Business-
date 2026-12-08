@@ -473,6 +473,7 @@ export const BrivuAuthService = {
         const currentProf = StorageService.getProfile();
         StorageService.saveProfile({
           ...currentProf,
+          businessType: res.businessProfile.business_type || currentProf.businessType,
           name: res.businessProfile.business_name || currentProf.name || 'Brivu Business',
           phone: res.businessProfile.phone || currentProf.phone || '',
           address: res.businessProfile.address || currentProf.address || '',
@@ -599,6 +600,7 @@ export const BrivuAuthService = {
       const currentProf = StorageService.getProfile();
       StorageService.saveProfile({
         ...currentProf,
+        businessType: res.businessProfile.business_type || currentProf.businessType,
         name: res.businessProfile.business_name || currentProf.name || 'Brivu Business',
         phone: res.businessProfile.phone || currentProf.phone || '',
         address: res.businessProfile.address || currentProf.address || '',
@@ -682,7 +684,7 @@ export const BrivuAuthService = {
     const ctx = StorageService.getActiveActorContext();
     const ap = ctx.allowedPages;
     const needsExtraPagesData = Boolean(
-      ap.stock || ap.sales || ap.services || ap.qrHosting || ap.receipts || ap.customers || ap.expense || ap.debts || ap.report || ap.shoppingList
+      ap.stock || ap.sales || ap.services || ap.qrHosting || ap.receipts || ap.customers || ap.expense || ap.debts || ap.report || ap.shoppingList || ap.sectorWorkspace || ap.workers
     );
     if (needsExtraPagesData) {
       const pagesRes = await CloudflareService.fetchWorkerPagesData().catch(() => ({ success: false as const }));

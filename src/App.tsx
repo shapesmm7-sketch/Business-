@@ -541,11 +541,16 @@ export function App() {
         const emailFromUrl = (params.get('email') || params.get('u') || params.get('user') || '').toLowerCase().trim();
         const fetchId = qrPageId || 'default';
         const normFetchId = fetchId.toLowerCase();
-        const isWebsites = normFetchId.includes('website') || normFetchId.includes('web-hub');
-        const isSocials = !isWebsites && normFetchId.includes('social');
-        const isEvents = !isWebsites && !isSocials && normFetchId.includes('event');
-        const isRooms = !isWebsites && !isSocials && !isEvents && (normFetchId.includes('room') || tabParam === 'rooms' || tabParam === 'room');
-        const isBiz = !isWebsites && !isSocials && !isEvents && !isRooms;
+        const isCustomerOrders =
+          normFetchId.startsWith('customer-orders') ||
+          normFetchId.includes('customer_orders') ||
+          tabParam === 'customer-orders' ||
+          params.get('order') === '1';
+        const isWebsites = !isCustomerOrders && (normFetchId.includes('website') || normFetchId.includes('web-hub'));
+        const isSocials = !isCustomerOrders && !isWebsites && normFetchId.includes('social');
+        const isEvents = !isCustomerOrders && !isWebsites && !isSocials && normFetchId.includes('event');
+        const isRooms = !isCustomerOrders && !isWebsites && !isSocials && !isEvents && (normFetchId.includes('room') || tabParam === 'rooms' || tabParam === 'room');
+        const isBiz = !isCustomerOrders && !isWebsites && !isSocials && !isEvents && !isRooms;
 
         const initialSsrPage = (window as any).__INITIAL_QR_PAGE__;
         const initialSsrEmail = (initialSsrPage?.userEmail || initialSsrPage?.email || '').toLowerCase().trim();
@@ -569,10 +574,20 @@ export function App() {
           const nowIso = new Date().toISOString();
           return {
             id: fetchId,
-            title: isRooms ? 'Rooms & Prices' : 'Brivu Business',
-            tagline: 'Welcome to our official business page',
+            title: isCustomerOrders ? 'Customer Orders' : isRooms ? 'Rooms & Prices' : 'Brivu Business',
+            tagline: isCustomerOrders ? 'Order menu items, book rooms & request services' : 'Welcome to our official business page',
             description: '',
-            pageType: isRooms ? 'rooms_hub' : isEvents ? 'events_hub' : isSocials ? 'socials_hub' : isWebsites ? 'websites_hub' : 'menu',
+            pageType: isCustomerOrders
+              ? 'customer_orders'
+              : isRooms
+              ? 'rooms_hub'
+              : isEvents
+              ? 'events_hub'
+              : isSocials
+              ? 'socials_hub'
+              : isWebsites
+              ? 'websites_hub'
+              : 'menu',
             accentColor: '#059669',
             theme: 'emerald',
             phone: '',
@@ -581,6 +596,7 @@ export function App() {
             address: '',
             currency: 'UGX',
             allowWhatsAppOrdering: true,
+            allowCustomerOrdering: true,
             photos: [],
             menuCategories: ['All'],
             menuItems: [],
@@ -649,6 +665,13 @@ export function App() {
                     }
                   }
                   setActiveCustomerPage(QRHostingService.convertRoomsHubToHostedPage(rooms, profile));
+                  return true;
+                }
+              } else if (isCustomerOrders) {
+                const baseBiz = found || StorageService.getHostedQRPages()[0];
+                const rooms = StorageService.getRoomsQrItems();
+                if (baseBiz || rooms.length > 0 || profile?.name) {
+                  setActiveCustomerPage(QRHostingService.convertCustomerOrdersToHostedPage(profile, baseBiz, rooms));
                   return true;
                 }
               } else if (isBiz) {
@@ -784,6 +807,11 @@ export function App() {
                         finishWithPage(QRHostingService.convertRoomsHubToHostedPage(rooms, profile));
                         return;
                       }
+                    } else if (isCustomerOrders) {
+                      const bizPage = QRHostingService.convertBackupToHostedPage(bData);
+                      const rooms = Array.isArray(bData.roomsQrItems) ? bData.roomsQrItems : [];
+                      finishWithPage(QRHostingService.convertCustomerOrdersToHostedPage(profile, bizPage, rooms));
+                      return;
                     } else if (isBiz) {
                       const bizPage = QRHostingService.convertBackupToHostedPage(bData);
                       if (bizPage && hasMeaningfulQrData(bizPage)) {
@@ -832,10 +860,20 @@ export function App() {
           const nowIso = new Date().toISOString();
           const fallbackCleanPage: QRCodeHostedPage = {
             id: fetchId,
-            title: isRooms ? 'Rooms & Prices' : 'Brivu Business',
-            tagline: 'Welcome to our official business page',
+            title: isCustomerOrders ? 'Customer Orders' : isRooms ? 'Rooms & Prices' : 'Brivu Business',
+            tagline: isCustomerOrders ? 'Order menu items, book rooms & request services' : 'Welcome to our official business page',
             description: '',
-            pageType: isRooms ? 'rooms_hub' : isEvents ? 'events_hub' : isSocials ? 'socials_hub' : isWebsites ? 'websites_hub' : 'menu',
+            pageType: isCustomerOrders
+              ? 'customer_orders'
+              : isRooms
+              ? 'rooms_hub'
+              : isEvents
+              ? 'events_hub'
+              : isSocials
+              ? 'socials_hub'
+              : isWebsites
+              ? 'websites_hub'
+              : 'menu',
             accentColor: '#059669',
             theme: 'emerald',
             phone: '',
@@ -844,6 +882,7 @@ export function App() {
             address: '',
             currency: 'UGX',
             allowWhatsAppOrdering: true,
+            allowCustomerOrdering: true,
             photos: [],
             menuCategories: ['All'],
             menuItems: [],
@@ -1233,9 +1272,21 @@ export function App() {
       }
     };
 
+    const handleOpenOrdersRooms = () => {
+      try {
+        sessionStorage.setItem('brivu_orders_target_workspace_tab', 'rooms');
+      } catch {}
+      handleNavigateToInventory('orders', false, 'products');
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('brivu_open_orders_rooms'));
+      }, 60);
+    };
+
     window.addEventListener('brivu_navigate_alert', handleAlertNavigate);
+    window.addEventListener('brivu_navigate_orders_rooms', handleOpenOrdersRooms);
     return () => {
       window.removeEventListener('brivu_navigate_alert', handleAlertNavigate);
+      window.removeEventListener('brivu_navigate_orders_rooms', handleOpenOrdersRooms);
     };
   }, []);
 
@@ -2162,6 +2213,7 @@ export function App() {
             entryOrigin={inventoryEntryOrigin}
             resetTick={inventoryNavKey}
             onNavigateHome={() => handleNavigate('home')}
+            onNavigateUpgrade={() => handleNavigate('upgrade')}
             onCategoryChange={setInventoryCategory}
             onCreateReceiptWithItem={(item) => {
               const draftReceipt: Partial<Receipt> = {

@@ -140,6 +140,7 @@ const STORAGE_KEYS = {
   CLOUDFLARE: 'quickreceipt_cloudflare_config_v1',
   DELETED_RECEIPTS: 'quickreceipt_deleted_receipt_ids_v1',
   DELETED_EVENTS_QR: 'quickreceipt_deleted_events_qr_v1',
+  DELETED_ROOMS: 'brivu_deleted_rooms_v1',
   DELETED_QR_ASSETS: 'quickreceipt_deleted_qr_assets_v1',
   INITIAL_PROFILE_SETUP_DONE: 'quickreceipt_initial_profile_setup_done_v1',
   INSTALL_DATE: 'quickreceipt_install_date_v1',
@@ -358,6 +359,10 @@ function emitAutoCloudSyncIfNeeded(key: string): void {
   try {
     const sub = readFromStorage<UserSubscription | null>(STORAGE_KEYS.SUBSCRIPTION, null);
     const authUser = readFromStorage<BrivuUser | null>(STORAGE_KEYS.AUTH_USER, null);
+    if (authUser?.isWorkerSession) {
+      window.dispatchEvent(new CustomEvent('brivu_auto_cloud_sync_request'));
+      return;
+    }
     const isAdmin = isAdminLifetimeEmail(authUser?.email);
     const tier = resolveEffectivePlanTier(sub, isAdmin);
     const entitlements = getPlanEntitlements(tier, isAdmin);
@@ -1434,6 +1439,7 @@ export const StorageService = {
       eventsQrItems: this.getEventsQrItems(),
       deletedEventIds: this.getDeletedEventIds(),
       roomsQrItems: this.getRoomsQrItems(),
+      deletedRoomIds: this.getDeletedRoomIds(),
       sectorRecords: this.getSectorRecords(),
       guestVisits: this.getGuestVisits(),
       guestRoomAssignments: this.getGuestRoomAssignments(),
@@ -2362,15 +2368,41 @@ export const StorageService = {
         writeToStorage(STORAGE_KEYS.EVENTS_QR, filteredLocalEvents);
       }
 
-      const incomingRoomsItems = [
+      if (Array.isArray((backupData as any).deletedRoomIds) && (backupData as any).deletedRoomIds.length > 0) {
+        const mergedDeletedRooms = Array.from(
+          new Set(
+            [
+              ...(replaceExisting ? [] : this.getDeletedRoomIds().map((s) => String(s).trim().toLowerCase())),
+              ...(backupData as any).deletedRoomIds.map((s: any) => String(s || '').trim().toLowerCase()),
+            ].filter(Boolean)
+          )
+        ).slice(-500);
+        writeToStorage(STORAGE_KEYS.DELETED_ROOMS, mergedDeletedRooms);
+      } else if (replaceExisting) {
+        writeToStorage(STORAGE_KEYS.DELETED_ROOMS, []);
+      }
+
+      const deletedRoomIdSet = new Set(
+        this.getDeletedRoomIds().map((s) => String(s).trim().toLowerCase())
+      );
+      const rawIncomingRoomsItems = [
         ...(Array.isArray(backupData.roomsQrItems) ? backupData.roomsQrItems : []),
         ...extractedRoomsFromPages,
       ];
+      const incomingRoomsItems = rawIncomingRoomsItems.filter(
+        (rm: any) => rm && rm.id && !deletedRoomIdSet.has(String(rm.id).trim().toLowerCase())
+      );
       if (incomingRoomsItems.length > 0) {
-        writeToStorage(
-          STORAGE_KEYS.ROOMS_QR,
-          mergeByIdPreservingLocalNonMatching(this.getRoomsQrItems(), incomingRoomsItems, replaceExisting)
-        );
+        const mergedRooms = mergeByIdPreservingLocalNonMatching(this.getRoomsQrItems(), incomingRoomsItems, replaceExisting)
+          .filter((rm: any) => rm && rm.id && !deletedRoomIdSet.has(String(rm.id).trim().toLowerCase()));
+        writeToStorage(STORAGE_KEYS.ROOMS_QR, mergedRooms);
+      } else if (deletedRoomIdSet.size > 0 || (replaceExisting && Array.isArray(backupData.roomsQrItems))) {
+        const filteredLocalQrRooms = replaceExisting
+          ? []
+          : this.getRoomsQrItems().filter(
+              (rm: any) => rm && rm.id && !deletedRoomIdSet.has(String(rm.id).trim().toLowerCase())
+            );
+        writeToStorage(STORAGE_KEYS.ROOMS_QR, filteredLocalQrRooms);
       }
 
       if (Array.isArray(backupData.sectorRecords) && backupData.sectorRecords.length > 0) {
@@ -2443,10 +2475,30 @@ export const StorageService = {
         );
       }
       if (Array.isArray(backupData.businessRooms) && backupData.businessRooms.length > 0) {
-        writeToStorage(
-          STORAGE_KEYS.BUSINESS_ROOMS,
-          mergeByIdPreservingLocalNonMatching(this.getBusinessRooms(), backupData.businessRooms, replaceExisting)
-        );
+        const filteredIncomingBizRooms = backupData.businessRooms.filter((rm: any) => {
+          if (!rm || !rm.id) return false;
+          const ids = [rm.id, rm.linkedQrRoomId, rm.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+          return !ids.some((id) => deletedRoomIdSet.has(id));
+        });
+        const mergedBizRooms = mergeByIdPreservingLocalNonMatching(
+          this.getBusinessRooms(),
+          filteredIncomingBizRooms,
+          replaceExisting
+        ).filter((rm: any) => {
+          if (!rm || !rm.id) return false;
+          const ids = [rm.id, rm.linkedQrRoomId, rm.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+          return !ids.some((id) => deletedRoomIdSet.has(id));
+        });
+        writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, mergedBizRooms);
+      } else if (deletedRoomIdSet.size > 0 || (replaceExisting && Array.isArray(backupData.businessRooms))) {
+        const filteredLocalBizRooms = replaceExisting
+          ? []
+          : (readFromStorage<BusinessRoom[]>(STORAGE_KEYS.BUSINESS_ROOMS, []) || []).filter((rm: any) => {
+              if (!rm || !rm.id) return false;
+              const ids = [rm.id, rm.linkedQrRoomId, rm.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+              return !ids.some((id) => deletedRoomIdSet.has(id));
+            });
+        writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, filteredLocalBizRooms);
       }
       if (Array.isArray(backupData.orderNotifications) && backupData.orderNotifications.length > 0) {
         writeToStorage(
@@ -3942,8 +3994,40 @@ export const StorageService = {
     return readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []);
   },
 
-  saveWorkers(workers: BusinessWorker[]): boolean {
-    const ok = writeToStorage(STORAGE_KEYS.WORKERS, workers);
+  saveWorkers(incoming: BusinessWorker[]): boolean {
+    const existing = this.getWorkers();
+    const existingMap = new Map(existing.map((w) => [w.id, w]));
+    const merged = incoming.map((rawInc) => {
+      const inc = rawInc as any;
+      const prev = existingMap.get(inc.id) as any;
+      if (!prev) return inc;
+      return {
+        ...inc,
+        orderPermissions: {
+          ...(inc.orderPermissions || {}),
+          ...(prev.orderPermissions || {}),
+        },
+        allowedPages: {
+          ...(inc.allowedPages || {}),
+          ...(prev.allowedPages || {}),
+        },
+        qrPermissions: {
+          ...(inc.qrPermissions || {}),
+          ...(prev.qrPermissions || {}),
+        },
+        guestPermissions: {
+          ...(inc.guestPermissions || {}),
+          ...(prev.guestPermissions || {}),
+        },
+      };
+    });
+    const incomingIds = new Set(incoming.map((w) => w.id));
+    for (const p of existing) {
+      if (!incomingIds.has(p.id)) {
+        merged.push(p);
+      }
+    }
+    const ok = writeToStorage(STORAGE_KEYS.WORKERS, merged);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
     }
@@ -5019,21 +5103,53 @@ export const StorageService = {
   },
 
   // --- ROOMS & PRICES QR ITEMS ---
+  getDeletedRoomIds(): string[] {
+    const raw = readFromStorage<string[]>(STORAGE_KEYS.DELETED_ROOMS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  addDeletedRoomIds(ids: string[]): void {
+    const cleaned = (ids || []).map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+    if (cleaned.length === 0) return;
+    const current = new Set(this.getDeletedRoomIds().map((x) => String(x || '').trim().toLowerCase()).filter(Boolean));
+    for (const id of cleaned) current.add(id);
+    writeToStorage(STORAGE_KEYS.DELETED_ROOMS, Array.from(current).slice(-500));
+  },
+
+  removeDeletedRoomIds(ids: string[]): void {
+    const toRemove = new Set((ids || []).map((x) => String(x || '').trim().toLowerCase()).filter(Boolean));
+    if (toRemove.size === 0) return;
+    const current = this.getDeletedRoomIds();
+    const next = current.filter((x) => !toRemove.has(String(x || '').trim().toLowerCase()));
+    if (next.length !== current.length) {
+      writeToStorage(STORAGE_KEYS.DELETED_ROOMS, next);
+    }
+  },
+
   getRoomsQrItems(): RoomQrItem[] {
     const raw = readFromStorage<RoomQrItem[]>(STORAGE_KEYS.ROOMS_QR, []);
+    const deletedSet = new Set(this.getDeletedRoomIds().map((x) => String(x || '').trim().toLowerCase()));
     return (raw || []).filter(
       (item) =>
         item &&
+        item.id &&
+        !deletedSet.has(String(item.id).trim().toLowerCase()) &&
         !item.id.includes('default') &&
         !item.id.includes('sample')
     );
   },
 
   saveRoomsQrItemsLocalOnly(items: RoomQrItem[]): boolean {
+    if (Array.isArray(items) && items.length > 0) {
+      this.removeDeletedRoomIds(items.map((it) => String(it?.id || '')).filter(Boolean));
+    }
     return writeToStorage(STORAGE_KEYS.ROOMS_QR, items);
   },
 
   saveRoomsQrItems(items: RoomQrItem[]): boolean {
+    if (Array.isArray(items) && items.length > 0) {
+      this.removeDeletedRoomIds(items.map((it) => String(it?.id || '')).filter(Boolean));
+    }
     const success = writeToStorage(STORAGE_KEYS.ROOMS_QR, items);
     if (success) {
       try {
@@ -5388,6 +5504,7 @@ export const StorageService = {
     worker?: BusinessWorker;
   } {
     const authUser = this.getAuthUser();
+    const profile = this.getProfile();
     if (authUser?.isWorkerSession && authUser.workerId) {
       const liveWorker = this.getWorkers().find((w) => w.id === authUser.workerId);
       const perms: StaffOrderPermissions = liveWorker?.orderPermissions
@@ -5395,7 +5512,7 @@ export const StorageService = {
         : authUser.workerPermissions
         ? { ...DEFAULT_STAFF_ORDER_PERMISSIONS, ...authUser.workerPermissions }
         : { ...DEFAULT_STAFF_ORDER_PERMISSIONS };
-      const allowedPages = resolveWorkerAllowedPages(liveWorker, authUser);
+      const allowedPages = resolveWorkerAllowedPages(liveWorker, authUser, profile?.businessType);
       const qrPermissions = resolveWorkerQrPermissions(liveWorker, authUser);
       return {
         isOwner: false,
@@ -5411,7 +5528,6 @@ export const StorageService = {
         worker: liveWorker,
       };
     }
-    const profile = this.getProfile();
     return {
       isOwner: true,
       actorId: 'owner',
@@ -5450,83 +5566,208 @@ export const StorageService = {
   applyWorkerPagesData(pagesData: Record<string, any>): void {
     if (!pagesData || typeof pagesData !== 'object') return;
     let updated = false;
+    let sectorUpdated = false;
     if (Array.isArray(pagesData.inventoryProducts)) {
-      writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, pagesData.inventoryProducts);
+      writeRawToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, pagesData.inventoryProducts);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.productCategories)) {
+      writeRawToStorage(STORAGE_KEYS.PRODUCT_CATEGORIES, pagesData.productCategories);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.suppliers)) {
+      writeRawToStorage(STORAGE_KEYS.SUPPLIERS, pagesData.suppliers);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.stockPurchases)) {
+      writeRawToStorage(STORAGE_KEYS.STOCK_PURCHASES, pagesData.stockPurchases);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.stockMovements)) {
+      writeRawToStorage(STORAGE_KEYS.STOCK_MOVEMENTS, pagesData.stockMovements);
       updated = true;
     }
     if (Array.isArray(pagesData.inventorySales)) {
-      writeToStorage(STORAGE_KEYS.INVENTORY_SALES, pagesData.inventorySales);
+      writeRawToStorage(STORAGE_KEYS.INVENTORY_SALES, pagesData.inventorySales);
       updated = true;
     }
     if (Array.isArray(pagesData.inventoryExpenses)) {
-      writeToStorage(STORAGE_KEYS.INVENTORY_EXPENSES, pagesData.inventoryExpenses);
+      writeRawToStorage(STORAGE_KEYS.INVENTORY_EXPENSES, pagesData.inventoryExpenses);
       updated = true;
     }
     if (Array.isArray(pagesData.inventoryDebts)) {
-      writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, pagesData.inventoryDebts);
+      writeRawToStorage(STORAGE_KEYS.INVENTORY_DEBTS, pagesData.inventoryDebts);
       updated = true;
     }
     if (Array.isArray(pagesData.shoppingListItems)) {
-      writeToStorage(STORAGE_KEYS.SHOPPING_LIST, pagesData.shoppingListItems);
+      writeRawToStorage(STORAGE_KEYS.SHOPPING_LIST, pagesData.shoppingListItems);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.shoppingCategories)) {
+      writeRawToStorage(STORAGE_KEYS.SHOPPING_CATEGORIES, pagesData.shoppingCategories);
       updated = true;
     }
     if (Array.isArray(pagesData.receipts)) {
-      writeToStorage(STORAGE_KEYS.RECEIPTS, pagesData.receipts);
+      writeRawToStorage(STORAGE_KEYS.RECEIPTS, pagesData.receipts);
       updated = true;
     }
     if (Array.isArray(pagesData.customers)) {
-      writeToStorage(STORAGE_KEYS.CUSTOMERS, pagesData.customers);
+      writeRawToStorage(STORAGE_KEYS.CUSTOMERS, pagesData.customers);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.agents)) {
+      writeRawToStorage(STORAGE_KEYS.AGENTS, pagesData.agents);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.agentLedger)) {
+      writeRawToStorage(STORAGE_KEYS.AGENT_LEDGER, pagesData.agentLedger);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.sectorRecords)) {
+      writeRawToStorage(STORAGE_KEYS.SECTOR_RECORDS, pagesData.sectorRecords);
+      updated = true;
+      sectorUpdated = true;
+    }
+    if (Array.isArray(pagesData.schoolTerms)) {
+      writeRawToStorage(STORAGE_KEYS.SCHOOL_TERMS, pagesData.schoolTerms);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.workers)) {
+      writeRawToStorage(STORAGE_KEYS.WORKERS, pagesData.workers);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.staffAttendance)) {
+      writeRawToStorage(STORAGE_KEYS.STAFF_ATTENDANCE, pagesData.staffAttendance);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.staffLosses)) {
+      writeRawToStorage(STORAGE_KEYS.STAFF_LOSSES, pagesData.staffLosses);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.staffSales)) {
+      writeRawToStorage(STORAGE_KEYS.STAFF_SALES, pagesData.staffSales);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.staffIncidents)) {
+      writeRawToStorage(STORAGE_KEYS.STAFF_INCIDENTS, pagesData.staffIncidents);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.staffDuties)) {
+      writeRawToStorage(STORAGE_KEYS.STAFF_DUTIES, pagesData.staffDuties);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.staffSalaryPayments)) {
+      writeRawToStorage(STORAGE_KEYS.STAFF_SALARY_PAYMENTS, pagesData.staffSalaryPayments);
       updated = true;
     }
     if (Array.isArray(pagesData.guestVisits)) {
-      writeToStorage(STORAGE_KEYS.GUEST_VISITS, pagesData.guestVisits);
+      writeRawToStorage(STORAGE_KEYS.GUEST_VISITS, pagesData.guestVisits);
       updated = true;
     }
     if (Array.isArray(pagesData.guestRoomAssignments)) {
-      writeToStorage(STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS, pagesData.guestRoomAssignments);
+      writeRawToStorage(STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS, pagesData.guestRoomAssignments);
       updated = true;
     }
     if (Array.isArray(pagesData.guestAmenities)) {
-      writeToStorage(STORAGE_KEYS.GUEST_AMENITIES, pagesData.guestAmenities);
+      writeRawToStorage(STORAGE_KEYS.GUEST_AMENITIES, pagesData.guestAmenities);
       updated = true;
     }
     if (Array.isArray(pagesData.guestRequests)) {
-      writeToStorage(STORAGE_KEYS.GUEST_REQUESTS, pagesData.guestRequests);
+      writeRawToStorage(STORAGE_KEYS.GUEST_REQUESTS, pagesData.guestRequests);
       updated = true;
     }
     if (Array.isArray(pagesData.qrHostedPages)) {
-      writeToStorage(STORAGE_KEYS.QR_HOSTED_PAGES, pagesData.qrHostedPages);
+      writeRawToStorage(STORAGE_KEYS.QR_HOSTED_PAGES, pagesData.qrHostedPages);
       updated = true;
     }
     if (Array.isArray(pagesData.eventsQrItems)) {
-      writeToStorage(STORAGE_KEYS.EVENTS_QR, pagesData.eventsQrItems);
+      writeRawToStorage(STORAGE_KEYS.EVENTS_QR, pagesData.eventsQrItems);
       updated = true;
     }
     if (Array.isArray(pagesData.roomsQrItems)) {
-      writeToStorage(STORAGE_KEYS.ROOMS_QR, pagesData.roomsQrItems);
+      writeRawToStorage(STORAGE_KEYS.ROOMS_QR, pagesData.roomsQrItems);
       updated = true;
     }
     if (Array.isArray(pagesData.websitesQrItems)) {
-      writeToStorage(STORAGE_KEYS.WEBSITES_QR, pagesData.websitesQrItems);
+      writeRawToStorage(STORAGE_KEYS.WEBSITES_QR, pagesData.websitesQrItems);
       updated = true;
     }
     if (Array.isArray(pagesData.socialsQrItems)) {
-      writeToStorage(STORAGE_KEYS.SOCIALS_QR, pagesData.socialsQrItems);
+      writeRawToStorage(STORAGE_KEYS.SOCIALS_QR, pagesData.socialsQrItems);
       updated = true;
     }
     if (Array.isArray(pagesData.hotelFacilities)) {
-      writeToStorage(STORAGE_KEYS.HOTEL_FACILITIES, pagesData.hotelFacilities);
+      writeRawToStorage(STORAGE_KEYS.HOTEL_FACILITIES, pagesData.hotelFacilities);
       updated = true;
     }
     if (Array.isArray(pagesData.facilityUsages)) {
-      writeToStorage(STORAGE_KEYS.FACILITY_USAGES, pagesData.facilityUsages);
+      writeRawToStorage(STORAGE_KEYS.FACILITY_USAGES, pagesData.facilityUsages);
       updated = true;
     }
     if (updated && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+      if (sectorUpdated) {
+        window.dispatchEvent(new CustomEvent('brivu_sector_records_changed'));
+      }
       window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
     }
+  },
+
+  buildWorkerPagesSyncPayload(allowedPages: WorkerAllowedPages): Record<string, any> {
+    const payload: Record<string, any> = {};
+    if (allowedPages.stock || allowedPages.sales || allowedPages.receipts) {
+      payload.inventoryProducts = readFromStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, []);
+      payload.productCategories = readFromStorage(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
+      payload.stockMovements = readFromStorage(STORAGE_KEYS.STOCK_MOVEMENTS, []);
+    }
+    if (allowedPages.stock) {
+      payload.suppliers = readFromStorage(STORAGE_KEYS.SUPPLIERS, []);
+      payload.stockPurchases = readFromStorage(STORAGE_KEYS.STOCK_PURCHASES, []);
+    }
+    if (allowedPages.sales || allowedPages.report) {
+      payload.inventorySales = readFromStorage(STORAGE_KEYS.INVENTORY_SALES, []);
+    }
+    if (allowedPages.expense || allowedPages.report) {
+      payload.inventoryExpenses = readFromStorage(STORAGE_KEYS.INVENTORY_EXPENSES, []);
+    }
+    if (allowedPages.debts || allowedPages.report) {
+      payload.inventoryDebts = readFromStorage(STORAGE_KEYS.INVENTORY_DEBTS, []);
+      payload.schoolTerms = readFromStorage(STORAGE_KEYS.SCHOOL_TERMS, []);
+    }
+    if (allowedPages.shoppingList) {
+      payload.shoppingListItems = readFromStorage(STORAGE_KEYS.SHOPPING_LIST, []);
+      payload.shoppingCategories = readFromStorage(STORAGE_KEYS.SHOPPING_CATEGORIES, []);
+    }
+    if (allowedPages.receipts) {
+      payload.receipts = readFromStorage(STORAGE_KEYS.RECEIPTS, []);
+      payload.deletedReceiptIds = readFromStorage(STORAGE_KEYS.DELETED_RECEIPTS, []);
+    }
+    if (allowedPages.customers) {
+      payload.customers = readFromStorage(STORAGE_KEYS.CUSTOMERS, []);
+      payload.agents = readFromStorage(STORAGE_KEYS.AGENTS, []);
+      payload.agentLedger = readFromStorage(STORAGE_KEYS.AGENT_LEDGER, []);
+    }
+    if (allowedPages.sectorWorkspace) {
+      payload.sectorRecords = readFromStorage(STORAGE_KEYS.SECTOR_RECORDS, []);
+    }
+    if (allowedPages.workers) {
+      payload.workers = readFromStorage(STORAGE_KEYS.WORKERS, []);
+      payload.staffAttendance = readFromStorage(STORAGE_KEYS.STAFF_ATTENDANCE, []);
+      payload.staffLosses = readFromStorage(STORAGE_KEYS.STAFF_LOSSES, []);
+      payload.staffSales = readFromStorage(STORAGE_KEYS.STAFF_SALES, []);
+      payload.staffIncidents = readFromStorage(STORAGE_KEYS.STAFF_INCIDENTS, []);
+      payload.staffDuties = readFromStorage(STORAGE_KEYS.STAFF_DUTIES, []);
+      payload.staffSalaryPayments = readFromStorage(STORAGE_KEYS.STAFF_SALARY_PAYMENTS, []);
+    }
+    if (allowedPages.qrHosting) {
+      payload.qrHostedPages = readFromStorage(STORAGE_KEYS.QR_HOSTED_PAGES, []);
+      payload.eventsQrItems = readFromStorage(STORAGE_KEYS.EVENTS_QR, []);
+      payload.roomsQrItems = readFromStorage(STORAGE_KEYS.ROOMS_QR, []);
+      payload.websitesQrItems = readFromStorage(STORAGE_KEYS.WEBSITES_QR, []);
+      payload.socialsQrItems = readFromStorage(STORAGE_KEYS.SOCIALS_QR, []);
+    }
+    return payload;
   },
 
   getBranches(): BusinessBranch[] {
@@ -5802,38 +6043,429 @@ export const StorageService = {
   },
 
   getBusinessRooms(): BusinessRoom[] {
+    const deletedSet = new Set(this.getDeletedRoomIds().map((x) => String(x || '').trim().toLowerCase()));
     const raw = readFromStorage<BusinessRoom[]>(STORAGE_KEYS.BUSINESS_ROOMS, []);
     if (Array.isArray(raw) && raw.length > 0) {
-      return raw;
+      const filtered = raw.filter((rm) => {
+        if (!rm || !rm.id) return false;
+        const ids = [rm.id, rm.linkedQrRoomId, rm.qrRoomId]
+          .map((x) => String(x || '').trim().toLowerCase())
+          .filter(Boolean);
+        return !ids.some((id) => deletedSet.has(id));
+      });
+      if (filtered.length !== raw.length) {
+        writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, filtered);
+      }
+      return filtered;
     }
     // Bootstrap seamlessly from any existing Rooms QR items if user already configured rooms
     const qrRooms = this.getRoomsQrItems();
     if (qrRooms.length > 0) {
       const now = new Date().toISOString();
-      const mapped: BusinessRoom[] = qrRooms.map((qr) => ({
-        id: qr.id,
-        roomNumber: qr.name.replace(/^room\s+/i, '').trim() || qr.name,
-        name: qr.name,
-        roomType: qr.roomType || 'Standard',
-        overnightPrice: Number(qr.price) || 0,
-        shortStayPrice: Number(qr.shortStayPrice) || Math.round((Number(qr.price) || 0) * 0.5),
-        shortStayDurationHours: 4,
-        occupancy: qr.occupancy || '2 Guests',
-        amenities: Array.isArray(qr.amenities) ? qr.amenities : [],
-        photos: Array.isArray(qr.photos) ? qr.photos : [],
-        description: qr.description,
-        isAvailable: qr.isAvailable !== false,
-        linkedQrRoomId: qr.id,
-        createdAt: qr.createdAt || now,
-        updatedAt: now,
-      }));
+      const mapped: BusinessRoom[] = qrRooms.map((qr) => {
+        const nightly = Number((qr as any).pricePerNight ?? (qr as any).price ?? 0) || 0;
+        return {
+          id: qr.id,
+          roomNumber: qr.name.replace(/^room\s+/i, '').trim() || qr.name,
+          name: qr.name,
+          roomType: qr.bedType || 'Standard',
+          overnightPrice: nightly,
+          shortStayPrice: Math.round(nightly * 0.5),
+          shortStayDurationHours: 4,
+          occupancy: qr.occupancy || '2 Guests',
+          bedType: qr.bedType,
+          amenities: Array.isArray(qr.amenities) ? qr.amenities : [],
+          photos: Array.isArray(qr.photos) ? qr.photos.filter(Boolean) : [],
+          description: qr.description,
+          isAvailable: qr.isAvailable !== false,
+          qrRoomId: qr.id,
+          linkedQrRoomId: qr.id,
+          createdAt: qr.createdAt || now,
+          updatedAt: now,
+        };
+      });
       writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, mapped);
       return mapped;
     }
     return [];
   },
 
+  mergeIncomingBusinessRoomsFromD1(incomingRooms: BusinessRoom[]): BusinessRoom[] {
+    const deletedSet = new Set(this.getDeletedRoomIds().map((x) => String(x || '').trim().toLowerCase()));
+    const local = this.getBusinessRooms();
+    const byId = new Map<string, BusinessRoom>();
+    for (const rm of local) {
+      if (rm?.id) byId.set(rm.id, rm);
+    }
+
+    for (const inc of incomingRooms || []) {
+      if (!inc || !inc.id) continue;
+      const incIds = [inc.id, inc.linkedQrRoomId, inc.qrRoomId]
+        .map((x) => String(x || '').trim().toLowerCase())
+        .filter(Boolean);
+      if (incIds.some((id) => deletedSet.has(id))) continue;
+
+      const prev = byId.get(inc.id);
+      if (!prev) {
+        byId.set(inc.id, inc);
+      } else {
+        const prevTs = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+        const incTs = inc.updatedAt ? new Date(inc.updatedAt).getTime() : 0;
+        const prevPhotos = Array.isArray(prev.photos) ? prev.photos.filter(Boolean) : [];
+        const incPhotos = Array.isArray(inc.photos) ? inc.photos.filter(Boolean) : [];
+        if (prevTs > incTs) {
+          byId.set(inc.id, {
+            ...inc,
+            ...prev,
+            photos: prevPhotos.length > 0 ? prevPhotos : incPhotos,
+            overnightPrice: prev.overnightPrice > 0 ? prev.overnightPrice : Number(inc.overnightPrice || 0),
+          });
+        } else {
+          byId.set(inc.id, {
+            ...prev,
+            ...inc,
+            photos: incPhotos.length > 0 ? incPhotos : prevPhotos,
+            overnightPrice: Number(inc.overnightPrice || 0) > 0 ? Number(inc.overnightPrice || 0) : prev.overnightPrice,
+            shortStayPrice: Number(inc.shortStayPrice || 0) > 0 ? Number(inc.shortStayPrice || 0) : prev.shortStayPrice,
+          });
+        }
+      }
+    }
+
+    const merged = Array.from(byId.values());
+    writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, merged);
+    return merged;
+  },
+
+  syncQrRoomToBusinessRooms(qr: RoomQrItem): BusinessRoom {
+    const raw = readFromStorage<BusinessRoom[]>(STORAGE_KEYS.BUSINESS_ROOMS, []);
+    const list = Array.isArray(raw) ? [...raw] : [];
+    const qrNameNorm = String(qr.name || '').trim().toLowerCase();
+    const qrNumNorm = qrNameNorm.replace(/^room\s+/i, '').trim();
+    const nightly = Number((qr as any).pricePerNight ?? (qr as any).price ?? 0) || 0;
+    const now = new Date().toISOString();
+
+    const idx = list.findIndex(
+      (r) =>
+        r.id === qr.id ||
+        r.linkedQrRoomId === qr.id ||
+        r.qrRoomId === qr.id ||
+        (qrNameNorm && r.name.trim().toLowerCase() === qrNameNorm) ||
+        (qrNumNorm && r.roomNumber.replace(/^room\s+/i, '').trim().toLowerCase() === qrNumNorm)
+    );
+
+    const existing = idx >= 0 ? list[idx] : undefined;
+    this.removeDeletedRoomIds(
+      [qr.id, existing?.id || '', existing?.linkedQrRoomId || '', existing?.qrRoomId || ''].filter(Boolean)
+    );
+
+    const synced: BusinessRoom = {
+      id: existing?.id || qr.id,
+      roomNumber: existing?.roomNumber || (qr.name.replace(/^room\s+/i, '').trim() || qr.name),
+      name: qr.name || existing?.name || 'Room',
+      roomType: qr.bedType || existing?.roomType || 'Standard',
+      branchId: existing?.branchId,
+      branchName: existing?.branchName,
+      description: qr.description ?? existing?.description,
+      photos: Array.isArray(qr.photos) ? qr.photos.filter(Boolean) : (existing?.photos || []),
+      overnightPrice: nightly > 0 ? nightly : (existing?.overnightPrice || 0),
+      shortStayPrice:
+        existing && existing.shortStayPrice > 0
+          ? existing.shortStayPrice
+          : Math.round((nightly > 0 ? nightly : existing?.overnightPrice || 0) * 0.5),
+      shortStayDurationHours: existing?.shortStayDurationHours || 4,
+      hourlyPrice: existing?.hourlyPrice,
+      occupancy: qr.occupancy || existing?.occupancy || '2 Guests',
+      bedType: qr.bedType || existing?.bedType,
+      amenities: Array.isArray(qr.amenities) ? qr.amenities : (existing?.amenities || []),
+      isAvailable: qr.isAvailable !== false,
+      qrRoomId: qr.id,
+      linkedQrRoomId: qr.id,
+      createdAt: existing?.createdAt || qr.createdAt || now,
+      updatedAt: now,
+    };
+
+    const next = idx >= 0 ? list.map((r, i) => (i === idx ? synced : r)) : [synced, ...list];
+    writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+    }
+    return synced;
+  },
+
+  syncBusinessRoomToQrRooms(room: BusinessRoom): RoomQrItem[] {
+    const profile = this.getProfile();
+    const list = [...this.getRoomsQrItems()];
+    const rmNameNorm = String(room.name || '').trim().toLowerCase();
+    const rmNumNorm = String(room.roomNumber || '').replace(/^room\s+/i, '').trim().toLowerCase();
+
+    const idx = list.findIndex(
+      (qr) =>
+        qr.id === room.linkedQrRoomId ||
+        qr.id === room.qrRoomId ||
+        qr.id === room.id ||
+        (rmNameNorm && qr.name.trim().toLowerCase() === rmNameNorm) ||
+        (rmNumNorm && qr.name.replace(/^room\s+/i, '').trim().toLowerCase() === rmNumNorm)
+    );
+
+    const existing = idx >= 0 ? list[idx] : undefined;
+    const syncedQr: RoomQrItem = {
+      id: existing?.id || room.linkedQrRoomId || room.qrRoomId || room.id,
+      name: room.name || `Room ${room.roomNumber}`,
+      pricePerNight: Number(room.overnightPrice || existing?.pricePerNight || 0),
+      currency: existing?.currency || profile.currency || 'UGX',
+      occupancy: room.occupancy || existing?.occupancy || '2 Guests',
+      bedType: room.bedType || (room.roomType !== 'Standard' ? room.roomType : existing?.bedType),
+      amenities: Array.isArray(room.amenities) ? room.amenities : (existing?.amenities || []),
+      description: room.description ?? existing?.description,
+      photos: Array.isArray(room.photos) ? room.photos.filter(Boolean) : (existing?.photos || []),
+      isAvailable: room.isAvailable !== false,
+      whatsappPhone: existing?.whatsappPhone || (profile.whatsapp || profile.phone || undefined),
+      ctaText: existing?.ctaText || 'Book',
+      darkColor: existing?.darkColor || '#059669',
+      lightColor: existing?.lightColor || '#ffffff',
+      eyeColor: existing?.eyeColor || '#047857',
+      boxBgColor: existing?.boxBgColor,
+      boxBorderColor: existing?.boxBorderColor,
+      createdAt: existing?.createdAt || room.createdAt || new Date().toISOString(),
+    };
+
+    this.removeDeletedRoomIds(
+      [room.id, room.linkedQrRoomId || '', room.qrRoomId || '', syncedQr.id].filter(Boolean)
+    );
+
+    const next = idx >= 0 ? list.map((q, i) => (i === idx ? syncedQr : q)) : [syncedQr, ...list];
+    writeToStorage(STORAGE_KEYS.ROOMS_QR, next);
+
+    // Ensure BusinessRoom holds linkedQrRoomId
+    if (room.linkedQrRoomId !== syncedQr.id || room.qrRoomId !== syncedQr.id) {
+      const bizRooms = readFromStorage<BusinessRoom[]>(STORAGE_KEYS.BUSINESS_ROOMS, []);
+      if (Array.isArray(bizRooms)) {
+        const updatedBiz = bizRooms.map((b) =>
+          b.id === room.id ? { ...b, qrRoomId: syncedQr.id, linkedQrRoomId: syncedQr.id } : b
+        );
+        writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, updatedBiz);
+      }
+    }
+    return next;
+  },
+
+  removeSyncedQrAndBusinessRoom(targetId: string): {
+    remainingQrRooms: RoomQrItem[];
+    remainingBusinessRooms: BusinessRoom[];
+    deletedIds: string[];
+  } {
+    const cleanTarget = String(targetId || '').trim();
+    const cleanTargetLower = cleanTarget.toLowerCase();
+    const qrList = readFromStorage<RoomQrItem[]>(STORAGE_KEYS.ROOMS_QR, []) || [];
+    const bizList = readFromStorage<BusinessRoom[]>(STORAGE_KEYS.BUSINESS_ROOMS, []) || [];
+
+    const matchedBiz = bizList.find((b) => {
+      const ids = [b.id, b.linkedQrRoomId, b.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+      return ids.includes(cleanTargetLower);
+    });
+    const matchedQr = qrList.find((q) => {
+      const qIdLower = String(q.id || '').trim().toLowerCase();
+      if (qIdLower === cleanTargetLower) return true;
+      if (matchedBiz) {
+        const bizIds = [matchedBiz.id, matchedBiz.linkedQrRoomId, matchedBiz.qrRoomId]
+          .map((x) => String(x || '').trim().toLowerCase())
+          .filter(Boolean);
+        if (bizIds.includes(qIdLower)) return true;
+        const bName = String(matchedBiz.name || '').trim().toLowerCase();
+        const bNum = String(matchedBiz.roomNumber || '').replace(/^room\s+/i, '').trim().toLowerCase();
+        const qName = String(q.name || '').trim().toLowerCase();
+        const qNum = qName.replace(/^room\s+/i, '').trim();
+        if ((bName && qName === bName) || (bNum && qNum === bNum)) return true;
+      }
+      return false;
+    });
+
+    const idsToRemove = new Set<string>();
+    const addId = (val?: string) => {
+      const clean = String(val || '').trim();
+      if (clean) idsToRemove.add(clean);
+    };
+    addId(cleanTarget);
+    if (matchedBiz) {
+      addId(matchedBiz.id);
+      addId(matchedBiz.linkedQrRoomId);
+      addId(matchedBiz.qrRoomId);
+    }
+    if (matchedQr) {
+      addId(matchedQr.id);
+      const qName = String(matchedQr.name || '').trim().toLowerCase();
+      const qNum = qName.replace(/^room\s+/i, '').trim();
+      for (const b of bizList) {
+        const bIds = [b.id, b.linkedQrRoomId, b.qrRoomId].map((x) => String(x || '').trim());
+        const bName = String(b.name || '').trim().toLowerCase();
+        const bNum = String(b.roomNumber || '').replace(/^room\s+/i, '').trim().toLowerCase();
+        if (
+          bIds.includes(matchedQr.id) ||
+          (qName && bName === qName) ||
+          (qNum && bNum === qNum)
+        ) {
+          addId(b.id);
+          addId(b.linkedQrRoomId);
+          addId(b.qrRoomId);
+        }
+      }
+    }
+
+    const deletedIds = Array.from(idsToRemove);
+    const idsToRemoveLower = new Set(deletedIds.map((x) => x.toLowerCase()));
+    this.addDeletedRoomIds(deletedIds);
+
+    const remainingQrRooms = qrList.filter(
+      (q) => q && q.id && !idsToRemoveLower.has(String(q.id).trim().toLowerCase())
+    );
+    const remainingBusinessRooms = bizList.filter((b) => {
+      if (!b || !b.id) return false;
+      const bIds = [b.id, b.linkedQrRoomId, b.qrRoomId]
+        .map((x) => String(x || '').trim().toLowerCase())
+        .filter(Boolean);
+      return !bIds.some((id) => idsToRemoveLower.has(id));
+    });
+
+    writeToStorage(STORAGE_KEYS.ROOMS_QR, remainingQrRooms);
+    writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, remainingBusinessRooms);
+
+    // Also scrub deleted rooms from any locally cached QR hosted pages
+    try {
+      const hosted = this.getHostedQRPages();
+      let hostedChanged = false;
+      const scrubbedHosted = hosted.map((p) => {
+        if (!Array.isArray(p?.roomsQrItems)) return p;
+        const nextItems = p.roomsQrItems.filter(
+          (rm) => rm && rm.id && !idsToRemoveLower.has(String(rm.id).trim().toLowerCase())
+        );
+        if (nextItems.length !== p.roomsQrItems.length) {
+          hostedChanged = true;
+          return { ...p, roomsQrItems: nextItems };
+        }
+        return p;
+      });
+      if (hostedChanged) {
+        writeToStorage(STORAGE_KEYS.QR_HOSTED_PAGES, scrubbedHosted);
+      }
+    } catch {}
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return { remainingQrRooms, remainingBusinessRooms, deletedIds };
+  },
+
+  reconcileRoomsBidirectional(): { businessRooms: BusinessRoom[]; qrRooms: RoomQrItem[] } {
+    const qrRooms = this.getRoomsQrItems();
+    const bizRooms = this.getBusinessRooms();
+
+    // Sync any QR room missing from BusinessRooms into BusinessRooms
+    let bizChanged = false;
+    let qrChanged = false;
+    const nextBiz = [...bizRooms];
+    const nextQr = [...qrRooms];
+
+    for (const qr of nextQr) {
+      const qrNameNorm = String(qr.name || '').trim().toLowerCase();
+      const qrNumNorm = qrNameNorm.replace(/^room\s+/i, '').trim();
+      const matchIdx = nextBiz.findIndex(
+        (b) =>
+          b.id === qr.id ||
+          b.linkedQrRoomId === qr.id ||
+          b.qrRoomId === qr.id ||
+          (qrNameNorm && b.name.trim().toLowerCase() === qrNameNorm) ||
+          (qrNumNorm && b.roomNumber.replace(/^room\s+/i, '').trim().toLowerCase() === qrNumNorm)
+      );
+      if (matchIdx === -1) {
+        this.syncQrRoomToBusinessRooms(qr);
+        bizChanged = true;
+      } else {
+        const existingBiz = nextBiz[matchIdx];
+        const bizPhotos = Array.isArray(existingBiz.photos) ? existingBiz.photos.filter(Boolean) : [];
+        const qrPhotos = Array.isArray(qr.photos) ? qr.photos.filter(Boolean) : [];
+        const qrNightly = Number((qr as any).pricePerNight ?? (qr as any).price ?? 0) || 0;
+        let patchedBiz = existingBiz;
+        let touched = false;
+
+        if (bizPhotos.length === 0 && qrPhotos.length > 0) {
+          patchedBiz = { ...patchedBiz, photos: qrPhotos };
+          touched = true;
+        }
+        if ((patchedBiz.overnightPrice || 0) <= 0 && qrNightly > 0) {
+          patchedBiz = {
+            ...patchedBiz,
+            overnightPrice: qrNightly,
+            shortStayPrice:
+              (patchedBiz.shortStayPrice || 0) > 0 ? patchedBiz.shortStayPrice : Math.round(qrNightly * 0.5),
+          };
+          touched = true;
+        }
+        if (!patchedBiz.linkedQrRoomId || !patchedBiz.qrRoomId) {
+          patchedBiz = { ...patchedBiz, linkedQrRoomId: qr.id, qrRoomId: qr.id };
+          touched = true;
+        }
+        if (touched) {
+          nextBiz[matchIdx] = patchedBiz;
+          bizChanged = true;
+        }
+      }
+    }
+
+    if (bizChanged) {
+      writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, nextBiz);
+    }
+
+    const latestBiz = bizChanged ? this.getBusinessRooms() : nextBiz;
+    for (const b of latestBiz) {
+      const bNameNorm = String(b.name || '').trim().toLowerCase();
+      const bNumNorm = String(b.roomNumber || '').replace(/^room\s+/i, '').trim().toLowerCase();
+      const qrMatchIdx = nextQr.findIndex(
+        (q) =>
+          q.id === b.linkedQrRoomId ||
+          q.id === b.qrRoomId ||
+          q.id === b.id ||
+          (bNameNorm && q.name.trim().toLowerCase() === bNameNorm) ||
+          (bNumNorm && q.name.replace(/^room\s+/i, '').trim().toLowerCase() === bNumNorm)
+      );
+      if (qrMatchIdx === -1) {
+        this.syncBusinessRoomToQrRooms(b);
+      } else {
+        const existingQr = nextQr[qrMatchIdx];
+        const qrPhotos = Array.isArray(existingQr.photos) ? existingQr.photos.filter(Boolean) : [];
+        const bizPhotos = Array.isArray(b.photos) ? b.photos.filter(Boolean) : [];
+        let patchedQr = existingQr;
+        let touchedQr = false;
+
+        if (qrPhotos.length === 0 && bizPhotos.length > 0) {
+          patchedQr = { ...patchedQr, photos: bizPhotos };
+          touchedQr = true;
+        }
+        if (Number(patchedQr.pricePerNight || 0) <= 0 && Number(b.overnightPrice || 0) > 0) {
+          patchedQr = { ...patchedQr, pricePerNight: Number(b.overnightPrice || 0) };
+          touchedQr = true;
+        }
+        if (touchedQr) {
+          nextQr[qrMatchIdx] = patchedQr;
+          qrChanged = true;
+        }
+      }
+    }
+
+    if (qrChanged) {
+      writeToStorage(STORAGE_KEYS.ROOMS_QR, nextQr);
+    }
+
+    return {
+      businessRooms: this.getBusinessRooms(),
+      qrRooms: this.getRoomsQrItems(),
+    };
+  },
+
   saveBusinessRoom(room: BusinessRoom): boolean {
+    this.removeDeletedRoomIds([room.id, room.linkedQrRoomId || '', room.qrRoomId || ''].filter(Boolean));
     const list = this.getBusinessRooms();
     const idx = list.findIndex((r) => r.id === room.id);
     const next = idx >= 0 ? list.map((r) => (r.id === room.id ? room : r)) : [room, ...list];
@@ -5850,6 +6482,7 @@ export const StorageService = {
   },
 
   deleteBusinessRoom(id: string): boolean {
+    this.addDeletedRoomIds([id]);
     const ok = writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, this.getBusinessRooms().filter((r) => r.id !== id));
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_orders_changed'));

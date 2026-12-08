@@ -65,6 +65,7 @@ interface OrderDetailModalProps {
   onOrderDeleted: (orderId: string) => void;
   onRequestEdit: (order: BusinessOrder) => void;
   showToast: (msg: string) => void;
+  showConfirm?: (title: string, message: string, onConfirm: () => void) => void;
 }
 
 export const ORDER_STATUS_BADGE_MAP: Record<OrderStatus, string> = {
@@ -99,6 +100,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onOrderDeleted,
   onRequestEdit,
   showToast,
+  showConfirm,
 }) => {
   const [showCancelBox, setShowCancelBox] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
@@ -231,35 +233,63 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       setShowPaymentBox(true);
       return;
     }
-    setActionError(null);
-    setIsBusy(true);
-    try {
-      const res = await OrderService.transitionOrderStatus(order.id, nextStatus, actor);
-      if (!res.success || !res.order) {
-        setActionError(res.error || 'Failed to update order status.');
-        return;
+    const executeAdvance = async () => {
+      setActionError(null);
+      setIsBusy(true);
+      try {
+        const res = await OrderService.transitionOrderStatus(order.id, nextStatus, actor);
+        if (!res.success || !res.order) {
+          setActionError(res.error || 'Failed to update order status.');
+          return;
+        }
+        showToast(`Order #${res.order.orderNumber} marked ${res.order.status}`);
+        onOrderUpdated(res.order);
+      } finally {
+        setIsBusy(false);
       }
-      showToast(`Order #${res.order.orderNumber} marked ${res.order.status}`);
-      onOrderUpdated(res.order);
-    } finally {
-      setIsBusy(false);
+    };
+
+    if (showConfirm) {
+      showConfirm(
+        'Confirm Order Status Change',
+        `Are you sure you want to change this order to ${nextStatus}?`,
+        () => {
+          void executeAdvance();
+        }
+      );
+    } else {
+      await executeAdvance();
     }
   };
 
   const handleRoomTransition = async (target: 'Checked In' | 'Checked Out' | 'No Show') => {
     if (isBusy) return;
-    setActionError(null);
-    setIsBusy(true);
-    try {
-      const res = await OrderService.transitionOrderStatus(order.id, target, actor);
-      if (!res.success || !res.order) {
-        setActionError(res.error || `Could not mark ${target}.`);
-        return;
+    const executeTransition = async () => {
+      setActionError(null);
+      setIsBusy(true);
+      try {
+        const res = await OrderService.transitionOrderStatus(order.id, target, actor);
+        if (!res.success || !res.order) {
+          setActionError(res.error || `Could not mark ${target}.`);
+          return;
+        }
+        showToast(`Room ${order.roomBooking?.roomNumber || order.roomNumber || ''} → ${res.order.status}`);
+        onOrderUpdated(res.order);
+      } finally {
+        setIsBusy(false);
       }
-      showToast(`Room ${order.roomBooking?.roomNumber || order.roomNumber || ''} → ${res.order.status}`);
-      onOrderUpdated(res.order);
-    } finally {
-      setIsBusy(false);
+    };
+
+    if (showConfirm) {
+      showConfirm(
+        'Confirm Room Status Change',
+        `Are you sure you want to change this room order to ${target}?`,
+        () => {
+          void executeTransition();
+        }
+      );
+    } else {
+      await executeTransition();
     }
   };
 

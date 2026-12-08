@@ -22,6 +22,7 @@ import {
   PublicCustomerMenuItem,
   PublicCustomerOrderStatusView,
   PublicCustomerRoom,
+  PublicCustomerService,
   RoomStayType,
   StaffOrderPermissions,
   StaffQrPermissions,
@@ -479,7 +480,7 @@ export function canActorAccessBranch(actor: ActorContext, targetBranchId?: strin
   return target === actor.branchId;
 }
 
-export function parseWorkerRow(row: any): BusinessWorker {
+export function parseWorkerRow(row: any, businessType?: any): BusinessWorker {
   const embedded = safeParseJson<Partial<BusinessWorker>>(row?.worker_json, {});
   const orderPermissions = safeParseJson<StaffOrderPermissions>(
     row?.order_permissions_json,
@@ -495,6 +496,7 @@ export function parseWorkerRow(row: any): BusinessWorker {
       ? Number(row.is_active) !== 0
       : embedded.isActive !== false;
 
+  const resolvedPages = resolveWorkerAllowedPages({ allowedPages: embedded.allowedPages }, null, businessType);
   return {
     ...embedded,
     id: String(row?.id || embedded.id || ''),
@@ -520,8 +522,8 @@ export function parseWorkerRow(row: any): BusinessWorker {
     lastLoginAt: row?.last_login_at ?? embedded.lastLoginAt ?? undefined,
     orderPermissions,
     guestPermissions,
-    allowedPages: resolveWorkerAllowedPages({ allowedPages: embedded.allowedPages }),
-    qrPermissions: resolveWorkerQrPermissions({ allowedPages: embedded.allowedPages, qrPermissions: embedded.qrPermissions }),
+    allowedPages: resolvedPages,
+    qrPermissions: resolveWorkerQrPermissions({ allowedPages: resolvedPages, qrPermissions: embedded.qrPermissions }),
     createdAt: embedded.createdAt || String(row?.updated_at || new Date().toISOString()),
     updatedAt: String(row?.updated_at || embedded.updatedAt || new Date().toISOString()),
   };
@@ -574,7 +576,12 @@ export async function resolveActorContext(
     if (!staffRow) {
       return { ok: false, status: 403, error: 'Worker account no longer exists.' };
     }
-    const worker = parseWorkerRow(staffRow);
+    const bizTypeRow: any = await db
+      .prepare('SELECT business_type FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+      .bind(ownerEmail)
+      .first()
+      .catch(() => null);
+    const worker = parseWorkerRow(staffRow, bizTypeRow?.business_type);
     if (worker.isActive === false) {
       return {
         ok: false,
@@ -606,7 +613,7 @@ export async function resolveActorContext(
       branchName: worker.branchName,
       departmentIds: Array.isArray(worker.departmentIds) ? worker.departmentIds : [],
       permissions: worker.orderPermissions || getRolePresetPermissions(worker.role),
-      allowedPages: resolveWorkerAllowedPages(worker),
+      allowedPages: resolveWorkerAllowedPages(worker, null, bizTypeRow?.business_type),
       qrPermissions: resolveWorkerQrPermissions(worker),
       worker,
     };
@@ -1526,6 +1533,113 @@ function buildPublicCustomerOrderStatusView(
   };
 }
 
+async function mergeQrPagesForPublicCatalog(
+  db: any,
+  ownerEmail: string,
+  basePage: any
+): Promise<any> {
+  const email = ownerEmail.toLowerCase().trim();
+  const base = basePage ? { ...basePage } : {};
+  if (!db || !email) return base;
+
+  const ids = [
+    `user_${email}_customer_orders`,
+    `user_${email}_business`,
+    `user_${email}_rooms`,
+  ];
+
+  const rowsRes: any = await db
+    .prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?)')
+    .bind(ids[0], ids[1], ids[2])
+    .all()
+    .catch(() => ({ results: [] }));
+
+  const pageMap = new Map<string, any>();
+  for (const r of rowsRes?.results || []) {
+    const parsed = safeParseJson<any>(r?.page_json || r?.data, null);
+    if (parsed && r?.id) pageMap.set(String(r.id), parsed);
+  }
+
+  const backupRow: any = await db
+    .prepare('SELECT backup_json FROM backups WHERE LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+    .bind(email)
+    .first()
+    .catch(() => null);
+  const backup = safeParseJson<any>(backupRow?.backup_json, null);
+  const deletedRoomIdSet = new Set<string>(
+    Array.isArray(backup?.deletedRoomIds)
+      ? backup.deletedRoomIds.map((x: any) => String(x || '').trim().toLowerCase()).filter(Boolean)
+      : []
+  );
+
+  const bizPage = pageMap.get(ids[1]) || {};
+  const roomsPage = pageMap.get(ids[2]) || {};
+  const custPage = pageMap.get(ids[0]) || {};
+
+  const menuById = new Map<string, any>();
+  for (const src of [custPage.menuItems, base.menuItems, bizPage.menuItems]) {
+    if (!Array.isArray(src)) continue;
+    for (const item of src) {
+      if (!item || !item.name) continue;
+      const key = String(item.id || item.name).trim();
+      if (!menuById.has(key)) menuById.set(key, item);
+    }
+  }
+
+  const roomByKey = new Map<string, any>();
+  for (const src of [base.roomsQrItems, roomsPage.roomsQrItems, bizPage.roomsQrItems, custPage.roomsQrItems]) {
+    if (!Array.isArray(src)) continue;
+    for (const rm of src) {
+      if (!rm) continue;
+      const key = String(rm.id || rm.name || '').trim();
+      if (!key || deletedRoomIdSet.has(key.toLowerCase())) continue;
+      if (!roomByKey.has(key)) {
+        roomByKey.set(key, rm);
+      } else {
+        const prev = roomByKey.get(key);
+        const mergedPhotos = Array.from(
+          new Set([...(Array.isArray(prev?.photos) ? prev.photos : []), ...(Array.isArray(rm.photos) ? rm.photos : [])].filter(Boolean))
+        );
+        roomByKey.set(key, { ...prev, ...rm, photos: mergedPhotos });
+      }
+    }
+  }
+
+  // Fallback to backups table if QR rooms or menu items are still empty
+  if ((roomByKey.size === 0 || menuById.size === 0) && backup) {
+    if (roomByKey.size === 0 && Array.isArray(backup.roomsQrItems)) {
+      for (const rm of backup.roomsQrItems) {
+        if (!rm) continue;
+        const key = String(rm.id || rm.name || '').trim();
+        if (key && !deletedRoomIdSet.has(key.toLowerCase()) && !roomByKey.has(key)) roomByKey.set(key, rm);
+      }
+    }
+    if (menuById.size === 0 && Array.isArray(backup.qrHostedPages)) {
+      const bPage = backup.qrHostedPages.find((p: any) => String(p?.id || '').includes('_business'));
+      if (Array.isArray(bPage?.menuItems)) {
+        for (const item of bPage.menuItems) {
+          if (!item || !item.name) continue;
+          const key = String(item.id || item.name).trim();
+          if (!menuById.has(key)) menuById.set(key, item);
+        }
+      }
+    }
+  }
+
+  return {
+    ...bizPage,
+    ...base,
+    title: base.title || bizPage.title || custPage.title || roomsPage.title,
+    currency: base.currency || bizPage.currency || custPage.currency || roomsPage.currency,
+    allowCustomerOrdering:
+      custPage.allowCustomerOrdering === false || bizPage.allowCustomerOrdering === false
+        ? false
+        : base.allowCustomerOrdering !== false,
+    menuItems: Array.from(menuById.values()),
+    roomsQrItems: Array.from(roomByKey.values()),
+  };
+}
+
 function buildPublicCatalogSnapshot(params: {
   cfg: {
     departments: BusinessDepartment[];
@@ -1533,12 +1647,14 @@ function buildPublicCatalogSnapshot(params: {
     menuItems: MenuItem[];
     rooms: BusinessRoom[];
   };
+  facilities?: HotelFacility[];
   qrPage: any;
   activeRoomOrders: BusinessOrder[];
 }): {
   menuCategories: Array<{ id: string; name: string; kind?: string; sortOrder: number }>;
   menuItems: PublicCustomerMenuItem[];
   rooms: PublicCustomerRoom[];
+  services: PublicCustomerService[];
 } {
   const { cfg, qrPage, activeRoomOrders } = params;
   const deptById = new Map((cfg.departments || []).map((d) => [d.id, d.name]));
@@ -1686,12 +1802,12 @@ function buildPublicCatalogSnapshot(params: {
       (rm.qrRoomId && qrRoomByNumOrName.get(rm.qrRoomId)) ||
       qrRoomByNumOrName.get(rNameKey) ||
       qrRoomByNumOrName.get(`room ${rNumKey}`);
-    const photos =
-      Array.isArray(rm.photos) && rm.photos.length > 0
-        ? rm.photos.filter(Boolean)
-        : Array.isArray(matchedQr?.photos)
-        ? matchedQr.photos.filter(Boolean)
-        : [];
+    const photos = Array.from(
+      new Set([
+        ...(Array.isArray(rm.photos) ? rm.photos.filter(Boolean) : []),
+        ...(Array.isArray(matchedQr?.photos) ? matchedQr.photos.filter(Boolean) : []),
+      ])
+    );
     const isOccupied = occupiedRoomKeys.has(rm.id) || occupiedRoomKeys.has(rNumKey);
     if (rNumKey) coveredRooms.add(rNumKey);
     if (rNameKey) coveredRooms.add(rNameKey);
@@ -1704,11 +1820,11 @@ function buildPublicCatalogSnapshot(params: {
       roomType: rm.roomType || 'Standard',
       description: rm.description || matchedQr?.description || undefined,
       photos,
-      overnightPrice: Number(rm.overnightPrice || 0),
+      overnightPrice: Number(rm.overnightPrice || matchedQr?.pricePerNight || matchedQr?.price || 0),
       shortStayPrice: Number(rm.shortStayPrice || 0),
       shortStayDurationHours: Number(rm.shortStayDurationHours || 4),
       hourlyPrice: rm.hourlyPrice ? Number(rm.hourlyPrice) : undefined,
-      occupancy: rm.occupancy || '2 Guests',
+      occupancy: rm.occupancy || matchedQr?.occupancy || '2 Guests',
       bedType: rm.bedType || matchedQr?.bedType || undefined,
       amenities: Array.isArray(rm.amenities) && rm.amenities.length > 0
         ? rm.amenities
@@ -1721,7 +1837,7 @@ function buildPublicCatalogSnapshot(params: {
     });
   }
 
-  // Fallback to Rooms QR items only when no BusinessRoom records exist for those rooms
+  // Fallback to Rooms QR items when no BusinessRoom records exist for those rooms
   for (const qRm of qrRoomsRaw) {
     if (!qRm || qRm.isAvailable === false) continue;
     const qNameKey = String(qRm.name || '').trim().toLowerCase();
@@ -1736,7 +1852,7 @@ function buildPublicCatalogSnapshot(params: {
       roomType: qRm.bedType || 'Standard',
       description: qRm.description ? String(qRm.description) : undefined,
       photos: Array.isArray(qRm.photos) ? qRm.photos.filter(Boolean) : [],
-      overnightPrice: Number(qRm.pricePerNight || 0),
+      overnightPrice: Number(qRm.pricePerNight ?? qRm.price ?? 0),
       shortStayPrice: 0,
       shortStayDurationHours: 4,
       occupancy: String(qRm.occupancy || '2 Guests'),
@@ -1748,7 +1864,19 @@ function buildPublicCatalogSnapshot(params: {
     });
   }
 
-  return { menuCategories, menuItems, rooms };
+  const services: PublicCustomerService[] = (params.facilities || [])
+    .filter((f) => f && f.isAvailable !== false && f.name)
+    .map((f) => ({
+      id: String(f.id),
+      name: String(f.name),
+      presetKey: f.presetKey,
+      pricingMethod: f.pricingMethod || 'per_person',
+      price: Number(f.price || 0),
+      description: f.description || undefined,
+      isAvailable: true,
+    }));
+
+  return { menuCategories, menuItems, rooms, services };
 }
 
 export async function handleHospitalityApiRequest(
@@ -1780,8 +1908,10 @@ export async function handleHospitalityApiRequest(
     const allowCustomerOrdering = resolved.page?.allowCustomerOrdering !== false;
     const allowWhatsAppOrdering = resolved.page?.allowWhatsAppOrdering !== false;
 
-    const [cfg, bizRow, activeRoomRows] = await Promise.all([
+    const [cfg, facilities, mergedQrPage, bizRow, activeRoomRows] = await Promise.all([
       loadBusinessConfig(db, ownerEmail),
+      loadFacilitiesFromD1(db, ownerEmail),
+      mergeQrPagesForPublicCatalog(db, ownerEmail, resolved.page),
       db
         .prepare('SELECT business_name, business_type, currency FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
         .bind(ownerEmail)
@@ -1798,11 +1928,12 @@ export async function handleHospitalityApiRequest(
       .map((r: any) => safeParseJson<BusinessOrder | null>(r.order_json, null))
       .filter((o: BusinessOrder | null): o is BusinessOrder => Boolean(o));
 
-    const currency = String(resolved.page?.currency || bizRow?.currency || 'UGX');
-    const businessName = String(resolved.page?.title || bizRow?.business_name || 'Brivu Business');
+    const currency = String(mergedQrPage?.currency || bizRow?.currency || 'UGX');
+    const businessName = String(mergedQrPage?.title || bizRow?.business_name || 'Brivu Business');
     const venueType = normalizeVenueTypeFromProfile(bizRow?.business_type);
+    const effectiveAllowOrdering = allowCustomerOrdering && mergedQrPage?.allowCustomerOrdering !== false;
 
-    if (!allowCustomerOrdering) {
+    if (!effectiveAllowOrdering) {
       return jsonResp(
         {
           ok: true,
@@ -1814,6 +1945,7 @@ export async function handleHospitalityApiRequest(
           menuCategories: [],
           menuItems: [],
           rooms: [],
+          services: [],
         },
         200,
         cors
@@ -1822,7 +1954,8 @@ export async function handleHospitalityApiRequest(
 
     const catalog = buildPublicCatalogSnapshot({
       cfg,
-      qrPage: resolved.page,
+      facilities,
+      qrPage: mergedQrPage,
       activeRoomOrders,
     });
 
@@ -1837,6 +1970,7 @@ export async function handleHospitalityApiRequest(
         menuCategories: catalog.menuCategories,
         menuItems: catalog.menuItems,
         rooms: catalog.rooms,
+        services: catalog.services,
       },
       200,
       cors
@@ -1897,10 +2031,15 @@ export async function handleHospitalityApiRequest(
       }
     }
 
-    const cfg = await loadBusinessConfig(db, ownerEmail);
+    const [cfg, facilities, mergedQrPage] = await Promise.all([
+      loadBusinessConfig(db, ownerEmail),
+      loadFacilitiesFromD1(db, ownerEmail),
+      mergeQrPagesForPublicCatalog(db, ownerEmail, resolved.page),
+    ]);
     const catalog = buildPublicCatalogSnapshot({
       cfg,
-      qrPage: resolved.page,
+      facilities,
+      qrPage: mergedQrPage,
       activeRoomOrders: [],
     });
     const nowIso = new Date().toISOString();
@@ -2067,10 +2206,55 @@ export async function handleHospitalityApiRequest(
 
       const menuMap = new Map(cfg.menuItems.map((m) => [m.id, m]));
       const pubMenuMap = new Map(catalog.menuItems.map((m) => [m.id, m]));
+      const serviceMap = new Map(
+        facilities
+          .filter((f) => f && f.isAvailable !== false)
+          .map((f) => [f.id, f])
+      );
+      const serviceDept =
+        cfg.departments.find(
+          (d) =>
+            d.isActive !== false &&
+            (d.code.includes('service') ||
+              d.code.includes('facility') ||
+              d.code.includes('reception') ||
+              d.name.toLowerCase().includes('service') ||
+              d.name.toLowerCase().includes('reception'))
+        ) ||
+        cfg.departments.find((d) => d.isActive !== false && d.defaultFallback) ||
+        cfg.departments[0];
 
       for (let idx = 0; idx < rawItems.length; idx++) {
         const rawIt = rawItems[idx] || {};
-        const lookupId = String(rawIt.menuItemId || rawIt.id || '').trim();
+        const explicitServiceId = String(rawIt.serviceId || '').trim();
+        const lookupId = String(rawIt.menuItemId || rawIt.id || explicitServiceId || '').trim();
+        const matchedService =
+          (explicitServiceId ? serviceMap.get(explicitServiceId) : undefined) ||
+          serviceMap.get(lookupId);
+
+        if (matchedService) {
+          const qty = Math.min(99, Math.max(1, Math.round(Number(rawIt.quantity) || 1)));
+          const unitPrice = Number(matchedService.price || 0);
+          const pricingLabel = String(matchedService.pricingMethod || 'per_person').replace(/_/g, ' ');
+          finalItems.push({
+            id: `${orderId}_item_${idx}`,
+            menuItemId: matchedService.id,
+            unitName: pricingLabel,
+            categoryName: 'Services',
+            departmentId: serviceDept?.id || 'dept-services',
+            departmentName: serviceDept?.name || 'Facilities & Services',
+            itemName: `${matchedService.name} (${pricingLabel})`,
+            quantity: qty,
+            unitPrice: roundCurrency(unitPrice),
+            officialUnitPrice: roundCurrency(unitPrice),
+            specialInstructions: rawIt.specialInstructions
+              ? String(rawIt.specialInstructions).trim().slice(0, 160)
+              : undefined,
+            subtotal: roundCurrency(qty * unitPrice),
+          });
+          continue;
+        }
+
         const pubItem = pubMenuMap.get(lookupId);
         if (!pubItem || !pubItem.isAvailable) {
           return jsonResp(
@@ -2546,7 +2730,53 @@ export async function handleHospitalityApiRequest(
       const nowIso = new Date().toISOString();
       const id = String(workerInput.id || `wrk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
       const cleanEmail = workerInput.email ? String(workerInput.email).toLowerCase().trim() : null;
-      const orderPerms = workerInput.orderPermissions || getRolePresetPermissions(workerInput.role);
+      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return jsonResp({ ok: false, error: 'Please enter a valid worker login email address.' }, 400, cors);
+      }
+
+      const existing: any = await db
+        .prepare('SELECT password_hash, password_salt, pin_hash, pin_salt, order_permissions_json, worker_json FROM staff_directory WHERE id = ? AND LOWER(user_email) = ?')
+        .bind(id, actor.ownerEmail)
+        .first()
+        .catch(() => null);
+      const existingWorkerEmbedded = existing ? parseWorkerRow(existing) : null;
+
+      const bizTypeRow: any = await db
+        .prepare('SELECT business_type FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+        .bind(actor.ownerEmail)
+        .first()
+        .catch(() => null);
+
+      const requestedOrderPerms: StaffOrderPermissions = workerInput.orderPermissions || getRolePresetPermissions(workerInput.role);
+      let effectiveOrderPerms: StaffOrderPermissions = { ...requestedOrderPerms };
+      let effectiveAllowedPages = resolveWorkerAllowedPages(workerInput, null, bizTypeRow?.business_type);
+      let effectiveQrPerms = resolveWorkerQrPermissions({ ...workerInput, allowedPages: effectiveAllowedPages });
+
+      // Prevent non-owner staff managers from escalating privileges beyond their own permissions/pages
+      if (!actor.isOwner) {
+        effectiveOrderPerms = { ...requestedOrderPerms };
+        (Object.keys(requestedOrderPerms) as OrderPermissionKey[]).forEach((k) => {
+          const requestedVal = Boolean(requestedOrderPerms[k]);
+          const actorHolds = Boolean(actor.permissions[k]);
+          const previouslyHeld = Boolean(existingWorkerEmbedded?.orderPermissions?.[k]);
+          (effectiveOrderPerms as any)[k] = requestedVal && (actorHolds || previouslyHeld);
+        });
+        const nextAllowed = { ...effectiveAllowedPages };
+        (Object.keys(effectiveAllowedPages) as Array<keyof WorkerAllowedPages>).forEach((p) => {
+          const requestedVal = Boolean(effectiveAllowedPages[p]);
+          const actorHolds = Boolean(actor.allowedPages[p]);
+          const previouslyHeld = Boolean(existingWorkerEmbedded?.allowedPages?.[p]);
+          nextAllowed[p] = requestedVal && (actorHolds || previouslyHeld);
+        });
+        effectiveAllowedPages = nextAllowed;
+        effectiveQrPerms = {
+          viewQrSection: Boolean(effectiveQrPerms.viewQrSection) && (Boolean(actor.qrPermissions.viewQrSection) || Boolean(existingWorkerEmbedded?.qrPermissions?.viewQrSection)),
+          uploadQrPhotosAndItems: Boolean(effectiveQrPerms.uploadQrPhotosAndItems) && (Boolean(actor.qrPermissions.uploadQrPhotosAndItems) || Boolean(existingWorkerEmbedded?.qrPermissions?.uploadQrPhotosAndItems)),
+          editQrPhotosAndItems: Boolean(effectiveQrPerms.editQrPhotosAndItems) && (Boolean(actor.qrPermissions.editQrPhotosAndItems) || Boolean(existingWorkerEmbedded?.qrPermissions?.editQrPhotosAndItems)),
+          deleteQrPhotosAndItems: Boolean(effectiveQrPerms.deleteQrPhotosAndItems) && (Boolean(actor.qrPermissions.deleteQrPhotosAndItems) || Boolean(existingWorkerEmbedded?.qrPermissions?.deleteQrPhotosAndItems)),
+        };
+      }
+
       const isActive = workerInput.isActive !== false;
 
       let pwHash: string | null = null;
@@ -2573,26 +2803,20 @@ export async function handleHospitalityApiRequest(
         pinSalt = res.saltHex;
       }
 
-      const existing: any = await db
-        .prepare('SELECT password_hash, password_salt, pin_hash, pin_salt FROM staff_directory WHERE id = ? AND LOWER(user_email) = ?')
-        .bind(id, actor.ownerEmail)
-        .first()
-        .catch(() => null);
-
       const finalPwHash = pwHash || existing?.password_hash || null;
       const finalPwSalt = pwSalt || existing?.password_salt || null;
       const finalPinHash = pinHash || existing?.pin_hash || null;
       const finalPinSalt = pinSalt || existing?.pin_salt || null;
 
-      const resolvedAllowedPages = resolveWorkerAllowedPages(workerInput);
+      const orderPerms = effectiveOrderPerms;
       const workerDoc: BusinessWorker = {
         ...workerInput,
         id,
         email: cleanEmail || undefined,
         isActive,
         orderPermissions: orderPerms,
-        allowedPages: resolvedAllowedPages,
-        qrPermissions: resolveWorkerQrPermissions({ ...workerInput, allowedPages: resolvedAllowedPages }),
+        allowedPages: effectiveAllowedPages,
+        qrPermissions: effectiveQrPerms,
         passwordConfigured: Boolean(finalPwHash),
         hasPinConfigured: Boolean(finalPinHash),
         inviteStatus: workerInput.inviteStatus || (isActive ? 'active' : 'deactivated'),
@@ -3296,8 +3520,130 @@ export async function handleHospitalityApiRequest(
 
     const roomId = decodeURIComponent(path.replace('/api/rooms/', '').trim());
     if (roomId && method === 'DELETE') {
-      await db.prepare('DELETE FROM business_rooms WHERE id = ? AND LOWER(user_email) = ?').bind(roomId, actor.ownerEmail).run();
-      return jsonResp({ ok: true, success: true, deletedId: roomId }, 200, cors);
+      const relatedRaw = url.searchParams.get('relatedIds') || '';
+      const targetIds = new Set<string>(
+        [roomId, ...relatedRaw.split(',').map((s) => s.trim()).filter(Boolean)].map((x) => x.toLowerCase())
+      );
+
+      // Find all paired business_rooms rows matching by id, linkedQrRoomId, or qrRoomId
+      const existingRows: any = await db
+        .prepare('SELECT id, room_json FROM business_rooms WHERE LOWER(user_email) = ?')
+        .bind(actor.ownerEmail)
+        .all()
+        .catch(() => ({ results: [] }));
+      const rowIdsToDelete: string[] = [roomId];
+      for (const row of existingRows?.results || []) {
+        const parsed = safeParseJson<any>(row?.room_json, null);
+        const ids = [row?.id, parsed?.id, parsed?.linkedQrRoomId, parsed?.qrRoomId]
+          .map((x) => String(x || '').trim())
+          .filter(Boolean);
+        if (ids.some((id) => targetIds.has(id.toLowerCase()))) {
+          for (const id of ids) {
+            targetIds.add(id.toLowerCase());
+            rowIdsToDelete.push(id);
+          }
+        }
+      }
+
+      for (const delId of Array.from(new Set(rowIdsToDelete))) {
+        await db.prepare('DELETE FROM business_rooms WHERE id = ? AND LOWER(user_email) = ?').bind(delId, actor.ownerEmail).run();
+      }
+
+      // Clean matching single-room pages and roomsQrItems arrays in D1 qr_pages
+      const qrRows: any = await db
+        .prepare('SELECT id, page_json FROM qr_pages WHERE LOWER(user_email) = ?')
+        .bind(actor.ownerEmail)
+        .all()
+        .catch(() => ({ results: [] }));
+      for (const qrRow of qrRows?.results || []) {
+        const qId = String(qrRow?.id || '').trim();
+        const parsedPage = safeParseJson<any>(qrRow?.page_json, null);
+        if (!qId) continue;
+
+        const qIdLower = qId.toLowerCase();
+        const isSingleDeletedRoom =
+          Array.from(targetIds).some(
+            (tid) =>
+              qIdLower === tid ||
+              qIdLower === `user_${actor.ownerEmail}_room_${tid}`
+          ) || parsedPage?.pageType === 'room' && Array.isArray(parsedPage?.roomsQrItems) && parsedPage.roomsQrItems.some((r: any) => targetIds.has(String(r?.id || '').trim().toLowerCase()));
+
+        if (isSingleDeletedRoom) {
+          await db.prepare('DELETE FROM qr_pages WHERE id = ?').bind(qId).run().catch(() => {});
+          continue;
+        }
+
+        if (parsedPage && Array.isArray(parsedPage.roomsQrItems)) {
+          const nextRoomsQr = parsedPage.roomsQrItems.filter(
+            (r: any) => r && r.id && !targetIds.has(String(r.id).trim().toLowerCase())
+          );
+          if (nextRoomsQr.length !== parsedPage.roomsQrItems.length) {
+            if (parsedPage.pageType === 'rooms_hub' && nextRoomsQr.length === 0) {
+              await db.prepare('DELETE FROM qr_pages WHERE id = ?').bind(qId).run().catch(() => {});
+            } else {
+              const updatedPage = {
+                ...parsedPage,
+                roomsQrItems: nextRoomsQr,
+                menuItems: Array.isArray(parsedPage.menuItems)
+                  ? parsedPage.menuItems.filter((mi: any) => {
+                      const mid = String(mi?.id || '');
+                      if (!mid.startsWith('room-item-')) return true;
+                      return !targetIds.has(mid.replace(/^room-item-/, '').trim().toLowerCase());
+                    })
+                  : parsedPage.menuItems,
+              };
+              await db
+                .prepare('UPDATE qr_pages SET page_json = ?, updated_at = ? WHERE id = ?')
+                .bind(JSON.stringify(updatedPage), new Date().toISOString(), qId)
+                .run()
+                .catch(() => {});
+            }
+          }
+        }
+      }
+
+      // Also persist tombstones into the user's latest cloud backup snapshot
+      try {
+        const bRow: any = await db
+          .prepare('SELECT id, backup_json FROM backups WHERE LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+          .bind(actor.ownerEmail)
+          .first()
+          .catch(() => null);
+        const bJson = safeParseJson<any>(bRow?.backup_json, null);
+        if (bRow?.id && bJson && typeof bJson === 'object') {
+          const nextDeleted = Array.from(
+            new Set([
+              ...(Array.isArray(bJson.deletedRoomIds) ? bJson.deletedRoomIds.map((x: any) => String(x || '').trim().toLowerCase()) : []),
+              ...Array.from(targetIds),
+            ].filter(Boolean))
+          ).slice(-500);
+          const nextBizRooms = Array.isArray(bJson.businessRooms)
+            ? bJson.businessRooms.filter((rm: any) => {
+                const ids = [rm?.id, rm?.linkedQrRoomId, rm?.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+                return !ids.some((id) => targetIds.has(id));
+              })
+            : bJson.businessRooms;
+          const nextQrRooms = Array.isArray(bJson.roomsQrItems)
+            ? bJson.roomsQrItems.filter((rm: any) => rm?.id && !targetIds.has(String(rm.id).trim().toLowerCase()))
+            : bJson.roomsQrItems;
+          await db
+            .prepare('UPDATE backups SET backup_json = ?, updated_at = ? WHERE id = ?')
+            .bind(
+              JSON.stringify({
+                ...bJson,
+                deletedRoomIds: nextDeleted,
+                businessRooms: nextBizRooms,
+                roomsQrItems: nextQrRooms,
+              }),
+              new Date().toISOString(),
+              bRow.id
+            )
+            .run()
+            .catch(() => {});
+        }
+      } catch {}
+
+      return jsonResp({ ok: true, success: true, deletedId: roomId, deletedIds: Array.from(targetIds) }, 200, cors);
     }
   }
 
@@ -5277,7 +5623,7 @@ export async function handleHospitalityApiRequest(
     }
   }
 
-  // 10. Scoped Allowed-Pages Data Pull for Signed-In Workers (/api/worker/pages-data)
+  // 10. Scoped Allowed-Pages Data Pull & Sync for Signed-In Workers (/api/worker/pages-data)
   if (path === '/api/worker/pages-data' && method === 'GET') {
     const actor = await resolveActorContext(request, db, deps, ctx);
     if (isActorError(actor)) return jsonResp({ ok: false, expired: actor.expired, error: actor.error }, actor.status, cors);
@@ -5293,7 +5639,9 @@ export async function handleHospitalityApiRequest(
       allowed.expense ||
       allowed.debts ||
       allowed.report ||
-      allowed.shoppingList
+      allowed.shoppingList ||
+      allowed.sectorWorkspace ||
+      allowed.workers
     );
 
     if (!needsBackupData) {
@@ -5309,8 +5657,14 @@ export async function handleHospitalityApiRequest(
     const backup = safeParseJson<Record<string, any>>(row?.backup_data, {});
     const pagesData: Record<string, any> = {};
 
-    if (allowed.stock || allowed.sales || allowed.report) {
+    if (allowed.stock || allowed.sales || allowed.receipts || allowed.report) {
       pagesData.inventoryProducts = Array.isArray(backup.inventoryProducts) ? backup.inventoryProducts : [];
+      pagesData.productCategories = Array.isArray(backup.productCategories) ? backup.productCategories : [];
+      pagesData.stockMovements = Array.isArray(backup.stockMovements) ? backup.stockMovements : [];
+    }
+    if (allowed.stock) {
+      pagesData.suppliers = Array.isArray(backup.suppliers) ? backup.suppliers : [];
+      pagesData.stockPurchases = Array.isArray(backup.stockPurchases) ? backup.stockPurchases : [];
     }
     if (allowed.sales || allowed.report) {
       pagesData.inventorySales = Array.isArray(backup.inventorySales) ? backup.inventorySales : [];
@@ -5320,21 +5674,36 @@ export async function handleHospitalityApiRequest(
     }
     if (allowed.debts || allowed.report || allowed.services) {
       pagesData.inventoryDebts = Array.isArray(backup.inventoryDebts) ? backup.inventoryDebts : [];
+      pagesData.schoolTerms = Array.isArray(backup.schoolTerms) ? backup.schoolTerms : [];
     }
     if (allowed.shoppingList) {
       pagesData.shoppingListItems = Array.isArray(backup.shoppingListItems) ? backup.shoppingListItems : [];
+      pagesData.shoppingCategories = Array.isArray(backup.shoppingCategories) ? backup.shoppingCategories : [];
     }
     if (allowed.receipts) {
       pagesData.receipts = Array.isArray(backup.receipts) ? backup.receipts : [];
     }
     if (allowed.customers || allowed.services) {
       pagesData.customers = Array.isArray(backup.customers) ? backup.customers : [];
+      pagesData.agents = Array.isArray(backup.agents) ? backup.agents : [];
+      pagesData.agentLedger = Array.isArray(backup.agentLedger) ? backup.agentLedger : [];
       pagesData.guestVisits = Array.isArray(backup.guestVisits) ? backup.guestVisits : [];
       if (allowed.customers) {
         pagesData.guestRoomAssignments = Array.isArray(backup.guestRoomAssignments) ? backup.guestRoomAssignments : [];
         pagesData.guestAmenities = Array.isArray(backup.guestAmenities) ? backup.guestAmenities : [];
         pagesData.guestRequests = Array.isArray(backup.guestRequests) ? backup.guestRequests : [];
       }
+    }
+    if (allowed.sectorWorkspace) {
+      pagesData.sectorRecords = Array.isArray(backup.sectorRecords) ? backup.sectorRecords : [];
+    }
+    if (allowed.workers) {
+      pagesData.staffAttendance = Array.isArray(backup.staffAttendance) ? backup.staffAttendance : [];
+      pagesData.staffLosses = Array.isArray(backup.staffLosses) ? backup.staffLosses : [];
+      pagesData.staffSales = Array.isArray(backup.staffSales) ? backup.staffSales : [];
+      pagesData.staffIncidents = Array.isArray(backup.staffIncidents) ? backup.staffIncidents : [];
+      pagesData.staffDuties = Array.isArray(backup.staffDuties) ? backup.staffDuties : [];
+      pagesData.staffSalaryPayments = Array.isArray(backup.staffSalaryPayments) ? backup.staffSalaryPayments : [];
     }
     if (allowed.services || allowed.report) {
       const [d1Facs, d1Usages] = await Promise.all([
@@ -5372,6 +5741,247 @@ export async function handleHospitalityApiRequest(
     }
 
     return jsonResp({ ok: true, success: true, allowedPages: allowed, pagesData }, 200, cors);
+  }
+
+  if (path === '/api/worker/pages-data' && method === 'POST') {
+    const actor = await resolveActorContext(request, db, deps, ctx);
+    if (isActorError(actor)) return jsonResp({ ok: false, expired: actor.expired, error: actor.error }, actor.status, cors);
+
+    const rawText = await request.text().catch(() => '');
+    if (rawText.length > 12_000_000) {
+      return jsonResp({ ok: false, error: 'Payload exceeds maximum allowed size.' }, 413, cors);
+    }
+    const body: any = safeParseJson<any>(rawText, {});
+    const incoming = body?.pagesData;
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+      return jsonResp({ ok: false, error: 'Invalid pagesData payload.' }, 400, cors);
+    }
+
+    const allowed = actor.allowedPages || DEFAULT_WORKER_ALLOWED_PAGES;
+    const row: any = await db
+      .prepare('SELECT id, backup_data FROM backups WHERE id = ? OR LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+      .bind(`user_${actor.ownerEmail}`, actor.ownerEmail)
+      .first()
+      .catch(() => null);
+
+    const backup: Record<string, any> = safeParseJson<Record<string, any>>(row?.backup_data, {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      profile: { name: 'Brivu Business', email: actor.ownerEmail },
+      settings: {},
+      receipts: [],
+    });
+
+    const reconcileAuthorizedArray = <T extends Record<string, any>>(
+      existingArrRaw: unknown,
+      incomingArrRaw: unknown,
+      rules: { allowAdd: boolean; allowEdit: boolean; allowDelete: boolean }
+    ): T[] => {
+      const existingArr = Array.isArray(existingArrRaw) ? (existingArrRaw as T[]) : [];
+      const incomingArr = Array.isArray(incomingArrRaw) ? (incomingArrRaw as T[]) : [];
+      const existingMap = new Map<string, T>();
+      for (const item of existingArr) {
+        if (item && item.id !== undefined && item.id !== null) {
+          existingMap.set(String(item.id), item);
+        }
+      }
+      const result: T[] = [];
+      const seenIds = new Set<string>();
+      for (const item of incomingArr) {
+        if (!item || typeof item !== 'object') continue;
+        const itemId = item.id !== undefined && item.id !== null ? String(item.id) : '';
+        if (itemId && existingMap.has(itemId)) {
+          seenIds.add(itemId);
+          result.push(rules.allowEdit ? item : existingMap.get(itemId)!);
+        } else if (rules.allowAdd) {
+          if (itemId) seenIds.add(itemId);
+          result.push(item);
+        }
+      }
+      if (!rules.allowDelete) {
+        for (const item of existingArr) {
+          const itemId = item && item.id !== undefined && item.id !== null ? String(item.id) : '';
+          if (itemId && !seenIds.has(itemId)) {
+            result.push(item);
+          }
+        }
+      }
+      return result;
+    };
+
+    const canStockWrite = hasActorPerm(actor, 'manageStock');
+    const canStockDeduct = canStockWrite || hasActorPerm(actor, 'createSales') || hasActorPerm(actor, 'createReceipts') || hasActorPerm(actor, 'createOrders');
+    if (Array.isArray(incoming.inventoryProducts) && (allowed.stock || allowed.sales || allowed.receipts)) {
+      backup.inventoryProducts = reconcileAuthorizedArray(backup.inventoryProducts, incoming.inventoryProducts, {
+        allowAdd: allowed.stock && canStockWrite,
+        allowEdit: canStockDeduct,
+        allowDelete: allowed.stock && hasActorPerm(actor, 'deleteStock'),
+      });
+    }
+    if (Array.isArray(incoming.productCategories) && allowed.stock) {
+      backup.productCategories = reconcileAuthorizedArray(backup.productCategories, incoming.productCategories, {
+        allowAdd: canStockWrite,
+        allowEdit: canStockWrite,
+        allowDelete: hasActorPerm(actor, 'deleteStock'),
+      });
+    }
+    if (Array.isArray(incoming.suppliers) && allowed.stock) {
+      backup.suppliers = reconcileAuthorizedArray(backup.suppliers, incoming.suppliers, {
+        allowAdd: canStockWrite,
+        allowEdit: canStockWrite,
+        allowDelete: hasActorPerm(actor, 'deleteStock'),
+      });
+    }
+    if (Array.isArray(incoming.stockPurchases) && allowed.stock) {
+      backup.stockPurchases = reconcileAuthorizedArray(backup.stockPurchases, incoming.stockPurchases, {
+        allowAdd: canStockWrite,
+        allowEdit: canStockWrite,
+        allowDelete: hasActorPerm(actor, 'deleteStock'),
+      });
+    }
+    if (Array.isArray(incoming.stockMovements) && (allowed.stock || allowed.sales || allowed.receipts)) {
+      backup.stockMovements = reconcileAuthorizedArray(backup.stockMovements, incoming.stockMovements, {
+        allowAdd: canStockDeduct,
+        allowEdit: canStockWrite,
+        allowDelete: allowed.stock && hasActorPerm(actor, 'deleteStock'),
+      });
+    }
+    if (Array.isArray(incoming.inventorySales) && allowed.sales) {
+      backup.inventorySales = reconcileAuthorizedArray(backup.inventorySales, incoming.inventorySales, {
+        allowAdd: hasActorPerm(actor, 'createSales'),
+        allowEdit: hasActorPerm(actor, 'editSales'),
+        allowDelete: hasActorPerm(actor, 'deleteSales'),
+      });
+    }
+    if (Array.isArray(incoming.inventoryExpenses) && allowed.expense) {
+      backup.inventoryExpenses = reconcileAuthorizedArray(backup.inventoryExpenses, incoming.inventoryExpenses, {
+        allowAdd: hasActorPerm(actor, 'manageExpenses'),
+        allowEdit: hasActorPerm(actor, 'manageExpenses'),
+        allowDelete: hasActorPerm(actor, 'deleteExpenses'),
+      });
+    }
+    if (Array.isArray(incoming.inventoryDebts) && allowed.debts) {
+      backup.inventoryDebts = reconcileAuthorizedArray(backup.inventoryDebts, incoming.inventoryDebts, {
+        allowAdd: hasActorPerm(actor, 'manageDebts'),
+        allowEdit: hasActorPerm(actor, 'manageDebts'),
+        allowDelete: hasActorPerm(actor, 'deleteDebts'),
+      });
+    }
+    if (Array.isArray(incoming.schoolTerms) && allowed.debts && hasActorPerm(actor, 'manageDebts')) {
+      backup.schoolTerms = incoming.schoolTerms;
+    }
+    if (Array.isArray(incoming.shoppingListItems) && allowed.shoppingList) {
+      backup.shoppingListItems = reconcileAuthorizedArray(backup.shoppingListItems, incoming.shoppingListItems, {
+        allowAdd: hasActorPerm(actor, 'manageShoppingList'),
+        allowEdit: hasActorPerm(actor, 'manageShoppingList'),
+        allowDelete: hasActorPerm(actor, 'deleteShoppingList'),
+      });
+    }
+    if (Array.isArray(incoming.shoppingCategories) && allowed.shoppingList) {
+      backup.shoppingCategories = reconcileAuthorizedArray(backup.shoppingCategories, incoming.shoppingCategories, {
+        allowAdd: hasActorPerm(actor, 'manageShoppingList'),
+        allowEdit: hasActorPerm(actor, 'manageShoppingList'),
+        allowDelete: hasActorPerm(actor, 'deleteShoppingList'),
+      });
+    }
+    if (Array.isArray(incoming.receipts) && allowed.receipts) {
+      backup.receipts = reconcileAuthorizedArray(backup.receipts, incoming.receipts, {
+        allowAdd: hasActorPerm(actor, 'createReceipts'),
+        allowEdit: hasActorPerm(actor, 'editReceipts'),
+        allowDelete: hasActorPerm(actor, 'deleteReceipts'),
+      });
+      if (Array.isArray(incoming.deletedReceiptIds) && hasActorPerm(actor, 'deleteReceipts')) {
+        backup.deletedReceiptIds = incoming.deletedReceiptIds;
+      }
+    }
+    if (Array.isArray(incoming.customers) && allowed.customers) {
+      backup.customers = reconcileAuthorizedArray(backup.customers, incoming.customers, {
+        allowAdd: hasActorPerm(actor, 'manageCustomers'),
+        allowEdit: hasActorPerm(actor, 'manageCustomers'),
+        allowDelete: hasActorPerm(actor, 'deleteGuests'),
+      });
+    }
+    if (Array.isArray(incoming.agents) && allowed.customers) {
+      backup.agents = reconcileAuthorizedArray(backup.agents, incoming.agents, {
+        allowAdd: hasActorPerm(actor, 'manageCustomers'),
+        allowEdit: hasActorPerm(actor, 'manageCustomers'),
+        allowDelete: hasActorPerm(actor, 'deleteGuests'),
+      });
+    }
+    if (Array.isArray(incoming.agentLedger) && allowed.customers) {
+      backup.agentLedger = reconcileAuthorizedArray(backup.agentLedger, incoming.agentLedger, {
+        allowAdd: hasActorPerm(actor, 'manageCustomers'),
+        allowEdit: hasActorPerm(actor, 'manageCustomers'),
+        allowDelete: hasActorPerm(actor, 'deleteGuests'),
+      });
+    }
+    if (Array.isArray(incoming.sectorRecords) && allowed.sectorWorkspace) {
+      backup.sectorRecords = reconcileAuthorizedArray(backup.sectorRecords, incoming.sectorRecords, {
+        allowAdd: hasActorPerm(actor, 'manageSectorRecords'),
+        allowEdit: hasActorPerm(actor, 'manageSectorRecords'),
+        allowDelete: hasActorPerm(actor, 'deleteSectorRecords'),
+      });
+    }
+    if (allowed.workers) {
+      const canManageWorkers = hasActorPerm(actor, 'manageWorkers');
+      const canDelStaff = hasActorPerm(actor, 'deleteStaff');
+      if (Array.isArray(incoming.staffAttendance)) {
+        backup.staffAttendance = reconcileAuthorizedArray(backup.staffAttendance, incoming.staffAttendance, { allowAdd: canManageWorkers, allowEdit: canManageWorkers, allowDelete: canDelStaff });
+      }
+      if (Array.isArray(incoming.staffLosses)) {
+        backup.staffLosses = reconcileAuthorizedArray(backup.staffLosses, incoming.staffLosses, { allowAdd: canManageWorkers, allowEdit: canManageWorkers, allowDelete: canDelStaff });
+      }
+      if (Array.isArray(incoming.staffSales)) {
+        backup.staffSales = reconcileAuthorizedArray(backup.staffSales, incoming.staffSales, { allowAdd: canManageWorkers, allowEdit: canManageWorkers, allowDelete: canDelStaff });
+      }
+      if (Array.isArray(incoming.staffIncidents)) {
+        backup.staffIncidents = reconcileAuthorizedArray(backup.staffIncidents, incoming.staffIncidents, { allowAdd: canManageWorkers, allowEdit: canManageWorkers, allowDelete: canDelStaff });
+      }
+      if (Array.isArray(incoming.staffDuties)) {
+        backup.staffDuties = reconcileAuthorizedArray(backup.staffDuties, incoming.staffDuties, { allowAdd: canManageWorkers, allowEdit: canManageWorkers, allowDelete: canDelStaff });
+      }
+      if (Array.isArray(incoming.staffSalaryPayments)) {
+        backup.staffSalaryPayments = reconcileAuthorizedArray(backup.staffSalaryPayments, incoming.staffSalaryPayments, { allowAdd: canManageWorkers, allowEdit: canManageWorkers, allowDelete: canDelStaff });
+      }
+    }
+    if (allowed.qrHosting && actor.qrPermissions?.viewQrSection) {
+      const qrRules = {
+        allowAdd: Boolean(actor.qrPermissions.uploadQrPhotosAndItems),
+        allowEdit: Boolean(actor.qrPermissions.editQrPhotosAndItems),
+        allowDelete: Boolean(actor.qrPermissions.deleteQrPhotosAndItems),
+      };
+      if (Array.isArray(incoming.qrHostedPages)) {
+        backup.qrHostedPages = reconcileAuthorizedArray(backup.qrHostedPages, incoming.qrHostedPages, qrRules);
+      }
+      if (Array.isArray(incoming.eventsQrItems)) {
+        backup.eventsQrItems = reconcileAuthorizedArray(backup.eventsQrItems, incoming.eventsQrItems, qrRules);
+      }
+      if (Array.isArray(incoming.roomsQrItems)) {
+        backup.roomsQrItems = reconcileAuthorizedArray(backup.roomsQrItems, incoming.roomsQrItems, qrRules);
+      }
+      if (Array.isArray(incoming.websitesQrItems)) {
+        backup.websitesQrItems = reconcileAuthorizedArray(backup.websitesQrItems, incoming.websitesQrItems, qrRules);
+      }
+      if (Array.isArray(incoming.socialsQrItems)) {
+        backup.socialsQrItems = reconcileAuthorizedArray(backup.socialsQrItems, incoming.socialsQrItems, qrRules);
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    backup.exportedAt = nowIso;
+    const backupId = row?.id || `user_${actor.ownerEmail}`;
+    await db
+      .prepare(`
+        INSERT INTO backups (id, user_email, backup_data, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          backup_data = excluded.backup_data,
+          updated_at = excluded.updated_at
+      `)
+      .bind(backupId, actor.ownerEmail, JSON.stringify(backup), nowIso)
+      .run();
+
+    return jsonResp({ ok: true, success: true, updatedAt: nowIso }, 200, cors);
   }
 
   return null;

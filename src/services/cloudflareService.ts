@@ -19,6 +19,7 @@ import {
   PublicCustomerMenuItem,
   PublicCustomerOrderStatusView,
   PublicCustomerRoom,
+  PublicCustomerService,
   Receipt,
   BrivuUser,
   BrivuAuthConfig,
@@ -303,6 +304,7 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
       ...room,
       photos: (room.photos || []).filter((p) => Boolean(p)),
     })),
+    deletedRoomIds: Array.isArray((data as any).deletedRoomIds) ? (data as any).deletedRoomIds : [],
     websitesQrItems: data.websitesQrItems || [],
     socialsQrItems: data.socialsQrItems || [],
   };
@@ -829,10 +831,56 @@ export const CloudflareService = {
     options?: { immediate?: boolean }
   ): Promise<CloudflareSyncResponse> {
     if (StorageService.getAuthUser()?.isWorkerSession) {
-      return {
-        success: true,
-        message: 'Worker Mode uses real-time operational sync.',
+      if (!StorageService.getAuthSession()?.sessionToken) {
+        return { success: false, message: 'Worker session not authenticated.' };
+      }
+      const runWorkerSync = async (): Promise<CloudflareSyncResponse> => {
+        const ctx = StorageService.getActiveActorContext();
+        const rawPayload = StorageService.buildWorkerPagesSyncPayload(ctx.allowedPages);
+        if (Array.isArray(rawPayload.inventoryProducts)) {
+          rawPayload.inventoryProducts = stripProductPhotosForCloudSync(rawPayload.inventoryProducts);
+        }
+        if (Array.isArray(rawPayload.customers)) {
+          rawPayload.customers = stripPeoplePhotosForCloudSync(rawPayload.customers);
+        }
+        if (Array.isArray(rawPayload.agents)) {
+          rawPayload.agents = stripPeoplePhotosForCloudSync(rawPayload.agents);
+        }
+        if (Array.isArray(rawPayload.workers)) {
+          rawPayload.workers = stripPeoplePhotosForCloudSync(rawPayload.workers);
+        }
+        const res = await this.saveWorkerPagesDataToD1(rawPayload);
+        return {
+          success: res.success,
+          message: res.message || (res.success ? 'Workspace records synced to cloud.' : 'Worker sync failed.'),
+        };
       };
+
+      if (options?.immediate) {
+        if (syncDebounceTimer) {
+          clearTimeout(syncDebounceTimer);
+          syncDebounceTimer = null;
+        }
+        const res = await runWorkerSync();
+        if (syncPendingResolvers.length > 0) {
+          const resolvers = syncPendingResolvers.splice(0);
+          resolvers.forEach((r) => r(res));
+        }
+        return res;
+      }
+
+      return new Promise<CloudflareSyncResponse>((resolve) => {
+        syncPendingResolvers.push(resolve);
+        if (syncDebounceTimer) {
+          clearTimeout(syncDebounceTimer);
+        }
+        syncDebounceTimer = setTimeout(async () => {
+          syncDebounceTimer = null;
+          const resolvers = syncPendingResolvers.splice(0);
+          const res = await runWorkerSync();
+          resolvers.forEach((r) => r(res));
+        }, 1200);
+      });
     }
 
     const trial = StorageService.getTrialStatus();
@@ -1194,6 +1242,7 @@ export const CloudflareService = {
         eventsQrItems: blockExpiredQrRestore ? undefined : rawBackupData.eventsQrItems,
         deletedEventIds: blockExpiredQrRestore ? undefined : (rawBackupData as any).deletedEventIds,
         roomsQrItems: blockExpiredQrRestore ? undefined : rawBackupData.roomsQrItems,
+        deletedRoomIds: blockExpiredQrRestore ? undefined : (rawBackupData as any).deletedRoomIds,
         ...(Array.isArray((rawBackupData as any).files) && !blockExpiredQrRestore ? { files: (rawBackupData as any).files } : {}),
       };
 
@@ -3022,6 +3071,29 @@ export const CloudflareService = {
     }
   },
 
+  async saveWorkerPagesDataToD1(pagesData: Record<string, any>): Promise<{
+    success: boolean;
+    updatedAt?: string;
+    message?: string;
+  }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/worker/pages-data`, {
+        method: 'POST',
+        headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pagesData }),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true, updatedAt: parsed.data.updatedAt };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
   async fetchRooms(): Promise<{ success: boolean; rooms?: BusinessRoom[]; message?: string }> {
     if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
     try {
@@ -3054,10 +3126,14 @@ export const CloudflareService = {
     }
   },
 
-  async deleteRoomInD1(id: string): Promise<{ success: boolean; message?: string }> {
+  async deleteRoomInD1(id: string, relatedIds?: string[]): Promise<{ success: boolean; message?: string }> {
     if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
     try {
-      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/rooms/${encodeURIComponent(id)}`, {
+      const uniqueRelated = Array.from(
+        new Set((relatedIds || []).map((x) => String(x || '').trim()).filter((x) => x && x !== id))
+      );
+      const qs = uniqueRelated.length > 0 ? `?relatedIds=${encodeURIComponent(uniqueRelated.join(','))}` : '';
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/rooms/${encodeURIComponent(id)}${qs}`, {
         method: 'DELETE',
         headers: this.getAuthHeaders(),
       });
@@ -3655,6 +3731,7 @@ export const CloudflareService = {
     menuCategories?: string[];
     menuItems?: PublicCustomerMenuItem[];
     rooms?: PublicCustomerRoom[];
+    services?: PublicCustomerService[];
     message?: string;
   }> {
     const config = this.getConfig();
@@ -3704,6 +3781,7 @@ export const CloudflareService = {
           : [],
         menuItems: Array.isArray(parsed.data.menuItems) ? parsed.data.menuItems : [],
         rooms: Array.isArray(parsed.data.rooms) ? parsed.data.rooms : [],
+        services: Array.isArray(parsed.data.services) ? parsed.data.services : [],
       };
     } catch (err: any) {
       return { success: false, message: err?.message || 'Unable to load catalog' };
@@ -3726,6 +3804,7 @@ export const CloudflareService = {
     notes?: string;
     items?: Array<{
       menuItemId: string;
+      serviceId?: string;
       itemName?: string;
       quantity: number;
       variant?: string;

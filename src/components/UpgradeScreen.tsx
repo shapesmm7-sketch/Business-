@@ -674,6 +674,12 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
                 <span>Upload up to 50 Menu / Images photos and 100 Rooms photos</span>
               </li>
               <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <QrCode className="w-4 h-4" />
+                </div>
+                <span>Unlock Hotel Orders &amp; Customer Self-Ordering QR (Menu, Rooms &amp; Services)</span>
+              </li>
+              <li className="flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
                 <div className="w-8 h-8 rounded-xl bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
                   <CalendarDays className="w-4 h-4" />
                 </div>
@@ -684,7 +690,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
         </ul>
         <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800">
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            For free users, all data stays on your device, and Website &amp; Events sections require upgrading (Growth unlocks Events; Enterprise unlocks Business Website &amp; Events). Menu, Rooms, Contacts, Socials, Location &amp; WiFi QR codes are allowed across Basic, Growth &amp; Enterprise.
+            For free users, all data stays on your device, and Website &amp; Events sections require upgrading (Growth unlocks Events; Enterprise unlocks Business Website, Hotel Orders &amp; Customer Orders QR). Menu, Rooms, Contacts, Socials, Location &amp; WiFi QR codes are allowed across Basic, Growth &amp; Enterprise.
           </p>
         </div>
       </div>

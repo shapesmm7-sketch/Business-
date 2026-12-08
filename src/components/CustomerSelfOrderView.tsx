@@ -24,6 +24,7 @@ import {
   QRCodeHostedPage,
   PublicCustomerMenuItem,
   PublicCustomerRoom,
+  PublicCustomerService,
   PublicCustomerOrderStatusView,
   RoomStayType,
   OrderStatus,
@@ -56,11 +57,11 @@ interface CustomerSelfOrderViewProps {
   page: QRCodeHostedPage;
   currency: string;
   isMerchantPreview?: boolean;
-  initialSubTab?: 'menu' | 'rooms' | 'tracking';
+  initialSubTab?: 'menu' | 'rooms' | 'services' | 'tracking';
   initialTable?: string;
   initialRoom?: string;
   preselectedRoomId?: string;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 const MENU_STATUS_STEPS: Array<{ status: OrderStatus; label: string }> = [
@@ -135,10 +136,12 @@ function buildLocalCatalogFallback(page: QRCodeHostedPage): {
   menuCategories: string[];
   menuItems: PublicCustomerMenuItem[];
   rooms: PublicCustomerRoom[];
+  services: PublicCustomerService[];
 } {
   const officialCategories = StorageService.getMenuCategories() || [];
   const officialItems = StorageService.getMenuItems() || [];
   const officialRooms = StorageService.getBusinessRooms() || [];
+  const officialFacilities = StorageService.getHotelFacilities() || [];
   const qrRooms = Array.isArray(page.roomsQrItems) && page.roomsQrItems.length > 0
     ? page.roomsQrItems
     : StorageService.getRoomsQrItems() || [];
@@ -223,12 +226,12 @@ function buildLocalCatalogFallback(page: QRCodeHostedPage): {
       name: r.name,
       roomType: r.roomType || 'Standard',
       description: r.description || matchedQr?.description,
-      photos:
-        Array.isArray(r.photos) && r.photos.length > 0
-          ? r.photos
-          : Array.isArray(matchedQr?.photos)
-          ? matchedQr.photos
-          : [],
+      photos: Array.from(
+        new Set([
+          ...(Array.isArray(r.photos) ? r.photos.filter(Boolean) : []),
+          ...(Array.isArray(matchedQr?.photos) ? matchedQr.photos.filter(Boolean) : []),
+        ])
+      ),
       overnightPrice: Number(r.overnightPrice || matchedQr?.pricePerNight || 0),
       shortStayPrice: Number(r.shortStayPrice || 0),
       shortStayDurationHours: Number(r.shortStayDurationHours || 4),
@@ -259,9 +262,9 @@ function buildLocalCatalogFallback(page: QRCodeHostedPage): {
         source: 'qr_room',
         roomNumber: qr.name,
         name: qr.name,
-        roomType: 'Standard',
+        roomType: qr.bedType || 'Standard',
         description: qr.description,
-        photos: Array.isArray(qr.photos) ? qr.photos : [],
+        photos: Array.isArray(qr.photos) ? qr.photos.filter(Boolean) : [],
         overnightPrice: Number(qr.pricePerNight || 0),
         shortStayPrice: 0,
         shortStayDurationHours: 4,
@@ -273,10 +276,23 @@ function buildLocalCatalogFallback(page: QRCodeHostedPage): {
     }
   }
 
+  const services: PublicCustomerService[] = officialFacilities
+    .filter((f) => f && f.isAvailable !== false && f.name)
+    .map((f) => ({
+      id: f.id,
+      name: f.name,
+      presetKey: f.presetKey,
+      pricingMethod: f.pricingMethod || 'per_person',
+      price: Number(f.price || 0),
+      description: f.description || undefined,
+      isAvailable: true,
+    }));
+
   return {
     menuCategories: Array.from(categorySet),
     menuItems: Array.from(menuItemMap.values()),
     rooms: Array.from(roomMap.values()),
+    services,
   };
 }
 
@@ -300,7 +316,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
     return (page.userEmail || page.email || '').toLowerCase().trim();
   }, [page.userEmail, page.email]);
 
-  const [subTab, setSubTab] = useState<'menu' | 'rooms' | 'tracking'>(() => {
+  const [subTab, setSubTab] = useState<'menu' | 'rooms' | 'services' | 'tracking'>(() => {
     if (initialSubTab) return initialSubTab;
     if (preselectedRoomId) return 'rooms';
     return 'menu';
@@ -314,6 +330,8 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
   const [menuCategories, setMenuCategories] = useState<string[]>([]);
   const [menuItems, setMenuItems] = useState<PublicCustomerMenuItem[]>([]);
   const [rooms, setRooms] = useState<PublicCustomerRoom[]>([]);
+  const [services, setServices] = useState<PublicCustomerService[]>([]);
+  const [roomPhotoIdxById, setRoomPhotoIdxById] = useState<Record<string, number>>({});
 
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -345,6 +363,17 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
   const [roomSubmitError, setRoomSubmitError] = useState<string>('');
   const roomRequestIdRef = useRef<string>('');
 
+  // Facility / Service Request Modal State
+  const [bookingService, setBookingService] = useState<PublicCustomerService | null>(null);
+  const [serviceUnits, setServiceUnits] = useState<number>(1);
+  const [serviceGuestName, setServiceGuestName] = useState<string>('');
+  const [serviceGuestPhone, setServiceGuestPhone] = useState<string>('');
+  const [serviceLocationNote, setServiceLocationNote] = useState<string>(initialTable || initialRoom || '');
+  const [serviceNotes, setServiceNotes] = useState<string>('');
+  const [isSubmittingService, setIsSubmittingService] = useState<boolean>(false);
+  const [serviceSubmitError, setServiceSubmitError] = useState<string>('');
+  const serviceRequestIdRef = useRef<string>('');
+
   // Live Tracking State
   const [trackedRefs, setTrackedRefs] = useState<StoredTrackedOrderRef[]>(() => readStoredTrackedOrders());
   const [trackedOrders, setTrackedOrders] = useState<PublicCustomerOrderStatusView[]>([]);
@@ -356,7 +385,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
   });
   const previousStatusMapRef = useRef<Record<string, OrderStatus>>({});
 
-  // Load Public Catalog (reusing official admin Menu & Room data)
+  // Load Public Catalog (reusing official admin Menu, Room & Services data)
   const loadCatalog = useCallback(async () => {
     setCatalogLoading(true);
     setCatalogError('');
@@ -368,17 +397,20 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
       if (res.businessName) setResolvedBusinessName(res.businessName);
       const liveItems = res.menuItems || [];
       const liveRooms = res.rooms || [];
+      const liveServices = res.services || [];
       const liveCats = res.menuCategories || [];
 
-      if (isMerchantPreview && liveItems.length === 0 && liveRooms.length === 0) {
+      if (isMerchantPreview && liveItems.length === 0 && liveRooms.length === 0 && liveServices.length === 0) {
         const localFallback = buildLocalCatalogFallback(page);
         setMenuCategories(localFallback.menuCategories);
         setMenuItems(localFallback.menuItems);
         setRooms(localFallback.rooms);
+        setServices(localFallback.services);
       } else {
         setMenuCategories(liveCats);
         setMenuItems(liveItems);
         setRooms(liveRooms);
+        setServices(liveServices);
       }
       setCatalogLoading(false);
       return;
@@ -389,11 +421,12 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
       setMenuCategories(localFallback.menuCategories);
       setMenuItems(localFallback.menuItems);
       setRooms(localFallback.rooms);
+      setServices(localFallback.services);
       setCatalogLoading(false);
       return;
     }
 
-    setCatalogError(res.message || 'Unable to load menu & rooms right now.');
+    setCatalogError(res.message || 'Unable to load menu, rooms & services right now.');
     setCatalogLoading(false);
   }, [page, ownerEmailHint, isMerchantPreview]);
 
@@ -757,6 +790,71 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
     setSubTab('tracking');
   };
 
+  // Service Booking Helpers
+  const openServiceBooking = (srv: PublicCustomerService) => {
+    setBookingService(srv);
+    setServiceUnits(1);
+    setServiceNotes('');
+    setServiceSubmitError('');
+    serviceRequestIdRef.current = '';
+  };
+
+  const handleSubmitServiceBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bookingService || isSubmittingService) return;
+    setServiceSubmitError('');
+
+    if (!serviceRequestIdRef.current) {
+      serviceRequestIdRef.current = `qr_srv_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    setIsSubmittingService(true);
+    const res = await CloudflareService.submitPublicCustomerOrder({
+      pageId: page.id,
+      ownerEmailHint: ownerEmailHint || undefined,
+      clientRequestId: serviceRequestIdRef.current,
+      orderKind: 'menu',
+      orderType: 'dine_in',
+      customerName: serviceGuestName.trim() || undefined,
+      customerPhone: serviceGuestPhone.trim() || undefined,
+      tableNumber: serviceLocationNote.trim() || initialTable || initialRoom || undefined,
+      notes: serviceNotes.trim() || undefined,
+      items: [
+        {
+          menuItemId: bookingService.id,
+          serviceId: bookingService.id,
+          itemName: bookingService.name,
+          quantity: Math.max(1, serviceUnits),
+          specialInstructions: serviceNotes.trim() || undefined,
+        },
+      ],
+    });
+    setIsSubmittingService(false);
+
+    if (!res.success || !res.order) {
+      setServiceSubmitError(res.message || 'Could not submit service request. Please try again.');
+      return;
+    }
+
+    const newRef: StoredTrackedOrderRef = {
+      orderId: res.order.orderId,
+      trackingToken: res.order.trackingToken,
+      orderNumber: res.order.orderNumber,
+      pageId: page.id,
+      createdAt: res.order.createdAt,
+    };
+    const nextRefs = [newRef, ...trackedRefs.filter((r) => r.orderId !== newRef.orderId)].slice(0, 20);
+    writeStoredTrackedOrders(nextRefs);
+    setTrackedRefs(nextRefs);
+    previousStatusMapRef.current[res.order.orderId] = res.order.status;
+    setTrackedOrders((prev) => [res.order!, ...prev.filter((o) => o.orderId !== res.order!.orderId)]);
+
+    serviceRequestIdRef.current = '';
+    setBookingService(null);
+    setStatusBanner(`Service request #${res.order.orderNumber} sent to ${resolvedBusinessName}!`);
+    setSubTab('tracking');
+  };
+
   const activeOrderCount = trackedOrders.filter((o) => !isTerminalStatus(o.status)).length;
 
   return (
@@ -765,14 +863,16 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
       <header className="sticky top-0 z-40 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-xs">
         <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition cursor-pointer shrink-0"
-              aria-label="Back to QR page"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition cursor-pointer shrink-0"
+                aria-label="Back to QR page"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+            )}
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
                 Customer Orders
@@ -802,11 +902,11 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
         </div>
 
         {/* Sub-Navigation Tabs */}
-        <div className="max-w-4xl mx-auto px-4 pb-2.5 flex items-center gap-2">
+        <div className="max-w-4xl mx-auto px-4 pb-2.5 flex items-center gap-2 overflow-x-auto scrollbar-none">
           <button
             type="button"
             onClick={() => setSubTab('menu')}
-            className={`min-h-[44px] flex-1 sm:flex-initial sm:px-5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+            className={`min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
               subTab === 'menu'
                 ? 'bg-slate-900 dark:bg-emerald-600 text-white'
                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -821,7 +921,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
             <button
               type="button"
               onClick={() => setSubTab('rooms')}
-              className={`min-h-[44px] flex-1 sm:flex-initial sm:px-5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+              className={`min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
                 subTab === 'rooms'
                   ? 'bg-slate-900 dark:bg-emerald-600 text-white'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -833,10 +933,26 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
             </button>
           )}
 
+          {(services.length > 0 || subTab === 'services') && (
+            <button
+              type="button"
+              onClick={() => setSubTab('services')}
+              className={`min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                subTab === 'services'
+                  ? 'bg-slate-900 dark:bg-emerald-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Services</span>
+              <span className="text-xs opacity-75 tabular-nums">({services.length})</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setSubTab('tracking')}
-            className={`min-h-[44px] flex-1 sm:flex-initial sm:px-5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+            className={`min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
               subTab === 'tracking'
                 ? 'bg-slate-900 dark:bg-emerald-600 text-white'
                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -877,15 +993,17 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
               Customer Self-Ordering is Currently Disabled
             </h2>
             <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              This business is not accepting direct online QR self-orders at the moment. Please contact staff or return to the QR page.
+              This business is not accepting direct online QR self-orders at the moment. Please contact staff for assistance.
             </p>
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[44px] px-5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-sm font-bold cursor-pointer"
-            >
-              Return to QR Page
-            </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] px-5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-sm font-bold cursor-pointer"
+              >
+                Back
+              </button>
+            )}
           </div>
         ) : catalogLoading ? (
           <div className="py-16 text-center space-y-3">
@@ -1110,19 +1228,48 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {rooms.map((room) => {
-                  const firstPhoto = room.photos?.[0];
+                  const roomPhotos = Array.isArray(room.photos) ? room.photos.filter(Boolean) : [];
+                  const activeIdx = Math.min(roomPhotoIdxById[room.id] || 0, Math.max(0, roomPhotos.length - 1));
+                  const activePhoto = roomPhotos[activeIdx];
                   return (
                     <div
                       key={room.id}
                       className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-2xs"
                     >
-                      {firstPhoto ? (
-                        <img
-                          src={firstPhoto}
-                          alt={room.name}
-                          className="w-full aspect-video object-cover bg-slate-100 dark:bg-slate-800"
-                          referrerPolicy="no-referrer"
-                        />
+                      {activePhoto ? (
+                        <div className="relative">
+                          <img
+                            src={activePhoto}
+                            alt={room.name}
+                            className="w-full aspect-video object-cover bg-slate-100 dark:bg-slate-800"
+                            referrerPolicy="no-referrer"
+                          />
+                          {roomPhotos.length > 1 && (
+                            <div className="flex items-center gap-1.5 px-3 py-2 bg-slate-950/60 backdrop-blur-xs overflow-x-auto scrollbar-none">
+                              {roomPhotos.map((pUrl, pIdx) => (
+                                <button
+                                  key={`${room.id}_p_${pIdx}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setRoomPhotoIdxById((prev) => ({ ...prev, [room.id]: pIdx }))
+                                  }
+                                  className={`w-10 h-10 rounded-lg overflow-hidden border-2 shrink-0 transition cursor-pointer ${
+                                    pIdx === activeIdx
+                                      ? 'border-emerald-400 scale-105'
+                                      : 'border-white/30 opacity-75 hover:opacity-100'
+                                  }`}
+                                >
+                                  <img
+                                    src={pUrl}
+                                    alt={`${room.name} photo ${pIdx + 1}`}
+                                    className="w-full h-full object-cover"
+                                    referrerPolicy="no-referrer"
+                                  />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       ) : (
                         <div className="w-full aspect-video bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
                           <BedDouble className="w-10 h-10" />
@@ -1192,6 +1339,60 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                           <span>Order / Book Room</span>
                         </button>
                       </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : subTab === 'services' ? (
+          <div className="space-y-4">
+            {services.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-2">
+                <Sparkles className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-300">No Services Listed Yet</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Facilities &amp; services published by the property administrator will appear here.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {services.map((srv) => {
+                  const rateUnit = String(srv.pricingMethod || 'per_person').replace(/_/g, ' ');
+                  return (
+                    <div
+                      key={srv.id}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3 shadow-2xs"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
+                              {srv.name}
+                            </h3>
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mt-0.5">
+                              {rateUnit}
+                            </p>
+                          </div>
+                          <span className="text-sm sm:text-base font-bold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
+                            {resolvedCurrency} {formatNumber(srv.price)}
+                          </span>
+                        </div>
+                        {srv.description && (
+                          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {srv.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => openServiceBooking(srv)}
+                        className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        <span>Order / Request Service</span>
+                      </button>
                     </div>
                   );
                 })}
@@ -1772,6 +1973,138 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                     <>
                       <Check className="w-4 h-4" />
                       <span>Confirm Room Order</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Facility / Service Request Modal */}
+      {bookingService && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/75 backdrop-blur-xs">
+          <div className="bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                  Request {bookingService.name}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {resolvedCurrency} {formatNumber(bookingService.price)} ·{' '}
+                  {String(bookingService.pricingMethod || 'per_person').replace(/_/g, ' ')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBookingService(null)}
+                className="min-w-[44px] min-h-[44px] rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitServiceBooking} className="p-5 space-y-4 overflow-y-auto flex-1">
+              <div className="flex items-center justify-between gap-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl p-3 border border-slate-200 dark:border-slate-800">
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                  Quantity ({String(bookingService.pricingMethod || 'per_person').replace(/^per_/, '').replace(/_/g, ' ')})
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setServiceUnits((n) => Math.max(1, n - 1))}
+                    className="w-9 h-9 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 flex items-center justify-center cursor-pointer"
+                  >
+                    <Minus className="w-4 h-4" />
+                  </button>
+                  <span className="w-8 text-center text-sm font-bold tabular-nums">{serviceUnits}</span>
+                  <button
+                    type="button"
+                    onClick={() => setServiceUnits((n) => Math.min(99, n + 1))}
+                    className="w-9 h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                  Room / Table / Spot (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={serviceLocationNote}
+                  onChange={(e) => setServiceLocationNote(e.target.value)}
+                  placeholder="e.g. Room 104, Poolside, Table 3"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    Guest Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={serviceGuestName}
+                    onChange={(e) => setServiceGuestName(e.target.value)}
+                    placeholder="Your name"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <PhoneInputField
+                    label="Phone Number (Optional)"
+                    value={serviceGuestPhone}
+                    onChange={setServiceGuestPhone}
+                    compact
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                  Preferred Time or Notes (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={serviceNotes}
+                  onChange={(e) => setServiceNotes(e.target.value)}
+                  placeholder="e.g. 4:00 PM session, 2 towels needed..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white resize-none"
+                />
+              </div>
+
+              {serviceSubmitError && (
+                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-3 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  {serviceSubmitError}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 block">Estimated Total</span>
+                  <span className="text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    {resolvedCurrency} {formatNumber(bookingService.price * Math.max(1, serviceUnits))}
+                  </span>
+                </div>
+                <button
+                  type="submit"
+                  disabled={isSubmittingService}
+                  className="min-h-[48px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {isSubmittingService ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Sending...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4" />
+                      <span>Confirm Service Order</span>
                     </>
                   )}
                 </button>

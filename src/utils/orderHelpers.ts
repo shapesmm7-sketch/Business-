@@ -3,6 +3,7 @@ import {
   BusinessDepartment,
   BusinessOrder,
   BusinessRoom,
+  BusinessTypeId,
   BusinessWorker,
   HospitalityVenueType,
   InventoryProduct,
@@ -20,6 +21,7 @@ import {
   WorkerAllowedPages,
   WorkerPageKey,
 } from '../types';
+import { getBusinessTypeConfig } from './businessTypeConfig';
 import { roundCurrency } from './unitConversion';
 
 export const DEFAULT_WORKER_ALLOWED_PAGES: WorkerAllowedPages = {
@@ -35,7 +37,31 @@ export const DEFAULT_WORKER_ALLOWED_PAGES: WorkerAllowedPages = {
   report: false,
   shoppingList: false,
   workers: false,
+  sectorWorkspace: false,
 };
+
+export const DEFAULT_GENERAL_WORKER_ALLOWED_PAGES: WorkerAllowedPages = {
+  orders: false,
+  services: false,
+  sales: true,
+  stock: true,
+  qrHosting: false,
+  receipts: true,
+  customers: false,
+  expense: false,
+  debts: false,
+  report: false,
+  shoppingList: false,
+  workers: false,
+  sectorWorkspace: false,
+};
+
+export function getDefaultWorkerAllowedPages(businessType?: BusinessTypeId): WorkerAllowedPages {
+  if (businessType && businessType !== 'hotels-restaurant') {
+    return { ...DEFAULT_GENERAL_WORKER_ALLOWED_PAGES };
+  }
+  return { ...DEFAULT_WORKER_ALLOWED_PAGES };
+}
 
 export const FULL_OWNER_ALLOWED_PAGES: WorkerAllowedPages = {
   orders: true,
@@ -50,6 +76,7 @@ export const FULL_OWNER_ALLOWED_PAGES: WorkerAllowedPages = {
   report: true,
   shoppingList: true,
   workers: true,
+  sectorWorkspace: true,
 };
 
 export const WORKER_PAGE_OPTIONS: {
@@ -68,21 +95,61 @@ export const WORKER_PAGE_OPTIONS: {
   { key: 'debts', label: 'Debts', description: 'Track customer credit & debts' },
   { key: 'report', label: 'Reports', description: 'View business & order reports' },
   { key: 'shoppingList', label: 'List', description: 'View restock & shopping list' },
+  { key: 'sectorWorkspace', label: 'Operations Workspace', description: 'Manage sector operations (students, bulk orders, fleet, jobs, etc.)' },
   { key: 'workers', label: 'Staff', description: 'View & manage assigned staff' },
 ];
 
+export function getWorkerPageOptionsForBusiness(businessType?: BusinessTypeId): {
+  key: WorkerPageKey;
+  label: string;
+  description: string;
+}[] {
+  const cfg = getBusinessTypeConfig(businessType);
+  const isHotel = !businessType || businessType === 'hotels-restaurant';
+  const options: { key: WorkerPageKey; label: string; description: string }[] = [];
+  if (isHotel) {
+    options.push(
+      { key: 'orders', label: 'Orders', description: 'Orders dispatch, menu & room orders' },
+      { key: 'services', label: 'Facilities & Services', description: 'Pool, sauna, gym, spa, conference & customer usage' }
+    );
+  }
+  options.push(
+    { key: 'stock', label: cfg.inventoryLabels.stockTitle, description: cfg.inventoryLabels.stockSub },
+    { key: 'sales', label: cfg.inventoryLabels.salesTitle, description: cfg.inventoryLabels.salesSub },
+    { key: 'receipts', label: 'Receipts & Invoices', description: 'Create & view receipts, invoices & quotations' },
+    { key: 'customers', label: cfg.inventoryLabels.clientsTitle, description: cfg.inventoryLabels.clientsSub },
+    { key: 'expense', label: cfg.inventoryLabels.expensesTitle, description: cfg.inventoryLabels.expensesSub },
+    { key: 'debts', label: cfg.inventoryLabels.debtsTitle, description: cfg.inventoryLabels.debtsSub },
+    { key: 'shoppingList', label: cfg.inventoryLabels.shoppingTitle, description: cfg.inventoryLabels.shoppingSub },
+    { key: 'sectorWorkspace', label: cfg.workspaceTitle, description: cfg.workspaceSubtitle },
+    { key: 'qrHosting', label: 'QR Code', description: cfg.qrBannerSubtitle },
+    { key: 'report', label: 'Reports', description: 'View sales, profit & business analytics' },
+    { key: 'workers', label: cfg.inventoryLabels.staffTitle, description: cfg.inventoryLabels.staffSub }
+  );
+  return options;
+}
+
 export function resolveWorkerAllowedPages(
   worker?: Partial<BusinessWorker> | null,
-  authUser?: Partial<BrivuUser> | null
+  authUser?: Partial<BrivuUser> | null,
+  businessType?: BusinessTypeId
 ): WorkerAllowedPages {
+  const explicit = worker?.allowedPages || authUser?.allowedPages;
+  const baseDefaults = explicit
+    ? { ...DEFAULT_WORKER_ALLOWED_PAGES, orders: false }
+    : getDefaultWorkerAllowedPages(businessType);
   const merged: WorkerAllowedPages = {
-    ...DEFAULT_WORKER_ALLOWED_PAGES,
+    ...baseDefaults,
     ...(authUser?.allowedPages || {}),
     ...(worker?.allowedPages || {}),
   };
   const hasAny = (Object.keys(merged) as WorkerPageKey[]).some((k) => Boolean(merged[k]));
   if (!hasAny) {
-    merged.orders = true;
+    if (businessType && businessType !== 'hotels-restaurant') {
+      merged.sales = true;
+    } else {
+      merged.orders = true;
+    }
   }
   return merged;
 }
@@ -148,30 +215,40 @@ export function resolveWorkerQrPermissions(
   };
 }
 
-export function countEnabledWorkerPages(allowed: WorkerAllowedPages): number {
-  return (Object.keys(DEFAULT_WORKER_ALLOWED_PAGES) as WorkerPageKey[]).filter((k) =>
-    Boolean(allowed[k])
-  ).length;
+export function countEnabledWorkerPages(allowed: WorkerAllowedPages, businessType?: BusinessTypeId): number {
+  const keys =
+    businessType && businessType !== 'hotels-restaurant'
+      ? (Object.keys(DEFAULT_WORKER_ALLOWED_PAGES) as WorkerPageKey[]).filter(
+          (k) => k !== 'orders' && k !== 'services'
+        )
+      : (Object.keys(DEFAULT_WORKER_ALLOWED_PAGES) as WorkerPageKey[]);
+  return keys.filter((k) => Boolean(allowed[k])).length;
 }
 
-export function getFirstAllowedWorkerTarget(allowed: WorkerAllowedPages): {
-  screen: 'inventory' | 'qr-hosting' | 'receipts-invoices';
+export function getFirstAllowedWorkerTarget(
+  allowed: WorkerAllowedPages,
+  businessType?: BusinessTypeId
+): {
+  screen: 'inventory' | 'qr-hosting' | 'receipts-invoices' | 'sector-workspace';
   tab?: 'orders' | 'services' | 'sales' | 'stock' | 'shoppingList' | 'expense' | 'debts' | 'report' | 'customers' | 'workers';
   category?: 'products' | 'money' | 'people';
 } {
-  if (allowed.orders) return { screen: 'inventory', tab: 'orders', category: 'products' };
-  if (allowed.services) return { screen: 'inventory', tab: 'services', category: 'products' };
+  const isHotel = !businessType || businessType === 'hotels-restaurant';
+  if (isHotel && allowed.orders) return { screen: 'inventory', tab: 'orders', category: 'products' };
+  if (isHotel && allowed.services) return { screen: 'inventory', tab: 'services', category: 'products' };
   if (allowed.sales) return { screen: 'inventory', tab: 'sales', category: 'products' };
   if (allowed.stock) return { screen: 'inventory', tab: 'stock', category: 'products' };
-  if (allowed.qrHosting) return { screen: 'qr-hosting' };
+  if (allowed.sectorWorkspace) return { screen: 'sector-workspace' };
   if (allowed.receipts) return { screen: 'receipts-invoices' };
+  if (allowed.qrHosting) return { screen: 'qr-hosting' };
   if (allowed.customers) return { screen: 'inventory', tab: 'customers', category: 'people' };
   if (allowed.expense) return { screen: 'inventory', tab: 'expense', category: 'money' };
   if (allowed.debts) return { screen: 'inventory', tab: 'debts', category: 'money' };
   if (allowed.report) return { screen: 'inventory', tab: 'report', category: 'money' };
   if (allowed.shoppingList) return { screen: 'inventory', tab: 'shoppingList', category: 'products' };
   if (allowed.workers) return { screen: 'inventory', tab: 'workers', category: 'people' };
-  return { screen: 'inventory', tab: 'orders', category: 'products' };
+  if (allowed.orders) return { screen: 'inventory', tab: 'orders', category: 'products' };
+  return { screen: 'inventory', tab: isHotel ? 'orders' : 'sales', category: 'products' };
 }
 
 export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
@@ -213,6 +290,20 @@ export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
   recordFacilityUsage: true,
   editFacilityPayments: false,
   deleteFacilities: false,
+  manageStock: false,
+  createSales: true,
+  editSales: false,
+  createReceipts: true,
+  editReceipts: false,
+  deleteReceipts: false,
+  manageExpenses: false,
+  deleteExpenses: false,
+  manageDebts: false,
+  manageCustomers: false,
+  manageShoppingList: false,
+  deleteShoppingList: false,
+  manageSectorRecords: false,
+  deleteSectorRecords: false,
 };
 
 export const FULL_OWNER_ORDER_PERMISSIONS: StaffOrderPermissions = {
@@ -239,6 +330,10 @@ export const FULL_OWNER_ORDER_PERMISSIONS: StaffOrderPermissions = {
   manageDepartments: true,
   printTicketsAndReceipts: true,
   viewReports: true,
+  viewDepartments: true,
+  viewWorkers: true,
+  viewPerformance: true,
+  viewActivityLog: true,
   deleteOrders: true,
   deleteStock: true,
   deleteStaff: true,
@@ -250,6 +345,20 @@ export const FULL_OWNER_ORDER_PERMISSIONS: StaffOrderPermissions = {
   recordFacilityUsage: true,
   editFacilityPayments: true,
   deleteFacilities: true,
+  manageStock: true,
+  createSales: true,
+  editSales: true,
+  createReceipts: true,
+  editReceipts: true,
+  deleteReceipts: true,
+  manageExpenses: true,
+  deleteExpenses: true,
+  manageDebts: true,
+  manageCustomers: true,
+  manageShoppingList: true,
+  deleteShoppingList: true,
+  manageSectorRecords: true,
+  deleteSectorRecords: true,
 };
 
 export const ORDER_PERMISSION_OPTIONS: {
@@ -442,6 +551,175 @@ export const ORDER_PERMISSION_OPTIONS: {
     label: 'Delete Facilities & Usage',
     description: 'Allow deleting configured facilities or customer usage records',
   },
+  {
+    key: 'manageStock',
+    label: 'Add & Edit Stock Items',
+    description: 'Add new products, edit prices, restock batches & adjust quantities',
+  },
+  {
+    key: 'createSales',
+    label: 'Record New Sales',
+    description: 'Record new sales transactions at counter or workspace',
+  },
+  {
+    key: 'editSales',
+    label: 'Edit Sales Records',
+    description: 'Modify existing sales transactions and quantities',
+  },
+  {
+    key: 'createReceipts',
+    label: 'Create Receipts, Invoices & Quotes',
+    description: 'Generate new receipts, invoices, and quotations',
+  },
+  {
+    key: 'editReceipts',
+    label: 'Edit Receipts, Invoices & Quotes',
+    description: 'Edit existing receipts, invoices, or quotations',
+  },
+  {
+    key: 'deleteReceipts',
+    label: 'Delete Receipts, Invoices & Quotes',
+    description: 'Delete saved receipts, invoices, and quotations',
+  },
+  {
+    key: 'manageExpenses',
+    label: 'Add & Edit Expenses',
+    description: 'Record and edit business expense entries',
+  },
+  {
+    key: 'deleteExpenses',
+    label: 'Delete Expense Records',
+    description: 'Allow deleting logged business expenses',
+  },
+  {
+    key: 'manageDebts',
+    label: 'Add, Edit & Settle Debts / Fees',
+    description: 'Record customer debts, student fees, payments, and settlements',
+  },
+  {
+    key: 'manageCustomers',
+    label: 'Add & Edit Clients / Parents',
+    description: 'Add and update customer, buyer, or parent profiles',
+  },
+  {
+    key: 'manageShoppingList',
+    label: 'Add, Edit & Check Shopping / Restock List',
+    description: 'Add items to buy, mark purchased, and update estimated costs',
+  },
+  {
+    key: 'deleteShoppingList',
+    label: 'Delete Shopping / Restock Items',
+    description: 'Delete items and categories from the shopping or procurement list',
+  },
+  {
+    key: 'manageSectorRecords',
+    label: 'Add & Edit Operations Workspace Records',
+    description: 'Add or update students, classes, trips, boda logs, bulk orders, or jobs',
+  },
+  {
+    key: 'deleteSectorRecords',
+    label: 'Delete Operations Workspace Records',
+    description: 'Allow deleting sector workspace records and activity logs',
+  },
+];
+
+export interface GeneralPermissionGroup {
+  id: string;
+  title: string;
+  pageKey?: WorkerPageKey;
+  permissions: {
+    key: OrderPermissionKey;
+    label: string;
+    description: string;
+    isDanger?: boolean;
+  }[];
+}
+
+export const GENERAL_PERMISSION_GROUPS: GeneralPermissionGroup[] = [
+  {
+    id: 'stock',
+    title: 'Stock & Inventory',
+    pageKey: 'stock',
+    permissions: [
+      { key: 'manageStock', label: 'Add, Edit & Restock Items', description: 'Create products, update stock counts, categories & prices' },
+      { key: 'deleteStock', label: 'Delete Stock & Categories', description: 'Permanently remove products or categories', isDanger: true },
+    ],
+  },
+  {
+    id: 'sales',
+    title: 'Sales & Counter',
+    pageKey: 'sales',
+    permissions: [
+      { key: 'createSales', label: 'Record New Sales', description: 'Log new sales and deduct stock' },
+      { key: 'editSales', label: 'Edit Recorded Sales', description: 'Modify existing sales records and amounts' },
+      { key: 'deleteSales', label: 'Delete Sales Records', description: 'Delete saved sales entries', isDanger: true },
+    ],
+  },
+  {
+    id: 'receipts',
+    title: 'Receipts, Invoices & Quotations',
+    pageKey: 'receipts',
+    permissions: [
+      { key: 'createReceipts', label: 'Create Receipts, Invoices & Quotes', description: 'Issue new documents for customers' },
+      { key: 'editReceipts', label: 'Edit Existing Documents', description: 'Modify existing receipts, invoices, or quotes' },
+      { key: 'printTicketsAndReceipts', label: 'Print & Share PDFs', description: 'Print thermal receipts and export PDFs' },
+      { key: 'deleteReceipts', label: 'Delete Documents', description: 'Delete receipts, invoices, or quotations', isDanger: true },
+    ],
+  },
+  {
+    id: 'expenses',
+    title: 'Expenses',
+    pageKey: 'expense',
+    permissions: [
+      { key: 'manageExpenses', label: 'Add & Edit Expenses', description: 'Log operating expenses and edit entries' },
+      { key: 'deleteExpenses', label: 'Delete Expense Records', description: 'Delete logged expense records', isDanger: true },
+    ],
+  },
+  {
+    id: 'debts',
+    title: 'Debts / Fees & Credits',
+    pageKey: 'debts',
+    permissions: [
+      { key: 'manageDebts', label: 'Add, Edit & Record Payments', description: 'Add credit/fee records and mark installments paid' },
+      { key: 'deleteDebts', label: 'Delete Debt / Fee Records', description: 'Delete debt or fee records', isDanger: true },
+    ],
+  },
+  {
+    id: 'customers',
+    title: 'Clients / Parents / Customers',
+    pageKey: 'customers',
+    permissions: [
+      { key: 'manageCustomers', label: 'Add & Edit Profiles', description: 'Create and update customer/client/parent contacts' },
+      { key: 'deleteGuests', label: 'Delete Client / Parent Profiles', description: 'Delete saved customer or parent profiles', isDanger: true },
+    ],
+  },
+  {
+    id: 'sector',
+    title: 'Sector Operations Workspace',
+    pageKey: 'sectorWorkspace',
+    permissions: [
+      { key: 'manageSectorRecords', label: 'Add & Edit Records', description: 'Create and update students, classes, trips, boda logs, bulk orders, or jobs' },
+      { key: 'deleteSectorRecords', label: 'Delete Workspace Records', description: 'Delete sector records and logs', isDanger: true },
+    ],
+  },
+  {
+    id: 'shopping',
+    title: 'Shopping / Restock / Procurement List',
+    pageKey: 'shoppingList',
+    permissions: [
+      { key: 'manageShoppingList', label: 'Add, Edit & Check Items', description: 'Manage items to purchase and mark bought' },
+      { key: 'deleteShoppingList', label: 'Delete List Items', description: 'Remove items or categories from the list', isDanger: true },
+    ],
+  },
+  {
+    id: 'staff_reports',
+    title: 'Reports & Staff Administration',
+    permissions: [
+      { key: 'viewReports', label: 'View Profit & Business Reports', description: 'Access financial analytics, margins & summaries' },
+      { key: 'manageWorkers', label: 'Add, Edit & Manage Staff', description: 'Register team members and manage attendance/duties' },
+      { key: 'deleteStaff', label: 'Delete Staff Records', description: 'Delete staff accounts from directory', isDanger: true },
+    ],
+  },
 ];
 
 export const WORKER_ROLE_PRESETS = [
@@ -454,6 +732,237 @@ export const WORKER_ROLE_PRESETS = [
   'Manager',
   'Owner Delegate',
 ] as const;
+
+export const GENERAL_WORKER_ROLE_PRESETS = [
+  'Secretary / Admin Assistant',
+  'Shop Attendant',
+  'Sales Clerk',
+  'Cashier',
+  'Storekeeper',
+  'Accountant',
+  'Bursar',
+  'Manager',
+  'Owner Delegate',
+] as const;
+
+export function getGeneralRolePreset(
+  role?: string,
+  businessType?: BusinessTypeId
+): {
+  permissions: StaffOrderPermissions;
+  allowedPages: WorkerAllowedPages;
+  qrPermissions: StaffQrPermissions;
+} {
+  const normalized = String(role || '').trim().toLowerCase();
+  const isHotel = !businessType || businessType === 'hotels-restaurant';
+
+  if (normalized.includes('owner')) {
+    return {
+      permissions: { ...FULL_OWNER_ORDER_PERMISSIONS },
+      allowedPages: {
+        ...FULL_OWNER_ALLOWED_PAGES,
+        orders: isHotel,
+        services: isHotel,
+      },
+      qrPermissions: { ...FULL_QR_ACCESS_PERMISSIONS },
+    };
+  }
+
+  if (normalized.includes('manager')) {
+    return {
+      permissions: {
+        ...FULL_OWNER_ORDER_PERMISSIONS,
+        manageWorkers: true,
+        deleteOrders: false,
+        deleteStock: false,
+        deleteStaff: false,
+        deleteGuests: false,
+        deleteSales: false,
+        deleteDebts: false,
+        deleteFacilities: false,
+        deleteReceipts: false,
+        deleteExpenses: false,
+        deleteShoppingList: false,
+        deleteSectorRecords: false,
+      },
+      allowedPages: {
+        ...FULL_OWNER_ALLOWED_PAGES,
+        orders: isHotel,
+        services: isHotel,
+      },
+      qrPermissions: {
+        ...FULL_QR_ACCESS_PERMISSIONS,
+        deleteQrPhotosAndItems: false,
+      },
+    };
+  }
+
+  if (normalized.includes('secretary') || normalized.includes('admin assistant') || normalized.includes('assistant')) {
+    return {
+      permissions: {
+        ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+        manageStock: true,
+        createSales: true,
+        editSales: true,
+        createReceipts: true,
+        editReceipts: true,
+        printTicketsAndReceipts: true,
+        manageExpenses: true,
+        manageDebts: true,
+        manageCustomers: true,
+        manageShoppingList: true,
+        manageSectorRecords: true,
+        viewReports: true,
+        recordPayments: true,
+        completePayments: true,
+      },
+      allowedPages: {
+        orders: isHotel,
+        services: false,
+        sales: true,
+        stock: true,
+        qrHosting: true,
+        receipts: true,
+        customers: true,
+        expense: true,
+        debts: true,
+        report: true,
+        shoppingList: true,
+        workers: false,
+        sectorWorkspace: true,
+      },
+      qrPermissions: {
+        viewQrSection: true,
+        uploadQrPhotosAndItems: true,
+        editQrPhotosAndItems: true,
+        deleteQrPhotosAndItems: false,
+      },
+    };
+  }
+
+  if (normalized.includes('accountant') || normalized.includes('bursar')) {
+    return {
+      permissions: {
+        ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+        createSales: true,
+        editSales: true,
+        createReceipts: true,
+        editReceipts: true,
+        printTicketsAndReceipts: true,
+        manageExpenses: true,
+        manageDebts: true,
+        manageCustomers: true,
+        manageSectorRecords: businessType === 'school',
+        viewReports: true,
+        recordPayments: true,
+        completePayments: true,
+      },
+      allowedPages: {
+        orders: false,
+        services: false,
+        sales: true,
+        stock: false,
+        qrHosting: false,
+        receipts: true,
+        customers: true,
+        expense: true,
+        debts: true,
+        report: true,
+        shoppingList: true,
+        workers: false,
+        sectorWorkspace: businessType === 'school',
+      },
+      qrPermissions: { ...DEFAULT_WORKER_QR_PERMISSIONS },
+    };
+  }
+
+  if (normalized.includes('store')) {
+    return {
+      permissions: {
+        ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+        manageStock: true,
+        manageShoppingList: true,
+        createSales: false,
+        createReceipts: false,
+      },
+      allowedPages: {
+        orders: false,
+        services: false,
+        sales: false,
+        stock: true,
+        qrHosting: false,
+        receipts: false,
+        customers: false,
+        expense: false,
+        debts: false,
+        report: false,
+        shoppingList: true,
+        workers: false,
+        sectorWorkspace: false,
+      },
+      qrPermissions: { ...DEFAULT_WORKER_QR_PERMISSIONS },
+    };
+  }
+
+  if (normalized.includes('cashier')) {
+    return {
+      permissions: {
+        ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+        createSales: true,
+        createReceipts: true,
+        printTicketsAndReceipts: true,
+        manageDebts: true,
+        manageCustomers: true,
+        recordPayments: true,
+        completePayments: true,
+      },
+      allowedPages: {
+        orders: false,
+        services: false,
+        sales: true,
+        stock: true,
+        qrHosting: false,
+        receipts: true,
+        customers: true,
+        expense: false,
+        debts: true,
+        report: false,
+        shoppingList: false,
+        workers: false,
+        sectorWorkspace: false,
+      },
+      qrPermissions: { ...DEFAULT_WORKER_QR_PERMISSIONS },
+    };
+  }
+
+  // Shop Attendant / Sales Clerk / Default general staff
+  return {
+    permissions: {
+      ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+      createSales: true,
+      createReceipts: true,
+      printTicketsAndReceipts: true,
+      manageCustomers: true,
+      manageShoppingList: true,
+    },
+    allowedPages: {
+      orders: false,
+      services: false,
+      sales: true,
+      stock: true,
+      qrHosting: false,
+      receipts: true,
+      customers: true,
+      expense: false,
+      debts: false,
+      report: false,
+      shoppingList: true,
+      workers: false,
+      sectorWorkspace: false,
+    },
+    qrPermissions: { ...DEFAULT_WORKER_QR_PERMISSIONS },
+  };
+}
 
 export function isOrderPreparingOrLater(status?: string): boolean {
   const lockedStatuses = [

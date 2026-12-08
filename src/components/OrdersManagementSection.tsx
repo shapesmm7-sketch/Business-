@@ -107,6 +107,7 @@ interface OrdersManagementSectionProps {
   onBusinessUpdated: (updated: BusinessProfile) => void;
   onDataChanged: () => void;
   showToast: (msg: string) => void;
+  showConfirm?: (title: string, message: string, onConfirm: () => void) => void;
 }
 
 const ACTIVE_ORDER_OPERATOR_KEY = 'brivu_active_order_operator_id_v1';
@@ -119,6 +120,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
   workers,
   onDataChanged,
   showToast,
+  showConfirm,
 }) => {
   const venueType: HospitalityVenueType = useMemo(() => resolveHospitalityVenueType(business), [business]);
   const venueCopy = useMemo(() => getVenueOrderCopy(venueType), [venueType]);
@@ -133,7 +135,18 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
     StorageService.getOrderNotifications()
   );
 
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceSectionTab>('queue');
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceSectionTab>(() => {
+    try {
+      const target = sessionStorage.getItem('brivu_orders_target_workspace_tab');
+      if (target) {
+        sessionStorage.removeItem('brivu_orders_target_workspace_tab');
+        if (target === 'rooms' || target === 'menu' || target === 'departments' || target === 'workers' || target === 'performance' || target === 'activity') {
+          return target;
+        }
+      }
+    } catch {}
+    return 'queue';
+  });
   const [activeTab, setActiveTab] = useState<OrderTabFilter>('all');
   const [orderTypeFilter, setOrderTypeFilter] = useState<OrderType | 'all'>('all');
   const [branchFilter, setBranchFilter] = useState<string>('all');
@@ -215,17 +228,25 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
       setCreateOrderKind('menu');
       setShowCreateModal(true);
     };
+    const handleOpenOrdersRooms = () => {
+      try {
+        sessionStorage.removeItem('brivu_orders_target_workspace_tab');
+      } catch {}
+      setWorkspaceTab('rooms');
+    };
     const unsubSync = OrderSyncService.subscribeStatus(setSyncStatus);
     window.addEventListener('brivu_orders_changed', syncState);
     window.addEventListener('brivu_data_refreshed', syncState);
     window.addEventListener('brivu_order_notification', syncState);
     window.addEventListener('brivu_open_create_order', handleOpenCreateOrder);
+    window.addEventListener('brivu_open_orders_rooms', handleOpenOrdersRooms);
     return () => {
       unsubSync();
       window.removeEventListener('brivu_orders_changed', syncState);
       window.removeEventListener('brivu_data_refreshed', syncState);
       window.removeEventListener('brivu_order_notification', syncState);
       window.removeEventListener('brivu_open_create_order', handleOpenCreateOrder);
+      window.removeEventListener('brivu_open_orders_rooms', handleOpenOrdersRooms);
     };
   }, []);
 
@@ -626,13 +647,27 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
       return;
     }
 
-    const res = await OrderService.transitionOrderStatus(order.id, nextStatus, actor);
-    if (!res.success || !res.order) {
-      showToast(res.error || 'Could not update order status.');
-      return;
+    const executeAdvance = async () => {
+      const res = await OrderService.transitionOrderStatus(order.id, nextStatus, actor);
+      if (!res.success || !res.order) {
+        showToast(res.error || 'Could not update order status.');
+        return;
+      }
+      showToast(`Order #${res.order.orderNumber} -> ${res.order.status}`);
+      refreshAll();
+    };
+
+    if (showConfirm) {
+      showConfirm(
+        'Confirm Order Status Change',
+        `Are you sure you want to change this order to ${nextStatus}?`,
+        () => {
+          void executeAdvance();
+        }
+      );
+    } else {
+      await executeAdvance();
     }
-    showToast(`Order #${res.order.orderNumber} -> ${res.order.status}`);
-    refreshAll();
   };
 
   const handleQuickClaimTask = async (orderId: string, taskId: string, e: React.MouseEvent) => {
@@ -1540,6 +1575,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
         workers={workers}
         departments={departments}
         allOrders={orders}
+        showConfirm={showConfirm}
         onClose={() => setSelectedOrder(null)}
         onOrderUpdated={(updated) => {
           setSelectedOrder(updated);

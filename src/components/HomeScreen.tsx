@@ -4,7 +4,6 @@ import {
   ChevronRight,
   Scan,
   Lock,
-  Utensils,
 } from 'lucide-react';
 import { ActiveScreen, BusinessProfile, Receipt, InventoryTab, QrCategoryId } from '../types';
 import { t } from '../utils/i18n';
@@ -152,12 +151,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const productsButtons: HomeGridButton[] = [
     ...(hotelMenuShortcut ? [hotelMenuShortcut] : []),
-    {
-      id: 'btn-home-shortcut-customer-orders',
-      label: 'Customer Orders',
-      iconKind: 'orders' as CategoryPhotoKind,
-      onClick: () => onNavigate('qr-hosting'),
-    },
     {
       id: 'btn-home-shortcut-stock',
       label: hasCustomType ? typeConfig.inventoryLabels.stockTitle : (t('stock', lang) || 'Stock'),
@@ -394,10 +387,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 onClick={() => openInventoryTab('orders', 'products')}
                 className="w-full min-h-[52px] px-4 py-3 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-sm active:scale-[0.98] transition cursor-pointer"
               >
+                {!entitlements.canUseHotelOrders && <Lock className="w-4 h-4 text-amber-400" />}
                 <span>Orders</span>
               </button>
 
-              {actorCtx.permissions.createOrders !== false && (
+              {actorCtx.permissions.createOrders !== false && entitlements.canUseHotelOrders && (
                 <button
                   id="btn-worker-home-create-order"
                   type="button"
@@ -537,6 +531,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <div className="grid grid-cols-3 gap-2.5 sm:gap-3 pt-1">
           {allHomeButtons.map((item) => {
             const isLockedEvents = item.id === 'btn-home-shortcut-events' && !entitlements.canUseEvents;
+            const isLockedOrders = item.id === 'btn-home-shortcut-orders' && !entitlements.canUseHotelOrders;
             return (
               <button
                 key={item.id}
@@ -552,6 +547,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   >
                     <Lock className="w-2.5 h-2.5" />
                     <span>Growth+</span>
+                  </span>
+                )}
+                {isLockedOrders && (
+                  <span
+                    title="Available on Enterprise plan only"
+                    className="absolute top-1.5 right-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-violet-100 dark:bg-violet-950/80 text-violet-800 dark:text-violet-300 text-[9px] font-black uppercase tracking-tight"
+                  >
+                    <Lock className="w-2.5 h-2.5" />
+                    <span>Enterprise</span>
                   </span>
                 )}
                 <CategoryPhotoIcon

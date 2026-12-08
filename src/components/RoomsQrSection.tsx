@@ -23,6 +23,8 @@ import {
   Eye,
   Sparkles,
   CheckCircle2,
+  ClipboardList,
+  Lock,
 } from 'lucide-react';
 import { BusinessProfile, RoomQrItem, QRCodeHostedPage } from '../types';
 import { QRHostingService } from '../services/qrHostingService';
@@ -196,7 +198,8 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
 
   useEffect(() => {
     const syncFromStorage = () => {
-      const fresh = StorageService.getRoomsQrItems();
+      const reconciled = StorageService.reconcileRoomsBidirectional();
+      const fresh = reconciled.qrRooms;
       setRooms(fresh);
       const nextEmail = StorageService.getAuthenticatedEmail() || business.email || '';
       setOwnerEmail(nextEmail);
@@ -206,8 +209,10 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
         return fresh.length > 0 ? 'all' : '';
       });
     };
+    syncFromStorage();
     window.addEventListener('brivu_data_refreshed', syncFromStorage);
     window.addEventListener('brivu_auth_changed', syncFromStorage);
+    window.addEventListener('brivu_orders_changed', syncFromStorage);
     window.addEventListener('storage', syncFromStorage);
 
     const authEmail = StorageService.getAuthenticatedEmail();
@@ -224,6 +229,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
     return () => {
       window.removeEventListener('brivu_data_refreshed', syncFromStorage);
       window.removeEventListener('brivu_auth_changed', syncFromStorage);
+      window.removeEventListener('brivu_orders_changed', syncFromStorage);
       window.removeEventListener('storage', syncFromStorage);
     };
   }, []);
@@ -505,9 +511,14 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
       };
       const nextRooms = rooms.map((r) => (r.id === editingRoom.id ? updatedRoom : r));
       StorageService.saveRoomsQrItemsLocalOnly(nextRooms);
+      const syncedBizRoom = StorageService.syncQrRoomToBusinessRooms(updatedRoom);
+      if (StorageService.getAuthSession()?.sessionToken) {
+        CloudflareService.saveRoomToD1(syncedBizRoom).catch(() => {});
+      }
       setRooms(nextRooms);
       showToast('Updating room & publishing online...');
       QRHostingService.syncRoomPage(updatedRoom, business, nextRooms).then((res) => {
+        QRHostingService.syncCustomerOrdersPage(business).catch(() => {});
         if (res.success) {
           showToast('Room updated & live online!');
         } else {
@@ -516,7 +527,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
       });
     } else {
       if (rooms.length >= MAX_ROOMS) {
-        showToast(`Limit reached: Maximum ${MAX_ROOMS} rooms allowed. Please delete a room to add a new one.`);
+        showToast(`Limit reached: Maximum ${MAX_ROOMS} rooms allowed on your plan. Please delete a room to add a new one.`);
         return;
       }
       const newRoom: RoomQrItem = {
@@ -539,10 +550,15 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
       };
       const nextRooms = [newRoom, ...rooms];
       StorageService.saveRoomsQrItemsLocalOnly(nextRooms);
+      const syncedBizRoom = StorageService.syncQrRoomToBusinessRooms(newRoom);
+      if (StorageService.getAuthSession()?.sessionToken) {
+        CloudflareService.saveRoomToD1(syncedBizRoom).catch(() => {});
+      }
       setRooms(nextRooms);
       setSelectedRoomId('all');
       showToast('Publishing new room online...');
       QRHostingService.syncRoomPage(newRoom, business, nextRooms).then((res) => {
+        QRHostingService.syncCustomerOrdersPage(business).catch(() => {});
         if (res.success) {
           showToast('New room added & live online!');
         } else {
@@ -564,12 +580,15 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
         if (ph) CloudflareService.deleteFile(ph).catch(() => {});
       }
     }
-    const remaining = rooms.filter((r) => r.id !== id);
-    StorageService.saveRoomsQrItemsLocalOnly(remaining);
-    setRooms(remaining);
-    QRHostingService.removeRoomPage(id, business, remaining);
+    const { remainingQrRooms, deletedIds } = StorageService.removeSyncedQrAndBusinessRoom(id);
+    setRooms(remainingQrRooms);
+    if (StorageService.getAuthSession()?.sessionToken) {
+      CloudflareService.deleteRoomInD1(id, deletedIds).catch(() => {});
+    }
+    QRHostingService.removeRoomPage(id, business, remainingQrRooms);
+    QRHostingService.syncCustomerOrdersPage(business).catch(() => {});
     if (selectedRoomId === id) {
-      setSelectedRoomId(remaining.length > 0 ? 'all' : '');
+      setSelectedRoomId(remainingQrRooms.length > 0 ? 'all' : '');
     }
     showToast('Room deleted.');
   };
@@ -704,21 +723,44 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
             </div>
           </div>
 
-          {canUploadQr && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
+              id="btn-qr-rooms-orders"
               type="button"
-              onClick={handleOpenCreateModal}
-              disabled={rooms.length >= MAX_ROOMS}
-              className={`px-4 py-2.5 rounded-xl font-black text-xs shadow-md active:scale-95 transition inline-flex items-center justify-center gap-1.5 shrink-0 ${
-                rooms.length >= MAX_ROOMS
-                  ? 'bg-white/30 text-white/75 cursor-not-allowed shadow-none'
-                  : 'bg-white text-emerald-700 hover:bg-emerald-50 cursor-pointer'
-              }`}
+              onClick={() => {
+                try {
+                  sessionStorage.setItem('brivu_orders_target_workspace_tab', 'rooms');
+                } catch {}
+                window.dispatchEvent(new CustomEvent('brivu_navigate_orders_rooms'));
+              }}
+              className="px-3.5 py-2.5 rounded-xl font-black text-xs shadow-md active:scale-95 transition inline-flex items-center justify-center gap-1.5 bg-slate-900/90 hover:bg-slate-900 text-white border border-white/25 cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              <span>{rooms.length >= MAX_ROOMS ? `Limit Reached (${MAX_ROOMS}/${MAX_ROOMS})` : 'Add Room'}</span>
+              <ClipboardList className="w-4 h-4 text-emerald-300" />
+              <span>Orders</span>
+              {!entitlements.canUseHotelOrders && (
+                <span className="inline-flex items-center gap-0.5 text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-200 border border-amber-300/30">
+                  <Lock className="w-2.5 h-2.5" />
+                  Enterprise
+                </span>
+              )}
             </button>
-          )}
+
+            {canUploadQr && (
+              <button
+                type="button"
+                onClick={handleOpenCreateModal}
+                disabled={rooms.length >= MAX_ROOMS}
+                className={`px-4 py-2.5 rounded-xl font-black text-xs shadow-md active:scale-95 transition inline-flex items-center justify-center gap-1.5 shrink-0 ${
+                  rooms.length >= MAX_ROOMS
+                    ? 'bg-white/30 text-white/75 cursor-not-allowed shadow-none'
+                    : 'bg-white text-emerald-700 hover:bg-emerald-50 cursor-pointer'
+                }`}
+              >
+                <Plus className="w-4 h-4" />
+                <span>{rooms.length >= MAX_ROOMS ? `Limit Reached (${MAX_ROOMS}/${MAX_ROOMS})` : 'Add Room'}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

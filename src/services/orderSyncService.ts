@@ -272,7 +272,8 @@ export const OrderSyncService = {
           }
         }
         if (roomsRes.success && Array.isArray(roomsRes.rooms)) {
-          StorageService.saveBusinessRooms(roomsRes.rooms);
+          StorageService.mergeIncomingBusinessRoomsFromD1(roomsRes.rooms);
+          StorageService.reconcileRoomsBidirectional();
           catalogChanged = true;
         }
         if (workersRes.success && Array.isArray(workersRes.workers) && workersRes.workers.length > 0) {

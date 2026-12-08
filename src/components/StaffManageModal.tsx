@@ -28,6 +28,8 @@ import {
   Percent,
   Check,
   ShieldAlert,
+  ShieldCheck,
+  KeyRound,
   Wallet,
   Coins,
   History,
@@ -72,12 +74,16 @@ import {
   FULL_OWNER_ALLOWED_PAGES,
   FULL_OWNER_ORDER_PERMISSIONS,
   FULL_QR_ACCESS_PERMISSIONS,
+  GENERAL_PERMISSION_GROUPS,
+  GENERAL_WORKER_ROLE_PRESETS,
+  getDefaultWorkerAllowedPages,
+  getGeneralRolePreset,
   getRolePresetPermissions,
+  getWorkerPageOptionsForBusiness,
   ORDER_PERMISSION_OPTIONS,
   QR_PERMISSION_OPTIONS,
   resolveWorkerAllowedPages,
   resolveWorkerQrPermissions,
-  WORKER_PAGE_OPTIONS,
   WORKER_ROLE_PRESETS,
 } from '../utils/orderHelpers';
 import { AdMobService } from '../services/admobService';
@@ -122,7 +128,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
     ...(worker.orderPermissions || {}),
   }));
   const [allowedPagesDraft, setAllowedPagesDraft] = useState<WorkerAllowedPages>(() =>
-    resolveWorkerAllowedPages(worker)
+    resolveWorkerAllowedPages(worker, null, businessProfile?.businessType)
   );
   const [qrPermissionsDraft, setQrPermissionsDraft] = useState<StaffQrPermissions>(() =>
     resolveWorkerQrPermissions(worker)
@@ -136,10 +142,11 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       ...DEFAULT_STAFF_ORDER_PERMISSIONS,
       ...(worker.orderPermissions || {}),
     });
-    const resolvedPages = resolveWorkerAllowedPages(worker);
+    const resolvedPages = resolveWorkerAllowedPages(worker, null, businessProfile?.businessType);
     setAllowedPagesDraft(resolvedPages);
     setQrPermissionsDraft(resolveWorkerQrPermissions({ ...worker, allowedPages: resolvedPages }));
-  }, [worker.id, worker.guestPermissions, worker.orderPermissions, worker.allowedPages, worker.qrPermissions]);
+    setModalLoginEmail(worker.email || '');
+  }, [worker.id, worker.email, worker.guestPermissions, worker.orderPermissions, worker.allowedPages, worker.qrPermissions, businessProfile?.businessType]);
   const { terms: schoolTerms } = useSchoolTerms();
 
   // Staff Records State
@@ -150,8 +157,11 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   const [dutiesList, setDutiesList] = useState<StaffDutyRecord[]>([]);
   const [salaryPaymentsList, setSalaryPaymentsList] = useState<StaffSalaryPaymentRecord[]>([]);
 
+  const [modalLoginEmail, setModalLoginEmail] = useState(worker.email || '');
   const [modalPasswordInput, setModalPasswordInput] = useState('');
   const [modalPinInput, setModalPinInput] = useState('');
+  const [showCustomRoleEditor, setShowCustomRoleEditor] = useState(false);
+  const [customRoleInput, setCustomRoleInput] = useState(worker.role || '');
 
   // Feedback Notification
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -2300,33 +2310,32 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
               </button>
 
               {isHospitalityMode && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('guest_access')}
-                    className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
-                      activeTab === 'guest_access'
-                        ? 'border-sky-600 text-sky-600 dark:text-sky-400 bg-sky-50/50 dark:bg-sky-950/20'
-                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                    }`}
-                  >
-                    <UserCheck className="w-3.5 h-3.5 text-sky-500" />
-                    <span>Guest Permissions</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('order_access')}
-                    className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
-                      activeTab === 'order_access'
-                        ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
-                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                    }`}
-                  >
-                    <ClipboardList className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Order Permissions</span>
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('guest_access')}
+                  className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
+                    activeTab === 'guest_access'
+                      ? 'border-sky-600 text-sky-600 dark:text-sky-400 bg-sky-50/50 dark:bg-sky-950/20'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  <UserCheck className="w-3.5 h-3.5 text-sky-500" />
+                  <span>Guest Permissions</span>
+                </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('order_access')}
+                className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
+                  activeTab === 'order_access'
+                    ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{isHospitalityMode ? 'Order & Brivu Permissions' : 'Brivu Permissions & Login'}</span>
+              </button>
             </div>
           </>
         )}
@@ -4553,14 +4562,24 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
             </div>
           )}
 
-          {activeTab === 'order_access' && isHospitalityMode && (
+          {activeTab === 'order_access' && (
             <div className="space-y-4 animate-fadeIn">
-              {/* Branch, Designated Attendant & Active Account Controls */}
+              {/* Role Preset, Login Credentials & Active Account Controls */}
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-black text-slate-900 dark:text-white">
-                    Branch, Role Preset & Attendant Assignment
-                  </span>
+                  <div>
+                    <span className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>
+                        {isHospitalityMode
+                          ? 'Branch, Role Preset & Staff Login Credentials'
+                          : 'Staff Login Credentials & Role Preset'}
+                      </span>
+                    </span>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Give {worker.name} an email & password (or PIN) so they can sign in via Staff Login on their device.
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
@@ -4583,155 +4602,231 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                      Assigned Branch
-                    </label>
-                    <select
-                      value={worker.branchId || ''}
-                      onChange={(e) => {
-                        const br = StorageService.getBranches().find((b) => b.id === e.target.value);
-                        const patch: Partial<BusinessWorker> = {
-                          branchId: br?.id || undefined,
-                          branchName: br?.name || undefined,
-                        };
-                        const updated = { ...worker, ...patch };
-                        StorageService.updateWorker(worker.id, patch);
-                        if (StorageService.getAuthSession()?.sessionToken) {
-                          void CloudflareService.saveWorkerToD1(updated);
-                        }
-                        onWorkerUpdated?.(updated);
-                        showToast(`Branch updated for ${worker.name}`);
-                      }}
-                      className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
-                    >
-                      <option value="">All Branches / Main</option>
-                      {StorageService.getBranches().map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                <div className={`grid grid-cols-1 ${isHospitalityMode ? 'sm:grid-cols-3' : 'sm:grid-cols-1'} gap-2.5`}>
+                  {isHospitalityMode && (
+                    <>
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                          Assigned Branch
+                        </label>
+                        <select
+                          value={worker.branchId || ''}
+                          onChange={(e) => {
+                            const br = StorageService.getBranches().find((b) => b.id === e.target.value);
+                            const patch: Partial<BusinessWorker> = {
+                              branchId: br?.id || undefined,
+                              branchName: br?.name || undefined,
+                            };
+                            const updated = { ...worker, ...patch };
+                            StorageService.updateWorker(worker.id, patch);
+                            if (StorageService.getAuthSession()?.sessionToken) {
+                              void CloudflareService.saveWorkerToD1(updated);
+                            }
+                            onWorkerUpdated?.(updated);
+                            showToast(`Branch updated for ${worker.name}`);
+                          }}
+                          className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                        >
+                          <option value="">All Branches / Main</option>
+                          {StorageService.getBranches().map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
 
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                      Designated Cashier / Attendant
-                    </label>
-                    <select
-                      value={worker.defaultAttendantId || ''}
-                      onChange={(e) => {
-                        const att = StorageService.getWorkers().find((w) => w.id === e.target.value);
-                        const patch: Partial<BusinessWorker> = {
-                          defaultAttendantId: att?.id || undefined,
-                          defaultAttendantName: att?.name || undefined,
-                        };
-                        const updated = { ...worker, ...patch };
-                        StorageService.updateWorker(worker.id, patch);
-                        if (StorageService.getAuthSession()?.sessionToken) {
-                          void CloudflareService.saveWorkerToD1(updated);
-                        }
-                        onWorkerUpdated?.(updated);
-                        showToast(att ? `Assigned to ${att.name}` : 'Cleared designated attendant');
-                      }}
-                      className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
-                    >
-                      <option value="">None / Department Queue</option>
-                      {StorageService.getWorkers()
-                        .filter((w) => w.id !== worker.id && w.isActive !== false)
-                        .map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name} ({w.role || 'Staff'})
-                          </option>
-                        ))}
-                    </select>
-                  </div>
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                          Designated Cashier / Attendant
+                        </label>
+                        <select
+                          value={worker.defaultAttendantId || ''}
+                          onChange={(e) => {
+                            const att = StorageService.getWorkers().find((w) => w.id === e.target.value);
+                            const patch: Partial<BusinessWorker> = {
+                              defaultAttendantId: att?.id || undefined,
+                              defaultAttendantName: att?.name || undefined,
+                            };
+                            const updated = { ...worker, ...patch };
+                            StorageService.updateWorker(worker.id, patch);
+                            if (StorageService.getAuthSession()?.sessionToken) {
+                              void CloudflareService.saveWorkerToD1(updated);
+                            }
+                            onWorkerUpdated?.(updated);
+                            showToast(att ? `Assigned to ${att.name}` : 'Cleared designated attendant');
+                          }}
+                          className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                        >
+                          <option value="">None / Department Queue</option>
+                          {StorageService.getWorkers()
+                            .filter((w) => w.id !== worker.id && w.isActive !== false)
+                            .map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {w.name} ({w.role || 'Staff'})
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    </>
+                  )}
 
                   <div>
                     <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
                       Apply Role Preset
                     </label>
-                    <select
-                      value={WORKER_ROLE_PRESETS.includes(worker.role as any) ? worker.role : (worker.role ? 'Custom Role' : '')}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val === 'Custom Role') {
-                          const customName = prompt('Enter custom role name (e.g. Head Waiter, Supervisor):', worker.role || '');
-                          if (customName && customName.trim()) {
-                            const trimmed = customName.trim();
-                            const updated = { ...worker, role: trimmed };
-                            StorageService.updateWorker(worker.id, { role: trimmed });
-                            if (StorageService.getAuthSession()?.sessionToken) {
-                              void CloudflareService.saveWorkerToD1(updated);
-                            }
-                            onWorkerUpdated?.(updated);
-                            showToast(`Saved custom role "${trimmed}"`);
-                          }
-                          return;
-                        }
-                        if (!val) return;
-                        const presetPerms = getRolePresetPermissions(val);
-                        setOrderPermissionsDraft(presetPerms);
-                        const updated = {
-                          ...worker,
-                          role: val,
-                          orderPermissions: presetPerms,
-                        };
-                        StorageService.updateWorker(worker.id, {
-                          role: val,
-                          orderPermissions: presetPerms,
-                        });
-                        if (StorageService.getAuthSession()?.sessionToken) {
-                          void CloudflareService.saveWorkerToD1(updated);
-                        }
-                        onWorkerUpdated?.(updated);
-                        showToast(`Applied ${val} preset`);
-                      }}
-                      className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
-                    >
-                      <option value="">Select preset role...</option>
-                      <option value="Custom Role">✨ Custom Role Name...</option>
-                      {WORKER_ROLE_PRESETS.map((r) => (
-                        <option key={r} value={r}>
-                          {r}
-                        </option>
-                      ))}
-                    </select>
-                    {worker.role && !WORKER_ROLE_PRESETS.includes(worker.role as any) && (
-                      <div className="mt-1.5 flex items-center justify-between text-[11px] px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 font-bold">
-                        <span>Custom Role: {worker.role}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const newName = prompt('Edit custom role name:', worker.role);
-                            if (newName && newName.trim()) {
-                              const trimmed = newName.trim();
-                              const updated = { ...worker, role: trimmed };
-                              StorageService.updateWorker(worker.id, { role: trimmed });
-                              if (StorageService.getAuthSession()?.sessionToken) {
-                                void CloudflareService.saveWorkerToD1(updated);
+                    {(() => {
+                      const roleOptions = isHospitalityMode ? WORKER_ROLE_PRESETS : GENERAL_WORKER_ROLE_PRESETS;
+                      const isPresetRole = (roleOptions as readonly string[]).includes(worker.role || '');
+                      return (
+                        <>
+                          <select
+                            value={isPresetRole ? worker.role : (worker.role ? 'Custom Role' : '')}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === 'Custom Role') {
+                                setCustomRoleInput(worker.role || '');
+                                setShowCustomRoleEditor(true);
+                                return;
                               }
-                              onWorkerUpdated?.(updated);
-                              showToast(`Updated role to "${trimmed}"`);
-                            }
-                          }}
-                          className="text-xs text-[#0E6A33] dark:text-emerald-400 underline cursor-pointer"
-                        >
-                          Edit
-                        </button>
-                      </div>
-                    )}
+                              if (!val) return;
+                              setShowCustomRoleEditor(false);
+                              if (isHospitalityMode) {
+                                const presetPerms = getRolePresetPermissions(val);
+                                setOrderPermissionsDraft(presetPerms);
+                                const updated = {
+                                  ...worker,
+                                  role: val,
+                                  orderPermissions: presetPerms,
+                                };
+                                StorageService.updateWorker(worker.id, {
+                                  role: val,
+                                  orderPermissions: presetPerms,
+                                });
+                                if (StorageService.getAuthSession()?.sessionToken) {
+                                  void CloudflareService.saveWorkerToD1(updated);
+                                }
+                                onWorkerUpdated?.(updated);
+                                showToast(`Applied ${val} preset`);
+                              } else {
+                                const preset = getGeneralRolePreset(val, businessProfile?.businessType);
+                                setOrderPermissionsDraft(preset.permissions);
+                                setAllowedPagesDraft(preset.allowedPages);
+                                setQrPermissionsDraft(preset.qrPermissions);
+                                const updated: BusinessWorker = {
+                                  ...worker,
+                                  role: val,
+                                  orderPermissions: preset.permissions,
+                                  allowedPages: preset.allowedPages,
+                                  qrPermissions: preset.qrPermissions,
+                                };
+                                StorageService.updateWorker(worker.id, {
+                                  role: val,
+                                  orderPermissions: preset.permissions,
+                                  allowedPages: preset.allowedPages,
+                                  qrPermissions: preset.qrPermissions,
+                                });
+                                if (StorageService.getAuthSession()?.sessionToken) {
+                                  void CloudflareService.saveWorkerToD1(updated);
+                                }
+                                onWorkerUpdated?.(updated);
+                                showToast(`Applied ${val} permissions & page access`);
+                              }
+                            }}
+                            className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                          >
+                            <option value="">Select role preset...</option>
+                            <option value="Custom Role">Custom Role Name...</option>
+                            {roleOptions.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </select>
+                          {worker.role && !isPresetRole && !showCustomRoleEditor && (
+                            <div className="mt-1.5 flex items-center justify-between text-[11px] px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 font-bold">
+                              <span>Custom Role: {worker.role}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCustomRoleInput(worker.role || '');
+                                  setShowCustomRoleEditor(true);
+                                }}
+                                className="text-xs text-[#0E6A33] dark:text-emerald-400 underline cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                            </div>
+                          )}
+                          {showCustomRoleEditor && (
+                            <div className="mt-2 flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={customRoleInput}
+                                onChange={(e) => setCustomRoleInput(e.target.value)}
+                                placeholder="e.g. Secretary, Head Attendant"
+                                className="flex-1 min-h-[34px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const trimmed = customRoleInput.trim();
+                                  if (!trimmed) {
+                                    showToast('Enter a role name first.');
+                                    return;
+                                  }
+                                  const updated = { ...worker, role: trimmed };
+                                  StorageService.updateWorker(worker.id, { role: trimmed });
+                                  if (StorageService.getAuthSession()?.sessionToken) {
+                                    void CloudflareService.saveWorkerToD1(updated);
+                                  }
+                                  onWorkerUpdated?.(updated);
+                                  setShowCustomRoleEditor(false);
+                                  showToast(`Saved role "${trimmed}"`);
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-[#0E6A33] text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowCustomRoleEditor(false)}
+                                className="px-2 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 flex items-center justify-between gap-1">
+                      <span>Staff Login Email *</span>
+                      {worker.email && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9.5px] font-extrabold">
+                          Set
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="email"
+                      value={modalLoginEmail}
+                      onChange={(e) => setModalLoginEmail(e.target.value)}
+                      placeholder="staff@yourbusiness.com"
+                      className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
+                    />
+                  </div>
                   <div>
                     <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 flex items-center justify-between gap-1">
                       <span>Device Login Password</span>
                       {worker.passwordConfigured && (
                         <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9.5px] font-extrabold">
-                          ✓ Saved in Cloudflare
+                          Saved in Cloud
                         </span>
                       )}
                     </label>
@@ -4742,7 +4837,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       placeholder={
                         worker.passwordConfigured
                           ? '•••••• (Saved — enter new to change)'
-                          : 'Min 4 chars for worker login'
+                          : 'Min 4 chars for staff login'
                       }
                       className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
                     />
@@ -4752,7 +4847,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       <span>Quick Staff PIN (4-8 digits)</span>
                       {worker.hasPinConfigured && (
                         <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9.5px] font-extrabold">
-                          ✓ Saved in Cloudflare
+                          Saved in Cloud
                         </span>
                       )}
                     </label>
@@ -4764,19 +4859,33 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       placeholder={
                         worker.hasPinConfigured
                           ? '•••• (Saved — enter new to change)'
-                          : 'e.g. 1234'
+                          : 'Optional e.g. 1234'
                       }
                       className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono font-semibold text-slate-900 dark:text-white"
                     />
                   </div>
-                  <div className="sm:col-span-2 flex justify-end">
+                  <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                      {worker.lastLoginAt
+                        ? `Last signed in: ${new Date(worker.lastLoginAt).toLocaleDateString()}`
+                        : 'Staff signs in via Account > Staff Login using this email & password or PIN.'}
+                    </span>
                     <button
                       type="button"
                       onClick={async () => {
+                        const cleanEmail = modalLoginEmail.trim().toLowerCase();
                         const trimmedPw = modalPasswordInput.trim();
                         const trimmedPin = modalPinInput.trim();
-                        if (!trimmedPw && !trimmedPin) {
-                          showToast('Enter a password or PIN to save.');
+                        if (!cleanEmail && !trimmedPw && !trimmedPin) {
+                          showToast('Enter login email, password, or PIN to save.');
+                          return;
+                        }
+                        if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+                          showToast('Please enter a valid staff login email address.');
+                          return;
+                        }
+                        if ((trimmedPw || trimmedPin) && !cleanEmail) {
+                          showToast('Staff login email is required when setting a password or PIN.');
                           return;
                         }
                         if (trimmedPw && trimmedPw.length < 4) {
@@ -4787,7 +4896,8 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                           showToast('Quick Staff PIN must be 4 to 8 digits.');
                           return;
                         }
-                        const credFlags = {
+                        const credFlags: Partial<BusinessWorker> = {
+                          ...(cleanEmail ? { email: cleanEmail } : {}),
                           passwordConfigured: Boolean(trimmedPw || worker.passwordConfigured),
                           hasPinConfigured: Boolean(trimmedPin || worker.hasPinConfigured),
                         };
@@ -4801,16 +4911,16 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                           if (res.success) {
                             const finalWorker = res.worker || updated;
                             StorageService.updateWorker(worker.id, finalWorker);
-                            showToast('Staff login credentials saved to Cloudflare D1!');
+                            showToast('Staff login credentials saved to cloud!');
                             setModalPasswordInput('');
                             setModalPinInput('');
                             onWorkerUpdated?.(finalWorker);
                           } else {
-                            showToast(res.message || 'Failed to save credentials to Cloudflare D1.');
+                            showToast(res.message || 'Failed to save credentials to cloud.');
                           }
                         } else {
                           onWorkerUpdated?.(updated);
-                          showToast('Sign in to sync password & PIN to Cloudflare D1.');
+                          showToast('Sign in with your owner account to sync staff login credentials to cloud.');
                         }
                       }}
                       className="px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold cursor-pointer"
@@ -4826,17 +4936,17 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
                   <div>
                     <h4 className="text-sm font-black text-slate-900 dark:text-white">
-                      Visible Pages After Login
+                      Visible Brivu Pages After Login
                     </h4>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Choose which pages {worker.name} sees when signed into Brivu (Orders, Sales, Stock, QR Code, etc.).
+                      Choose which sections {worker.name} can open when signed into Brivu.
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
-                        const nextPages = { ...DEFAULT_WORKER_ALLOWED_PAGES };
+                        const nextPages = getDefaultWorkerAllowedPages(businessProfile?.businessType);
                         const nextQr = { ...DEFAULT_WORKER_QR_PERMISSIONS };
                         setAllowedPagesDraft(nextPages);
                         setQrPermissionsDraft(nextQr);
@@ -4846,16 +4956,24 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                           void CloudflareService.saveWorkerToD1(updated);
                         }
                         onWorkerUpdated?.(updated);
-                        showToast(`${worker.name}: Orders Only page access`);
+                        showToast(
+                          isHospitalityMode
+                            ? `${worker.name}: Orders Only page access`
+                            : `${worker.name}: Basic Attendant pages (Sales, Stock & Receipts)`
+                        );
                       }}
                       className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold hover:bg-slate-200 transition cursor-pointer"
                     >
-                      Orders Only
+                      {isHospitalityMode ? 'Orders Only' : 'Attendant Basic'}
                     </button>
                     <button
                       type="button"
                       onClick={() => {
-                        const nextPages = { ...FULL_OWNER_ALLOWED_PAGES };
+                        const nextPages: WorkerAllowedPages = {
+                          ...FULL_OWNER_ALLOWED_PAGES,
+                          orders: isHospitalityMode,
+                          services: isHospitalityMode,
+                        };
                         const nextQr = { ...FULL_QR_ACCESS_PERMISSIONS };
                         setAllowedPagesDraft(nextPages);
                         setQrPermissionsDraft(nextQr);
@@ -4875,7 +4993,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {WORKER_PAGE_OPTIONS.map((pageOpt) => {
+                  {getWorkerPageOptionsForBusiness(businessProfile?.businessType).map((pageOpt) => {
                     const enabled = Boolean(allowedPagesDraft[pageOpt.key]);
                     return (
                       <button
@@ -5058,135 +5176,382 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                 </div>
               )}
 
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-                  <div>
-                    <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                      <ClipboardList className="w-4 h-4 text-emerald-600" />
-                      <span>Orders Management Permissions</span>
-                    </h4>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Control which order, preparation, payment, and ticket printing actions {worker.name} can perform.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const allOn = { ...FULL_OWNER_ORDER_PERMISSIONS };
-                        setOrderPermissionsDraft(allOn);
-                        const updated = { ...worker, orderPermissions: allOn };
-                        StorageService.updateWorker(worker.id, { orderPermissions: allOn });
-                        if (StorageService.getAuthSession()?.sessionToken) {
-                          void CloudflareService.saveWorkerToD1(updated);
-                        }
-                        onWorkerUpdated?.(updated);
-                        showToast('Granted full orders access');
-                      }}
-                      className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 transition cursor-pointer"
-                    >
-                      Allow All
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const viewOnly: StaffOrderPermissions = {
-                          ...DEFAULT_STAFF_ORDER_PERMISSIONS,
-                          createOrders: false,
-                          viewOrders: true,
-                          viewOwnOrders: true,
-                          viewAssignedOrders: true,
-                          viewDepartmentOrders: true,
-                          viewAllOrders: false,
-                          acceptOrders: false,
-                          prepareItems: false,
-                          updateOrderStatus: false,
-                          forwardOrders: false,
-                          recordPayments: false,
-                          completePayments: false,
-                          confirmPaymentVerification: false,
-                          applyDiscounts: false,
-                          overridePrices: false,
-                          cancelOrders: false,
-                          refundOrders: false,
-                          manageMenus: false,
-                          manageRooms: false,
-                          manageWorkers: false,
-                          manageDepartments: false,
-                          printTicketsAndReceipts: false,
-                          viewReports: false,
-                          deleteOrders: false,
-                          deleteStock: false,
-                          deleteStaff: false,
-                          deleteGuests: false,
-                          deleteSales: false,
-                          deleteDebts: false,
-                        };
-                        setOrderPermissionsDraft(viewOnly);
-                        const updated = { ...worker, orderPermissions: viewOnly };
-                        StorageService.updateWorker(worker.id, { orderPermissions: viewOnly });
-                        if (StorageService.getAuthSession()?.sessionToken) {
-                          void CloudflareService.saveWorkerToD1(updated);
-                        }
-                        onWorkerUpdated?.(updated);
-                        showToast('Set to View-Only orders access');
-                      }}
-                      className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold hover:bg-slate-200 transition cursor-pointer"
-                    >
-                      View Only
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {ORDER_PERMISSION_OPTIONS.map((opt) => {
-                    const enabled = Boolean(orderPermissionsDraft[opt.key]);
-                    return (
+              {/* General Brivu Record Management Permissions (Add / Edit / Delete / View) */}
+              {!isHospitalityMode && (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                    <div>
+                      <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                        <span>Brivu Record Permissions (Add, Edit & Delete)</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Control what records {worker.name} can add, edit, view, or delete across Brivu.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
-                        key={opt.key}
                         type="button"
                         onClick={() => {
-                          const updatedPerms: StaffOrderPermissions = {
+                          const secretaryPerms: StaffOrderPermissions = {
                             ...orderPermissionsDraft,
-                            [opt.key]: !enabled,
+                            manageStock: true,
+                            createSales: true,
+                            editSales: true,
+                            createReceipts: true,
+                            editReceipts: true,
+                            printTicketsAndReceipts: true,
+                            manageExpenses: true,
+                            manageDebts: true,
+                            manageCustomers: true,
+                            manageShoppingList: true,
+                            manageSectorRecords: true,
+                            viewReports: true,
+                            recordPayments: true,
+                            completePayments: true,
+                            deleteStock: false,
+                            deleteSales: false,
+                            deleteReceipts: false,
+                            deleteExpenses: false,
+                            deleteDebts: false,
+                            deleteGuests: false,
+                            deleteShoppingList: false,
+                            deleteSectorRecords: false,
+                            deleteStaff: false,
                           };
-                          setOrderPermissionsDraft(updatedPerms);
-                          const updated = { ...worker, orderPermissions: updatedPerms };
-                          StorageService.updateWorker(worker.id, { orderPermissions: updatedPerms });
+                          setOrderPermissionsDraft(secretaryPerms);
+                          const updated = { ...worker, orderPermissions: secretaryPerms };
+                          StorageService.updateWorker(worker.id, { orderPermissions: secretaryPerms });
                           if (StorageService.getAuthSession()?.sessionToken) {
                             void CloudflareService.saveWorkerToD1(updated);
                           }
                           onWorkerUpdated?.(updated);
-                          showToast(`${opt.label}: ${!enabled ? 'Allowed' : 'Restricted'}`);
+                          showToast(`${worker.name}: Secretary / Manager (Add & Edit, No Delete)`);
                         }}
-                        className={`p-3 rounded-2xl border text-left transition flex items-start justify-between gap-2.5 cursor-pointer ${
-                          enabled
-                            ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
-                            : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/60 opacity-80'
-                        }`}
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 transition cursor-pointer"
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-slate-900 dark:text-white">
-                            {opt.label}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                            {opt.description}
-                          </div>
-                        </div>
-                        <span
-                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold shrink-0 ${
-                            enabled
-                              ? 'bg-[#0E6A33] text-white'
-                              : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                        Add & Edit (No Delete)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const addOnly: StaffOrderPermissions = {
+                            ...orderPermissionsDraft,
+                            manageStock: true,
+                            createSales: true,
+                            editSales: false,
+                            createReceipts: true,
+                            editReceipts: false,
+                            printTicketsAndReceipts: true,
+                            manageExpenses: true,
+                            manageDebts: true,
+                            manageCustomers: true,
+                            manageShoppingList: true,
+                            manageSectorRecords: true,
+                            viewReports: false,
+                            deleteStock: false,
+                            deleteSales: false,
+                            deleteReceipts: false,
+                            deleteExpenses: false,
+                            deleteDebts: false,
+                            deleteGuests: false,
+                            deleteShoppingList: false,
+                            deleteSectorRecords: false,
+                            manageWorkers: false,
+                            deleteStaff: false,
+                          };
+                          setOrderPermissionsDraft(addOnly);
+                          const updated = { ...worker, orderPermissions: addOnly };
+                          StorageService.updateWorker(worker.id, { orderPermissions: addOnly });
+                          if (StorageService.getAuthSession()?.sessionToken) {
+                            void CloudflareService.saveWorkerToD1(updated);
+                          }
+                          onWorkerUpdated?.(updated);
+                          showToast(`${worker.name}: Add & View Only`);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-200 transition cursor-pointer"
+                      >
+                        Add & View Only
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const viewOnly: StaffOrderPermissions = {
+                            ...orderPermissionsDraft,
+                            manageStock: false,
+                            createSales: false,
+                            editSales: false,
+                            createReceipts: false,
+                            editReceipts: false,
+                            deleteReceipts: false,
+                            manageExpenses: false,
+                            deleteExpenses: false,
+                            manageDebts: false,
+                            manageCustomers: false,
+                            manageShoppingList: false,
+                            deleteShoppingList: false,
+                            manageSectorRecords: false,
+                            deleteSectorRecords: false,
+                            manageWorkers: false,
+                            viewReports: true,
+                            printTicketsAndReceipts: false,
+                            deleteStock: false,
+                            deleteStaff: false,
+                            deleteGuests: false,
+                            deleteSales: false,
+                            deleteDebts: false,
+                          };
+                          setOrderPermissionsDraft(viewOnly);
+                          const updated = { ...worker, orderPermissions: viewOnly };
+                          StorageService.updateWorker(worker.id, { orderPermissions: viewOnly });
+                          if (StorageService.getAuthSession()?.sessionToken) {
+                            void CloudflareService.saveWorkerToD1(updated);
+                          }
+                          onWorkerUpdated?.(updated);
+                          showToast(`${worker.name}: View Only (No Add/Edit/Delete)`);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold hover:bg-slate-200 transition cursor-pointer"
+                      >
+                        View Only
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allOn = { ...FULL_OWNER_ORDER_PERMISSIONS };
+                          setOrderPermissionsDraft(allOn);
+                          const updated = { ...worker, orderPermissions: allOn };
+                          StorageService.updateWorker(worker.id, { orderPermissions: allOn });
+                          if (StorageService.getAuthSession()?.sessionToken) {
+                            void CloudflareService.saveWorkerToD1(updated);
+                          }
+                          onWorkerUpdated?.(updated);
+                          showToast(`${worker.name}: Full Access (including Delete)`);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-[11px] font-bold hover:bg-amber-100 transition cursor-pointer"
+                      >
+                        Allow All (incl. Delete)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    {GENERAL_PERMISSION_GROUPS.map((group) => {
+                      const pageEnabled = group.pageKey ? Boolean(allowedPagesDraft[group.pageKey]) : true;
+                      return (
+                        <div
+                          key={group.id}
+                          className={`rounded-2xl border p-3 space-y-2 ${
+                            pageEnabled
+                              ? 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/20'
+                              : 'border-slate-200/70 dark:border-slate-800/60 bg-slate-100/40 dark:bg-slate-900/40 opacity-85'
                           }`}
                         >
-                          {enabled ? 'ON' : 'OFF'}
-                        </span>
-                      </button>
-                    );
-                  })}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                              {group.title}
+                            </span>
+                            {group.pageKey && (
+                              <span
+                                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+                                  pageEnabled
+                                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                    : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                                }`}
+                              >
+                                {pageEnabled ? 'Page Visible' : 'Page Hidden Above'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {group.permissions.map((opt) => {
+                              const enabled = Boolean(orderPermissionsDraft[opt.key]);
+                              return (
+                                <button
+                                  key={opt.key}
+                                  type="button"
+                                  onClick={() => {
+                                    const updatedPerms: StaffOrderPermissions = {
+                                      ...orderPermissionsDraft,
+                                      [opt.key]: !enabled,
+                                    };
+                                    setOrderPermissionsDraft(updatedPerms);
+                                    const updated = { ...worker, orderPermissions: updatedPerms };
+                                    StorageService.updateWorker(worker.id, { orderPermissions: updatedPerms });
+                                    if (StorageService.getAuthSession()?.sessionToken) {
+                                      void CloudflareService.saveWorkerToD1(updated);
+                                    }
+                                    onWorkerUpdated?.(updated);
+                                    showToast(`${opt.label}: ${!enabled ? 'Allowed' : 'Restricted'}`);
+                                  }}
+                                  className={`p-2.5 rounded-xl border text-left transition flex items-start justify-between gap-2 cursor-pointer ${
+                                    enabled
+                                      ? opt.isDanger
+                                        ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60'
+                                        : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+                                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700/60 opacity-85'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold text-slate-900 dark:text-white">
+                                      {opt.label}
+                                    </div>
+                                    <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                                      {opt.description}
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold shrink-0 ${
+                                      enabled
+                                        ? opt.isDanger
+                                          ? 'bg-amber-600 text-white'
+                                          : 'bg-[#0E6A33] text-white'
+                                        : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {enabled ? 'ALLOW' : 'DENY'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {isHospitalityMode && (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                    <div>
+                      <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                        <ClipboardList className="w-4 h-4 text-emerald-600" />
+                        <span>Orders Management Permissions</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Control which order, preparation, payment, and ticket printing actions {worker.name} can perform.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allOn = { ...FULL_OWNER_ORDER_PERMISSIONS };
+                          setOrderPermissionsDraft(allOn);
+                          const updated = { ...worker, orderPermissions: allOn };
+                          StorageService.updateWorker(worker.id, { orderPermissions: allOn });
+                          if (StorageService.getAuthSession()?.sessionToken) {
+                            void CloudflareService.saveWorkerToD1(updated);
+                          }
+                          onWorkerUpdated?.(updated);
+                          showToast('Granted full orders access');
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 transition cursor-pointer"
+                      >
+                        Allow All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const viewOnly: StaffOrderPermissions = {
+                            ...DEFAULT_STAFF_ORDER_PERMISSIONS,
+                            createOrders: false,
+                            viewOrders: true,
+                            viewOwnOrders: true,
+                            viewAssignedOrders: true,
+                            viewDepartmentOrders: true,
+                            viewAllOrders: false,
+                            acceptOrders: false,
+                            prepareItems: false,
+                            updateOrderStatus: false,
+                            forwardOrders: false,
+                            recordPayments: false,
+                            completePayments: false,
+                            confirmPaymentVerification: false,
+                            applyDiscounts: false,
+                            overridePrices: false,
+                            cancelOrders: false,
+                            refundOrders: false,
+                            manageMenus: false,
+                            manageRooms: false,
+                            manageWorkers: false,
+                            manageDepartments: false,
+                            printTicketsAndReceipts: false,
+                            viewReports: false,
+                            deleteOrders: false,
+                            deleteStock: false,
+                            deleteStaff: false,
+                            deleteGuests: false,
+                            deleteSales: false,
+                            deleteDebts: false,
+                          };
+                          setOrderPermissionsDraft(viewOnly);
+                          const updated = { ...worker, orderPermissions: viewOnly };
+                          StorageService.updateWorker(worker.id, { orderPermissions: viewOnly });
+                          if (StorageService.getAuthSession()?.sessionToken) {
+                            void CloudflareService.saveWorkerToD1(updated);
+                          }
+                          onWorkerUpdated?.(updated);
+                          showToast('Set to View-Only orders access');
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold hover:bg-slate-200 transition cursor-pointer"
+                      >
+                        View Only
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {ORDER_PERMISSION_OPTIONS.map((opt) => {
+                      const enabled = Boolean(orderPermissionsDraft[opt.key]);
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => {
+                            const updatedPerms: StaffOrderPermissions = {
+                              ...orderPermissionsDraft,
+                              [opt.key]: !enabled,
+                            };
+                            setOrderPermissionsDraft(updatedPerms);
+                            const updated = { ...worker, orderPermissions: updatedPerms };
+                            StorageService.updateWorker(worker.id, { orderPermissions: updatedPerms });
+                            if (StorageService.getAuthSession()?.sessionToken) {
+                              void CloudflareService.saveWorkerToD1(updated);
+                            }
+                            onWorkerUpdated?.(updated);
+                            showToast(`${opt.label}: ${!enabled ? 'Allowed' : 'Restricted'}`);
+                          }}
+                          className={`p-3 rounded-2xl border text-left transition flex items-start justify-between gap-2.5 cursor-pointer ${
+                            enabled
+                              ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+                              : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/60 opacity-80'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white">
+                              {opt.label}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                              {opt.description}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold shrink-0 ${
+                              enabled
+                                ? 'bg-[#0E6A33] text-white'
+                                : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {enabled ? 'ON' : 'OFF'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

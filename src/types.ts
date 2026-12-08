@@ -855,6 +855,21 @@ export interface StaffOrderPermissions {
   recordFacilityUsage?: boolean;
   editFacilityPayments?: boolean;
   deleteFacilities?: boolean;
+  // General Brivu record management permissions (all business types)
+  manageStock?: boolean;
+  createSales?: boolean;
+  editSales?: boolean;
+  createReceipts?: boolean;
+  editReceipts?: boolean;
+  deleteReceipts?: boolean;
+  manageExpenses?: boolean;
+  deleteExpenses?: boolean;
+  manageDebts?: boolean;
+  manageCustomers?: boolean;
+  manageShoppingList?: boolean;
+  deleteShoppingList?: boolean;
+  manageSectorRecords?: boolean;
+  deleteSectorRecords?: boolean;
 }
 
 export type OrderPermissionKey = keyof StaffOrderPermissions;
@@ -871,7 +886,8 @@ export type WorkerPageKey =
   | 'debts'
   | 'report'
   | 'shoppingList'
-  | 'workers';
+  | 'workers'
+  | 'sectorWorkspace';
 
 export type WorkerAllowedPages = Record<WorkerPageKey, boolean>;
 
@@ -1417,6 +1433,7 @@ export interface AppBackupData {
   eventsQrItems?: EventQrItem[];
   deletedEventIds?: string[];
   roomsQrItems?: RoomQrItem[];
+  deletedRoomIds?: string[];
   sectorRecords?: SectorRecord[];
   guestVisits?: GuestVisit[];
   guestRoomAssignments?: GuestRoomAssignment[];
@@ -1589,7 +1606,7 @@ export interface QRCodeHostedPage {
   title: string;
   tagline?: string;
   description?: string;
-  pageType: 'menu' | 'business_showcase' | 'hotel_resort' | 'catalog' | 'event' | 'events_hub' | 'room' | 'rooms_hub' | 'website' | 'websites_hub' | 'social' | 'socials_hub' | string;
+  pageType: 'menu' | 'business_showcase' | 'hotel_resort' | 'catalog' | 'event' | 'events_hub' | 'room' | 'rooms_hub' | 'website' | 'websites_hub' | 'social' | 'socials_hub' | 'customer_orders' | string;
   logo?: string;
   coverImage?: string;
   accentColor?: string;
@@ -1672,6 +1689,16 @@ export interface PublicCustomerRoom {
   isAvailable: boolean;
   isCurrentlyOccupied?: boolean;
   liveAvailabilityLabel?: string;
+}
+
+export interface PublicCustomerService {
+  id: string;
+  name: string;
+  presetKey?: string;
+  pricingMethod: FacilityPricingMethod;
+  price: number;
+  description?: string;
+  isAvailable: boolean;
 }
 
 export interface PublicCustomerOrderStatusView {
@@ -1758,6 +1785,7 @@ export type QrCategoryId =
   | 'events'
   | 'rooms'
   | 'menu'
+  | 'customer-orders'
   | 'wifi'
   | 'contacts'
   | 'location';

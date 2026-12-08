@@ -2545,7 +2545,7 @@ export async function purgeUserQrAndCloudData(
 function buildExpiredQrPage(
   pageId: string,
   userEmail: string,
-  category: 'business' | 'events' | 'rooms' | 'socials' | 'websites'
+  category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' | 'customer_orders'
 ): any {
   return {
     id: pageId || 'expired',
@@ -2561,6 +2561,8 @@ function buildExpiredQrPage(
         ? 'socials_hub'
         : category === 'websites'
         ? 'websites_hub'
+        : category === 'customer_orders'
+        ? 'customer_orders'
         : 'menu',
     email: userEmail,
     userEmail,
@@ -2683,6 +2685,8 @@ export interface WorkerPlanEntitlements {
   limitLabel: string;
   canUseWebsite: boolean;
   canUseEvents: boolean;
+  canUseHotelOrders: boolean;
+  canUseCustomerOrders: boolean;
   maxMenuImages: number;
   maxWebsitePhotos: number;
   maxWebsiteItems: number;
@@ -2701,6 +2705,8 @@ export function getWorkerEntitlementsForTier(
       limitLabel: 'Unlimited',
       canUseWebsite: true,
       canUseEvents: true,
+      canUseHotelOrders: true,
+      canUseCustomerOrders: true,
       maxMenuImages: 50,
       maxWebsitePhotos: 30,
       maxWebsiteItems: 50,
@@ -2715,6 +2721,8 @@ export function getWorkerEntitlementsForTier(
       limitLabel: '30 GB',
       canUseWebsite: true,
       canUseEvents: true,
+      canUseHotelOrders: true,
+      canUseCustomerOrders: true,
       maxMenuImages: 50,
       maxWebsitePhotos: 30,
       maxWebsiteItems: 50,
@@ -2729,6 +2737,8 @@ export function getWorkerEntitlementsForTier(
       limitLabel: '1 GB',
       canUseWebsite: false,
       canUseEvents: true,
+      canUseHotelOrders: false,
+      canUseCustomerOrders: false,
       maxMenuImages: 15,
       maxWebsitePhotos: 0,
       maxWebsiteItems: 0,
@@ -2742,6 +2752,8 @@ export function getWorkerEntitlementsForTier(
     limitLabel: '200 MB',
     canUseWebsite: false,
     canUseEvents: false,
+    canUseHotelOrders: false,
+    canUseCustomerOrders: false,
     maxMenuImages: 5,
     maxWebsitePhotos: 0,
     maxWebsiteItems: 0,
@@ -3265,7 +3277,7 @@ function buildSingleRoomPublicPage(room: any, userEmail: string, baseInfo?: any)
 export async function saveCanonicalQrPage(
   db: any,
   userEmail: string,
-  category: 'business' | 'events' | 'rooms' | 'socials' | 'websites',
+  category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' | 'customer_orders',
   rawPage: any,
   options?: { preserveExistingPhotosIfEmpty?: boolean; preserveExistingIfEmpty?: boolean; explicitId?: string }
 ): Promise<void> {
@@ -3394,13 +3406,16 @@ export async function resolveHostedQrPage(
 
   // Identify category (never misclassify explicit business QR IDs whose slug contains category words like "room")
   const isExplicitBiz = normId.startsWith('qr-') || normId.startsWith('business-') || normId === 'default' || normId === 'latest';
-  const isWebsites = !isExplicitBiz && (normId.includes('website') || normId.includes('web-hub') || normId === 'websites_hub' || normId === 'websites');
-  const isSocials = !isExplicitBiz && !isWebsites && (normId.includes('social') || normId === 'socials_hub' || normId === 'socials');
-  const isEvents = !isExplicitBiz && !isWebsites && !isSocials && (normId.includes('event') || normId === 'events_hub' || normId === 'events');
+  const isCustomerOrders = !isExplicitBiz && (normId.includes('customer-orders') || normId.includes('customer_orders') || normId === 'customerorders');
+  const isWebsites = !isExplicitBiz && !isCustomerOrders && (normId.includes('website') || normId.includes('web-hub') || normId === 'websites_hub' || normId === 'websites');
+  const isSocials = !isExplicitBiz && !isCustomerOrders && !isWebsites && (normId.includes('social') || normId === 'socials_hub' || normId === 'socials');
+  const isEvents = !isExplicitBiz && !isCustomerOrders && !isWebsites && !isSocials && (normId.includes('event') || normId === 'events_hub' || normId === 'events');
   const isSingleEvent = isEvents && !normId.includes('events-hub') && !normId.includes('event-hub') && normId !== 'events' && normId !== 'events_hub';
-  const isRooms = !isExplicitBiz && !isWebsites && !isSocials && !isEvents && (normId.includes('room') || normId === 'rooms_hub' || normId === 'rooms');
+  const isRooms = !isExplicitBiz && !isCustomerOrders && !isWebsites && !isSocials && !isEvents && (normId.includes('room') || normId === 'rooms_hub' || normId === 'rooms');
   const isSingleRoom = isRooms && !normId.includes('rooms-hub') && !normId.includes('room-hub') && normId !== 'rooms' && normId !== 'rooms_hub';
-  const category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' = isWebsites
+  const category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' | 'customer_orders' = isCustomerOrders
+    ? 'customer_orders'
+    : isWebsites
     ? 'websites'
     : isSocials
     ? 'socials'
@@ -3600,6 +3615,50 @@ export async function resolveHostedQrPage(
             } catch (_) {}
           }
         }
+      } else if (category === 'customer_orders') {
+        const coKey = `user_${userEmail}_customer_orders`;
+        const bizKey = `user_${userEmail}_business`;
+        const roomsKey = `user_${userEmail}_rooms`;
+        const rowsRes: any = await runWithMissingTableRetry(db, () =>
+          db.prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?)').bind(coKey, bizKey, roomsKey).all()
+        );
+        const rowsList: any[] = rowsRes?.results || [];
+        let coParsed: any = null;
+        let bizParsed: any = null;
+        let roomsParsed: any = null;
+        for (const r of rowsList) {
+          if (!r?.page_json) continue;
+          try {
+            const p = JSON.parse(r.page_json);
+            if (r.id === coKey) coParsed = p;
+            else if (r.id === bizKey) bizParsed = p;
+            else if (r.id === roomsKey) roomsParsed = p;
+          } catch (_) {}
+        }
+        const mergedSource = coParsed || bizParsed || roomsParsed;
+        if (mergedSource) {
+          const assembled = sanitizePublicQrPage({
+            ...(bizParsed || {}),
+            ...(coParsed || {}),
+            id: coParsed?.id || pageId || coKey,
+            userEmail,
+            email: coParsed?.email || bizParsed?.email || userEmail,
+            pageType: 'customer_orders',
+            menuItems: Array.isArray(coParsed?.menuItems) && coParsed.menuItems.length > 0
+              ? coParsed.menuItems
+              : (Array.isArray(bizParsed?.menuItems) ? bizParsed.menuItems : []),
+            roomsQrItems: Array.isArray(roomsParsed?.roomsQrItems) && roomsParsed.roomsQrItems.length > 0
+              ? roomsParsed.roomsQrItems
+              : (Array.isArray(coParsed?.roomsQrItems) ? coParsed.roomsQrItems : []),
+            allowCustomerOrdering: coParsed?.allowCustomerOrdering !== undefined
+              ? coParsed.allowCustomerOrdering
+              : (bizParsed?.allowCustomerOrdering !== false),
+          });
+          if (assembled) {
+            setCachedQuery(cacheKey, assembled, 10);
+            return assembled;
+          }
+        }
       } else if (!isSingleEvent && !isSingleRoom) {
         const row: any = await runWithMissingTableRetry(db, () =>
           db.prepare('SELECT page_json FROM qr_pages WHERE id = ? LIMIT 1').bind(canonicalId).first()
@@ -3644,13 +3703,14 @@ export async function resolveHostedQrPage(
                 return result;
               }
             } else if (
+              (category === 'customer_orders' && (pType === 'customer_orders' || r.id.includes('customer_orders') || (!pType.includes('website') && !pType.includes('social') && !pType.includes('event') && !pType.includes('room')))) ||
               (category === 'websites' && (pType === 'websites_hub' || r.id.includes('websites'))) ||
               (category === 'socials' && (pType === 'socials_hub' || r.id.includes('socials'))) ||
               (category === 'events' && !isSingleEvent && (pType === 'events_hub' || r.id.includes('events'))) ||
               (category === 'rooms' && !isSingleRoom && (pType === 'rooms_hub' || r.id.includes('rooms'))) ||
-              (category === 'business' && !pType.includes('website') && !pType.includes('social') && !pType.includes('event') && !pType.includes('room'))
+              (category === 'business' && pType !== 'customer_orders' && !pType.includes('website') && !pType.includes('social') && !pType.includes('event') && !pType.includes('room'))
             ) {
-              const result = sanitizePublicQrPage(parsed);
+              const result = sanitizePublicQrPage(category === 'customer_orders' ? { ...parsed, pageType: 'customer_orders' } : parsed);
               setCachedQuery(cacheKey, result, 10);
               return result;
             }
@@ -3934,15 +3994,61 @@ export async function resolveHostedQrPage(
           }
         }
 
+        if (category === 'customer_orders') {
+          const coHosted = hostedPages.find((p: any) => p && (p.pageType === 'customer_orders' || String(p.id || '').includes('customer-orders')));
+          const bizFallback = hostedPages.find(
+            (p: any) =>
+              p &&
+              p.pageType !== 'customer_orders' &&
+              p.pageType !== 'websites_hub' &&
+              p.pageType !== 'socials_hub' &&
+              p.pageType !== 'events_hub' &&
+              p.pageType !== 'event' &&
+              p.pageType !== 'rooms_hub' &&
+              p.pageType !== 'room'
+          );
+          const roomHubPage = hostedPages.find((p: any) => p && (p.pageType === 'rooms_hub' || String(p.id || '').includes('rooms-hub')));
+          const topLevelRooms = Array.isArray(bData.roomsQrItems) ? bData.roomsQrItems : [];
+          const hubRooms = Array.isArray(roomHubPage?.roomsQrItems) ? roomHubPage.roomsQrItems : [];
+          const mergedCoRooms = topLevelRooms.length > 0 ? topLevelRooms : hubRooms;
+          const baseCo = coHosted || bizFallback;
+          if (baseCo || mergedCoRooms.length > 0 || profile.name) {
+            return sanitizePublicQrPage({
+              ...(bizFallback || {}),
+              ...(coHosted || {}),
+              id: coHosted?.id || pageId || `user_${userEmail}_customer_orders`,
+              userEmail,
+              title: coHosted?.title || bizFallback?.title || profile.name || 'Customer Orders',
+              tagline: coHosted?.tagline || bizFallback?.tagline || profile.tagline || 'Order menu items, rooms & services',
+              pageType: 'customer_orders',
+              logo: coHosted?.logo || bizFallback?.logo || profile.logo,
+              phone: coHosted?.phone || bizFallback?.phone || profile.phone || '',
+              whatsapp: coHosted?.whatsapp || bizFallback?.whatsapp || cleanWa,
+              email: coHosted?.email || bizFallback?.email || profile.email || userEmail,
+              address: coHosted?.address || bizFallback?.address || profile.address || '',
+              currency: coHosted?.currency || bizFallback?.currency || profile.currency || 'UGX',
+              roomsQrItems: mergedCoRooms,
+              menuItems: Array.isArray(coHosted?.menuItems) && coHosted.menuItems.length > 0
+                ? coHosted.menuItems
+                : (Array.isArray(bizFallback?.menuItems) ? bizFallback.menuItems : []),
+              allowCustomerOrdering: coHosted?.allowCustomerOrdering !== undefined
+                ? coHosted.allowCustomerOrdering
+                : (bizFallback?.allowCustomerOrdering !== false),
+            });
+          }
+        }
+
         // Business Showcase / Menu Page (prefer exact match or populated qrHostedPages business entry, fall back to backup inventory/photos)
         const bizCandidates = hostedPages.filter((p: any) =>
           p &&
+          p.pageType !== 'customer_orders' &&
           p.pageType !== 'websites_hub' &&
           p.pageType !== 'socials_hub' &&
           p.pageType !== 'events_hub' &&
           p.pageType !== 'event' &&
           p.pageType !== 'rooms_hub' &&
           p.pageType !== 'room' &&
+          !String(p.id || '').startsWith('customer-orders') &&
           !String(p.id || '').startsWith('event-') &&
           !String(p.id || '').startsWith('events-hub') &&
           !String(p.id || '').startsWith('room-') &&
@@ -7024,11 +7130,13 @@ export default {
           }
         }
 
-        // Determine category: canonical types (business, events, rooms, socials, websites) + single events/rooms
+        // Determine category: canonical types (business, events, rooms, socials, websites, customer_orders) + single events/rooms
         const rawType = (page?.pageType || '').toLowerCase();
         const rawPageId = (page?.id || '').toLowerCase();
-        let category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' = 'business';
-        if (rawType.includes('website') || rawPageId.includes('website') || rawType === 'websites_hub') {
+        let category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' | 'customer_orders' = 'business';
+        if (rawType === 'customer_orders' || rawPageId.includes('customer-orders') || rawPageId.includes('customer_orders')) {
+          category = 'customer_orders';
+        } else if (rawType.includes('website') || rawPageId.includes('website') || rawType === 'websites_hub') {
           category = 'websites';
         } else if (rawType.includes('social') || rawPageId.includes('social') || rawType === 'socials_hub') {
           category = 'socials';
@@ -7071,6 +7179,18 @@ export default {
               requiresTierUpgrade: true,
               requiredTier: 'growth',
               error: 'Events QR hosting requires a Growth or Enterprise plan.',
+            }),
+            { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        if (category === 'customer_orders' && !workerEntitlements.canUseCustomerOrders) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              success: false,
+              requiresTierUpgrade: true,
+              requiredTier: 'enterprise',
+              error: 'Customer Orders QR requires an Enterprise plan.',
             }),
             { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
           );
@@ -7356,6 +7476,7 @@ export default {
     // 6B. Hospitality Worker Auth, Permissions, Branches, Departments, Menu, Rooms, Real-time Orders & Live Sync
     if (
       url.pathname === '/api/worker/login' ||
+      url.pathname === '/api/worker/pages-data' ||
       url.pathname === '/api/workers' ||
       url.pathname.startsWith('/api/workers/') ||
       url.pathname === '/api/branches' ||
@@ -7824,8 +7945,23 @@ export default {
               );
             }
           }
+          const deletedRoomSet = new Set<string>(
+            Array.isArray(backupData.deletedRoomIds)
+              ? backupData.deletedRoomIds.map((id: any) => String(id || '').trim().toLowerCase()).filter(Boolean)
+              : []
+          );
+          if (deletedRoomSet.size > 0) {
+            for (const delRmId of Array.from(deletedRoomSet)) {
+              batchStatements.push(
+                db.prepare('DELETE FROM business_rooms WHERE LOWER(id) = ? AND LOWER(user_email) = ?').bind(delRmId, userEmail)
+              );
+            }
+          } else if (Array.isArray(backupData.businessRooms) && backupData.businessRooms.length === 0) {
+            // Do not resurrect rooms if caller didn't delete any explicitly; individual deletions use deletedRoomIds or DELETE /api/rooms/:id
+          }
           for (const rm of (Array.isArray(backupData.businessRooms) ? backupData.businessRooms : [])) {
-            if (rm?.id) {
+            const rmIds = [rm?.id, rm?.linkedQrRoomId, rm?.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+            if (rm?.id && !rmIds.some((id) => deletedRoomSet.has(id))) {
               batchStatements.push(
                 db.prepare(`
                   INSERT INTO business_rooms (id, user_email, room_number, name, room_type, branch_id, overnight_price, short_stay_price, short_stay_hours, hourly_price, is_available, room_json, created_at, updated_at)
@@ -8065,9 +8201,13 @@ export default {
           }
 
           const incomingRoomsHub = incomingPages.find((p: any) => p && (p.pageType === 'rooms_hub' || String(p.id || '').includes('rooms-hub')));
-          const syncRoomItems = Array.isArray(backupData.roomsQrItems) && backupData.roomsQrItems.length > 0
+          const hasAuthoritativeRoomsArray = Array.isArray(backupData.roomsQrItems);
+          const rawSyncRoomItems = hasAuthoritativeRoomsArray
             ? backupData.roomsQrItems
             : (Array.isArray(incomingRoomsHub?.roomsQrItems) ? incomingRoomsHub.roomsQrItems : []);
+          const syncRoomItems = rawSyncRoomItems.filter(
+            (rm: any) => rm && rm.id && !deletedRoomSet.has(String(rm.id).trim().toLowerCase())
+          );
           if (syncRoomItems.length > 0) {
             const roomsPage = {
               ...(incomingRoomsHub || {}),
@@ -8098,26 +8238,51 @@ export default {
                 ctaText: rm.ctaText || 'Book',
               })),
             };
-            await saveCanonicalQrPage(db, userEmail, 'rooms', roomsPage, { preserveExistingIfEmpty: true });
+            await saveCanonicalQrPage(db, userEmail, 'rooms', roomsPage);
+            const expectedRoomRowIds = new Set<string>([`user_${userEmail}_rooms`]);
             for (const singleRoom of syncRoomItems) {
               if (singleRoom && singleRoom.id) {
+                const singleRoomKey = `user_${userEmail}_room_${String(singleRoom.id).trim()}`;
+                expectedRoomRowIds.add(singleRoomKey);
+                expectedRoomRowIds.add(String(singleRoom.id).trim());
                 const singleRoomPage = buildSingleRoomPublicPage(singleRoom, userEmail, profile);
                 await saveCanonicalQrPage(db, userEmail, 'rooms', singleRoomPage, {
-                  explicitId: `user_${userEmail}_room_${String(singleRoom.id).trim()}`,
+                  explicitId: singleRoomKey,
                 });
               }
             }
+            try {
+              const existingRoomRows: any = await db
+                .prepare(`SELECT id FROM qr_pages WHERE LOWER(user_email) = ? AND (id LIKE ? OR id LIKE ?)`)
+                .bind(userEmail, `user_${userEmail}_room_%`, `room-%`)
+                .all();
+              for (const row of existingRoomRows?.results || []) {
+                if (row?.id && !expectedRoomRowIds.has(String(row.id))) {
+                  await db.prepare('DELETE FROM qr_pages WHERE id = ?').bind(row.id).run();
+                }
+              }
+            } catch (_) {}
+          } else if (hasAuthoritativeRoomsArray || deletedRoomSet.size > 0) {
+            try {
+              await db
+                .prepare(`DELETE FROM qr_pages WHERE LOWER(user_email) = ? AND (id = ? OR id = ? OR id LIKE ? OR id LIKE ?)`)
+                .bind(userEmail, `user_${userEmail}_rooms`, 'rooms-hub-all', `user_${userEmail}_room_%`, `room-%`)
+                .run();
+              invalidateCachePattern('qrCache:');
+            } catch (_) {}
           }
 
           // D. Business Showcase — read from backupData.qrHostedPages instead of non-existent backupData.photos
           const bizCandidates = incomingPages.filter((p: any) =>
             p &&
+            p.pageType !== 'customer_orders' &&
             p.pageType !== 'websites_hub' &&
             p.pageType !== 'socials_hub' &&
             p.pageType !== 'events_hub' &&
             p.pageType !== 'event' &&
             p.pageType !== 'rooms_hub' &&
             p.pageType !== 'room' &&
+            !String(p.id || '').startsWith('customer-orders') &&
             !String(p.id || '').startsWith('event-') &&
             !String(p.id || '').startsWith('events-hub') &&
             !String(p.id || '').startsWith('room-') &&
@@ -8400,6 +8565,23 @@ export default {
                 ? backupData.deletedEventIds.map((id: any) => String(id || '').trim()).filter(Boolean)
                 : []
             );
+            const deletedRoomSet = new Set<string>(
+              Array.isArray(backupData.deletedRoomIds)
+                ? backupData.deletedRoomIds.map((id: any) => String(id || '').trim().toLowerCase()).filter(Boolean)
+                : []
+            );
+            const isDeletedRoomPage = (pg: any): boolean => {
+              if (!pg || deletedRoomSet.size === 0) return false;
+              const pid = String(pg.id || '').trim().toLowerCase();
+              const isSingleRoomPg = pg.pageType === 'room' || pid.startsWith('room-') || pid.includes('_room_');
+              if (!isSingleRoomPg) return false;
+              const roomSubId = pid.includes('_room_') ? pid.split('_room_').slice(1).join('_room_') : pid;
+              if (deletedRoomSet.has(pid) || deletedRoomSet.has(roomSubId)) return true;
+              if (Array.isArray(pg.roomsQrItems) && pg.roomsQrItems.some((r: any) => deletedRoomSet.has(String(r?.id || '').trim().toLowerCase()))) {
+                return true;
+              }
+              return false;
+            };
 
             // A. QR Pages
             const qrRows = await db.prepare('SELECT id, page_json, updated_at FROM qr_pages WHERE LOWER(user_email) = ? OR id LIKE ?').bind(userEmail, `user_${userEmail}_%`).all();
@@ -8414,6 +8596,9 @@ export default {
                         (parsedPage.pageType === 'event' || String(parsedPage.id || '').startsWith('event-')) &&
                         deletedEventSet.has(String(parsedPage.id).trim())
                       ) {
+                        continue;
+                      }
+                      if (isDeletedRoomPage(parsedPage)) {
                         continue;
                       }
                       if (!parsedPage.updatedAt && r.updated_at) parsedPage.updatedAt = r.updated_at;
@@ -8433,18 +8618,30 @@ export default {
                 ) {
                   continue;
                 }
+                if (isDeletedRoomPage(p)) {
+                  continue;
+                }
                 const prev = pageMap.get(p.id);
                 pageMap.set(p.id, prev ? mergeQrPagesPreservingRich(prev, p) : p);
               }
             }
             const combinedQrPages = Array.from(pageMap.values()).map((p: any) => {
+              let nextP = p;
               if (p && (p.pageType === 'events_hub' || String(p.id || '').includes('events-hub')) && Array.isArray(p.eventsQrItems)) {
-                return {
-                  ...p,
+                nextP = {
+                  ...nextP,
                   eventsQrItems: p.eventsQrItems.filter((e: any) => e && e.id && !deletedEventSet.has(String(e.id).trim())),
                 };
               }
-              return p;
+              if (nextP && Array.isArray(nextP.roomsQrItems) && deletedRoomSet.size > 0) {
+                nextP = {
+                  ...nextP,
+                  roomsQrItems: nextP.roomsQrItems.filter(
+                    (rm: any) => rm && rm.id && !deletedRoomSet.has(String(rm.id).trim().toLowerCase())
+                  ),
+                };
+              }
+              return nextP;
             });
             if (combinedQrPages.length > 0) {
               backupData.qrHostedPages = combinedQrPages;
@@ -8507,20 +8704,34 @@ export default {
               backupData.eventsQrItems = Array.from(mergedEvtMap.values());
             }
 
+            const hasExplicitEmptyRooms = Array.isArray(backupData.roomsQrItems) && backupData.roomsQrItems.length === 0;
+            const hasRoomsHubRowInD1 = hostedPages.some(
+              (p: any) => p && (p.pageType === 'rooms_hub' || String(p.id || '').includes('rooms'))
+            );
             const roomPages = combinedQrPages.filter((p: any) => p && (p.pageType === 'rooms_hub' || p.pageType === 'room' || String(p.id || '').includes('room')));
             const mergedRoomMap = new Map<string, any>();
             for (const rm of (Array.isArray(backupData.roomsQrItems) ? backupData.roomsQrItems : [])) {
-              if (rm?.id) mergedRoomMap.set(rm.id, rm);
+              if (rm?.id && !deletedRoomSet.has(String(rm.id).trim().toLowerCase())) mergedRoomMap.set(rm.id, rm);
             }
-            for (const rp of roomPages) {
-              if (Array.isArray(rp.roomsQrItems)) {
-                for (const rm of rp.roomsQrItems) {
-                  if (rm?.id && !mergedRoomMap.has(rm.id)) mergedRoomMap.set(rm.id, rm);
+            if (!hasExplicitEmptyRooms || hasRoomsHubRowInD1) {
+              for (const rp of roomPages) {
+                if (Array.isArray(rp.roomsQrItems)) {
+                  for (const rm of rp.roomsQrItems) {
+                    if (rm?.id && !deletedRoomSet.has(String(rm.id).trim().toLowerCase()) && !mergedRoomMap.has(rm.id)) {
+                      mergedRoomMap.set(rm.id, rm);
+                    }
+                  }
                 }
               }
             }
-            if (mergedRoomMap.size > 0) {
+            if (mergedRoomMap.size > 0 || hasExplicitEmptyRooms) {
               backupData.roomsQrItems = Array.from(mergedRoomMap.values());
+            }
+            if (Array.isArray(backupData.businessRooms) && deletedRoomSet.size > 0) {
+              backupData.businessRooms = backupData.businessRooms.filter((rm: any) => {
+                const ids = [rm?.id, rm?.linkedQrRoomId, rm?.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+                return !ids.some((id) => deletedRoomSet.has(id));
+              });
             }
 
             // B. Receipts & Invoices
@@ -9301,7 +9512,8 @@ export default {
           pageIdParam = decodeURIComponent(url.pathname.split('/qr/')[1]?.split('?')[0]?.split('/')[0] || '').trim();
         }
         if (!pageIdParam) {
-          if (tabParam === 'websites' || tabParam === 'website') pageIdParam = 'websites-hub-all';
+          if (tabParam === 'customer-orders' || url.searchParams.get('order') === '1') pageIdParam = 'customer-orders-all';
+          else if (tabParam === 'websites' || tabParam === 'website') pageIdParam = 'websites-hub-all';
           else if (tabParam === 'socials' || tabParam === 'social') pageIdParam = 'socials-hub-all';
           else if (tabParam === 'events' || tabParam === 'event') pageIdParam = 'events-hub-all';
           else pageIdParam = 'latest';

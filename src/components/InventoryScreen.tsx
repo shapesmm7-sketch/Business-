@@ -75,6 +75,8 @@ import {
   SlidersHorizontal,
   Lock,
   ShieldCheck,
+  KeyRound,
+  Crown,
 } from 'lucide-react';
 import {
   BusinessProfile,
@@ -118,11 +120,15 @@ import {
   FULL_OWNER_ALLOWED_PAGES,
   FULL_OWNER_ORDER_PERMISSIONS,
   FULL_QR_ACCESS_PERMISSIONS,
+  GENERAL_PERMISSION_GROUPS,
+  GENERAL_WORKER_ROLE_PRESETS,
   ORDER_PERMISSION_OPTIONS,
   QR_PERMISSION_OPTIONS,
-  WORKER_PAGE_OPTIONS,
   WORKER_ROLE_PRESETS,
+  getDefaultWorkerAllowedPages,
+  getGeneralRolePreset,
   getRolePresetPermissions,
+  getWorkerPageOptionsForBusiness,
   countEnabledWorkerPages,
   getFirstAllowedWorkerTarget,
   resolveWorkerAllowedPages,
@@ -186,6 +192,7 @@ interface InventoryScreenProps {
   onCategoryChange?: (category: 'products' | 'money' | 'people' | null) => void;
   onCreateReceiptWithItem?: (item: { name: string; unitPrice: number; quantity: number }) => void;
   onCreateInvoiceWithItem?: (item: { name: string; unitPrice: number; quantity: number }) => void;
+  onNavigateUpgrade?: () => void;
 }
 
 const COMMON_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', '3XL', '4XL'];
@@ -201,8 +208,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   onCategoryChange,
   onCreateReceiptWithItem,
   onCreateInvoiceWithItem,
+  onNavigateUpgrade,
 }) => {
   const [activeTab, setActiveTab] = useState<InventoryTab>(initialTab);
+  const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
   const [activeBusiness, setActiveBusiness] = useState<BusinessProfile>(business);
   useEffect(() => {
     setActiveBusiness(business);
@@ -260,8 +269,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
   useEffect(() => {
     const requestedSafe = (isSchoolMode || isServicesMode || isHotelMode) && initialTab === 'agents' ? 'workers' : initialTab;
-    const allowedFallback = getFirstAllowedWorkerTarget(actorCtx.allowedPages);
-    const fallbackTab: InventoryTab = allowedFallback.tab || 'orders';
+    const allowedFallback = getFirstAllowedWorkerTarget(actorCtx.allowedPages, business?.businessType);
+    const fallbackTab: InventoryTab = allowedFallback.tab || (isHotelMode ? 'orders' : 'sales');
     const fallbackCategory: 'products' | 'money' | 'people' | null = allowedFallback.category || 'products';
     const safeTab = isWorkerMode && !isTabAllowedForActor(requestedSafe) ? fallbackTab : requestedSafe;
     setActiveTab(safeTab);
@@ -418,9 +427,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       setShoppingCategories(StorageService.getShoppingCategories());
       setProductCategories(StorageService.getProductCategories());
       setStockViewMode(StorageService.getStockViewMode());
+      setEntitlements(StorageService.getEntitlements());
       setBrokenImageKeys({});
     };
+    const handleSubSync = () => setEntitlements(StorageService.getEntitlements());
     window.addEventListener('brivu_auth_changed', handleSync);
+    window.addEventListener('brivu_subscription_changed', handleSubSync);
     window.addEventListener('storage_updated', handleSync);
     window.addEventListener('brivu_data_restored', handleSync);
     window.addEventListener('brivu_data_refreshed', handleSync);
@@ -431,6 +443,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     window.addEventListener('storage', handleSync);
     return () => {
       window.removeEventListener('brivu_auth_changed', handleSync);
+      window.removeEventListener('brivu_subscription_changed', handleSubSync);
       window.removeEventListener('storage_updated', handleSync);
       window.removeEventListener('brivu_data_restored', handleSync);
       window.removeEventListener('brivu_data_refreshed', handleSync);
@@ -877,9 +890,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [workerOrderPermissions, setWorkerOrderPermissions] = useState<StaffOrderPermissions>(() => ({
     ...DEFAULT_STAFF_ORDER_PERMISSIONS,
   }));
-  const [workerAllowedPages, setWorkerAllowedPages] = useState<WorkerAllowedPages>(() => ({
-    ...DEFAULT_WORKER_ALLOWED_PAGES,
-  }));
+  const [workerAllowedPages, setWorkerAllowedPages] = useState<WorkerAllowedPages>(() =>
+    getDefaultWorkerAllowedPages(business?.businessType)
+  );
   const [workerQrPermissions, setWorkerQrPermissions] = useState<StaffQrPermissions>(() => ({
     ...DEFAULT_WORKER_QR_PERMISSIONS,
   }));
@@ -897,7 +910,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const workerFileInputRef = useRef<HTMLInputElement>(null);
   const [expandedWorkerIds, setExpandedWorkerIds] = useState<Record<string, boolean>>({});
   const [managedWorker, setManagedWorker] = useState<BusinessWorker | null>(null);
-  const [managedWorkerInitialTab, setManagedWorkerInitialTab] = useState<'sales' | 'losses' | 'incidents' | 'payroll' | 'analytics' | 'manage_attendance' | 'duties'>('sales');
+  const [managedWorkerInitialTab, setManagedWorkerInitialTab] = useState<'sales' | 'losses' | 'incidents' | 'payroll' | 'analytics' | 'manage_attendance' | 'duties' | 'guest_access' | 'order_access'>('sales');
 
   const toggleWorkerExpand = (id: string) => {
     setExpandedWorkerIds(prev => ({
@@ -1293,6 +1306,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleSaveWorker = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingWorker) return;
+    if (!actorCtx.isOwner && !StorageService.hasCurrentActorPermission('manageWorkers')) {
+      showToast('Permission required: Add & Edit Staff');
+      return;
+    }
     if (!workerNameInput.trim()) {
       showToast('Please enter staff name');
       return;
@@ -1302,8 +1319,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       return;
     }
 
+    const trimmedEmail = workerEmailInput.trim().toLowerCase();
     const trimmedPw = workerLoginPasswordInput.trim();
     const trimmedPin = workerLoginPinInput.trim();
+    if ((trimmedPw || trimmedPin) && !trimmedEmail) {
+      showToast('Please enter a staff email address to enable Staff Login');
+      return;
+    }
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      showToast('Please enter a valid staff email address');
+      return;
+    }
     if (trimmedPw && trimmedPw.length < 4) {
       showToast('Device login password must be at least 4 characters');
       return;
@@ -1324,25 +1350,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       allowedPages: workerAllowedPages,
       qrPermissions: workerQrPermissions,
     });
+    const accessFields = {
+      orderPermissions: workerOrderPermissions,
+      allowedPages: workerAllowedPages,
+      qrPermissions: resolvedQrPerms,
+      isActive: workerIsActiveInput,
+      passwordConfigured: Boolean(trimmedPw || existingWorkerRecord?.passwordConfigured),
+      hasPinConfigured: Boolean(trimmedPin || existingWorkerRecord?.hasPinConfigured),
+    };
     const hospitalityFields = isHotelMode
       ? {
+          ...accessFields,
           guestPermissions: workerGuestPermissions,
-          orderPermissions: workerOrderPermissions,
-          allowedPages: workerAllowedPages,
-          qrPermissions: resolvedQrPerms,
           branchId: workerBranchIdInput || undefined,
           branchName: chosenBranch?.name || undefined,
           defaultAttendantId: workerDefaultAttendantIdInput || undefined,
           defaultAttendantName: chosenAttendant?.name || undefined,
           isAttendant: workerIsAttendantInput,
-          isActive: workerIsActiveInput,
-          passwordConfigured: Boolean(trimmedPw || existingWorkerRecord?.passwordConfigured),
-          hasPinConfigured: Boolean(trimmedPin || existingWorkerRecord?.hasPinConfigured),
         }
-      : {
-          passwordConfigured: Boolean(trimmedPw || existingWorkerRecord?.passwordConfigured),
-          hasPinConfigured: Boolean(trimmedPin || existingWorkerRecord?.hasPinConfigured),
-        };
+      : accessFields;
 
     setIsSavingWorker(true);
     try {
@@ -1351,7 +1377,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         StorageService.updateWorker(editingWorkerId, {
           name: workerNameInput.trim(),
           phone: workerPhoneInput.trim(),
-          email: workerEmailInput.trim() || undefined,
+          email: trimmedEmail || undefined,
           nin: workerNinInput.trim() || undefined,
           homeAddress: workerAddressInput.trim() || undefined,
           profilePic: workerProfilePic,
@@ -1372,7 +1398,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         savedRecord = StorageService.addWorker({
           name: workerNameInput.trim(),
           phone: workerPhoneInput.trim(),
-          email: workerEmailInput.trim() || undefined,
+          email: trimmedEmail || undefined,
           nin: workerNinInput.trim() || undefined,
           homeAddress: workerAddressInput.trim() || undefined,
           profilePic: workerProfilePic,
@@ -1391,42 +1417,48 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       }
 
       const hasCredentialsToSave = Boolean(trimmedPw || trimmedPin);
+      const hasCloudSession = Boolean(StorageService.getAuthSession()?.sessionToken);
+      const shouldSyncWorkerToD1 = Boolean(
+        savedRecord &&
+          hasCloudSession &&
+          (isHotelMode ||
+            hasCredentialsToSave ||
+            Boolean(savedRecord.email || savedRecord.passwordConfigured || savedRecord.hasPinConfigured))
+      );
       let d1Synced = false;
-      if (savedRecord && (isHotelMode || hasCredentialsToSave)) {
-        if (StorageService.getAuthSession()?.sessionToken) {
-          const d1Res = await CloudflareService.saveWorkerToD1(savedRecord, {
-            password: trimmedPw || undefined,
-            pin: trimmedPin || undefined,
-          });
-          if (!d1Res.success) {
-            showToast(d1Res.message || 'Staff saved locally, but failed to save password/PIN to Cloudflare D1.');
-            refreshData();
-            if (savedRecord && !editingWorkerId) {
-              setEditingWorkerId(savedRecord.id);
-            }
-            return;
-          }
-          d1Synced = true;
-          if (d1Res.worker) {
-            StorageService.updateWorker(savedRecord.id, d1Res.worker);
-          }
-        } else if (hasCredentialsToSave) {
-          showToast('Saved locally. Sign in to Cloudflare to enable Device Login Password & Quick PIN.');
+      if (savedRecord && shouldSyncWorkerToD1) {
+        const d1Res = await CloudflareService.saveWorkerToD1(savedRecord, {
+          password: trimmedPw || undefined,
+          pin: trimmedPin || undefined,
+        });
+        if (!d1Res.success) {
+          showToast(d1Res.message || 'Staff saved locally, but failed to save permissions/login to Cloudflare.');
           refreshData();
+          if (savedRecord && !editingWorkerId) {
+            setEditingWorkerId(savedRecord.id);
+          }
           return;
         }
+        d1Synced = true;
+        if (d1Res.worker) {
+          StorageService.updateWorker(savedRecord.id, d1Res.worker);
+        }
+      } else if (hasCredentialsToSave && !hasCloudSession) {
+        showToast('Saved locally. Sign in to your Brivu account first to enable Staff Device Login.');
+        refreshData();
+        return;
       }
 
       if (hasCredentialsToSave && d1Synced) {
         showToast(
           editingWorkerId
-            ? 'Staff updated & login password/PIN saved to Cloudflare!'
-            : 'Staff added & login password/PIN saved to Cloudflare!'
+            ? 'Staff updated & login credentials saved to cloud!'
+            : 'Staff added & login credentials saved to cloud!'
         );
       } else if (editingWorkerId) {
         showToast(
           d1Synced
-            ? 'Staff details saved to Cloudflare!'
+            ? 'Staff details & permissions saved!'
             : workerProfilePic
             ? 'Staff updated & photo backed up to Google Drive!'
             : 'Staff details updated!'
@@ -1434,7 +1466,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       } else {
         showToast(
           d1Synced
-            ? 'Staff member added & synced to Cloudflare!'
+            ? 'Staff member added & synced to cloud!'
             : workerProfilePic
             ? 'Staff added & photo saved to Google Drive!'
             : 'Staff member added!'
@@ -1459,7 +1491,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       setWorkerNotesInput('');
       setWorkerGuestPermissions({ ...DEFAULT_STAFF_GUEST_PERMISSIONS });
       setWorkerOrderPermissions({ ...DEFAULT_STAFF_ORDER_PERMISSIONS });
-      setWorkerAllowedPages({ ...DEFAULT_WORKER_ALLOWED_PAGES });
+      setWorkerAllowedPages(getDefaultWorkerAllowedPages(business?.businessType));
       setWorkerQrPermissions({ ...DEFAULT_WORKER_QR_PERMISSIONS });
       setWorkerBranchIdInput('');
       setWorkerDefaultAttendantIdInput('');
@@ -1476,6 +1508,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const handleEditWorker = (w: BusinessWorker) => {
+    if (!actorCtx.isOwner && !StorageService.hasCurrentActorPermission('manageWorkers')) {
+      showToast('Permission required: Add & Edit Staff');
+      return;
+    }
     setEditingWorkerId(w.id);
     setWorkerNameInput(w.name);
     setWorkerPhoneInput(w.phone);
@@ -1498,7 +1534,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ...DEFAULT_STAFF_ORDER_PERMISSIONS,
       ...(w.orderPermissions || {}),
     });
-    const resolvedPages = resolveWorkerAllowedPages(w);
+    const resolvedPages = resolveWorkerAllowedPages(w, null, business?.businessType);
     setWorkerAllowedPages(resolvedPages);
     setWorkerQrPermissions(resolveWorkerQrPermissions({ ...w, allowedPages: resolvedPages }));
     setWorkerBranchIdInput(w.branchId || '');
@@ -1519,7 +1555,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }
     showConfirm(`Delete Staff Member ${name}?`, 'Are you sure you want to remove this staff profile?', () => {
       StorageService.deleteWorker(id);
-      if (isHotelMode) {
+      if (StorageService.getAuthSession()?.sessionToken) {
         CloudflareService.deleteWorkerInD1(id).catch(() => {});
       }
       refreshData();
@@ -1544,7 +1580,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setWorkerNotesInput('');
     setWorkerGuestPermissions({ ...DEFAULT_STAFF_GUEST_PERMISSIONS });
     setWorkerOrderPermissions({ ...DEFAULT_STAFF_ORDER_PERMISSIONS });
-    setWorkerAllowedPages({ ...DEFAULT_WORKER_ALLOWED_PAGES });
+    setWorkerAllowedPages(getDefaultWorkerAllowedPages(business?.businessType));
     setWorkerQrPermissions({ ...DEFAULT_WORKER_QR_PERMISSIONS });
     setWorkerBranchIdInput('');
     setWorkerDefaultAttendantIdInput('');
@@ -7769,7 +7805,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </div>
                 </div>
 
-                {actorCtx.allowedPages.orders && actorCtx.permissions.createOrders !== false && (
+                {actorCtx.allowedPages.orders && actorCtx.permissions.createOrders !== false && entitlements.canUseHotelOrders && (
                   <button
                     id="btn-inv-card-create-order"
                     type="button"
@@ -7816,8 +7852,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           setCurrentCategory(item.category);
                           setActiveTab(item.tab);
                         }}
-                        className="group bg-slate-50/70 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl px-2 py-3 min-h-[108px] flex flex-col items-center justify-center gap-2 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/40 dark:hover:bg-slate-800 active:scale-[0.98] transition-all cursor-pointer"
+                        className="relative group bg-slate-50/70 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl px-2 py-3 min-h-[108px] flex flex-col items-center justify-center gap-2 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/40 dark:hover:bg-slate-800 active:scale-[0.98] transition-all cursor-pointer"
                       >
+                        {item.tab === 'orders' && !entitlements.canUseHotelOrders && (
+                          <span className="absolute top-1.5 right-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 border border-amber-300/70 text-amber-800 dark:text-amber-300 text-[9px] font-black uppercase">
+                            <Lock className="w-2.5 h-2.5" />
+                            Enterprise
+                          </span>
+                        )}
                         <CategoryPhotoIcon
                           kind={item.kind}
                           className="w-[64px] h-[48px] sm:w-[74px] sm:h-[54px] group-hover:scale-105 transition-transform"
@@ -7840,7 +7882,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 {t('products_category', business?.language) || 'PRODUCTS'}
               </h2>
               <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-                {!isWorkerMode && (
+                {isTabAllowedForActor('stock') && (
                   <button
                     id="btn-inv-card-stock"
                     type="button"
@@ -7862,7 +7904,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </button>
                 )}
 
-                {!isWorkerMode && (
+                {isTabAllowedForActor('sales') && (
                   <button
                     id="btn-inv-card-sales"
                     type="button"
@@ -7884,7 +7926,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </button>
                 )}
 
-                {(isHotelMode || isWorkerMode) && (
+                {isHotelMode && isTabAllowedForActor('orders') && (
                   <button
                     id="btn-inv-card-orders"
                     type="button"
@@ -7893,8 +7935,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       setCurrentCategory('products');
                       setActiveTab('orders');
                     }}
-                    className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+                    className="relative group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
                   >
+                    {!entitlements.canUseHotelOrders && (
+                      <span className="absolute top-1.5 right-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 border border-amber-300/70 text-amber-800 dark:text-amber-300 text-[9px] font-black uppercase">
+                        <Lock className="w-2.5 h-2.5" />
+                        Enterprise
+                      </span>
+                    )}
                     <CategoryPhotoIcon
                       kind="orders"
                       className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
@@ -7928,7 +7976,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </button>
                 )}
 
-                {!isWorkerMode && (
+                {isTabAllowedForActor('shoppingList') && (
                   <button
                     id="btn-inv-card-list"
                     type="button"
@@ -7953,13 +8001,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </div>
 
             {/* SECTION 2: MONEY */}
-            {(!isWorkerMode || actorCtx.permissions.viewReports) && (
+            {(!isWorkerMode || isTabAllowedForActor('expense') || isTabAllowedForActor('debts') || isTabAllowedForActor('report')) && (
               <div className="space-y-2.5">
                 <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
                   {t('money_category', business?.language) || 'MONEY'}
                 </h2>
                 <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-                  {!isWorkerMode && (
+                  {isTabAllowedForActor('expense') && (
                     <button
                       id="btn-inv-card-expenses"
                       type="button"
@@ -7981,7 +8029,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </button>
                   )}
 
-                  {!isWorkerMode && (
+                  {isTabAllowedForActor('debts') && (
                     <button
                       id="btn-inv-card-debts"
                       type="button"
@@ -9677,19 +9725,64 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* SECTION 2B: UNIVERSAL ORDERS TAB (Hotels, Restaurants & Bars)       */}
         {/* ==================================================================== */}
         {currentCategory === 'products' && activeTab === 'orders' && (
-          <OrdersManagementSection
-            business={activeBusiness}
-            currency={currency}
-            products={products}
-            customers={customers}
-            workers={workers}
-            onBusinessUpdated={(updated) => {
-              setActiveBusiness(updated);
-              window.dispatchEvent(new CustomEvent('brivu_data_restored'));
-            }}
-            onDataChanged={refreshData}
-            showToast={showToast}
-          />
+          !entitlements.canUseHotelOrders ? (
+            <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 border border-violet-200 dark:border-violet-800/70 shadow-sm text-center space-y-4 my-4">
+              <div className="w-14 h-14 rounded-2xl bg-violet-100 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 flex items-center justify-center mx-auto">
+                <Lock className="w-7 h-7" />
+              </div>
+              <div className="space-y-2 max-w-md mx-auto">
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-violet-100 dark:bg-violet-950/70 text-violet-800 dark:text-violet-300 text-[10px] font-black uppercase tracking-wider">
+                  Enterprise Plan Exclusive
+                </span>
+                <h2 className="text-lg font-black text-slate-900 dark:text-white">
+                  Hotel Orders Requires Enterprise
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Upgrade to Enterprise to unlock Hotel Orders & Dispatch, live Kitchen/Bar/Room service queues, QR Customer Self-Ordering (Menu, Rooms & Services), and up to 50 rooms with 100 room photos.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (localEntryOrigin === 'home') {
+                      onNavigateHome();
+                    } else {
+                      setCurrentCategory(null);
+                    }
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+                >
+                  Back
+                </button>
+                {onNavigateUpgrade && (
+                  <button
+                    type="button"
+                    onClick={onNavigateUpgrade}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black shadow-md shadow-violet-600/20 active:scale-95 transition cursor-pointer"
+                  >
+                    <Crown className="w-4 h-4" />
+                    <span>Upgrade to Enterprise</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <OrdersManagementSection
+              business={activeBusiness}
+              currency={currency}
+              products={products}
+              customers={customers}
+              workers={workers}
+              onBusinessUpdated={(updated) => {
+                setActiveBusiness(updated);
+                window.dispatchEvent(new CustomEvent('brivu_data_restored'));
+              }}
+              onDataChanged={refreshData}
+              showToast={showToast}
+              showConfirm={showConfirm}
+            />
+          )
         )}
 
         {/* ==================================================================== */}
@@ -14678,7 +14771,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   {/* Email */}
                   <div className="space-y-1">
                     <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block">
-                      Email Address <span className="text-slate-400 font-normal">(Optional)</span>
+                      Staff Login Email <span className="text-slate-400 font-normal">(For Staff Login)</span>
                     </label>
                     <div className="relative">
                       <input
@@ -14846,36 +14939,40 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     />
                   </div>
 
-                  {/* Hospitality Staff Dispatch, Login, Branch & Permissions */}
-                  {isHotelMode && (
-                    <div className="sm:col-span-2 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
-                          <ShieldCheck className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-400" />
-                          <span>Worker Access, Branch &amp; Attendant Routing</span>
+                  {/* Brivu Access, Role Preset & Staff Login Credentials (All Business Types) */}
+                  <div className="sm:col-span-2 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-400" />
+                        <span>
+                          {isHotelMode
+                            ? 'Worker Access, Branch & Attendant Routing'
+                            : 'Brivu Login & Staff Access Setup'}
                         </span>
-                        <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={workerIsActiveInput}
-                            onChange={(e) => setWorkerIsActiveInput(e.target.checked)}
-                            className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                          />
-                          <span>{workerIsActiveInput ? 'Active' : 'Suspended'}</span>
-                        </label>
-                      </div>
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={workerIsActiveInput}
+                          onChange={(e) => setWorkerIsActiveInput(e.target.checked)}
+                          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        />
+                        <span>{workerIsActiveInput ? 'Active' : 'Suspended'}</span>
+                      </label>
+                    </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
-                            Role Preset
-                          </label>
-                          <select
-                            value={workerRolePreset}
-                            onChange={(e) => {
-                              const presetKey = e.target.value;
-                              setWorkerRolePreset(presetKey);
-                              if (presetKey) {
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className={`space-y-1 ${!isHotelMode ? 'sm:col-span-2' : ''}`}>
+                        <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
+                          Role Preset
+                        </label>
+                        <select
+                          value={workerRolePreset}
+                          onChange={(e) => {
+                            const presetKey = e.target.value;
+                            setWorkerRolePreset(presetKey);
+                            if (presetKey) {
+                              if (isHotelMode) {
                                 const matched = WORKER_ROLE_PRESETS.find((p) => p === presetKey);
                                 if (matched) {
                                   if (!workerRoleInput.trim()) setWorkerRoleInput(matched);
@@ -14890,284 +14987,299 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     setWorkerIsAttendantInput(true);
                                   }
                                 }
+                              } else {
+                                const matched = GENERAL_WORKER_ROLE_PRESETS.find((p) => p === presetKey);
+                                if (matched) {
+                                  if (!workerRoleInput.trim()) setWorkerRoleInput(matched);
+                                  const preset = getGeneralRolePreset(matched, business?.businessType);
+                                  setWorkerOrderPermissions(preset.permissions);
+                                  setWorkerAllowedPages(preset.allowedPages);
+                                  setWorkerQrPermissions(preset.qrPermissions);
+                                }
+                              }
+                            }
+                          }}
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                        >
+                          <option value="">Custom Permissions</option>
+                          {(isHotelMode ? WORKER_ROLE_PRESETS : GENERAL_WORKER_ROLE_PRESETS).map((p) => (
+                            <option key={p} value={p}>{p}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {isHotelMode && (
+                        <>
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
+                              Assigned Branch
+                            </label>
+                            <select
+                              value={workerBranchIdInput}
+                              onChange={(e) => setWorkerBranchIdInput(e.target.value)}
+                              className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                            >
+                              <option value="">Main / All Branches</option>
+                              {branches.map((b) => (
+                                <option key={b.id} value={b.id}>{b.name}</option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
+                              Designated Cashier / Attendant
+                            </label>
+                            <select
+                              value={workerDefaultAttendantIdInput}
+                              onChange={(e) => setWorkerDefaultAttendantIdInput(e.target.value)}
+                              className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                            >
+                              <option value="">None (Use Broadcast / Manual)</option>
+                              {workers
+                                .filter((w) => w.id !== editingWorkerId && w.isActive !== false)
+                                .map((w) => (
+                                  <option key={w.id} value={w.id}>
+                                    {w.name}{w.role ? ` (${w.role})` : ''}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+
+                          <div className="flex items-end pb-1">
+                            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={workerIsAttendantInput}
+                                onChange={(e) => setWorkerIsAttendantInput(e.target.checked)}
+                                className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                              />
+                              <span>Can receive orders as Cashier / Attendant</span>
+                            </label>
+                          </div>
+                        </>
+                      )}
+
+                      {(() => {
+                        const editingWorkerRecord = editingWorkerId
+                          ? workers.find((w) => w.id === editingWorkerId)
+                          : undefined;
+                        return (
+                          <>
+                            <div className="space-y-1">
+                              <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1">
+                                <span>
+                                  Device Login Password {editingWorkerRecord?.passwordConfigured ? '' : '(Optional)'}
+                                </span>
+                                {editingWorkerRecord?.passwordConfigured && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9px] font-extrabold normal-case">
+                                    Saved in Cloud
+                                  </span>
+                                )}
+                              </label>
+                              <input
+                                type="password"
+                                value={workerLoginPasswordInput}
+                                onChange={(e) => setWorkerLoginPasswordInput(e.target.value)}
+                                placeholder={
+                                  editingWorkerRecord?.passwordConfigured
+                                    ? '•••••• (Saved — enter new to change)'
+                                    : 'Min 4 chars for staff login'
+                                }
+                                minLength={workerLoginPasswordInput ? 4 : undefined}
+                                maxLength={128}
+                                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1">
+                                <span>Quick Staff PIN (4-8 digits)</span>
+                                {editingWorkerRecord?.hasPinConfigured && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9px] font-extrabold normal-case">
+                                    Saved in Cloud
+                                  </span>
+                                )}
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={workerLoginPinInput}
+                                onChange={(e) => setWorkerLoginPinInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 8))}
+                                placeholder={
+                                  editingWorkerRecord?.hasPinConfigured
+                                    ? '•••• (Saved — enter new to change)'
+                                    : 'e.g. 1234'
+                                }
+                                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-semibold text-slate-800 dark:text-white"
+                              />
+                            </div>
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </div>
+
+                  {/* Visible Pages After Login + QR Code Permissions (All Business Types) */}
+                  <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                        <LayoutGrid className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Visible Brivu Pages After Login &amp; QR Code Access</span>
+                      </span>
+                      <div className="flex items-center gap-2 text-[10px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWorkerAllowedPages(getDefaultWorkerAllowedPages(business?.businessType));
+                            setWorkerQrPermissions({ ...DEFAULT_WORKER_QR_PERMISSIONS });
+                          }}
+                          className="text-slate-500 hover:underline cursor-pointer"
+                        >
+                          {isHotelMode ? 'Orders Only' : 'Default Pages'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWorkerAllowedPages({
+                              ...FULL_OWNER_ALLOWED_PAGES,
+                              orders: isHotelMode,
+                              services: isHotelMode,
+                            });
+                            setWorkerQrPermissions({ ...FULL_QR_ACCESS_PERMISSIONS });
+                          }}
+                          className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                        >
+                          Allow All Pages
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {getWorkerPageOptionsForBusiness(business?.businessType).map((pageOpt) => {
+                        const enabled = Boolean(workerAllowedPages[pageOpt.key]);
+                        return (
+                          <button
+                            key={pageOpt.key}
+                            type="button"
+                            onClick={() => {
+                              const nextEnabled = !enabled;
+                              setWorkerAllowedPages((prev) => ({
+                                ...prev,
+                                [pageOpt.key]: nextEnabled,
+                              }));
+                              if (pageOpt.key === 'qrHosting') {
+                                setWorkerQrPermissions(
+                                  nextEnabled ? { ...FULL_QR_ACCESS_PERMISSIONS } : { ...DEFAULT_WORKER_QR_PERMISSIONS }
+                                );
                               }
                             }}
-                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                            className={`px-2.5 py-2 rounded-xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+                              enabled
+                                ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-slate-900 dark:text-white'
+                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                            }`}
                           >
-                            <option value="">Custom Permissions</option>
-                            {WORKER_ROLE_PRESETS.map((p) => (
-                              <option key={p} value={p}>{p}</option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
-                            Assigned Branch
-                          </label>
-                          <select
-                            value={workerBranchIdInput}
-                            onChange={(e) => setWorkerBranchIdInput(e.target.value)}
-                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
-                          >
-                            <option value="">Main / All Branches</option>
-                            {branches.map((b) => (
-                              <option key={b.id} value={b.id}>{b.name}</option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
-                            Designated Cashier / Attendant
-                          </label>
-                          <select
-                            value={workerDefaultAttendantIdInput}
-                            onChange={(e) => setWorkerDefaultAttendantIdInput(e.target.value)}
-                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
-                          >
-                            <option value="">None (Use Broadcast / Manual)</option>
-                            {workers
-                              .filter((w) => w.id !== editingWorkerId && w.isActive !== false)
-                              .map((w) => (
-                                <option key={w.id} value={w.id}>
-                                  {w.name}{w.role ? ` (${w.role})` : ''}
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-
-                        <div className="flex items-end pb-1">
-                          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={workerIsAttendantInput}
-                              onChange={(e) => setWorkerIsAttendantInput(e.target.checked)}
-                              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                            />
-                            <span>Can receive orders as Cashier / Attendant</span>
-                          </label>
-                        </div>
-
-                        {(() => {
-                          const editingWorkerRecord = editingWorkerId
-                            ? workers.find((w) => w.id === editingWorkerId)
-                            : undefined;
-                          return (
-                            <>
-                              <div className="space-y-1">
-                                <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1">
-                                  <span>
-                                    Device Login Password {editingWorkerRecord?.passwordConfigured ? '' : '(Optional)'}
-                                  </span>
-                                  {editingWorkerRecord?.passwordConfigured && (
-                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9px] font-extrabold normal-case">
-                                      ✓ Saved in Cloudflare
-                                    </span>
-                                  )}
-                                </label>
-                                <input
-                                  type="password"
-                                  value={workerLoginPasswordInput}
-                                  onChange={(e) => setWorkerLoginPasswordInput(e.target.value)}
-                                  placeholder={
-                                    editingWorkerRecord?.passwordConfigured
-                                      ? '•••••• (Saved — enter new to change)'
-                                      : 'Min 4 chars for worker login'
-                                  }
-                                  minLength={workerLoginPasswordInput ? 4 : undefined}
-                                  maxLength={128}
-                                  className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
-                                />
-                              </div>
-
-                              <div className="space-y-1">
-                                <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1">
-                                  <span>Quick Staff PIN (4-8 digits)</span>
-                                  {editingWorkerRecord?.hasPinConfigured && (
-                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9px] font-extrabold normal-case">
-                                      ✓ Saved in Cloudflare
-                                    </span>
-                                  )}
-                                </label>
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  value={workerLoginPinInput}
-                                  onChange={(e) => setWorkerLoginPinInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 8))}
-                                  placeholder={
-                                    editingWorkerRecord?.hasPinConfigured
-                                      ? '•••• (Saved — enter new to change)'
-                                      : 'e.g. 1234'
-                                  }
-                                  className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-semibold text-slate-800 dark:text-white"
-                                />
-                              </div>
-                            </>
-                          );
-                        })()}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Visible Pages After Login + QR Code Permissions */}
-                  {isHotelMode && (
-                    <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
-                          <LayoutGrid className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Visible Pages &amp; QR Code Permissions</span>
-                        </span>
-                        <div className="flex items-center gap-2 text-[10px] font-bold">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setWorkerAllowedPages({ ...DEFAULT_WORKER_ALLOWED_PAGES });
-                              setWorkerQrPermissions({ ...DEFAULT_WORKER_QR_PERMISSIONS });
-                            }}
-                            className="text-slate-500 hover:underline cursor-pointer"
-                          >
-                            Orders Only
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setWorkerAllowedPages({ ...FULL_OWNER_ALLOWED_PAGES });
-                              setWorkerQrPermissions({ ...FULL_QR_ACCESS_PERMISSIONS });
-                            }}
-                            className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                          >
-                            Allow All Pages
-                          </button>
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                        {WORKER_PAGE_OPTIONS.map((pageOpt) => {
-                          const enabled = Boolean(workerAllowedPages[pageOpt.key]);
-                          return (
-                            <button
-                              key={pageOpt.key}
-                              type="button"
-                              onClick={() => {
-                                const nextEnabled = !enabled;
-                                setWorkerAllowedPages((prev) => ({
-                                  ...prev,
-                                  [pageOpt.key]: nextEnabled,
-                                }));
-                                if (pageOpt.key === 'qrHosting') {
-                                  setWorkerQrPermissions(
-                                    nextEnabled ? { ...FULL_QR_ACCESS_PERMISSIONS } : { ...DEFAULT_WORKER_QR_PERMISSIONS }
-                                  );
-                                }
-                              }}
-                              className={`px-2.5 py-2 rounded-xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+                            <span className="text-[11px] font-bold truncate">{pageOpt.label}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 ${
                                 enabled
-                                  ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-slate-900 dark:text-white'
-                                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                                  ? 'bg-[#0E6A33] text-white'
+                                  : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
                               }`}
                             >
-                              <span className="text-[11px] font-bold truncate">{pageOpt.label}</span>
-                              <span
-                                className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 ${
-                                  enabled
-                                    ? 'bg-[#0E6A33] text-white'
-                                    : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
-                                }`}
-                              >
-                                {enabled ? 'ON' : 'OFF'}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {workerAllowedPages.qrHosting && (
-                        <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700 space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
-                              <Scan className="w-3.5 h-3.5 text-emerald-600" />
-                              <span>QR Code Permissions (Upload, Edit &amp; Delete)</span>
+                              {enabled ? 'ON' : 'OFF'}
                             </span>
-                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
-                              <button
-                                type="button"
-                                onClick={() => setWorkerQrPermissions({ ...FULL_QR_ACCESS_PERMISSIONS })}
-                                className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 cursor-pointer"
-                              >
-                                Full QR Access
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setWorkerQrPermissions({
-                                    viewQrSection: true,
-                                    uploadQrPhotosAndItems: true,
-                                    editQrPhotosAndItems: true,
-                                    deleteQrPhotosAndItems: false,
-                                  })
-                                }
-                                className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
-                              >
-                                Upload &amp; Edit (No Delete)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setWorkerQrPermissions({
-                                    viewQrSection: true,
-                                    uploadQrPhotosAndItems: true,
-                                    editQrPhotosAndItems: false,
-                                    deleteQrPhotosAndItems: false,
-                                  })
-                                }
-                                className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
-                              >
-                                Upload Only
-                              </button>
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                            {QR_PERMISSION_OPTIONS.map((opt) => {
-                              const enabled = Boolean(workerQrPermissions[opt.key]);
-                              return (
-                                <button
-                                  key={opt.key}
-                                  type="button"
-                                  onClick={() =>
-                                    setWorkerQrPermissions((prev) => ({
-                                      ...prev,
-                                      [opt.key]: opt.key === 'viewQrSection' ? true : !prev[opt.key],
-                                    }))
-                                  }
-                                  className={`px-2.5 py-2 rounded-xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
-                                    enabled
-                                      ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-slate-900 dark:text-white'
-                                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
-                                  }`}
-                                >
-                                  <div className="min-w-0">
-                                    <span className="text-[11px] font-bold block truncate">{opt.label}</span>
-                                    <span className="text-[9.5px] text-slate-500 dark:text-slate-400 block truncate">
-                                      {opt.description}
-                                    </span>
-                                  </div>
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 ${
-                                      enabled
-                                        ? 'bg-[#0E6A33] text-white'
-                                        : 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
-                                    }`}
-                                  >
-                                    {enabled ? 'ALLOW' : 'DENY'}
-                                  </span>
-                                </button>
-                              );
-                            })}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {workerAllowedPages.qrHosting && (
+                      <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                            <Scan className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>QR Code Permissions (Upload, Edit &amp; Delete)</span>
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                            <button
+                              type="button"
+                              onClick={() => setWorkerQrPermissions({ ...FULL_QR_ACCESS_PERMISSIONS })}
+                              className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                            >
+                              Full QR Access
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setWorkerQrPermissions({
+                                  viewQrSection: true,
+                                  uploadQrPhotosAndItems: true,
+                                  editQrPhotosAndItems: true,
+                                  deleteQrPhotosAndItems: false,
+                                })
+                              }
+                              className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
+                            >
+                              Upload &amp; Edit (No Delete)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setWorkerQrPermissions({
+                                  viewQrSection: true,
+                                  uploadQrPhotosAndItems: true,
+                                  editQrPhotosAndItems: false,
+                                  deleteQrPhotosAndItems: false,
+                                })
+                              }
+                              className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
+                            >
+                              Upload Only
+                            </button>
                           </div>
                         </div>
-                      )}
-                    </div>
-                  )}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {QR_PERMISSION_OPTIONS.map((opt) => {
+                            const enabled = Boolean(workerQrPermissions[opt.key]);
+                            return (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                onClick={() =>
+                                  setWorkerQrPermissions((prev) => ({
+                                    ...prev,
+                                    [opt.key]: opt.key === 'viewQrSection' ? true : !prev[opt.key],
+                                  }))
+                                }
+                                className={`px-2.5 py-2 rounded-xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+                                  enabled
+                                    ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-slate-900 dark:text-white'
+                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <span className="text-[11px] font-bold block truncate">{opt.label}</span>
+                                  <span className="text-[9.5px] text-slate-500 dark:text-slate-400 block truncate">
+                                    {opt.description}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 ${
+                                    enabled
+                                      ? 'bg-[#0E6A33] text-white'
+                                      : 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                                  }`}
+                                >
+                                  {enabled ? 'ALLOW' : 'DENY'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                   {/* Hospitality Guest Management Permissions */}
                   {isHotelMode && (
@@ -15217,8 +15329,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                   )}
 
-                  {/* Hospitality Orders Management Permissions */}
-                  {isHotelMode && (
+                  {/* Orders Permissions (Hospitality) OR Brivu Record Permissions (All Other Businesses) */}
+                  {isHotelMode ? (
                     <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
@@ -15274,6 +15386,104 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             </button>
                           );
                         })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                          <ClipboardList className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Brivu Record Permissions (Add, Edit &amp; Delete)</span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setWorkerOrderPermissions({
+                                ...FULL_OWNER_ORDER_PERMISSIONS,
+                                deleteOrders: false,
+                                deleteStock: false,
+                                deleteStaff: false,
+                                deleteGuests: false,
+                                deleteSales: false,
+                                deleteDebts: false,
+                                deleteFacilities: false,
+                                deleteReceipts: false,
+                                deleteExpenses: false,
+                                deleteShoppingList: false,
+                                deleteSectorRecords: false,
+                              })
+                            }
+                            className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                          >
+                            Add &amp; Edit (No Delete)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setWorkerOrderPermissions({ ...FULL_OWNER_ORDER_PERMISSIONS })}
+                            className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
+                          >
+                            Allow All (incl. Delete)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setWorkerOrderPermissions({ ...DEFAULT_STAFF_ORDER_PERMISSIONS })}
+                            className="text-slate-500 hover:underline cursor-pointer"
+                          >
+                            Reset Default
+                          </button>
+                        </div>
+                      </div>
+                      <div className="space-y-2">
+                        {GENERAL_PERMISSION_GROUPS.map((group) => (
+                          <div key={group.id} className="space-y-1">
+                            <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              {group.title}
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {group.permissions.map((opt) => {
+                                const enabled = Boolean(workerOrderPermissions[opt.key]);
+                                return (
+                                  <button
+                                    key={opt.key}
+                                    type="button"
+                                    onClick={() =>
+                                      setWorkerOrderPermissions((prev) => ({
+                                        ...prev,
+                                        [opt.key]: !prev[opt.key],
+                                      }))
+                                    }
+                                    className={`px-2.5 py-2 rounded-xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+                                      enabled
+                                        ? opt.isDanger
+                                          ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60 text-slate-900 dark:text-white'
+                                          : 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-slate-900 dark:text-white'
+                                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <span className="text-[11px] font-bold block truncate">{opt.label}</span>
+                                      <span className="text-[9.5px] text-slate-500 dark:text-slate-400 block truncate">
+                                        {opt.description}
+                                      </span>
+                                    </div>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 ${
+                                        enabled
+                                          ? opt.isDanger
+                                            ? 'bg-amber-600 text-white'
+                                            : 'bg-[#0E6A33] text-white'
+                                          : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      {enabled ? 'ALLOW' : 'OFF'}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   )}
@@ -15444,6 +15654,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                         {/* Quick Actions */}
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {/* Brivu Permissions & Login Quick Button */}
+                          {actorCtx.isOwner && (
+                            <button
+                              type="button"
+                              id={`btn-worker-permissions-${worker.id}`}
+                              onClick={() => {
+                                setManagedWorkerInitialTab('order_access');
+                                setManagedWorker(worker);
+                              }}
+                              className="p-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-[#0E6A33] dark:text-emerald-400 transition cursor-pointer"
+                              title="Brivu Permissions & Staff Login"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
                           {/* Manage Attendance Quick Icon Button */}
                           <button
                             type="button"
@@ -15452,7 +15678,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               setManagedWorkerInitialTab('manage_attendance');
                               setManagedWorker(worker);
                             }}
-                            className="p-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 text-sky-600 dark:text-sky-400 transition"
+                            className="p-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 text-sky-600 dark:text-sky-400 transition cursor-pointer"
                             title="Attendance Management"
                           >
                             <CalendarCheck className="w-3.5 h-3.5" />
@@ -15483,29 +15709,33 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           )}
 
                           {/* Edit Staff */}
-                          <button
-                            type="button"
-                            onClick={() => handleEditWorker(worker)}
-                            className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 hover:text-sky-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                            title="Edit staff details"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
+                          {(actorCtx.isOwner || actorCtx.permissions.manageWorkers) && (
+                            <button
+                              type="button"
+                              onClick={() => handleEditWorker(worker)}
+                              className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 hover:text-sky-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                              title="Edit staff details"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
 
                           {/* Delete Staff */}
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteWorker(worker.id, worker.name)}
-                            className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                            title="Delete staff member"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {(actorCtx.isOwner || actorCtx.permissions.deleteStaff) && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteWorker(worker.id, worker.name)}
+                              className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                              title="Delete staff member"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
-                      {/* Action Bar: Manage Staff & More Info */}
-                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center gap-2">
+                      {/* Action Bar: Manage Staff, Brivu Permissions & More Info */}
+                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           id={`btn-worker-manage-${worker.id}`}
@@ -15513,7 +15743,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             setManagedWorkerInitialTab(isSchoolMode ? 'duties' : isServicesMode ? 'losses' : 'sales');
                             setManagedWorker(worker);
                           }}
-                          className="flex-1 py-1.5 px-3 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition active:scale-[0.98]"
+                          className="flex-1 py-1.5 px-3 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition active:scale-[0.98] cursor-pointer"
                         >
                           <UserCheck className="w-3.5 h-3.5 text-white" />
                           <span>
@@ -15521,10 +15751,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           </span>
                         </button>
 
+                        {actorCtx.isOwner && (
+                          <button
+                            type="button"
+                            id={`btn-worker-access-${worker.id}`}
+                            onClick={() => {
+                              setManagedWorkerInitialTab('order_access');
+                              setManagedWorker(worker);
+                            }}
+                            className="py-1.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/70 text-[#0E6A33] dark:text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition border border-emerald-200/80 dark:border-emerald-800/60 cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>Permissions &amp; Login</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => toggleWorkerExpand(worker.id)}
-                          className="py-1.5 px-3 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 text-xs font-bold flex items-center gap-1.5 transition border border-slate-200/50 dark:border-slate-700/60"
+                          className="py-1.5 px-3 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 text-xs font-bold flex items-center gap-1.5 transition border border-slate-200/50 dark:border-slate-700/60 cursor-pointer"
                         >
                           <Info className="w-3.5 h-3.5 text-sky-500" />
                           <span>{isExpanded ? 'Hide Info' : 'More Info'}</span>

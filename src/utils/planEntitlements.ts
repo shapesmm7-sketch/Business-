@@ -16,6 +16,8 @@ export interface PlanEntitlements {
   maxWebsiteItems: number;
   canUseWebsite: boolean;
   canUseEvents: boolean;
+  canUseHotelOrders: boolean;
+  canUseCustomerOrders: boolean;
   autoCloudSync: boolean;
   autoInventoryCloudSync: boolean;
   canUseGoogleDrive: boolean;
@@ -42,6 +44,8 @@ export const PLAN_ENTITLEMENTS: Record<EffectivePlanTier, PlanEntitlements> = {
     maxWebsiteItems: 0,
     canUseWebsite: false,
     canUseEvents: false,
+    canUseHotelOrders: false,
+    canUseCustomerOrders: false,
     autoCloudSync: false,
     autoInventoryCloudSync: false,
     canUseGoogleDrive: false,
@@ -63,6 +67,8 @@ export const PLAN_ENTITLEMENTS: Record<EffectivePlanTier, PlanEntitlements> = {
     maxWebsiteItems: 0,
     canUseWebsite: false,
     canUseEvents: false,
+    canUseHotelOrders: false,
+    canUseCustomerOrders: false,
     autoCloudSync: false,
     autoInventoryCloudSync: true,
     canUseGoogleDrive: true,
@@ -84,6 +90,8 @@ export const PLAN_ENTITLEMENTS: Record<EffectivePlanTier, PlanEntitlements> = {
     maxWebsiteItems: 0,
     canUseWebsite: false,
     canUseEvents: true,
+    canUseHotelOrders: false,
+    canUseCustomerOrders: false,
     autoCloudSync: true,
     autoInventoryCloudSync: true,
     canUseGoogleDrive: true,
@@ -105,6 +113,8 @@ export const PLAN_ENTITLEMENTS: Record<EffectivePlanTier, PlanEntitlements> = {
     maxWebsiteItems: 50,
     canUseWebsite: true,
     canUseEvents: true,
+    canUseHotelOrders: true,
+    canUseCustomerOrders: true,
     autoCloudSync: true,
     autoInventoryCloudSync: true,
     canUseGoogleDrive: true,

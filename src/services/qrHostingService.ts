@@ -237,18 +237,39 @@ export class QRHostingService {
   }
 
   /**
+   * Generates direct Cloudflare-hosted URL for the standalone Customer Self-Ordering page
+   */
+  static getCustomerOrdersUrl(businessName?: string, emailOverride?: string, label?: string): string {
+    const base = this.getWorkerBaseUrl();
+    const cleanName = (businessName || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
+    const pageId = `customer-orders-${cleanName}`;
+    const email = this.resolveOwnerEmail(emailOverride);
+    const params: string[] = [];
+    if (label && label.trim()) {
+      params.push(`table=${encodeURIComponent(label.trim())}`);
+    }
+    if (email) {
+      params.push(`email=${encodeURIComponent(email)}`);
+    }
+    const query = params.length > 0 ? `?${params.join('&')}` : '';
+    return `${base}/qr/${encodeURIComponent(pageId)}${query}`;
+  }
+
+  /**
    * Converts user cloud backup data into a complete QRCodeHostedPage
    */
   static convertBackupToHostedPage(bData: any): QRCodeHostedPage {
     const pages = Array.isArray(bData?.qrHostedPages) ? bData.qrHostedPages : [];
     const bizPages = pages.filter((p: any) =>
       p &&
+      p.pageType !== 'customer_orders' &&
       p.pageType !== 'websites_hub' &&
       p.pageType !== 'socials_hub' &&
       p.pageType !== 'events_hub' &&
       p.pageType !== 'event' &&
       p.pageType !== 'rooms_hub' &&
       p.pageType !== 'room' &&
+      !String(p.id || '').startsWith('customer-orders') &&
       !String(p.id || '').startsWith('event-') &&
       !String(p.id || '').startsWith('events-hub') &&
       !String(p.id || '').startsWith('room-') &&
@@ -982,6 +1003,82 @@ export class QRHostingService {
     } catch (err) {
       console.warn('Failed to sync all room pages to Cloudflare:', err);
       return { success: false, message: err instanceof Error ? err.message : 'Sync failed' };
+    }
+  }
+
+  /**
+   * Builds a standalone Customer Self-Ordering QRCodeHostedPage combining branding, menu items, and rooms
+   */
+  static convertCustomerOrdersToHostedPage(
+    business: BusinessProfile,
+    basePage?: QRCodeHostedPage | null,
+    roomsOverride?: RoomQrItem[]
+  ): QRCodeHostedPage {
+    const cleanName = (business.name || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
+    const pageId = `customer-orders-${cleanName}`;
+    const ownerEmail = this.resolveOwnerEmail(business.email || basePage?.email);
+    const currency = business.currency || basePage?.currency || 'UGX';
+    const cleanPhone = (basePage?.whatsapp || business.whatsapp || business.phone || '').replace(/[^0-9+]/g, '');
+    const cleanWa = cleanPhone.replace(/[^0-9]/g, '');
+    const roomsList = Array.isArray(roomsOverride) ? roomsOverride : StorageService.getRoomsQrItems();
+
+    return {
+      ...(basePage || {}),
+      id: pageId,
+      title: basePage?.title || business.name || 'Customer Orders',
+      tagline: basePage?.tagline || 'Browse menu, book rooms & request services',
+      description: basePage?.description || `Live self-ordering catalog for ${business.name || 'our business'}.`,
+      pageType: 'customer_orders',
+      accentColor: basePage?.accentColor || '#059669',
+      theme: basePage?.theme || 'emerald',
+      logo: basePage?.logo || business.logo,
+      coverImage: basePage?.coverImage,
+      phone: basePage?.phone || business.phone || '',
+      whatsapp: cleanWa,
+      email: ownerEmail || business.email || '',
+      userEmail: ownerEmail || business.email || '',
+      address: basePage?.address || business.address || '',
+      currency,
+      allowWhatsAppOrdering: basePage?.allowWhatsAppOrdering !== false,
+      allowCustomerOrdering: basePage?.allowCustomerOrdering !== false,
+      photos: Array.isArray(basePage?.photos) ? basePage.photos : [],
+      menuCategories: Array.isArray(basePage?.menuCategories) && basePage.menuCategories.length > 0 ? basePage.menuCategories : ['All'],
+      menuItems: Array.isArray(basePage?.menuItems)
+        ? basePage.menuItems.filter((i) => i && !String(i.id || '').startsWith('prod-'))
+        : [],
+      roomsQrItems: roomsList,
+      qrDarkColor: basePage?.qrDarkColor || '#059669',
+      qrLightColor: basePage?.qrLightColor || '#ffffff',
+      qrEyeColor: basePage?.qrEyeColor || '#047857',
+      qrBoxBgColor: basePage?.qrBoxBgColor || '#ffffff',
+      qrBoxBorderColor: basePage?.qrBoxBorderColor || '#cbd5e1',
+      createdAt: basePage?.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Syncs the standalone Customer Orders QR page to Cloudflare D1
+   */
+  static async syncCustomerOrdersPage(
+    business: BusinessProfile,
+    basePage?: QRCodeHostedPage | null
+  ): Promise<{ success: boolean; message: string; page: QRCodeHostedPage }> {
+    const coPage = this.convertCustomerOrdersToHostedPage(business, basePage);
+    try {
+      const ownerEmail = this.resolveOwnerEmail(business.email || basePage?.email);
+      const res = await CloudflareService.saveSingleQrPage(coPage, ownerEmail, { immediate: true });
+      return {
+        success: Boolean(res?.success),
+        message: res?.message || (res?.success ? 'Customer Orders QR synced online!' : 'Failed to sync Customer Orders QR'),
+        page: coPage,
+      };
+    } catch (err) {
+      return {
+        success: false,
+        message: err instanceof Error ? err.message : 'Failed to sync Customer Orders QR',
+        page: coPage,
+      };
     }
   }
 
