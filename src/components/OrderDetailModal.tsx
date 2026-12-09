@@ -437,7 +437,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     }
   };
 
-  const handleDeleteOrder = async () => {
+  const executeDeleteOrder = async () => {
     if (!canDeleteOrder || isBusy) return;
     setActionError(null);
     setIsBusy(true);
@@ -453,6 +453,21 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     } finally {
       setIsBusy(false);
     }
+  };
+
+  const handleDeleteOrder = () => {
+    if (!canDeleteOrder || isBusy) return;
+    if (showConfirm) {
+      showConfirm(
+        'Delete Order',
+        `Are you sure you want to permanently delete order #${order.orderNumber}?`,
+        () => {
+          void executeDeleteOrder();
+        }
+      );
+      return;
+    }
+    void executeDeleteOrder();
   };
 
   const handlePrintTicket = async () => {

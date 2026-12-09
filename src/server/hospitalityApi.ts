@@ -85,6 +85,8 @@ export interface HospitalitySharedDeps {
     page?: any;
     expired?: boolean;
   } | null>;
+  r2Bucket?: any;
+  getOwnerSubscription?: (ownerEmail: string) => Promise<{ ownerSubscription: any; ownerTrialInfo: any } | null>;
 }
 
 export interface ActorContext {
@@ -463,6 +465,90 @@ function safeParseJson<T = any>(raw: unknown, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function extractR2KeyVariantsFromUrl(rawUrl: unknown): string[] {
+  if (typeof rawUrl !== 'string') return [];
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !trimmed.includes('/api/files/')) return [];
+  const tail = trimmed.split('/api/files/')[1]?.split('?')[0]?.split('#')[0] || '';
+  if (!tail) return [];
+  const keys = new Set<string>([tail]);
+  try {
+    keys.add(decodeURIComponent(tail));
+  } catch {}
+  for (const item of Array.from(keys)) {
+    if (item.includes('%40')) keys.add(item.replace(/%40/gi, '@'));
+    if (item.includes('@')) keys.add(item.replace(/@/g, '%40'));
+  }
+  return Array.from(keys).filter((k) => Boolean(k) && !k.includes('..'));
+}
+
+async function cleanupDeletedR2Media(db: any, r2Bucket: any, urls: unknown[]): Promise<void> {
+  const keys = Array.from(new Set(urls.flatMap((u) => extractR2KeyVariantsFromUrl(u))));
+  if (keys.length === 0) return;
+  for (const key of keys) {
+    if (r2Bucket && typeof r2Bucket.delete === 'function') {
+      await r2Bucket.delete(key).catch(() => {});
+    }
+    if (db) {
+      await db
+        .prepare('DELETE FROM files WHERE id = ? OR r2_key = ?')
+        .bind(key, key)
+        .run()
+        .catch(() => {});
+    }
+  }
+}
+
+async function appendOwnerBackupTombstones(
+  db: any,
+  ownerEmail: string,
+  opts: {
+    arrayKey: string;
+    tombstoneKey: string;
+    deletedIds: string[];
+    matchPredicate?: (item: any, delSet: Set<string>) => boolean;
+    extraPrune?: (backup: Record<string, any>, delSet: Set<string>) => void;
+  }
+): Promise<void> {
+  if (!db || !ownerEmail || opts.deletedIds.length === 0) return;
+  const cleanOwner = ownerEmail.toLowerCase().trim();
+  const delSet = new Set(opts.deletedIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean));
+  if (delSet.size === 0) return;
+  try {
+    const bRow: any = await db
+      .prepare('SELECT id, backup_data FROM backups WHERE id = ? OR LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+      .bind(`user_${cleanOwner}`, cleanOwner)
+      .first()
+      .catch(() => null);
+    const backup = safeParseJson<Record<string, any> | null>(bRow?.backup_data, null);
+    if (!bRow?.id || !backup || typeof backup !== 'object') return;
+
+    const existingTombs = Array.isArray(backup[opts.tombstoneKey])
+      ? backup[opts.tombstoneKey].map((x: any) => String(x || '').trim().toLowerCase()).filter(Boolean)
+      : [];
+    backup[opts.tombstoneKey] = Array.from(new Set([...existingTombs, ...Array.from(delSet)])).slice(-500);
+
+    if (Array.isArray(backup[opts.arrayKey])) {
+      backup[opts.arrayKey] = backup[opts.arrayKey].filter((item: any) => {
+        if (!item) return false;
+        if (opts.matchPredicate) return !opts.matchPredicate(item, delSet);
+        const itemId = String(item.id || '').trim().toLowerCase();
+        return !itemId || !delSet.has(itemId);
+      });
+    }
+
+    if (opts.extraPrune) {
+      opts.extraPrune(backup, delSet);
+    }
+
+    await db
+      .prepare('UPDATE backups SET backup_data = ?, updated_at = ? WHERE id = ?')
+      .bind(JSON.stringify(backup), new Date().toISOString(), bRow.id)
+      .run()
+      .catch(() => {});
+  } catch {}
 }
 
 export function hasActorPerm(actor: ActorContext, key: OrderPermissionKey): boolean {
@@ -2640,6 +2726,10 @@ export async function handleHospitalityApiRequest(
       .first()
       .catch(() => null);
 
+    const ownerSubPayload = deps.getOwnerSubscription
+      ? await deps.getOwnerSubscription(ownerEmail).catch(() => null)
+      : null;
+
     const userPayload = {
       id: `worker:${worker.id}`,
       email,
@@ -2673,6 +2763,8 @@ export async function handleHospitalityApiRequest(
         sessionId,
         expiresAt,
         businessProfile: bizRow || null,
+        ownerSubscription: ownerSubPayload?.ownerSubscription || null,
+        ownerTrialInfo: ownerSubPayload?.ownerTrialInfo || null,
         message: `Signed in as ${worker.name} (${worker.role || 'Worker'}).`,
       },
       200,
@@ -3404,12 +3496,32 @@ export async function handleHospitalityApiRequest(
           .bind(cid, `${actor.ownerEmail}::${cid}`, actor.ownerEmail)
           .run();
       }
+      await appendOwnerBackupTombstones(db, actor.ownerEmail, {
+        arrayKey: 'menuCategories',
+        tombstoneKey: 'deletedMenuCategoryIds',
+        deletedIds: [cid, ...matchingIds],
+      });
       return jsonResp({ ok: true, success: true, deletedId: cid }, 200, cors);
     }
 
     if (path.startsWith('/api/menu/items/') && method === 'DELETE') {
       const iid = decodeURIComponent(path.replace('/api/menu/items/', '').trim());
+      const existingItemRow: any = await db
+        .prepare('SELECT item_json FROM menu_items WHERE id = ? AND LOWER(user_email) = ?')
+        .bind(iid, actor.ownerEmail)
+        .first()
+        .catch(() => null);
+      const parsedItem = safeParseJson<any>(existingItemRow?.item_json, null);
+      const itemMediaUrls: unknown[] = [];
+      if (parsedItem?.photoUrl) itemMediaUrls.push(parsedItem.photoUrl);
+      if (parsedItem?.image) itemMediaUrls.push(parsedItem.image);
       await db.prepare('DELETE FROM menu_items WHERE id = ? AND LOWER(user_email) = ?').bind(iid, actor.ownerEmail).run();
+      await cleanupDeletedR2Media(db, deps.r2Bucket, itemMediaUrls);
+      await appendOwnerBackupTombstones(db, actor.ownerEmail, {
+        arrayKey: 'menuItems',
+        tombstoneKey: 'deletedMenuItemIds',
+        deletedIds: [iid],
+      });
       return jsonResp({ ok: true, success: true, deletedId: iid }, 200, cors);
     }
   }
@@ -3532,12 +3644,16 @@ export async function handleHospitalityApiRequest(
         .all()
         .catch(() => ({ results: [] }));
       const rowIdsToDelete: string[] = [roomId];
+      const roomMediaUrls: unknown[] = [];
       for (const row of existingRows?.results || []) {
         const parsed = safeParseJson<any>(row?.room_json, null);
         const ids = [row?.id, parsed?.id, parsed?.linkedQrRoomId, parsed?.qrRoomId]
           .map((x) => String(x || '').trim())
           .filter(Boolean);
         if (ids.some((id) => targetIds.has(id.toLowerCase()))) {
+          if (parsed?.photoUrl) roomMediaUrls.push(parsed.photoUrl);
+          if (parsed?.image) roomMediaUrls.push(parsed.image);
+          if (Array.isArray(parsed?.photos)) roomMediaUrls.push(...parsed.photos);
           for (const id of ids) {
             targetIds.add(id.toLowerCase());
             rowIdsToDelete.push(id);
@@ -3566,14 +3682,27 @@ export async function handleHospitalityApiRequest(
             (tid) =>
               qIdLower === tid ||
               qIdLower === `user_${actor.ownerEmail}_room_${tid}`
-          ) || parsedPage?.pageType === 'room' && Array.isArray(parsedPage?.roomsQrItems) && parsedPage.roomsQrItems.some((r: any) => targetIds.has(String(r?.id || '').trim().toLowerCase()));
+          ) || (parsedPage?.pageType === 'room' && Array.isArray(parsedPage?.roomsQrItems) && parsedPage.roomsQrItems.some((r: any) => targetIds.has(String(r?.id || '').trim().toLowerCase())));
 
         if (isSingleDeletedRoom) {
+          if (Array.isArray(parsedPage?.roomsQrItems)) {
+            for (const rm of parsedPage.roomsQrItems) {
+              if (Array.isArray(rm?.photos)) roomMediaUrls.push(...rm.photos);
+              if (rm?.photoUrl) roomMediaUrls.push(rm.photoUrl);
+            }
+          }
+          if (parsedPage?.coverImage) roomMediaUrls.push(parsedPage.coverImage);
           await db.prepare('DELETE FROM qr_pages WHERE id = ?').bind(qId).run().catch(() => {});
           continue;
         }
 
         if (parsedPage && Array.isArray(parsedPage.roomsQrItems)) {
+          for (const rm of parsedPage.roomsQrItems) {
+            if (rm?.id && targetIds.has(String(rm.id).trim().toLowerCase())) {
+              if (Array.isArray(rm?.photos)) roomMediaUrls.push(...rm.photos);
+              if (rm?.photoUrl) roomMediaUrls.push(rm.photoUrl);
+            }
+          }
           const nextRoomsQr = parsedPage.roomsQrItems.filter(
             (r: any) => r && r.id && !targetIds.has(String(r.id).trim().toLowerCase())
           );
@@ -3602,46 +3731,40 @@ export async function handleHospitalityApiRequest(
         }
       }
 
-      // Also persist tombstones into the user's latest cloud backup snapshot
-      try {
-        const bRow: any = await db
-          .prepare('SELECT id, backup_json FROM backups WHERE LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
-          .bind(actor.ownerEmail)
-          .first()
-          .catch(() => null);
-        const bJson = safeParseJson<any>(bRow?.backup_json, null);
-        if (bRow?.id && bJson && typeof bJson === 'object') {
-          const nextDeleted = Array.from(
-            new Set([
-              ...(Array.isArray(bJson.deletedRoomIds) ? bJson.deletedRoomIds.map((x: any) => String(x || '').trim().toLowerCase()) : []),
-              ...Array.from(targetIds),
-            ].filter(Boolean))
-          ).slice(-500);
-          const nextBizRooms = Array.isArray(bJson.businessRooms)
-            ? bJson.businessRooms.filter((rm: any) => {
-                const ids = [rm?.id, rm?.linkedQrRoomId, rm?.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
-                return !ids.some((id) => targetIds.has(id));
+      await cleanupDeletedR2Media(db, deps.r2Bucket, roomMediaUrls);
+
+      // Also persist tombstones into the user's latest cloud backup snapshot (column is backup_data)
+      await appendOwnerBackupTombstones(db, actor.ownerEmail, {
+        arrayKey: 'businessRooms',
+        tombstoneKey: 'deletedRoomIds',
+        deletedIds: Array.from(targetIds),
+        matchPredicate: (rm, delSet) => {
+          const ids = [rm?.id, rm?.linkedQrRoomId, rm?.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+          return ids.some((id) => delSet.has(id));
+        },
+        extraPrune: (backup, delSet) => {
+          if (Array.isArray(backup.roomsQrItems)) {
+            backup.roomsQrItems = backup.roomsQrItems.filter((rm: any) => rm?.id && !delSet.has(String(rm.id).trim().toLowerCase()));
+          }
+          if (Array.isArray(backup.qrHostedPages)) {
+            backup.qrHostedPages = backup.qrHostedPages
+              .filter((pg: any) => {
+                if (!pg) return false;
+                const pid = String(pg.id || '').trim().toLowerCase();
+                const isSingle = pg.pageType === 'room' || pid.startsWith('room-') || pid.includes('_room_');
+                if (!isSingle) return true;
+                if (delSet.has(pid)) return false;
+                if (Array.isArray(pg.roomsQrItems) && pg.roomsQrItems.some((r: any) => delSet.has(String(r?.id || '').trim().toLowerCase()))) return false;
+                return true;
               })
-            : bJson.businessRooms;
-          const nextQrRooms = Array.isArray(bJson.roomsQrItems)
-            ? bJson.roomsQrItems.filter((rm: any) => rm?.id && !targetIds.has(String(rm.id).trim().toLowerCase()))
-            : bJson.roomsQrItems;
-          await db
-            .prepare('UPDATE backups SET backup_json = ?, updated_at = ? WHERE id = ?')
-            .bind(
-              JSON.stringify({
-                ...bJson,
-                deletedRoomIds: nextDeleted,
-                businessRooms: nextBizRooms,
-                roomsQrItems: nextQrRooms,
-              }),
-              new Date().toISOString(),
-              bRow.id
-            )
-            .run()
-            .catch(() => {});
-        }
-      } catch {}
+              .map((pg: any) =>
+                Array.isArray(pg?.roomsQrItems)
+                  ? { ...pg, roomsQrItems: pg.roomsQrItems.filter((r: any) => r?.id && !delSet.has(String(r.id).trim().toLowerCase())) }
+                  : pg
+              );
+          }
+        },
+      });
 
       return jsonResp({ ok: true, success: true, deletedId: roomId, deletedIds: Array.from(targetIds) }, 200, cors);
     }
@@ -3745,6 +3868,11 @@ export async function handleHospitalityApiRequest(
         return jsonResp({ ok: false, error: 'Forbidden: cross-branch delete denied.' }, 403, cors);
       }
       await db.prepare('DELETE FROM hotel_facilities WHERE id = ? AND LOWER(user_email) = ?').bind(facId, actor.ownerEmail).run();
+      await appendOwnerBackupTombstones(db, actor.ownerEmail, {
+        arrayKey: 'hotelFacilities',
+        tombstoneKey: 'deletedFacilityIds',
+        deletedIds: [facId],
+      });
       return jsonResp({ ok: true, success: true, deletedId: facId }, 200, cors);
     }
   }
@@ -3978,6 +4106,11 @@ export async function handleHospitalityApiRequest(
         return jsonResp({ ok: false, error: 'Forbidden: cross-branch delete denied.' }, 403, cors);
       }
       await db.prepare('DELETE FROM facility_usages WHERE id = ? AND LOWER(user_email) = ?').bind(usageId, actor.ownerEmail).run();
+      await appendOwnerBackupTombstones(db, actor.ownerEmail, {
+        arrayKey: 'facilityUsages',
+        tombstoneKey: 'deletedFacilityUsageIds',
+        deletedIds: [usageId],
+      });
       return jsonResp({ ok: true, success: true, deletedId: usageId }, 200, cors);
     }
   }
@@ -4939,6 +5072,19 @@ export async function handleHospitalityApiRequest(
         db.prepare('DELETE FROM orders WHERE id = ? AND LOWER(user_email) = ?').bind(orderId, actor.ownerEmail),
       ]);
 
+      await appendOwnerBackupTombstones(db, actor.ownerEmail, {
+        arrayKey: 'orders',
+        tombstoneKey: 'deletedOrderIds',
+        deletedIds: [orderId],
+        extraPrune: (backup, delSet) => {
+          if (Array.isArray(backup.orderNotifications)) {
+            backup.orderNotifications = backup.orderNotifications.filter(
+              (n: any) => !n?.orderId || !delSet.has(String(n.orderId).trim().toLowerCase())
+            );
+          }
+        },
+      });
+
       return jsonResp({ ok: true, success: true, deletedId: orderId }, 200, cors);
     }
 
@@ -5657,8 +5803,20 @@ export async function handleHospitalityApiRequest(
     const backup = safeParseJson<Record<string, any>>(row?.backup_data, {});
     const pagesData: Record<string, any> = {};
 
+    const toDelSet = (arr: unknown): Set<string> =>
+      new Set(Array.isArray(arr) ? arr.map((x: any) => String(x || '').trim().toLowerCase()).filter(Boolean) : []);
+    const delProdSet = toDelSet(backup.deletedProductIds);
+    const delRecSet = toDelSet(backup.deletedReceiptIds);
+    const delFacSet = toDelSet(backup.deletedFacilityIds);
+    const delFacUsageSet = toDelSet(backup.deletedFacilityUsageIds);
+    const delRoomSet = toDelSet(backup.deletedRoomIds);
+    const delEvtSet = toDelSet(backup.deletedEventIds);
+
     if (allowed.stock || allowed.sales || allowed.receipts || allowed.report) {
-      pagesData.inventoryProducts = Array.isArray(backup.inventoryProducts) ? backup.inventoryProducts : [];
+      pagesData.deletedProductIds = Array.from(delProdSet);
+      pagesData.inventoryProducts = (Array.isArray(backup.inventoryProducts) ? backup.inventoryProducts : []).filter(
+        (p: any) => p?.id && !delProdSet.has(String(p.id).trim().toLowerCase())
+      );
       pagesData.productCategories = Array.isArray(backup.productCategories) ? backup.productCategories : [];
       pagesData.stockMovements = Array.isArray(backup.stockMovements) ? backup.stockMovements : [];
     }
@@ -5681,7 +5839,13 @@ export async function handleHospitalityApiRequest(
       pagesData.shoppingCategories = Array.isArray(backup.shoppingCategories) ? backup.shoppingCategories : [];
     }
     if (allowed.receipts) {
-      pagesData.receipts = Array.isArray(backup.receipts) ? backup.receipts : [];
+      pagesData.deletedReceiptIds = Array.from(delRecSet);
+      pagesData.receipts = (Array.isArray(backup.receipts) ? backup.receipts : []).filter((r: any) => {
+        if (!r?.id) return false;
+        const rId = String(r.id).trim().toLowerCase();
+        const rNum = String(r.receiptNumber || '').trim().toLowerCase();
+        return !delRecSet.has(rId) && (!rNum || !delRecSet.has(rNum));
+      });
     }
     if (allowed.customers || allowed.services) {
       pagesData.customers = Array.isArray(backup.customers) ? backup.customers : [];
@@ -5712,30 +5876,38 @@ export async function handleHospitalityApiRequest(
       ]);
       const facMap = new Map<string, HotelFacility>();
       for (const f of (Array.isArray(backup.hotelFacilities) ? backup.hotelFacilities : [])) {
-        if (f?.id) facMap.set(f.id, f);
+        if (f?.id && !delFacSet.has(String(f.id).trim().toLowerCase())) facMap.set(f.id, f);
       }
       for (const f of d1Facs) {
-        if (!f?.id) continue;
+        if (!f?.id || delFacSet.has(String(f.id).trim().toLowerCase())) continue;
         const prev = facMap.get(f.id);
         if (!prev || String(f.updatedAt || '') >= String(prev.updatedAt || '')) facMap.set(f.id, f);
       }
+      pagesData.deletedFacilityIds = Array.from(delFacSet);
       pagesData.hotelFacilities = Array.from(facMap.values()).filter((f) => canActorAccessBranch(actor, f.branchId));
 
       const usageMap = new Map<string, FacilityUsageRecord>();
       for (const u of (Array.isArray(backup.facilityUsages) ? backup.facilityUsages : [])) {
-        if (u?.id) usageMap.set(u.id, u);
+        if (u?.id && !delFacUsageSet.has(String(u.id).trim().toLowerCase())) usageMap.set(u.id, u);
       }
       for (const u of d1Usages) {
-        if (!u?.id) continue;
+        if (!u?.id || delFacUsageSet.has(String(u.id).trim().toLowerCase())) continue;
         const prev = usageMap.get(u.id);
         if (!prev || String(u.updatedAt || '') >= String(prev.updatedAt || '')) usageMap.set(u.id, u);
       }
+      pagesData.deletedFacilityUsageIds = Array.from(delFacUsageSet);
       pagesData.facilityUsages = Array.from(usageMap.values()).filter((u) => canActorAccessBranch(actor, u.branchId));
     }
     if (allowed.qrHosting) {
+      pagesData.deletedRoomIds = Array.from(delRoomSet);
+      pagesData.deletedEventIds = Array.from(delEvtSet);
       pagesData.qrHostedPages = Array.isArray(backup.qrHostedPages) ? backup.qrHostedPages : [];
-      pagesData.eventsQrItems = Array.isArray(backup.eventsQrItems) ? backup.eventsQrItems : [];
-      pagesData.roomsQrItems = Array.isArray(backup.roomsQrItems) ? backup.roomsQrItems : [];
+      pagesData.eventsQrItems = (Array.isArray(backup.eventsQrItems) ? backup.eventsQrItems : []).filter(
+        (e: any) => e?.id && !delEvtSet.has(String(e.id).trim().toLowerCase())
+      );
+      pagesData.roomsQrItems = (Array.isArray(backup.roomsQrItems) ? backup.roomsQrItems : []).filter(
+        (r: any) => r?.id && !delRoomSet.has(String(r.id).trim().toLowerCase())
+      );
       pagesData.websitesQrItems = Array.isArray(backup.websitesQrItems) ? backup.websitesQrItems : [];
       pagesData.socialsQrItems = Array.isArray(backup.socialsQrItems) ? backup.socialsQrItems : [];
     }
@@ -5809,14 +5981,59 @@ export async function handleHospitalityApiRequest(
       return result;
     };
 
+    const mergeTombstones = (existingRaw: unknown, incomingRaw: unknown): string[] =>
+      Array.from(
+        new Set([
+          ...(Array.isArray(existingRaw) ? existingRaw.map((x: any) => String(x || '').trim().toLowerCase()) : []),
+          ...(Array.isArray(incomingRaw) ? incomingRaw.map((x: any) => String(x || '').trim().toLowerCase()) : []),
+        ].filter(Boolean))
+      ).slice(-500);
+
     const canStockWrite = hasActorPerm(actor, 'manageStock');
+    const canStockDelete = allowed.stock && hasActorPerm(actor, 'deleteStock');
     const canStockDeduct = canStockWrite || hasActorPerm(actor, 'createSales') || hasActorPerm(actor, 'createReceipts') || hasActorPerm(actor, 'createOrders');
+    if (Array.isArray(incoming.deletedProductIds) && canStockDelete) {
+      backup.deletedProductIds = mergeTombstones(backup.deletedProductIds, incoming.deletedProductIds);
+    }
+    const delProdSet = new Set(Array.isArray(backup.deletedProductIds) ? backup.deletedProductIds.map((x: any) => String(x || '').trim().toLowerCase()) : []);
     if (Array.isArray(incoming.inventoryProducts) && (allowed.stock || allowed.sales || allowed.receipts)) {
       backup.inventoryProducts = reconcileAuthorizedArray(backup.inventoryProducts, incoming.inventoryProducts, {
         allowAdd: allowed.stock && canStockWrite,
         allowEdit: canStockDeduct,
-        allowDelete: allowed.stock && hasActorPerm(actor, 'deleteStock'),
-      });
+        allowDelete: canStockDelete,
+      }).filter((p: any) => p?.id && !delProdSet.has(String(p.id).trim().toLowerCase()));
+      for (const delPid of Array.from(delProdSet)) {
+        await db.prepare('DELETE FROM products WHERE LOWER(id) = ? AND LOWER(shop_id) = ?').bind(delPid, actor.ownerEmail).run().catch(() => {});
+      }
+      if (canStockWrite) {
+        const upTime = new Date().toISOString();
+        for (const p of backup.inventoryProducts) {
+          if (!p?.id) continue;
+          await db
+            .prepare(`
+              INSERT INTO products (id, shop_id, name, barcode, category, selling_price, cost_price, stock_quantity, image, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name, barcode = excluded.barcode, category = excluded.category,
+                selling_price = excluded.selling_price, cost_price = excluded.cost_price,
+                stock_quantity = excluded.stock_quantity, image = excluded.image, updated_at = excluded.updated_at
+            `)
+            .bind(
+              p.id,
+              actor.ownerEmail,
+              p.name || 'Unnamed Product',
+              p.itemId || p.barcode || null,
+              p.category || 'General',
+              Number(p.sellingPrice || p.price || 0),
+              Number(p.costPrice || 0),
+              Number(p.quantity ?? 0),
+              typeof p.image === 'string' && p.image.trim().startsWith('data:') ? null : (p.image || null),
+              upTime
+            )
+            .run()
+            .catch(() => {});
+        }
+      }
     }
     if (Array.isArray(incoming.productCategories) && allowed.stock) {
       backup.productCategories = reconcileAuthorizedArray(backup.productCategories, incoming.productCategories, {
@@ -5884,14 +6101,42 @@ export async function handleHospitalityApiRequest(
         allowDelete: hasActorPerm(actor, 'deleteShoppingList'),
       });
     }
+    if (Array.isArray(incoming.deletedReceiptIds) && allowed.receipts && hasActorPerm(actor, 'deleteReceipts')) {
+      backup.deletedReceiptIds = mergeTombstones(backup.deletedReceiptIds, incoming.deletedReceiptIds);
+    }
     if (Array.isArray(incoming.receipts) && allowed.receipts) {
+      const delRecSet = new Set(Array.isArray(backup.deletedReceiptIds) ? backup.deletedReceiptIds.map((x: any) => String(x || '').trim().toLowerCase()) : []);
       backup.receipts = reconcileAuthorizedArray(backup.receipts, incoming.receipts, {
         allowAdd: hasActorPerm(actor, 'createReceipts'),
         allowEdit: hasActorPerm(actor, 'editReceipts'),
         allowDelete: hasActorPerm(actor, 'deleteReceipts'),
-      });
-      if (Array.isArray(incoming.deletedReceiptIds) && hasActorPerm(actor, 'deleteReceipts')) {
-        backup.deletedReceiptIds = incoming.deletedReceiptIds;
+      }).filter((r: any) => r?.id && !delRecSet.has(String(r.id).trim().toLowerCase()) && !delRecSet.has(String(r.receiptNumber || '').trim().toLowerCase()));
+    }
+    if (allowed.services) {
+      const canManageFac = hasActorPerm(actor, 'manageFacilities');
+      const canDeleteFac = hasActorPerm(actor, 'deleteFacilities');
+      const canRecordFac = canManageFac || hasActorPerm(actor, 'recordFacilityUsage');
+      if (Array.isArray(incoming.deletedFacilityIds) && canDeleteFac) {
+        backup.deletedFacilityIds = mergeTombstones(backup.deletedFacilityIds, incoming.deletedFacilityIds);
+      }
+      if (Array.isArray(incoming.deletedFacilityUsageIds) && canDeleteFac) {
+        backup.deletedFacilityUsageIds = mergeTombstones(backup.deletedFacilityUsageIds, incoming.deletedFacilityUsageIds);
+      }
+      const delFacSet = new Set(Array.isArray(backup.deletedFacilityIds) ? backup.deletedFacilityIds.map((x: any) => String(x || '').trim().toLowerCase()) : []);
+      const delUsageSet = new Set(Array.isArray(backup.deletedFacilityUsageIds) ? backup.deletedFacilityUsageIds.map((x: any) => String(x || '').trim().toLowerCase()) : []);
+      if (Array.isArray(incoming.hotelFacilities)) {
+        backup.hotelFacilities = reconcileAuthorizedArray(backup.hotelFacilities, incoming.hotelFacilities, {
+          allowAdd: canManageFac,
+          allowEdit: canManageFac,
+          allowDelete: canDeleteFac,
+        }).filter((f: any) => f?.id && !delFacSet.has(String(f.id).trim().toLowerCase()));
+      }
+      if (Array.isArray(incoming.facilityUsages)) {
+        backup.facilityUsages = reconcileAuthorizedArray(backup.facilityUsages, incoming.facilityUsages, {
+          allowAdd: canRecordFac,
+          allowEdit: canRecordFac,
+          allowDelete: canDeleteFac,
+        }).filter((u: any) => u?.id && !delUsageSet.has(String(u.id).trim().toLowerCase()));
       }
     }
     if (Array.isArray(incoming.customers) && allowed.customers) {
@@ -5950,6 +6195,12 @@ export async function handleHospitalityApiRequest(
         allowEdit: Boolean(actor.qrPermissions.editQrPhotosAndItems),
         allowDelete: Boolean(actor.qrPermissions.deleteQrPhotosAndItems),
       };
+      if (Array.isArray(incoming.deletedRoomIds) && qrRules.allowDelete) {
+        backup.deletedRoomIds = mergeTombstones(backup.deletedRoomIds, incoming.deletedRoomIds);
+      }
+      if (Array.isArray(incoming.deletedEventIds) && qrRules.allowDelete) {
+        backup.deletedEventIds = mergeTombstones(backup.deletedEventIds, incoming.deletedEventIds);
+      }
       if (Array.isArray(incoming.qrHostedPages)) {
         backup.qrHostedPages = reconcileAuthorizedArray(backup.qrHostedPages, incoming.qrHostedPages, qrRules);
       }

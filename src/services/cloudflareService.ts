@@ -69,25 +69,14 @@ export const ALLOWED_CLOUDFLARE_R2_FOLDERS = new Set([
   'manual_uploads',
 ]);
 
-export const EXPANDED_CLOUDFLARE_R2_FOLDERS = new Set([
-  ...ALLOWED_CLOUDFLARE_R2_FOLDERS,
-  'receipts',
-  'invoices',
-  'quotations',
-  'reports',
-  'documents',
-  'qr_posters',
-]);
-
 export function isAllowedCloudflareR2Upload(
   folder?: string,
   mimeType = '',
   filename = '',
-  allowExpandedFiles = StorageService.getEntitlements().autoCloudSync
+  _allowExpandedFiles = false
 ): boolean {
   const lowerFolder = String(folder || '').toLowerCase().trim();
-  const allowedFolders = allowExpandedFiles ? EXPANDED_CLOUDFLARE_R2_FOLDERS : ALLOWED_CLOUDFLARE_R2_FOLDERS;
-  if (!lowerFolder || !allowedFolders.has(lowerFolder)) {
+  if (!lowerFolder || !ALLOWED_CLOUDFLARE_R2_FOLDERS.has(lowerFolder)) {
     return false;
   }
 
@@ -98,21 +87,12 @@ export function isAllowedCloudflareR2Upload(
     lowerMime.startsWith('image/') ||
     /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(lowerName);
 
-  if (allowExpandedFiles) {
-    return (
-      isImage ||
-      isPdf ||
-      lowerName.endsWith('.csv') ||
-      lowerName.endsWith('.txt') ||
-      lowerMime.startsWith('text/')
-    );
-  }
-
   if (
     isPdf ||
     lowerName.endsWith('.json') ||
     lowerName.endsWith('.csv') ||
-    lowerName.endsWith('.txt')
+    lowerName.endsWith('.txt') ||
+    lowerMime.startsWith('text/')
   ) {
     return false;
   }
@@ -242,8 +222,9 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
     // Growth & Enterprise unlock full cloud sync for receipts/invoices;
     // Basic, Growth & Enterprise sync inventory details to Cloud (with photos kept exclusively in Google Drive).
     receipts: syncAllBusinessRecords ? (data.receipts || []) : [],
-    deletedReceiptIds: syncAllBusinessRecords ? ((data as any).deletedReceiptIds || []) : [],
+    deletedReceiptIds: Array.isArray((data as any).deletedReceiptIds) ? (data as any).deletedReceiptIds : [],
     inventoryProducts: syncInventoryDetails ? stripProductPhotosForCloudSync(data.inventoryProducts || []) : [],
+    deletedProductIds: Array.isArray((data as any).deletedProductIds) ? (data as any).deletedProductIds : [],
     inventorySales: syncInventoryDetails ? (data.inventorySales || []) : [],
     inventoryExpenses: syncInventoryDetails ? (data.inventoryExpenses || []) : [],
     inventoryDebts: syncInventoryDetails ? (data.inventoryDebts || []) : [],
@@ -271,14 +252,18 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
     guestAmenityCatalog: syncInventoryDetails ? (data.guestAmenityCatalog || []) : [],
     guestRequests: syncInventoryDetails ? (data.guestRequests || []) : [],
     orders: syncInventoryDetails ? (data.orders || []) : [],
-    deletedOrderIds: syncInventoryDetails ? (data.deletedOrderIds || []) : [],
+    deletedOrderIds: Array.isArray((data as any).deletedOrderIds) ? (data as any).deletedOrderIds : [],
     branches: syncInventoryDetails ? (data.branches || []) : [],
     departments: syncInventoryDetails ? (data.departments || []) : [],
     menuCategories: syncInventoryDetails ? (data.menuCategories || []) : [],
+    deletedMenuCategoryIds: Array.isArray((data as any).deletedMenuCategoryIds) ? (data as any).deletedMenuCategoryIds : [],
     menuItems: syncInventoryDetails ? (data.menuItems || []) : [],
+    deletedMenuItemIds: Array.isArray((data as any).deletedMenuItemIds) ? (data as any).deletedMenuItemIds : [],
     businessRooms: syncInventoryDetails ? (data.businessRooms || []) : [],
     hotelFacilities: syncInventoryDetails ? (data.hotelFacilities || []) : [],
+    deletedFacilityIds: Array.isArray((data as any).deletedFacilityIds) ? (data as any).deletedFacilityIds : [],
     facilityUsages: syncInventoryDetails ? (data.facilityUsages || []) : [],
+    deletedFacilityUsageIds: Array.isArray((data as any).deletedFacilityUsageIds) ? (data as any).deletedFacilityUsageIds : [],
     // Keep QR Code hosted pages, websites, socials, events, and QR gallery/menu photos synced as-is
     qrHostedPages: (data.qrHostedPages || []).map((page) => ({
       ...page,
@@ -432,8 +417,16 @@ export const CloudflareService = {
     return '';
   },
 
+  getStorageOwnerEmail(): string {
+    const authUser = StorageService.getAuthUser();
+    if (authUser?.isWorkerSession && authUser.businessOwnerEmail && authUser.businessOwnerEmail.includes('@')) {
+      return authUser.businessOwnerEmail.toLowerCase().trim();
+    }
+    return this.getUserEmail();
+  },
+
   shouldAutoSaveFiles(): boolean {
-    const userEmail = this.getUserEmail();
+    const userEmail = this.getStorageOwnerEmail();
     if (!userEmail) return false;
     const config = this.getConfig();
     if (!config.workerUrl || config.workerUrl.trim().length === 0) return false;
@@ -442,7 +435,7 @@ export const CloudflareService = {
   },
 
   shouldAutoSyncData(): boolean {
-    const userEmail = this.getUserEmail();
+    const userEmail = this.getStorageOwnerEmail();
     if (!userEmail) return false;
     const config = this.getConfig();
     if (!config.workerUrl || config.workerUrl.trim().length === 0) return false;
@@ -467,7 +460,7 @@ export const CloudflareService = {
         headers['Authorization'] = `Bearer ${trimmedKey}`;
       }
     }
-    const cleanEmail = this.getUserEmail();
+    const cleanEmail = this.getStorageOwnerEmail();
     if (cleanEmail) {
       headers['X-User-Email'] = cleanEmail;
       headers['X-User-Id'] = cleanEmail;
@@ -667,7 +660,7 @@ export const CloudflareService = {
       };
     }
 
-    const userEmail = this.getUserEmail();
+    const userEmail = this.getStorageOwnerEmail();
     const fallbackOwnerKey = (options.ownerKey || '').trim();
     if (!userEmail) {
       return {
@@ -1059,27 +1052,64 @@ export const CloudflareService = {
   },
 
   /**
-   * Receipts, invoices, and quotations sync to Cloudflare automatically on Growth & Enterprise plans.
+   * Receipts & invoices sync metadata to Cloudflare D1 (PDFs are generated locally on demand and never saved to R2).
    */
-  async saveReceipt(_receipt: Receipt): Promise<{ success: boolean; message: string }> {
-    if (this.shouldAutoSyncData()) {
+  async saveReceipt(receipt: Receipt): Promise<{ success: boolean; message: string }> {
+    const res = await this.saveSingleReceipt(receipt);
+    if (!StorageService.getAuthUser()?.isWorkerSession && this.shouldAutoSyncData()) {
       this.syncAllToCloudflare().catch(() => {});
-      return {
-        success: true,
-        message: 'Saved locally & queued for automatic cloud sync.',
-      };
     }
-    return {
-      success: true,
-      message: 'Saved locally on device storage.',
-    };
+    return res;
   },
 
   /**
-   * Receipts, invoices, and quotations are deleted strictly from localStorage.
+   * Deletes receipt permanently from Cloudflare D1 + updates backup & tombstones.
    */
-  async deleteReceipt(_id: string): Promise<{ success: boolean; message?: string }> {
-    return { success: true };
+  async deleteReceipt(id: string): Promise<{ success: boolean; message?: string }> {
+    const config = this.getConfig();
+    const ownerEmail = this.getStorageOwnerEmail();
+    if (!this.isConfigured() || !ownerEmail) {
+      return { success: true };
+    }
+    if (!StorageService.getAuthUser()?.isWorkerSession && this.shouldAutoSyncData()) {
+      this.syncAllToCloudflare().catch(() => {});
+    }
+    try {
+      const res = await fetch(`${normalizeUrl(config.workerUrl)}/api/receipts/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: this.getAuthHeaders(),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true, message: parsed.data?.message };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async deleteProductInD1(id: string): Promise<{ success: boolean; message?: string }> {
+    const config = this.getConfig();
+    const ownerEmail = this.getStorageOwnerEmail();
+    if (!this.isConfigured() || !ownerEmail || !StorageService.getAuthSession()?.sessionToken) {
+      return { success: false, message: 'Unauthenticated' };
+    }
+    try {
+      const res = await fetch(`${normalizeUrl(config.workerUrl)}/api/products/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: this.getAuthHeaders(),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true, message: parsed.data?.message };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
   },
 
   /**
@@ -1199,8 +1229,9 @@ export const CloudflareService = {
         profile: safeIncomingProfile,
         settings: syncAllBusinessRecords ? rawBackupData.settings : (undefined as any),
         receipts: syncAllBusinessRecords ? rawBackupData.receipts : (undefined as any),
-        deletedReceiptIds: syncAllBusinessRecords ? rawBackupData.deletedReceiptIds : undefined,
+        deletedReceiptIds: Array.isArray((rawBackupData as any).deletedReceiptIds) ? (rawBackupData as any).deletedReceiptIds : undefined,
         inventoryProducts: syncInventoryDetails ? stripProductPhotosForCloudSync(rawBackupData.inventoryProducts || []) : (undefined as any),
+        deletedProductIds: Array.isArray((rawBackupData as any).deletedProductIds) ? (rawBackupData as any).deletedProductIds : undefined,
         inventorySales: syncInventoryDetails ? rawBackupData.inventorySales : (undefined as any),
         inventoryExpenses: syncInventoryDetails ? rawBackupData.inventoryExpenses : (undefined as any),
         inventoryDebts: syncInventoryDetails ? rawBackupData.inventoryDebts : (undefined as any),
@@ -1228,14 +1259,18 @@ export const CloudflareService = {
         guestAmenityCatalog: syncInventoryDetails ? rawBackupData.guestAmenityCatalog : undefined,
         guestRequests: syncInventoryDetails ? rawBackupData.guestRequests : undefined,
         orders: syncInventoryDetails ? rawBackupData.orders : undefined,
-        deletedOrderIds: syncInventoryDetails ? rawBackupData.deletedOrderIds : undefined,
+        deletedOrderIds: Array.isArray(rawBackupData.deletedOrderIds) ? rawBackupData.deletedOrderIds : undefined,
         branches: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.branches : undefined,
         departments: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.departments : undefined,
         menuCategories: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.menuCategories : undefined,
+        deletedMenuCategoryIds: Array.isArray((rawBackupData as any).deletedMenuCategoryIds) ? (rawBackupData as any).deletedMenuCategoryIds : undefined,
         menuItems: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.menuItems : undefined,
+        deletedMenuItemIds: Array.isArray((rawBackupData as any).deletedMenuItemIds) ? (rawBackupData as any).deletedMenuItemIds : undefined,
         businessRooms: syncInventoryDetails || !blockExpiredQrRestore ? rawBackupData.businessRooms : undefined,
         hotelFacilities: syncInventoryDetails ? rawBackupData.hotelFacilities : undefined,
+        deletedFacilityIds: Array.isArray((rawBackupData as any).deletedFacilityIds) ? (rawBackupData as any).deletedFacilityIds : undefined,
         facilityUsages: syncInventoryDetails ? rawBackupData.facilityUsages : undefined,
+        deletedFacilityUsageIds: Array.isArray((rawBackupData as any).deletedFacilityUsageIds) ? (rawBackupData as any).deletedFacilityUsageIds : undefined,
         qrHostedPages: blockExpiredQrRestore ? undefined : rawBackupData.qrHostedPages,
         websitesQrItems: blockExpiredQrRestore ? undefined : rawBackupData.websitesQrItems,
         socialsQrItems: blockExpiredQrRestore ? undefined : rawBackupData.socialsQrItems,
@@ -1300,13 +1335,65 @@ export const CloudflareService = {
   },
 
   /**
-   * Receipts, invoices, and quotations are saved strictly in localStorage.
+   * Saves receipt metadata strictly to Cloudflare D1 (never to R2).
    */
-  async saveSingleReceipt(_receipt: Receipt): Promise<{ success: boolean; message: string }> {
-    return {
-      success: true,
-      message: 'Saved locally on device storage.',
-    };
+  async saveSingleReceipt(receipt: Receipt): Promise<{ success: boolean; message: string }> {
+    const config = this.getConfig();
+    const ownerEmail = this.getStorageOwnerEmail();
+    if (!this.isConfigured() || !ownerEmail || !receipt?.id) {
+      return {
+        success: true,
+        message: 'Saved locally on device storage.',
+      };
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: true,
+        message: 'Saved locally (offline).',
+      };
+    }
+    try {
+      const { businessSnapshot, ...restReceipt } = receipt as any;
+      const safeSnapshot = businessSnapshot
+        ? (() => {
+            const { logo, signature, ...restSnap } = businessSnapshot;
+            return {
+              ...restSnap,
+              ...(typeof logo === 'string' && !logo.startsWith('data:') ? { logo } : {}),
+            };
+          })()
+        : undefined;
+      const cleanPayload = {
+        ...restReceipt,
+        ...(safeSnapshot ? { businessSnapshot: safeSnapshot } : {}),
+        userEmail: ownerEmail,
+      };
+      const res = await fetch(`${normalizeUrl(config.workerUrl)}/api/receipts`, {
+        method: 'POST',
+        headers: {
+          ...this.getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(cleanPayload),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return {
+          success: false,
+          message: parsed.data?.error || `HTTP ${res.status}`,
+        };
+      }
+      return {
+        success: true,
+        message: parsed.data?.message || 'Receipt synced to D1.',
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'Saved locally on device storage.',
+      };
+    }
   },
 
   /**
@@ -1318,7 +1405,7 @@ export const CloudflareService = {
 
     try {
       const headers = this.getAuthHeaders();
-      const email = (emailOverride || this.getUserEmail() || '').toLowerCase().trim();
+      const email = (emailOverride || this.getStorageOwnerEmail() || '').toLowerCase().trim();
       if (email) {
         headers['X-User-Email'] = email;
         headers['X-User-Id'] = email;
@@ -1563,7 +1650,7 @@ export const CloudflareService = {
       cleanKey = decodeURIComponent(cleanKey);
 
       const headers = this.getAuthHeaders();
-      const userEmail = this.getUserEmail();
+      const userEmail = this.getStorageOwnerEmail();
       if (userEmail) {
         headers['X-User-Email'] = userEmail;
         headers['X-User-Id'] = userEmail;
@@ -1605,7 +1692,7 @@ export const CloudflareService = {
 
     try {
       const headers = this.getAuthHeaders();
-      const email = this.getUserEmail();
+      const email = this.getStorageOwnerEmail();
       const params = new URLSearchParams();
       if (email) params.set('email', email);
       const queryParam = params.toString() ? `?${params.toString()}` : '';
@@ -2337,6 +2424,8 @@ export const CloudflareService = {
     user?: BrivuUser;
     worker?: any;
     businessProfile?: any;
+    ownerSubscription?: any;
+    ownerTrialInfo?: any;
     sessionToken?: string;
     sessionId?: string;
     expiresAt?: number;
@@ -2380,6 +2469,8 @@ export const CloudflareService = {
           user: parsed.data.user as BrivuUser,
           worker: parsed.data.worker,
           businessProfile: parsed.data.businessProfile,
+          ownerSubscription: parsed.data.ownerSubscription,
+          ownerTrialInfo: parsed.data.ownerTrialInfo,
           sessionToken: String(parsed.data.sessionToken),
           sessionId: parsed.data.sessionId ? String(parsed.data.sessionId) : undefined,
           expiresAt: Number(parsed.data.expiresAt) || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
@@ -2477,6 +2568,8 @@ export const CloudflareService = {
     expired?: boolean;
     offline?: boolean;
     user?: BrivuUser;
+    ownerSubscription?: any;
+    ownerTrialInfo?: any;
     sessionId?: string;
     expiresAt?: number;
     message?: string;
@@ -2517,6 +2610,8 @@ export const CloudflareService = {
         return {
           valid: true,
           user: parsed.data.user as BrivuUser,
+          ownerSubscription: parsed.data.ownerSubscription,
+          ownerTrialInfo: parsed.data.ownerTrialInfo,
           sessionId: parsed.data.sessionId ? String(parsed.data.sessionId) : undefined,
           expiresAt: Number(parsed.data.expiresAt),
         };
@@ -2750,6 +2845,8 @@ export const CloudflareService = {
     workspaces?: Array<{ businessEmail: string; workerName: string; role: string }>;
     user?: BrivuUser;
     worker?: BusinessWorker;
+    ownerSubscription?: any;
+    ownerTrialInfo?: any;
     sessionToken?: string;
     sessionId?: string;
     expiresAt?: number;
@@ -2777,6 +2874,8 @@ export const CloudflareService = {
         success: true,
         user: data.user as BrivuUser,
         worker: data.worker as BusinessWorker,
+        ownerSubscription: data.ownerSubscription,
+        ownerTrialInfo: data.ownerTrialInfo,
         sessionToken: data.sessionToken,
         sessionId: data.sessionId,
         expiresAt: Number(data.expiresAt),

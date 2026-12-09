@@ -173,7 +173,7 @@ export async function exportNotificationHistoryPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.text(
-    `${meta.businessName}  |  Branch Scope: ${meta.branchName}  |  Timezone: Africa/Kampala (EAT)`,
+    `${meta.businessName}  |  Branch Scope: ${meta.branchName}`,
     marginX,
     18
   );
@@ -181,7 +181,7 @@ export async function exportNotificationHistoryPdf(
   // Summary Metadata Row
   doc.setTextColor(30, 41, 59);
   doc.setFontSize(8.5);
-  doc.text(`Date Range (EAT): ${meta.fromDate || 'All'} to ${meta.toDate || 'All'}`, marginX, 31);
+  doc.text(`Date Range: ${meta.fromDate || 'All'} to ${meta.toDate || 'All'}`, marginX, 31);
   doc.text(`Exported By: ${meta.exportedBy}`, marginX + 95, 31);
   doc.text(`Generated: ${formatKampalaTimestamp(meta.exportedAtIso)}`, marginX + 165, 31);
   doc.setFont('helvetica', 'bold');
@@ -194,8 +194,8 @@ export async function exportNotificationHistoryPdf(
     { key: 'recipient', label: 'Recipient', width: 34 },
     { key: 'branch', label: 'Branch', width: 28 },
     { key: 'message', label: 'Notification Message', width: 83 },
-    { key: 'created', label: 'Created (EAT)', width: 29 },
-    { key: 'updated', label: 'Updated (EAT)', width: 29 },
+    { key: 'created', label: 'Created', width: 29 },
+    { key: 'updated', label: 'Updated', width: 29 },
   ];
 
   const drawTableHeader = (yPos: number): number => {

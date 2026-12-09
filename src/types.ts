@@ -1407,6 +1407,7 @@ export interface AppBackupData {
   receipts: Receipt[];
   deletedReceiptIds?: string[];
   inventoryProducts?: InventoryProduct[];
+  deletedProductIds?: string[];
   inventorySales?: InventorySale[];
   inventoryExpenses?: InventoryExpense[];
   inventoryDebts?: InventoryDebt[];
@@ -1445,11 +1446,15 @@ export interface AppBackupData {
   branches?: BusinessBranch[];
   departments?: BusinessDepartment[];
   menuCategories?: MenuCategory[];
+  deletedMenuCategoryIds?: string[];
   menuItems?: MenuItem[];
+  deletedMenuItemIds?: string[];
   businessRooms?: BusinessRoom[];
   orderNotifications?: OrderNotificationItem[];
   hotelFacilities?: HotelFacility[];
+  deletedFacilityIds?: string[];
   facilityUsages?: FacilityUsageRecord[];
+  deletedFacilityUsageIds?: string[];
 }
 
 export type SocialPlatform =

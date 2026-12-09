@@ -103,18 +103,11 @@ export const CloudflareFilesModal: React.FC<CloudflareFilesModalProps> = ({ isOp
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const canUploadDocs = StorageService.getEntitlements().autoCloudSync;
     const isImageFile =
       file.type.startsWith('image/') ||
       /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(file.name);
-    const isPdfDoc =
-      file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-    if (!isImageFile && !(canUploadDocs && isPdfDoc)) {
-      showToast(
-        canUploadDocs
-          ? 'Only photos and PDF documents can be uploaded to cloud storage.'
-          : 'Only photos can be uploaded to cloud storage.'
-      );
+    if (!isImageFile) {
+      showToast('Only photos can be uploaded to cloud storage. Receipts and PDFs are generated on demand.');
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
@@ -133,8 +126,8 @@ export const CloudflareFilesModal: React.FC<CloudflareFilesModalProps> = ({ isOp
       const res = await CloudflareService.uploadFile({
         data: file,
         filename: file.name,
-        mimeType: file.type || (isPdfDoc ? 'application/pdf' : 'image/png'),
-        folder: isPdfDoc && canUploadDocs ? 'documents' : 'manual_uploads',
+        mimeType: file.type || 'image/png',
+        folder: 'manual_uploads',
         force: true,
       });
 
@@ -204,9 +197,7 @@ export const CloudflareFilesModal: React.FC<CloudflareFilesModalProps> = ({ isOp
                 </span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {StorageService.getEntitlements().autoCloudSync
-                  ? 'Photos & documents saved automatically in cloud storage'
-                  : 'Photos saved in cloud storage (logos, menu, event & QR gallery)'}
+                Photos saved in cloud storage (logos, menu, event, room &amp; QR gallery)
               </p>
             </div>
           </div>
@@ -280,13 +271,13 @@ export const CloudflareFilesModal: React.FC<CloudflareFilesModalProps> = ({ isOp
         {/* Action Bar (Upload & Filter) */}
         <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/50 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-            {StorageService.getEntitlements().autoCloudSync ? 'Saved Cloud Files' : 'Saved Cloud Photos'}
+            Saved Cloud Photos
           </span>
 
           <input
             ref={fileInputRef}
             type="file"
-            accept={StorageService.getEntitlements().autoCloudSync ? 'image/*,application/pdf,.pdf' : 'image/*'}
+            accept="image/*"
             onChange={handleDirectUpload}
             className="hidden"
             id="input-cf-upload-file"
@@ -309,7 +300,7 @@ export const CloudflareFilesModal: React.FC<CloudflareFilesModalProps> = ({ isOp
             title={quota?.isExceeded ? limitReachedWarning : undefined}
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>{uploading ? 'Uploading...' : 'Upload File'}</span>
+            <span>{uploading ? 'Uploading...' : 'Upload Photo'}</span>
           </button>
         </div>
 

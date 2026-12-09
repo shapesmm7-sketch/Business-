@@ -34,6 +34,7 @@ interface MenuManagementSectionProps {
   canManageMenus: boolean;
   onDataChanged: () => void;
   showToast: (msg: string) => void;
+  showConfirm?: (title: string, message: string, onConfirm: () => void) => void;
 }
 
 const ADD_CUSTOM_CATEGORY_VALUE = '__add_custom__';
@@ -60,6 +61,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
   canManageMenus,
   onDataChanged,
   showToast,
+  showConfirm,
 }) => {
   const [categories, setCategories] = useState<MenuCategory[]>(() => StorageService.getMenuCategories());
   const [items, setItems] = useState<MenuItem[]>(() => StorageService.getMenuItems());
@@ -183,13 +185,30 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
 
   const handleDeleteCategory = async (cat: MenuCategory) => {
     if (!canManageMenus) return;
-    StorageService.deleteMenuCategory(cat.id);
-    if (StorageService.getAuthSession()?.sessionToken) {
-      await CloudflareService.deleteMenuCategoryInD1(cat.id);
+    const executeDelete = async () => {
+      StorageService.deleteMenuCategory(cat.id);
+      if (StorageService.getAuthSession()?.sessionToken) {
+        await CloudflareService.deleteMenuCategoryInD1(cat.id);
+        if (CloudflareService.shouldAutoSyncData()) {
+          CloudflareService.syncAllToCloudflare().catch(() => {});
+        }
+      }
+      if (selectedCategoryId === cat.id) setSelectedCategoryId('all');
+      reloadLocal();
+      showToast(`Deleted category "${cat.name}"`);
+    };
+
+    if (showConfirm) {
+      showConfirm(
+        'Delete Menu Category',
+        `Are you sure you want to delete category "${cat.name}"?`,
+        () => {
+          void executeDelete();
+        }
+      );
+    } else {
+      await executeDelete();
     }
-    if (selectedCategoryId === cat.id) setSelectedCategoryId('all');
-    reloadLocal();
-    showToast(`Deleted category "${cat.name}"`);
   };
 
   const resetItemForm = () => {
@@ -435,12 +454,32 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
 
   const handleDeleteItem = async (item: MenuItem) => {
     if (!canManageMenus) return;
-    StorageService.deleteMenuItem(item.id);
-    if (StorageService.getAuthSession()?.sessionToken) {
-      await CloudflareService.deleteMenuItemInD1(item.id);
+    const executeDelete = async () => {
+      StorageService.deleteMenuItem(item.id);
+      if (StorageService.getAuthSession()?.sessionToken) {
+        if (item.photoUrl && (item.photoUrl.includes('/api/files/') || item.photoUrl.startsWith('http'))) {
+          CloudflareService.deleteFile(item.photoUrl).catch(() => {});
+        }
+        await CloudflareService.deleteMenuItemInD1(item.id);
+        if (CloudflareService.shouldAutoSyncData()) {
+          CloudflareService.syncAllToCloudflare().catch(() => {});
+        }
+      }
+      reloadLocal();
+      showToast(`Removed "${item.name}" from menu`);
+    };
+
+    if (showConfirm) {
+      showConfirm(
+        'Delete Menu Item',
+        `Are you sure you want to delete "${item.name}" from the menu?`,
+        () => {
+          void executeDelete();
+        }
+      );
+    } else {
+      await executeDelete();
     }
-    reloadLocal();
-    showToast(`Removed "${item.name}" from menu`);
   };
 
   const filteredItems = useMemo(() => {

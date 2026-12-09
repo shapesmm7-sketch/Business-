@@ -467,7 +467,7 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
             <BedDouble className="w-4 h-4 text-[#0E6A33]" />
             <span>Rooms, Stay Rates &amp; Live Occupancy</span>
             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 tabular-nums">
-              {rooms.length}/{maxRooms} Rooms · {totalUsedRoomPhotos}/{maxRoomPhotos} Photos
+              {rooms.length} Rooms · {totalUsedRoomPhotos}/{maxRoomPhotos} Photos
             </span>
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">

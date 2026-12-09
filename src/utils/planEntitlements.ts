@@ -107,7 +107,7 @@ export const PLAN_ENTITLEMENTS: Record<EffectivePlanTier, PlanEntitlements> = {
     storageLabel: '30 GB',
     maxMenuImages: 50,
     maxRoomPhotos: 100,
-    maxRooms: 50,
+    maxRooms: 100,
     maxPhotosPerRoom: 20,
     maxWebsitePhotos: 30,
     maxWebsiteItems: 50,

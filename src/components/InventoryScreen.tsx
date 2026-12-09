@@ -3721,7 +3721,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       'Confirm Deletion',
       `Are you sure you want to delete "${prodName}" from inventory?`,
       () => {
+        const prod = StorageService.getInventoryProducts().find((p) => p.id === id);
         StorageService.deleteInventoryProduct(id);
+        if (StorageService.getAuthSession()?.sessionToken) {
+          CloudflareService.deleteProductInD1(id).catch(() => {});
+          if (prod?.image && (prod.image.includes('/api/files/') || prod.image.startsWith('http'))) {
+            CloudflareService.deleteFile(prod.image).catch(() => {});
+          }
+          if (CloudflareService.shouldAutoSyncData()) {
+            CloudflareService.syncAllToCloudflare().catch(() => {});
+          }
+        }
         refreshData();
         showToast('Product deleted.');
       }

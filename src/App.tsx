@@ -1301,15 +1301,19 @@ export function App() {
     setLockConfig(StorageService.getAppLockConfig());
   }, []);
 
-  // Listen for data restoration events globally to refresh state instantly
+  // Listen for data restoration & receipt events globally to refresh state instantly
   useEffect(() => {
     const handleDataRestored = () => {
       refreshData();
     };
     window.addEventListener('brivu_data_restored', handleDataRestored);
+    window.addEventListener('brivu_data_refreshed', handleDataRestored);
+    window.addEventListener('brivu_receipts_changed', handleDataRestored);
     window.addEventListener('storage', handleDataRestored);
     return () => {
       window.removeEventListener('brivu_data_restored', handleDataRestored);
+      window.removeEventListener('brivu_data_refreshed', handleDataRestored);
+      window.removeEventListener('brivu_receipts_changed', handleDataRestored);
       window.removeEventListener('storage', handleDataRestored);
     };
   }, [refreshData]);

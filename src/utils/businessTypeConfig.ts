@@ -132,8 +132,6 @@ export const BUSINESS_TYPE_LIST: BusinessTypeConfig[] = [
       { id: 'btn-home-shortcut-services', label: 'Facilities & Services', iconKind: 'hotel-services', target: { type: 'inventory', tab: 'services', category: 'products' } },
       { id: 'btn-home-shortcut-clients', label: 'Clients', iconKind: 'clients', target: { type: 'inventory', tab: 'customers', category: 'people' } },
       { id: 'btn-home-shortcut-shopping', label: 'Shopping list', iconKind: 'shopping-list', target: { type: 'inventory', tab: 'shoppingList', category: 'products' } },
-      { id: 'btn-home-shortcut-events', label: 'Events', iconKind: 'events', target: { type: 'qr', category: 'events' } },
-      { id: 'btn-home-shortcut-hotel-menu', label: 'Hotel & menu', iconKind: 'hotel-menu', target: { type: 'screen', screen: 'hotel-menu' } },
       { id: 'btn-home-shortcut-staff', label: 'Staff', iconKind: 'staff', target: { type: 'inventory', tab: 'workers', category: 'people' } },
       { id: 'btn-home-shortcut-expenses', label: 'Expenses', iconKind: 'expenses', target: { type: 'inventory', tab: 'expense', category: 'money' } },
       { id: 'btn-home-shortcut-debts', label: 'Debts', iconKind: 'debts', target: { type: 'inventory', tab: 'debts', category: 'money' } },

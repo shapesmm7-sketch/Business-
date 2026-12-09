@@ -1881,6 +1881,11 @@ export const OrderService = {
     };
 
     StorageService.saveReceipt(receipt, { skipStockDeduction: true });
+    CloudflareService.saveSingleReceipt(receipt).catch(() => {});
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_receipts_changed', { detail: receipt }));
+      window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+    }
     workingOrder.salesTransactionIds = salesTransactionIds;
     workingOrder.receiptId = receipt.id;
     workingOrder.stockDeducted = true;

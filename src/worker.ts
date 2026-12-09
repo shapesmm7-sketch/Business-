@@ -964,7 +964,9 @@ async function verifySessionIfHeaderPresent(
     };
   }
   const normalizedClaim = (claimedEmail || '').toLowerCase().trim();
-  if (normalizedClaim && normalizedClaim.includes('@') && normalizedClaim !== session.userEmail) {
+  const allowedWorkerOwner =
+    Boolean(session.isWorkerSession && session.businessOwnerEmail && normalizedClaim === session.businessOwnerEmail);
+  if (normalizedClaim && normalizedClaim.includes('@') && normalizedClaim !== session.userEmail && !allowedWorkerOwner) {
     return {
       ok: false,
       session,
@@ -978,6 +980,44 @@ async function verifySessionIfHeaderPresent(
     };
   }
   return { ok: true, session };
+}
+
+function resolveStorageOwnerEmail(
+  session: AuthenticatedSessionResult | null,
+  fallbackEmail?: string
+): string {
+  if (session?.isWorkerSession && session.businessOwnerEmail) {
+    return session.businessOwnerEmail.toLowerCase().trim();
+  }
+  if (session?.userEmail) {
+    return session.userEmail.toLowerCase().trim();
+  }
+  return String(fallbackEmail || '').toLowerCase().trim();
+}
+
+async function buildOwnerSubscriptionPayload(
+  db: any,
+  ownerEmail: string
+): Promise<{ ownerSubscription: any; ownerTrialInfo: UserTrialState | null } | null> {
+  const cleanOwner = String(ownerEmail || '').toLowerCase().trim();
+  if (!cleanOwner || !cleanOwner.includes('@')) return null;
+  const trialState = await getUserTrialState(db, cleanOwner);
+  if (!trialState) return null;
+  const ownerSubscription = {
+    tier: trialState.subscriptionTier === 'free' ? 'free' : trialState.subscriptionTier,
+    status: trialState.subscriptionStatus || (trialState.isSubscribed ? 'active' : 'none'),
+    isSubscribed: Boolean(trialState.isSubscribed),
+    expiresAt: trialState.subscriptionExpiresAt || undefined,
+    trialStartedAt: trialState.trialStartedAt || undefined,
+    isFreeTrial: Boolean(trialState.isFreeTrial),
+    isGracePeriod: Boolean(trialState.isGracePeriod),
+    isExpired: Boolean(trialState.isExpired),
+    isGracePeriodExpired: Boolean(trialState.isGracePeriodExpired),
+    remainingTrialDays: trialState.remainingTrialDays,
+    remainingGraceDays: trialState.remainingGraceDays,
+    ownerEmail: cleanOwner,
+  };
+  return { ownerSubscription, ownerTrialInfo: trialState };
 }
 
 export type WorkerPlanTier = 'free' | 'basic' | 'growth' | 'enterprise';
@@ -1467,6 +1507,14 @@ export function hasRealUserContent(data: any): boolean {
   if (Array.isArray(backup.websitesQrItems) && backup.websitesQrItems.length > 0) return true;
   if (Array.isArray(backup.socialsQrItems) && backup.socialsQrItems.length > 0) return true;
   if (Array.isArray(backup.deletedEventIds) && backup.deletedEventIds.length > 0) return true;
+  if (Array.isArray(backup.deletedRoomIds) && backup.deletedRoomIds.length > 0) return true;
+  if (Array.isArray(backup.deletedOrderIds) && backup.deletedOrderIds.length > 0) return true;
+  if (Array.isArray(backup.deletedProductIds) && backup.deletedProductIds.length > 0) return true;
+  if (Array.isArray(backup.deletedReceiptIds) && backup.deletedReceiptIds.length > 0) return true;
+  if (Array.isArray(backup.deletedMenuItemIds) && backup.deletedMenuItemIds.length > 0) return true;
+  if (Array.isArray(backup.deletedMenuCategoryIds) && backup.deletedMenuCategoryIds.length > 0) return true;
+  if (Array.isArray(backup.deletedFacilityIds) && backup.deletedFacilityIds.length > 0) return true;
+  if (Array.isArray(backup.deletedFacilityUsageIds) && backup.deletedFacilityUsageIds.length > 0) return true;
   if (Array.isArray(backup.photos) && backup.photos.length > 0) return true;
   if (Array.isArray(backup.qrHostedPages) && backup.qrHostedPages.some(hasRealQrPageContent)) return true;
 
@@ -4231,13 +4279,18 @@ export default {
           return new Response(JSON.stringify({ ok: true, results: [] }), { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } });
         }
         await ensureD1Tables(db);
-        const shopId = (
+        const rawRequested = (
           request.headers.get('X-User-Email') ||
           request.headers.get('X-User-Id') ||
           url.searchParams.get('shop_id') ||
           url.searchParams.get('email') ||
-          'default_shop'
+          ''
         ).toLowerCase().trim();
+        const sessionCheck = await verifySessionIfHeaderPresent(request, db, ctx, rawRequested);
+        if (!sessionCheck.ok && sessionCheck.response) {
+          return sessionCheck.response;
+        }
+        const shopId = resolveStorageOwnerEmail(sessionCheck.session, rawRequested) || 'default_shop';
 
         const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10));
         let limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get('limit') || '50', 10)));
@@ -4250,9 +4303,9 @@ export default {
         }
 
         const stmt = db.prepare(`
-          SELECT id, shop_id, name, barcode, category, selling_price, cost_price, stock_quantity, updated_at
+          SELECT id, shop_id, name, barcode, category, selling_price, cost_price, stock_quantity, image, updated_at
           FROM products
-          WHERE shop_id = ?
+          WHERE LOWER(shop_id) = ?
           ORDER BY updated_at DESC
           LIMIT ? OFFSET ?
         `).bind(shopId, limit, offset);
@@ -4277,13 +4330,18 @@ export default {
         }
         await ensureD1Tables(db);
         const body: any = await request.json().catch(() => ({}));
-        const shopId = (
+        const rawRequested = (
           request.headers.get('X-User-Email') ||
           request.headers.get('X-User-Id') ||
           body?.shopId ||
           body?.userEmail ||
-          'default_shop'
+          ''
         ).toLowerCase().trim();
+        const sessionCheck = await verifySessionIfHeaderPresent(request, db, ctx, rawRequested);
+        if (!sessionCheck.ok && sessionCheck.response) {
+          return sessionCheck.response;
+        }
+        const shopId = resolveStorageOwnerEmail(sessionCheck.session, rawRequested) || 'default_shop';
 
         const id = body.id || `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const name = body.name || 'Unnamed Product';
@@ -4292,7 +4350,7 @@ export default {
         const sellingPrice = Number(body.sellingPrice || body.price || 0);
         const costPrice = Number(body.costPrice || 0);
         const stockQuantity = Number(body.stockQuantity || body.stock || 0);
-        const image = body.image || null;
+        const image = typeof body.image === 'string' && body.image.trim().startsWith('data:') ? null : (body.image || null);
         const updatedAt = new Date().toISOString();
 
         const stmt = db.prepare(`
@@ -4315,6 +4373,97 @@ export default {
         return new Response(JSON.stringify({ ok: true, success: true, id }), { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } });
       } catch (err: any) {
         return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } });
+      }
+    }
+
+    // D1 Products DELETE (/api/products/:id) - permanent D1 + R2 image + backup tombstone deletion
+    if (url.pathname.startsWith('/api/products/') && request.method === 'DELETE') {
+      try {
+        const db = getD1Database(env);
+        const bucket = getR2Bucket(env);
+        const productId = decodeURIComponent(url.pathname.replace('/api/products/', '')).trim();
+        const rawRequested = (
+          request.headers.get('X-User-Email') ||
+          request.headers.get('X-User-Id') ||
+          url.searchParams.get('shop_id') ||
+          url.searchParams.get('email') ||
+          ''
+        ).toLowerCase().trim();
+        const sessionCheck = await verifySessionIfHeaderPresent(request, db, ctx, rawRequested);
+        if (!sessionCheck.ok && sessionCheck.response) {
+          return sessionCheck.response;
+        }
+        const shopId = resolveStorageOwnerEmail(sessionCheck.session, rawRequested);
+        if (!shopId || !shopId.includes('@')) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Authentication required to delete products.' }),
+            { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        if (db && sessionCheck.session?.isWorkerSession && sessionCheck.session.workerId) {
+          const staffRow: any = await db
+            .prepare('SELECT * FROM staff_directory WHERE id = ? AND LOWER(user_email) = ? LIMIT 1')
+            .bind(sessionCheck.session.workerId, shopId)
+            .first()
+            .catch(() => null);
+          const worker = staffRow ? parseWorkerRow(staffRow) : null;
+          if (!worker || worker.isActive === false || !worker.orderPermissions?.deleteStock) {
+            return new Response(
+              JSON.stringify({ ok: false, error: 'Permission denied: deleteStock permission required.' }),
+              { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+        }
+        if (db && productId) {
+          await ensureD1Tables(db);
+          const existingRow: any = await db
+            .prepare('SELECT id, image FROM products WHERE LOWER(id) = ? AND LOWER(shop_id) = ? LIMIT 1')
+            .bind(productId.toLowerCase(), shopId)
+            .first()
+            .catch(() => null);
+          if (existingRow?.image && typeof existingRow.image === 'string' && existingRow.image.includes('/api/files/')) {
+            const rawKey = extractR2KeyFromFileUrl(existingRow.image);
+            if (rawKey) {
+              const variants = expandR2KeyVariants(rawKey);
+              for (const k of variants) {
+                if (bucket) await bucket.delete(k).catch(() => {});
+              }
+              if (variants.length > 0) {
+                const k0 = variants[0];
+                const k1 = variants[1] || k0;
+                const k2 = variants[2] || k0;
+                await db.prepare('DELETE FROM files WHERE id IN (?, ?, ?) OR r2_key IN (?, ?, ?)').bind(k0, k1, k2, k0, k1, k2).run().catch(() => {});
+              }
+            }
+          }
+          await db.prepare('DELETE FROM products WHERE LOWER(id) = ? AND LOWER(shop_id) = ?').bind(productId.toLowerCase(), shopId).run();
+
+          try {
+            const bRow: any = await db.prepare('SELECT backup_data FROM backups WHERE id = ?').bind(`user_${shopId}`).first();
+            if (bRow?.backup_data) {
+              const bData = JSON.parse(bRow.backup_data);
+              const prevDeleted = Array.isArray(bData.deletedProductIds) ? bData.deletedProductIds : [];
+              bData.deletedProductIds = Array.from(new Set([...prevDeleted, productId])).slice(-1000);
+              if (Array.isArray(bData.inventoryProducts)) {
+                bData.inventoryProducts = bData.inventoryProducts.filter(
+                  (p: any) => p && String(p.id || '').trim().toLowerCase() !== productId.toLowerCase()
+                );
+              }
+              await db.prepare('UPDATE backups SET backup_data = ?, updated_at = ? WHERE id = ?')
+                .bind(JSON.stringify(bData), new Date().toISOString(), `user_${shopId}`).run();
+            }
+          } catch {}
+          invalidateCachePattern(`products_${shopId}`);
+        }
+        return new Response(
+          JSON.stringify({ ok: true, success: true, id: productId }),
+          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ ok: false, error: String(err?.message || err) }),
+          { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
       }
     }
 
@@ -4495,6 +4644,7 @@ export default {
               { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
             );
           }
+          const ownerSub = await buildOwnerSubscriptionPayload(db, session.businessOwnerEmail).catch(() => null);
           const workerUser = {
             id: `worker:${worker.id}`,
             email: session.userEmail,
@@ -4515,6 +4665,10 @@ export default {
             guestPermissions: worker.guestPermissions,
             allowedPages: worker.allowedPages,
             qrPermissions: worker.qrPermissions,
+            subscriptionStatus: ownerSub?.ownerSubscription?.status,
+            subscriptionTier: ownerSub?.ownerSubscription?.tier,
+            subscriptionExpiresAt: ownerSub?.ownerSubscription?.expiresAt,
+            trialInfo: ownerSub?.ownerTrialInfo || undefined,
             isActive: true,
           };
           return new Response(
@@ -4523,6 +4677,8 @@ export default {
               authenticated: true,
               user: workerUser,
               worker,
+              ownerSubscription: ownerSub?.ownerSubscription || null,
+              ownerTrialInfo: ownerSub?.ownerTrialInfo || null,
               sessionId: session.sessionId,
               expiresAt: session.expiresAt,
               lastSeenAt: session.lastSeenAt,
@@ -5137,6 +5293,7 @@ export default {
               .first()
               .catch(() => null);
 
+            const ownerSub = await buildOwnerSubscriptionPayload(db, ownerEmail).catch(() => null);
             const workerUserPayload = {
               id: `worker:${worker.id}`,
               email: cleanEmail,
@@ -5157,6 +5314,10 @@ export default {
               guestPermissions: worker.guestPermissions,
               allowedPages: worker.allowedPages,
               qrPermissions: worker.qrPermissions,
+              subscriptionStatus: ownerSub?.ownerSubscription?.status,
+              subscriptionTier: ownerSub?.ownerSubscription?.tier,
+              subscriptionExpiresAt: ownerSub?.ownerSubscription?.expiresAt,
+              trialInfo: ownerSub?.ownerTrialInfo || undefined,
               isActive: true,
             };
 
@@ -5166,6 +5327,8 @@ export default {
                 success: true,
                 user: workerUserPayload,
                 worker,
+                ownerSubscription: ownerSub?.ownerSubscription || null,
+                ownerTrialInfo: ownerSub?.ownerTrialInfo || null,
                 sessionToken: rawSessionToken,
                 sessionId,
                 expiresAt,
@@ -5779,35 +5942,64 @@ export default {
       }
     }
 
-    // DELETE /api/receipts/:id - Delete receipt from D1 receipts table and update D1 backups
+    // DELETE /api/receipts/:id - Delete receipt from D1 receipts table and update D1 backups + tombstones
     if (url.pathname.startsWith('/api/receipts/') && request.method === 'DELETE') {
       try {
         const receiptId = decodeURIComponent(url.pathname.replace('/api/receipts/', '')).trim();
         const db = getD1Database(env);
-        const userEmail = (
+        const requestedEmail = (
           request.headers.get('X-User-Email') ||
           request.headers.get('X-User-Id') ||
           url.searchParams.get('email') ||
           url.searchParams.get('user_id') ||
           ''
         ).toLowerCase().trim();
+        const sessionCheck = await verifySessionIfHeaderPresent(request, db, ctx, requestedEmail);
+        if (!sessionCheck.ok && sessionCheck.response) {
+          return sessionCheck.response;
+        }
+        const userEmail = resolveStorageOwnerEmail(sessionCheck.session, requestedEmail);
+
+        if (db && sessionCheck.session?.isWorkerSession && sessionCheck.session.workerId && userEmail) {
+          const staffRow: any = await db
+            .prepare('SELECT * FROM staff_directory WHERE id = ? AND LOWER(user_email) = ? LIMIT 1')
+            .bind(sessionCheck.session.workerId, userEmail)
+            .first()
+            .catch(() => null);
+          const worker = staffRow ? parseWorkerRow(staffRow) : null;
+          if (!worker || worker.isActive === false || !worker.orderPermissions?.deleteReceipts) {
+            return new Response(
+              JSON.stringify({ ok: false, error: 'Permission denied: deleteReceipts permission required.' }),
+              { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+        }
 
         if (db && receiptId) {
           await ensureD1Tables(db);
-          await db.prepare('DELETE FROM receipts WHERE id = ? OR receipt_number = ?').bind(receiptId, receiptId).run();
-
-          if (userEmail) {
+          if (userEmail && userEmail.includes('@')) {
+            await db.prepare('DELETE FROM receipts WHERE (LOWER(id) = ? OR LOWER(receipt_number) = ?) AND LOWER(user_email) = ?')
+              .bind(receiptId.toLowerCase(), receiptId.toLowerCase(), userEmail).run();
             try {
               const bRow: any = await db.prepare('SELECT backup_data FROM backups WHERE id = ?').bind(`user_${userEmail}`).first();
               if (bRow?.backup_data) {
                 const bData = JSON.parse(bRow.backup_data);
+                const prevDeleted = Array.isArray(bData.deletedReceiptIds) ? bData.deletedReceiptIds : [];
+                bData.deletedReceiptIds = Array.from(new Set([...prevDeleted, receiptId])).slice(-1000);
                 if (Array.isArray(bData.receipts)) {
-                  bData.receipts = bData.receipts.filter((r: any) => r && r.id !== receiptId && r.receiptNumber !== receiptId);
-                  await db.prepare('UPDATE backups SET backup_data = ?, updated_at = ? WHERE id = ?')
-                    .bind(JSON.stringify(bData), new Date().toISOString(), `user_${userEmail}`).run();
+                  bData.receipts = bData.receipts.filter(
+                    (r: any) =>
+                      r &&
+                      String(r.id || '').trim().toLowerCase() !== receiptId.toLowerCase() &&
+                      String(r.receiptNumber || '').trim().toLowerCase() !== receiptId.toLowerCase()
+                  );
                 }
+                await db.prepare('UPDATE backups SET backup_data = ?, updated_at = ? WHERE id = ?')
+                  .bind(JSON.stringify(bData), new Date().toISOString(), `user_${userEmail}`).run();
               }
             } catch (_) {}
+          } else {
+            await db.prepare('DELETE FROM receipts WHERE id = ? OR receipt_number = ?').bind(receiptId, receiptId).run();
           }
         }
 
@@ -6113,7 +6305,7 @@ export default {
       }
     }
 
-    // 2c. Single Receipt Sync endpoint (/api/receipts)
+    // 2c. Single Receipt Sync endpoint (/api/receipts) - D1 ONLY (never saved to R2)
     if (url.pathname === '/api/receipts' && request.method === 'POST') {
       try {
         const db = getD1Database(env);
@@ -6130,17 +6322,22 @@ export default {
         if (!sessionCheck.ok && sessionCheck.response) {
           return sessionCheck.response;
         }
-        const userEmail = sessionCheck.session?.userEmail || requestedEmail || 'global';
+        const userEmail = resolveStorageOwnerEmail(sessionCheck.session, requestedEmail) || 'global';
 
         if (receipt && receipt.id && db) {
           try {
             await ensureD1Tables(db);
             const items = Array.isArray(receipt.items) ? receipt.items : [];
             const compactItems = items.map((it: any) => ({
+              id: it.id || undefined,
+              name: it.name || it.description || '',
+              quantity: Number(it.quantity || 1),
+              unitPrice: Number(it.unitPrice || it.price || 0),
+              subtotal: Number(it.subtotal || it.total || (it.quantity * it.unitPrice) || 0),
               n: it.name || it.description || '',
               q: Number(it.quantity || 1),
               p: Number(it.unitPrice || it.price || 0),
-              t: Number(it.total || (it.quantity * it.unitPrice) || 0),
+              t: Number(it.subtotal || it.total || (it.quantity * it.unitPrice) || 0),
             }));
             const customerObj = receipt.customer || {
               name: receipt.customerName || '',
@@ -6154,19 +6351,27 @@ export default {
               email: customerObj.email || '',
             });
 
-            // Compact data_json omitting base64/pdf bytes
+            // Compact data_json omitting base64/pdf bytes (PDFs are generated locally on demand)
             const compactData = {
               id: receipt.id,
               receiptNumber: receipt.receiptNumber || receipt.id,
+              documentType: receipt.documentType || 'receipt',
+              status: receipt.status || undefined,
               total: Number(receipt.total || 0),
               subtotal: Number(receipt.subtotal || 0),
               discountAmount: Number(receipt.discountAmount || 0),
               taxAmount: Number(receipt.taxAmount || 0),
+              amountPaid: Number(receipt.amountPaid ?? receipt.total ?? 0),
+              balance: Number(receipt.balance || 0),
               paymentMethod: receipt.paymentMethod || 'cash',
               currency: receipt.currency || 'UGX',
+              customerName: receipt.customerName || customerObj.name || '',
+              customerPhone: receipt.customerPhone || customerObj.phone || '',
+              customerEmail: receipt.customerEmail || customerObj.email || '',
               items: compactItems,
               customer: customerObj,
               notes: receipt.notes || '',
+              dueDate: receipt.dueDate || undefined,
               createdAt: receipt.createdAt || new Date().toISOString(),
             };
 
@@ -6191,7 +6396,7 @@ export default {
               receipt.createdAt || new Date().toISOString()
             ).run();
 
-            // Also keep the user's backups record updated with this receipt
+            // Also keep the owner's backups record updated with this receipt
             if (userEmail && userEmail.includes('@') && !userEmail.startsWith('brivu-usr-')) {
               try {
                 const bRow: any = await db.prepare('SELECT backup_data FROM backups WHERE id = ?').bind(`user_${userEmail}`).first();
@@ -6211,6 +6416,11 @@ export default {
                 }
                 if (!Array.isArray(bData.receipts)) {
                   bData.receipts = [];
+                }
+                if (Array.isArray(bData.deletedReceiptIds)) {
+                  bData.deletedReceiptIds = bData.deletedReceiptIds.filter(
+                    (id: any) => String(id || '').trim().toLowerCase() !== String(receipt.id).trim().toLowerCase()
+                  );
                 }
                 const existingIdx = bData.receipts.findIndex((r: any) => r.id === receipt.id || r.receiptNumber === receipt.receiptNumber);
                 if (existingIdx >= 0) {
@@ -6276,7 +6486,7 @@ export default {
         if (!sessionCheck.ok && sessionCheck.response) {
           return sessionCheck.response;
         }
-        const userEmail = sessionCheck.session?.userEmail || requestedEmail;
+        const userEmail = resolveStorageOwnerEmail(sessionCheck.session, requestedEmail);
 
         const lowerFolder = (folder || '').toLowerCase().trim();
         const lowerFilename = (filename || '').toLowerCase().trim();
@@ -6295,7 +6505,7 @@ export default {
           );
         }
 
-        // Server-side trial / grace period enforcement for QR & file uploads
+        // Server-side trial / grace period enforcement for QR & file uploads (checked against admin/owner account)
         const ownerEmailForTrial = hasValidEmail
           ? userEmail
           : await resolveOwnerEmailFromAssetKey(db, cleanOwnerKey ? [`menu-public/${cleanOwnerKey}/menu_main.webp`] : []);
@@ -6321,14 +6531,7 @@ export default {
           }
         }
 
-        const uploadEntitlements = ownerEmailForTrial
-          ? await resolveUserWorkerEntitlements(db, ownerEmailForTrial)
-          : getWorkerEntitlementsForTier('free', false);
-        const allowExpandedAutoFiles =
-          uploadEntitlements.isUnlimited ||
-          uploadEntitlements.tier === 'growth' ||
-          uploadEntitlements.tier === 'enterprise';
-
+        // Photo-only R2 storage across ALL plans — generated receipts, invoices, quotations & PDFs are stored as D1 data only
         const ALLOWED_R2_FOLDERS = new Set([
           'photos',
           'menu',
@@ -6337,32 +6540,17 @@ export default {
           'avatars',
           'manual_uploads',
         ]);
-        const EXPANDED_R2_FOLDERS = new Set([
-          ...ALLOWED_R2_FOLDERS,
-          'receipts',
-          'invoices',
-          'quotations',
-          'reports',
-          'documents',
-          'qr_posters',
-        ]);
         const isPdfUpload = lowerMime === 'application/pdf' || lowerFilename.endsWith('.pdf');
         const isImageUpload =
           lowerMime.startsWith('image/') ||
           /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(lowerFilename) ||
           (typeof data === 'string' && data.startsWith('data:image/'));
-        const isTextOrCsv =
-          lowerMime.startsWith('text/') ||
-          lowerFilename.endsWith('.csv') ||
-          lowerFilename.endsWith('.txt');
         const isDisallowedExt =
           isPdfUpload ||
           lowerFilename.endsWith('.json') ||
           lowerFilename.endsWith('.csv') ||
           lowerFilename.endsWith('.txt');
-        const isAllowedR2Upload = allowExpandedAutoFiles
-          ? EXPANDED_R2_FOLDERS.has(lowerFolder) && (isImageUpload || isPdfUpload || isTextOrCsv)
-          : !isDisallowedExt && ALLOWED_R2_FOLDERS.has(lowerFolder) && isImageUpload;
+        const isAllowedR2Upload = !isDisallowedExt && ALLOWED_R2_FOLDERS.has(lowerFolder) && isImageUpload;
 
         if (!isAllowedR2Upload) {
           return new Response(
@@ -6370,7 +6558,7 @@ export default {
               ok: false,
               success: false,
               error:
-                'Only photos can be stored in Cloudflare R2 on Basic/Free plans. Upgrade to Growth or Enterprise to save all receipts, reports, and PDF files automatically to cloud.',
+                'Only photos can be saved in cloud storage. Receipts, invoices, quotations, and PDF reports are stored in your database and generated on demand.',
             }),
             { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
           );
@@ -6582,20 +6770,12 @@ export default {
       if (!sessionCheck.ok && sessionCheck.response) {
         return sessionCheck.response;
       }
-      const userEmail = sessionCheck.session?.userEmail || requestedEmail;
+      const userEmail = resolveStorageOwnerEmail(sessionCheck.session, requestedEmail);
       const prefixParam = url.searchParams.get('prefix') || '';
       const limit = Math.min(Number(url.searchParams.get('limit')) || 200, 500);
 
       const files: any[] = [];
       const seenKeys = new Set<string>();
-
-      const listEntitlements = userEmail
-        ? await resolveUserWorkerEntitlements(db, userEmail)
-        : getWorkerEntitlementsForTier('free', false);
-      const allowExpandedCloudFiles =
-        listEntitlements.isUnlimited ||
-        listEntitlements.tier === 'growth' ||
-        listEntitlements.tier === 'enterprise';
 
       const isSystemBackupFile = (k: string, mimeType = '') => {
         const lower = k.toLowerCase();
@@ -6606,9 +6786,6 @@ export default {
           lower.endsWith('data.json') ||
           lower.endsWith('profile.json') ||
           lower.endsWith('all_users.json');
-        if (allowExpandedCloudFiles) {
-          return isJsonMeta;
-        }
         return (
           isJsonMeta ||
           lower.includes('/documents/') ||
@@ -6798,7 +6975,7 @@ export default {
         if (!sessionCheck.ok && sessionCheck.response) {
           return sessionCheck.response;
         }
-        const userEmail = sessionCheck.session?.userEmail || requestedEmail;
+        const userEmail = resolveStorageOwnerEmail(sessionCheck.session, requestedEmail);
 
         const usedBytes = await getUserStorageUsageBytes(userEmail, env);
         const entitlements = await resolveUserWorkerEntitlements(db, userEmail);
@@ -6865,7 +7042,29 @@ export default {
             return sessionCheck.response;
           }
           if (sessionCheck.session) {
-            const ownerEmail = sessionCheck.session.userEmail;
+            const ownerEmail = resolveStorageOwnerEmail(sessionCheck.session);
+            if (sessionCheck.session.isWorkerSession && sessionCheck.session.workerId && db) {
+              const staffRow: any = await db
+                .prepare('SELECT * FROM staff_directory WHERE id = ? AND LOWER(user_email) = ? LIMIT 1')
+                .bind(sessionCheck.session.workerId, ownerEmail)
+                .first()
+                .catch(() => null);
+              const worker = staffRow ? parseWorkerRow(staffRow) : null;
+              const canDeleteWorkerFile = Boolean(
+                worker &&
+                  worker.isActive !== false &&
+                  (worker.orderPermissions?.deleteStock ||
+                    worker.orderPermissions?.deleteReceipts ||
+                    worker.orderPermissions?.deleteExpenses ||
+                    worker.qrPermissions?.uploadQrPhotosAndItems)
+              );
+              if (!canDeleteWorkerFile) {
+                return new Response(
+                  JSON.stringify({ ok: false, error: 'Permission denied: file deletion permission required.' }),
+                  { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+                );
+              }
+            }
             resolvedOwnerEmail = ownerEmail;
             const allowedPrefixes = [
               `users/${encodeURIComponent(ownerEmail)}/`,
@@ -7473,7 +7672,7 @@ export default {
       );
     }
 
-    // 6B. Hospitality Worker Auth, Permissions, Branches, Departments, Menu, Rooms, Real-time Orders & Live Sync
+    // 6B. Hospitality Worker Auth, Permissions, Branches, Departments, Menu, Rooms, Facilities, Real-time Orders & Live Sync
     if (
       url.pathname === '/api/worker/login' ||
       url.pathname === '/api/worker/pages-data' ||
@@ -7487,6 +7686,10 @@ export default {
       url.pathname.startsWith('/api/menu/') ||
       url.pathname === '/api/rooms' ||
       url.pathname.startsWith('/api/rooms/') ||
+      url.pathname === '/api/facilities' ||
+      url.pathname.startsWith('/api/facilities/') ||
+      url.pathname === '/api/facility-usages' ||
+      url.pathname.startsWith('/api/facility-usages/') ||
       url.pathname.startsWith('/api/notifications/') ||
       url.pathname === '/api/orders' ||
       url.pathname.startsWith('/api/orders/') ||
@@ -7495,6 +7698,7 @@ export default {
       url.pathname.startsWith('/api/public/customer-orders/')
     ) {
       const db = getD1Database(env);
+      const r2Bucket = getR2Bucket(env);
       if (db) {
         await ensureD1Tables(db);
       }
@@ -7509,6 +7713,8 @@ export default {
         parseDeviceLabel,
         sessionInactivityMs: BRIVU_SESSION_INACTIVITY_MS,
         sessionMaxAgeMs: BRIVU_SESSION_MAX_AGE_MS,
+        r2Bucket,
+        getOwnerSubscription: (ownerEmail: string) => buildOwnerSubscriptionPayload(db, ownerEmail),
         sendPushNotifications: (pushParams) => sendFcmPushForRecipients(env, pushParams),
         resolveQrContext: async (pageId, emailHint) => {
           const resolvedPage = await resolveHostedQrPage(env, pageId, emailHint, { skipCache: true });
@@ -7590,8 +7796,8 @@ export default {
         }
 
         if (backupData && db) {
-          const backupJson = JSON.stringify(backupData);
           const now = new Date().toISOString();
+          const bucket = getR2Bucket(env);
 
           await ensureD1Tables(db);
           await ensureHospitalityD1Tables(db, executeD1Batch);
@@ -7600,7 +7806,6 @@ export default {
           const syncTrialState = await getUserTrialState(db, userEmail);
           if (syncTrialState && syncTrialState.isExpired && !syncTrialState.isSubscribed) {
             if (syncTrialState.isGracePeriodExpired) {
-              const bucket = getR2Bucket(env);
               await purgeUserQrAndCloudData(db, bucket, userEmail);
             }
             return new Response(
@@ -7617,13 +7822,112 @@ export default {
             );
           }
 
-          // Fast short-circuit if backup_data is completely identical AND qr_pages already populated
           let existingBackupRow: any = null;
           let existingQrRow: any = null;
+          let existingParsedBackup: any = null;
           try {
             existingBackupRow = await db.prepare('SELECT backup_data FROM backups WHERE id = ?').bind(`user_${userEmail}`).first();
+            if (existingBackupRow?.backup_data) {
+              existingParsedBackup = JSON.parse(existingBackupRow.backup_data);
+            }
             existingQrRow = await db.prepare('SELECT id FROM qr_pages WHERE user_email = ? LIMIT 1').bind(userEmail).first();
           } catch (_) {}
+
+          const mergeTombstoneArrays = (keyName: string): string[] => {
+            const existingArr = Array.isArray(existingParsedBackup?.[keyName]) ? existingParsedBackup[keyName] : [];
+            const incomingArr = Array.isArray(backupData?.[keyName]) ? backupData[keyName] : [];
+            const merged = new Set<string>();
+            for (const x of [...existingArr, ...incomingArr]) {
+              const s = String(x || '').trim();
+              if (s) merged.add(s);
+            }
+            return Array.from(merged).slice(-1000);
+          };
+
+          const mergedDeletedReceiptIds = mergeTombstoneArrays('deletedReceiptIds');
+          const mergedDeletedOrderIds = mergeTombstoneArrays('deletedOrderIds');
+          const mergedDeletedProductIds = mergeTombstoneArrays('deletedProductIds');
+          const mergedDeletedMenuItemIds = mergeTombstoneArrays('deletedMenuItemIds');
+          const mergedDeletedMenuCategoryIds = mergeTombstoneArrays('deletedMenuCategoryIds');
+          const mergedDeletedFacilityIds = mergeTombstoneArrays('deletedFacilityIds');
+          const mergedDeletedFacilityUsageIds = mergeTombstoneArrays('deletedFacilityUsageIds');
+          const mergedDeletedRoomIds = mergeTombstoneArrays('deletedRoomIds');
+          const mergedDeletedEventIds = mergeTombstoneArrays('deletedEventIds');
+
+          const toLowerSet = (arr: string[]) => new Set(arr.map((x) => x.toLowerCase()));
+          const deletedReceiptSet = toLowerSet(mergedDeletedReceiptIds);
+          const deletedOrderSet = toLowerSet(mergedDeletedOrderIds);
+          const deletedProductSet = toLowerSet(mergedDeletedProductIds);
+          const deletedMenuItemSet = toLowerSet(mergedDeletedMenuItemIds);
+          const deletedMenuCategorySet = toLowerSet(mergedDeletedMenuCategoryIds);
+          const deletedFacilitySet = toLowerSet(mergedDeletedFacilityIds);
+          const deletedFacilityUsageSet = toLowerSet(mergedDeletedFacilityUsageIds);
+          const deletedRoomSet = toLowerSet(mergedDeletedRoomIds);
+          const deletedEventSetLower = toLowerSet(mergedDeletedEventIds);
+
+          backupData.deletedReceiptIds = mergedDeletedReceiptIds;
+          backupData.deletedOrderIds = mergedDeletedOrderIds;
+          backupData.deletedProductIds = mergedDeletedProductIds;
+          backupData.deletedMenuItemIds = mergedDeletedMenuItemIds;
+          backupData.deletedMenuCategoryIds = mergedDeletedMenuCategoryIds;
+          backupData.deletedFacilityIds = mergedDeletedFacilityIds;
+          backupData.deletedFacilityUsageIds = mergedDeletedFacilityUsageIds;
+          backupData.deletedRoomIds = mergedDeletedRoomIds;
+          backupData.deletedEventIds = mergedDeletedEventIds;
+
+          if (Array.isArray(backupData.receipts) && deletedReceiptSet.size > 0) {
+            backupData.receipts = backupData.receipts.filter(
+              (r: any) => r && !deletedReceiptSet.has(String(r.id || '').trim().toLowerCase()) && !deletedReceiptSet.has(String(r.receiptNumber || '').trim().toLowerCase())
+            );
+          }
+          if (Array.isArray(backupData.orders) && deletedOrderSet.size > 0) {
+            backupData.orders = backupData.orders.filter(
+              (o: any) => o && !deletedOrderSet.has(String(o.id || '').trim().toLowerCase())
+            );
+          }
+          if (Array.isArray(backupData.inventoryProducts) && deletedProductSet.size > 0) {
+            backupData.inventoryProducts = backupData.inventoryProducts.filter(
+              (p: any) => p && !deletedProductSet.has(String(p.id || '').trim().toLowerCase())
+            );
+          }
+          if (Array.isArray(backupData.menuItems) && deletedMenuItemSet.size > 0) {
+            backupData.menuItems = backupData.menuItems.filter(
+              (m: any) => m && !deletedMenuItemSet.has(String(m.id || '').trim().toLowerCase())
+            );
+          }
+          if (Array.isArray(backupData.menuCategories) && deletedMenuCategorySet.size > 0) {
+            backupData.menuCategories = backupData.menuCategories.filter(
+              (c: any) => c && !deletedMenuCategorySet.has(String(c.id || '').trim().toLowerCase())
+            );
+          }
+          if (Array.isArray(backupData.hotelFacilities) && deletedFacilitySet.size > 0) {
+            backupData.hotelFacilities = backupData.hotelFacilities.filter(
+              (f: any) => f && !deletedFacilitySet.has(String(f.id || '').trim().toLowerCase())
+            );
+          }
+          if (Array.isArray(backupData.facilityUsages) && deletedFacilityUsageSet.size > 0) {
+            backupData.facilityUsages = backupData.facilityUsages.filter(
+              (u: any) => u && !deletedFacilityUsageSet.has(String(u.id || '').trim().toLowerCase())
+            );
+          }
+          if (Array.isArray(backupData.businessRooms) && deletedRoomSet.size > 0) {
+            backupData.businessRooms = backupData.businessRooms.filter((rm: any) => {
+              const ids = [rm?.id, rm?.linkedQrRoomId, rm?.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+              return !ids.some((id) => deletedRoomSet.has(id));
+            });
+          }
+          if (Array.isArray(backupData.roomsQrItems) && deletedRoomSet.size > 0) {
+            backupData.roomsQrItems = backupData.roomsQrItems.filter(
+              (rm: any) => rm && !deletedRoomSet.has(String(rm.id || '').trim().toLowerCase())
+            );
+          }
+          if (Array.isArray(backupData.eventsQrItems) && deletedEventSetLower.size > 0) {
+            backupData.eventsQrItems = backupData.eventsQrItems.filter(
+              (e: any) => e && !deletedEventSetLower.has(String(e.id || '').trim().toLowerCase())
+            );
+          }
+
+          const backupJson = JSON.stringify(backupData);
 
           if (existingBackupRow?.backup_data === backupJson && existingQrRow?.id) {
             return new Response(
@@ -7641,6 +7945,108 @@ export default {
           }
 
           const batchStatements: any[] = [];
+
+          // 0. Propagate all tombstones to D1 tables & R2 media so deleted items NEVER resurrect on pull
+          const purgeMediaUrl = async (rawUrl: unknown) => {
+            if (typeof rawUrl !== 'string' || !rawUrl.includes('/api/files/')) return;
+            const rawKey = extractR2KeyFromFileUrl(rawUrl);
+            if (!rawKey) return;
+            const variants = expandR2KeyVariants(rawKey);
+            for (const k of variants) {
+              if (bucket) await bucket.delete(k).catch(() => {});
+            }
+            if (variants.length > 0) {
+              const k0 = variants[0];
+              const k1 = variants[1] || k0;
+              const k2 = variants[2] || k0;
+              batchStatements.push(
+                db.prepare('DELETE FROM files WHERE id IN (?, ?, ?) OR r2_key IN (?, ?, ?)').bind(k0, k1, k2, k0, k1, k2)
+              );
+            }
+          };
+
+          for (const delReceiptId of Array.from(deletedReceiptSet)) {
+            batchStatements.push(
+              db.prepare('DELETE FROM receipts WHERE (LOWER(id) = ? OR LOWER(receipt_number) = ?) AND LOWER(user_email) = ?')
+                .bind(delReceiptId, delReceiptId, userEmail)
+            );
+          }
+          for (const delOrderId of Array.from(deletedOrderSet)) {
+            batchStatements.push(
+              db.prepare('DELETE FROM order_items WHERE LOWER(order_id) = ? AND LOWER(user_email) = ?').bind(delOrderId, userEmail),
+              db.prepare('DELETE FROM order_payments WHERE LOWER(order_id) = ? AND LOWER(user_email) = ?').bind(delOrderId, userEmail),
+              db.prepare('DELETE FROM order_activity_logs WHERE LOWER(order_id) = ? AND LOWER(user_email) = ?').bind(delOrderId, userEmail),
+              db.prepare('DELETE FROM order_department_tasks WHERE LOWER(order_id) = ? AND LOWER(user_email) = ?').bind(delOrderId, userEmail),
+              db.prepare('DELETE FROM order_notifications WHERE LOWER(order_id) = ? AND LOWER(user_email) = ?').bind(delOrderId, userEmail),
+              db.prepare('DELETE FROM orders WHERE LOWER(id) = ? AND LOWER(user_email) = ?').bind(delOrderId, userEmail)
+            );
+          }
+          for (const delProdId of Array.from(deletedProductSet)) {
+            try {
+              const pRow: any = await db
+                .prepare('SELECT image FROM products WHERE LOWER(id) = ? AND LOWER(shop_id) = ? LIMIT 1')
+                .bind(delProdId, userEmail)
+                .first()
+                .catch(() => null);
+              if (pRow?.image) await purgeMediaUrl(pRow.image);
+            } catch {}
+            batchStatements.push(
+              db.prepare('DELETE FROM products WHERE LOWER(id) = ? AND LOWER(shop_id) = ?').bind(delProdId, userEmail)
+            );
+          }
+          for (const delMenuId of Array.from(deletedMenuItemSet)) {
+            try {
+              const mRow: any = await db
+                .prepare('SELECT item_json FROM menu_items WHERE LOWER(id) = ? AND LOWER(user_email) = ? LIMIT 1')
+                .bind(delMenuId, userEmail)
+                .first()
+                .catch(() => null);
+              if (mRow?.item_json) {
+                const parsedM = JSON.parse(mRow.item_json);
+                if (parsedM?.photoUrl) await purgeMediaUrl(parsedM.photoUrl);
+                if (parsedM?.image) await purgeMediaUrl(parsedM.image);
+              }
+            } catch {}
+            batchStatements.push(
+              db.prepare('DELETE FROM menu_items WHERE LOWER(id) = ? AND LOWER(user_email) = ?').bind(delMenuId, userEmail)
+            );
+          }
+          for (const delCatId of Array.from(deletedMenuCategorySet)) {
+            batchStatements.push(
+              db.prepare('DELETE FROM menu_categories WHERE (LOWER(id) = ? OR LOWER(id) = ?) AND LOWER(user_email) = ?')
+                .bind(delCatId, `${userEmail}::${delCatId}`, userEmail)
+            );
+          }
+          for (const delFacId of Array.from(deletedFacilitySet)) {
+            batchStatements.push(
+              db.prepare('DELETE FROM hotel_facilities WHERE LOWER(id) = ? AND LOWER(user_email) = ?').bind(delFacId, userEmail)
+            );
+          }
+          for (const delUsageId of Array.from(deletedFacilityUsageSet)) {
+            batchStatements.push(
+              db.prepare('DELETE FROM facility_usages WHERE LOWER(id) = ? AND LOWER(user_email) = ?').bind(delUsageId, userEmail)
+            );
+          }
+          for (const delRmId of Array.from(deletedRoomSet)) {
+            try {
+              const rmRow: any = await db
+                .prepare('SELECT room_json FROM business_rooms WHERE LOWER(id) = ? AND LOWER(user_email) = ? LIMIT 1')
+                .bind(delRmId, userEmail)
+                .first()
+                .catch(() => null);
+              if (rmRow?.room_json) {
+                const parsedRm = JSON.parse(rmRow.room_json);
+                if (parsedRm?.photoUrl) await purgeMediaUrl(parsedRm.photoUrl);
+                if (parsedRm?.image) await purgeMediaUrl(parsedRm.image);
+                if (Array.isArray(parsedRm?.photos)) {
+                  for (const ph of parsedRm.photos) await purgeMediaUrl(ph);
+                }
+              }
+            } catch {}
+            batchStatements.push(
+              db.prepare('DELETE FROM business_rooms WHERE LOWER(id) = ? AND LOWER(user_email) = ?').bind(delRmId, userEmail)
+            );
+          }
 
           // 1. User record
           batchStatements.push(
@@ -7670,13 +8076,18 @@ export default {
           // 3. Batch Receipts
           if (Array.isArray(backupData.receipts)) {
             for (const r of backupData.receipts) {
-              if (r && r.id) {
+              if (r && r.id && !deletedReceiptSet.has(String(r.id).trim().toLowerCase())) {
                 const items = Array.isArray(r.items) ? r.items : [];
                 const compactItems = items.map((it: any) => ({
+                  id: it.id || undefined,
+                  name: it.name || it.description || '',
+                  quantity: Number(it.quantity || 1),
+                  unitPrice: Number(it.unitPrice || it.price || 0),
+                  subtotal: Number(it.subtotal || it.total || (it.quantity * it.unitPrice) || 0),
                   n: it.name || it.description || '',
                   q: Number(it.quantity || 1),
                   p: Number(it.unitPrice || it.price || 0),
-                  t: Number(it.total || (it.quantity * it.unitPrice) || 0),
+                  t: Number(it.subtotal || it.total || (it.quantity * it.unitPrice) || 0),
                 }));
                 const cust = r.customer || {
                   name: r.customerName || '',
@@ -7692,15 +8103,23 @@ export default {
                 const compactData = {
                   id: r.id,
                   receiptNumber: r.receiptNumber || r.id,
+                  documentType: r.documentType || 'receipt',
+                  status: r.status || undefined,
                   total: Number(r.total || 0),
                   subtotal: Number(r.subtotal || 0),
                   discountAmount: Number(r.discountAmount || 0),
                   taxAmount: Number(r.taxAmount || 0),
+                  amountPaid: Number(r.amountPaid ?? r.total ?? 0),
+                  balance: Number(r.balance || 0),
                   paymentMethod: r.paymentMethod || 'cash',
                   currency: r.currency || 'UGX',
+                  customerName: r.customerName || cust.name || '',
+                  customerPhone: r.customerPhone || cust.phone || '',
+                  customerEmail: r.customerEmail || cust.email || '',
                   items: compactItems,
                   customer: cust,
                   notes: r.notes || '',
+                  dueDate: r.dueDate || undefined,
                   createdAt: r.createdAt || now,
                 };
                 batchStatements.push(
@@ -7732,7 +8151,7 @@ export default {
             ? backupData.inventoryProducts
             : (Array.isArray(backupData.products) ? backupData.products : []);
           for (const p of productsList) {
-            if (p && p.id) {
+            if (p && p.id && !deletedProductSet.has(String(p.id).trim().toLowerCase())) {
               batchStatements.push(
                 db.prepare(`
                   INSERT INTO products (id, shop_id, name, barcode, category, selling_price, cost_price, stock_quantity, image, updated_at)
@@ -7862,7 +8281,7 @@ export default {
             }
           }
 
-          // 6B. Batch Branches, Departments, Menu Categories, Menu Items & Rooms
+          // 6B. Batch Branches, Departments, Menu Categories, Menu Items, Rooms & Facilities
           for (const br of (Array.isArray(backupData.branches) ? backupData.branches : [])) {
             if (br?.id) {
               batchStatements.push(
@@ -7922,7 +8341,7 @@ export default {
               }
             } catch {}
             for (const mc of incomingMenuCats) {
-              if (mc?.id && !mc._seededMarker) {
+              if (mc?.id && !mc._seededMarker && !deletedMenuCategorySet.has(String(mc.id).trim().toLowerCase())) {
                 const targetCatRowId = ownerCatRowMap.get(String(mc.id)) || `${userEmail}::${mc.id}`;
                 batchStatements.push(
                   db.prepare(`
@@ -7935,7 +8354,7 @@ export default {
             }
           }
           for (const mi of (Array.isArray(backupData.menuItems) ? backupData.menuItems : [])) {
-            if (mi?.id) {
+            if (mi?.id && !deletedMenuItemSet.has(String(mi.id).trim().toLowerCase())) {
               batchStatements.push(
                 db.prepare(`
                   INSERT INTO menu_items (id, user_email, category_id, category_name, name, price, department_id, branch_id, is_available, item_json, created_at, updated_at)
@@ -7944,20 +8363,6 @@ export default {
                 `).bind(mi.id, userEmail, mi.categoryId || 'uncategorized', mi.categoryName || 'General', mi.name || 'Item', Number(mi.price || 0), mi.departmentId || null, mi.branchId || null, mi.isAvailable === false ? 0 : 1, JSON.stringify(mi), mi.createdAt || now, now)
               );
             }
-          }
-          const deletedRoomSet = new Set<string>(
-            Array.isArray(backupData.deletedRoomIds)
-              ? backupData.deletedRoomIds.map((id: any) => String(id || '').trim().toLowerCase()).filter(Boolean)
-              : []
-          );
-          if (deletedRoomSet.size > 0) {
-            for (const delRmId of Array.from(deletedRoomSet)) {
-              batchStatements.push(
-                db.prepare('DELETE FROM business_rooms WHERE LOWER(id) = ? AND LOWER(user_email) = ?').bind(delRmId, userEmail)
-              );
-            }
-          } else if (Array.isArray(backupData.businessRooms) && backupData.businessRooms.length === 0) {
-            // Do not resurrect rooms if caller didn't delete any explicitly; individual deletions use deletedRoomIds or DELETE /api/rooms/:id
           }
           for (const rm of (Array.isArray(backupData.businessRooms) ? backupData.businessRooms : [])) {
             const rmIds = [rm?.id, rm?.linkedQrRoomId, rm?.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
@@ -7972,7 +8377,7 @@ export default {
             }
           }
           for (const fac of (Array.isArray(backupData.hotelFacilities) ? backupData.hotelFacilities : [])) {
-            if (fac?.id && fac?.name) {
+            if (fac?.id && fac?.name && !deletedFacilitySet.has(String(fac.id).trim().toLowerCase())) {
               batchStatements.push(
                 db.prepare(`
                   INSERT INTO hotel_facilities (id, user_email, name, preset_key, pricing_method, price, is_available, branch_id, facility_json, created_at, updated_at)
@@ -7983,7 +8388,7 @@ export default {
             }
           }
           for (const fu of (Array.isArray(backupData.facilityUsages) ? backupData.facilityUsages : [])) {
-            if (fu?.id && fu?.facilityId && fu?.customerName) {
+            if (fu?.id && fu?.facilityId && fu?.customerName && !deletedFacilityUsageSet.has(String(fu.id).trim().toLowerCase())) {
               batchStatements.push(
                 db.prepare(`
                   INSERT INTO facility_usages (id, user_email, facility_id, facility_name, customer_name, customer_type, payment_status, total_amount, amount_paid, usage_date, used_at, assigned_worker_id, registered_by_worker_id, branch_id, usage_json, created_at, updated_at)
@@ -8028,10 +8433,10 @@ export default {
 
           await executeD1Batch(db, batchStatements, 40);
 
-          // 7B. Batch Hospitality Orders & Items cleanly using shared upsertOrderToD1
+          // 7B. Batch Hospitality Orders & Items cleanly using shared upsertOrderToD1 (excluding tombstoned deleted orders)
           const ordersList = Array.isArray(backupData.orders) ? backupData.orders : [];
           for (const ord of ordersList) {
-            if (ord && ord.id) {
+            if (ord && ord.id && !deletedOrderSet.has(String(ord.id).trim().toLowerCase())) {
               await upsertOrderToD1(db, executeD1Batch, userEmail, ord);
             }
           }
@@ -8734,37 +9139,59 @@ export default {
               });
             }
 
-            // B. Receipts & Invoices
+            const toPullLowerSet = (arr: any) =>
+              new Set<string>(
+                Array.isArray(arr) ? arr.map((id: any) => String(id || '').trim().toLowerCase()).filter(Boolean) : []
+              );
+            const deletedReceiptSet = toPullLowerSet(backupData.deletedReceiptIds);
+            const deletedOrderSet = toPullLowerSet(backupData.deletedOrderIds);
+            const deletedProductSet = toPullLowerSet(backupData.deletedProductIds);
+            const deletedMenuItemSet = toPullLowerSet(backupData.deletedMenuItemIds);
+            const deletedMenuCategorySet = toPullLowerSet(backupData.deletedMenuCategoryIds);
+            const deletedFacilitySet = toPullLowerSet(backupData.deletedFacilityIds);
+            const deletedFacilityUsageSet = toPullLowerSet(backupData.deletedFacilityUsageIds);
+
+            // B. Receipts & Invoices (respecting deletedReceiptIds tombstones)
             const receiptRows = await db.prepare('SELECT data_json FROM receipts WHERE LOWER(user_email) = ?').bind(userEmail).all();
-            if (receiptRows?.results && receiptRows.results.length > 0) {
+            {
               const existingReceipts = Array.isArray(backupData.receipts) ? backupData.receipts : [];
               const receiptMap = new Map();
               for (const r of existingReceipts) {
-                if (r?.id) receiptMap.set(r.id, r);
+                const rid = String(r?.id || '').trim().toLowerCase();
+                const rnum = String(r?.receiptNumber || '').trim().toLowerCase();
+                if (r?.id && !deletedReceiptSet.has(rid) && (!rnum || !deletedReceiptSet.has(rnum))) {
+                  receiptMap.set(r.id, r);
+                }
               }
-              for (const row of receiptRows.results as any[]) {
+              for (const row of (receiptRows?.results || []) as any[]) {
                 if (row?.data_json) {
                   try {
                     const parsed = JSON.parse(row.data_json);
-                    if (parsed?.id && !receiptMap.has(parsed.id)) {
+                    const pid = String(parsed?.id || '').trim().toLowerCase();
+                    const pnum = String(parsed?.receiptNumber || '').trim().toLowerCase();
+                    if (parsed?.id && !receiptMap.has(parsed.id) && !deletedReceiptSet.has(pid) && (!pnum || !deletedReceiptSet.has(pnum))) {
                       receiptMap.set(parsed.id, parsed);
                     }
                   } catch (_) {}
                 }
               }
-              backupData.receipts = Array.from(receiptMap.values());
+              if (receiptRows?.results?.length > 0 || deletedReceiptSet.size > 0) {
+                backupData.receipts = Array.from(receiptMap.values());
+              }
             }
 
-            // C. Inventory Products
+            // C. Inventory Products (respecting deletedProductIds tombstones)
             const productRows = await db.prepare('SELECT id, name, barcode, category, selling_price, cost_price, stock_quantity, image FROM products WHERE LOWER(shop_id) = ?').bind(userEmail).all();
-            if (productRows?.results && productRows.results.length > 0) {
+            {
               const existingProducts = Array.isArray(backupData.inventoryProducts) ? backupData.inventoryProducts : [];
               const productMap = new Map();
               for (const p of existingProducts) {
-                if (p?.id) productMap.set(p.id, p);
+                if (p?.id && !deletedProductSet.has(String(p.id).trim().toLowerCase())) {
+                  productMap.set(p.id, p);
+                }
               }
-              for (const row of productRows.results as any[]) {
-                if (row?.id) {
+              for (const row of (productRows?.results || []) as any[]) {
+                if (row?.id && !deletedProductSet.has(String(row.id).trim().toLowerCase())) {
                   const existingProd = productMap.get(row.id);
                   if (!existingProd) {
                     productMap.set(row.id, {
@@ -8786,25 +9213,29 @@ export default {
                   }
                 }
               }
-              backupData.inventoryProducts = Array.from(productMap.values());
+              if (productRows?.results?.length > 0 || deletedProductSet.size > 0) {
+                backupData.inventoryProducts = Array.from(productMap.values());
+              }
             }
 
-            // C2. Hospitality Orders & Structured Hospitality Config
+            // C2. Hospitality Orders & Structured Hospitality Config (respecting tombstones)
             const orderRows = await db
               .prepare('SELECT id, order_json, updated_at FROM orders WHERE LOWER(user_email) = ? ORDER BY created_at DESC LIMIT 500')
               .bind(userEmail)
               .all();
-            if (orderRows?.results && orderRows.results.length > 0) {
+            {
               const existingOrders = Array.isArray(backupData.orders) ? backupData.orders : [];
               const orderMap = new Map<string, any>();
               for (const o of existingOrders) {
-                if (o?.id) orderMap.set(o.id, o);
+                if (o?.id && !deletedOrderSet.has(String(o.id).trim().toLowerCase())) {
+                  orderMap.set(o.id, o);
+                }
               }
-              for (const row of orderRows.results as any[]) {
+              for (const row of (orderRows?.results || []) as any[]) {
                 if (row?.order_json) {
                   try {
                     const parsedOrd = JSON.parse(row.order_json);
-                    if (parsedOrd?.id) {
+                    if (parsedOrd?.id && !deletedOrderSet.has(String(parsedOrd.id).trim().toLowerCase())) {
                       const prevOrd = orderMap.get(parsedOrd.id);
                       const prevTs = prevOrd?.updatedAt ? new Date(prevOrd.updatedAt).getTime() : 0;
                       const rowTs = parsedOrd?.updatedAt ? new Date(parsedOrd.updatedAt).getTime() : 0;
@@ -8815,7 +9246,9 @@ export default {
                   } catch (_) {}
                 }
               }
-              backupData.orders = Array.from(orderMap.values());
+              if (orderRows?.results?.length > 0 || deletedOrderSet.size > 0) {
+                backupData.orders = Array.from(orderMap.values());
+              }
             }
 
             try {
@@ -8824,9 +9257,30 @@ export default {
               if (hospCfg.departments.length > 0 && (!Array.isArray(backupData.departments) || backupData.departments.length === 0)) {
                 backupData.departments = hospCfg.departments;
               }
-              if (hospCfg.menuCategories.length > 0) backupData.menuCategories = hospCfg.menuCategories;
-              if (hospCfg.menuItems.length > 0) backupData.menuItems = hospCfg.menuItems;
-              if (hospCfg.rooms.length > 0) backupData.businessRooms = hospCfg.rooms;
+              if (hospCfg.menuCategories.length > 0) {
+                backupData.menuCategories = hospCfg.menuCategories.filter(
+                  (c: any) => c && !deletedMenuCategorySet.has(String(c.id || '').trim().toLowerCase())
+                );
+              } else if (Array.isArray(backupData.menuCategories) && deletedMenuCategorySet.size > 0) {
+                backupData.menuCategories = backupData.menuCategories.filter(
+                  (c: any) => c && !deletedMenuCategorySet.has(String(c.id || '').trim().toLowerCase())
+                );
+              }
+              if (hospCfg.menuItems.length > 0) {
+                backupData.menuItems = hospCfg.menuItems.filter(
+                  (m: any) => m && !deletedMenuItemSet.has(String(m.id || '').trim().toLowerCase())
+                );
+              } else if (Array.isArray(backupData.menuItems) && deletedMenuItemSet.size > 0) {
+                backupData.menuItems = backupData.menuItems.filter(
+                  (m: any) => m && !deletedMenuItemSet.has(String(m.id || '').trim().toLowerCase())
+                );
+              }
+              if (hospCfg.rooms.length > 0) {
+                backupData.businessRooms = hospCfg.rooms.filter((rm: any) => {
+                  const ids = [rm?.id, rm?.linkedQrRoomId, rm?.qrRoomId].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+                  return !ids.some((id) => deletedRoomSet.has(id));
+                });
+              }
               if (hospCfg.workers.length > 0) {
                 const wMap = new Map<string, any>();
                 for (const w of (Array.isArray(backupData.workers) ? backupData.workers : [])) {
@@ -8844,33 +9298,37 @@ export default {
                 loadFacilitiesFromD1(db, userEmail).catch(() => []),
                 loadFacilityUsagesFromD1(db, userEmail).catch(() => []),
               ]);
-              if (d1Facilities.length > 0) {
+              {
                 const facMap = new Map<string, any>();
                 for (const f of (Array.isArray(backupData.hotelFacilities) ? backupData.hotelFacilities : [])) {
-                  if (f?.id) facMap.set(f.id, f);
+                  if (f?.id && !deletedFacilitySet.has(String(f.id).trim().toLowerCase())) facMap.set(f.id, f);
                 }
                 for (const f of d1Facilities) {
-                  if (!f?.id) continue;
+                  if (!f?.id || deletedFacilitySet.has(String(f.id).trim().toLowerCase())) continue;
                   const prev = facMap.get(f.id);
                   const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
                   const rowTs = f?.updatedAt ? new Date(f.updatedAt).getTime() : 0;
                   if (!prev || rowTs >= prevTs) facMap.set(f.id, f);
                 }
-                backupData.hotelFacilities = Array.from(facMap.values());
+                if (d1Facilities.length > 0 || deletedFacilitySet.size > 0) {
+                  backupData.hotelFacilities = Array.from(facMap.values());
+                }
               }
-              if (d1FacilityUsages.length > 0) {
+              {
                 const usageMap = new Map<string, any>();
                 for (const u of (Array.isArray(backupData.facilityUsages) ? backupData.facilityUsages : [])) {
-                  if (u?.id) usageMap.set(u.id, u);
+                  if (u?.id && !deletedFacilityUsageSet.has(String(u.id).trim().toLowerCase())) usageMap.set(u.id, u);
                 }
                 for (const u of d1FacilityUsages) {
-                  if (!u?.id) continue;
+                  if (!u?.id || deletedFacilityUsageSet.has(String(u.id).trim().toLowerCase())) continue;
                   const prev = usageMap.get(u.id);
                   const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
                   const rowTs = u?.updatedAt ? new Date(u.updatedAt).getTime() : 0;
                   if (!prev || rowTs >= prevTs) usageMap.set(u.id, u);
                 }
-                backupData.facilityUsages = Array.from(usageMap.values());
+                if (d1FacilityUsages.length > 0 || deletedFacilityUsageSet.size > 0) {
+                  backupData.facilityUsages = Array.from(usageMap.values());
+                }
               }
             } catch (_) {}
 

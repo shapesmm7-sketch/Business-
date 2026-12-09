@@ -44,13 +44,20 @@ function emitStatus(patch?: Partial<OrderSyncStatusSnapshot>): void {
 }
 
 function mergeIncomingOrders(incoming: BusinessOrder[]): boolean {
-  if (!incoming || incoming.length === 0) return false;
+  const deletedSet = new Set(
+    StorageService.getDeletedOrderIds().map((s) => String(s || '').trim().toLowerCase())
+  );
   const existing = StorageService.getOrders();
-  const map = new Map<string, BusinessOrder>();
-  existing.forEach((o) => map.set(o.id, o));
-  let changed = false;
+  const filteredExisting = existing.filter(
+    (o) => o && o.id && !deletedSet.has(String(o.id).trim().toLowerCase())
+  );
+  let changed = filteredExisting.length !== existing.length;
 
-  for (const inc of incoming) {
+  const map = new Map<string, BusinessOrder>();
+  filteredExisting.forEach((o) => map.set(o.id, o));
+
+  for (const inc of incoming || []) {
+    if (!inc || !inc.id || deletedSet.has(String(inc.id).trim().toLowerCase())) continue;
     const prev = map.get(inc.id);
     const incUpdated = new Date(inc.updatedAt || inc.createdAt || 0).getTime();
     const prevUpdated = prev ? new Date(prev.updatedAt || prev.createdAt || 0).getTime() : -1;
@@ -85,14 +92,20 @@ function mergeIncomingNotifications(incoming: OrderNotificationItem[]): void {
   const alertedUpdates: OrderNotificationItem[] = [];
   const mergedMap = new Map<string, OrderNotificationItem>();
 
+  const deletedOrderSet = new Set(
+    StorageService.getDeletedOrderIds().map((s) => String(s || '').trim().toLowerCase())
+  );
+
   for (const n of existing) {
     if (!isNotificationInCurrentKampalaMonth(n)) continue;
+    if (n.orderId && deletedOrderSet.has(String(n.orderId).trim().toLowerCase())) continue;
     const recipKey = n.recipientId || (n.targetOwner ? 'owner' : 'staff');
     mergedMap.set(`${n.orderId}::${recipKey}`, n);
   }
 
   for (const inc of incoming) {
     if (!inc || !inc.orderId || !isNotificationInCurrentKampalaMonth(inc)) continue;
+    if (deletedOrderSet.has(String(inc.orderId).trim().toLowerCase())) continue;
     const recipKey = inc.recipientId || (inc.targetOwner ? 'owner' : 'staff');
     const compositeKey = `${inc.orderId}::${recipKey}`;
     const prev = existingById.get(inc.id) || existingByOrderRecip.get(compositeKey);
@@ -262,12 +275,24 @@ export const OrderSyncService = {
         ]);
         let catalogChanged = false;
         if (menuRes.success) {
+          const deletedCatSet = new Set(
+            StorageService.getDeletedMenuCategoryIds().map((x) => String(x || '').trim().toLowerCase())
+          );
+          const deletedItemSet = new Set(
+            StorageService.getDeletedMenuItemIds().map((x) => String(x || '').trim().toLowerCase())
+          );
           if (Array.isArray(menuRes.categories) && menuRes.categories.length > 0) {
-            StorageService.saveMenuCategories(menuRes.categories);
+            const safeCats = menuRes.categories.filter(
+              (c: any) => c && c.id && !deletedCatSet.has(String(c.id).trim().toLowerCase())
+            );
+            StorageService.saveMenuCategories(safeCats);
             catalogChanged = true;
           }
           if (Array.isArray(menuRes.items)) {
-            StorageService.saveMenuItems(menuRes.items);
+            const safeItems = menuRes.items.filter(
+              (m: any) => m && m.id && !deletedItemSet.has(String(m.id).trim().toLowerCase())
+            );
+            StorageService.saveMenuItems(safeItems);
             catalogChanged = true;
           }
         }
@@ -289,9 +314,20 @@ export const OrderSyncService = {
             CloudflareService.fetchFacilityUsagesFromD1().catch(() => ({ success: false as const })),
           ]);
           let facChanged = false;
+          const deletedFacSet = new Set(
+            StorageService.getDeletedFacilityIds().map((x) => String(x || '').trim().toLowerCase())
+          );
+          const deletedFacUsageSet = new Set(
+            StorageService.getDeletedFacilityUsageIds().map((x) => String(x || '').trim().toLowerCase())
+          );
           if (facRes.success && Array.isArray(facRes.facilities)) {
-            const localMap = new Map(StorageService.getHotelFacilities().map((f) => [f.id, f]));
+            const localMap = new Map(
+              StorageService.getHotelFacilities()
+                .filter((f) => f && f.id && !deletedFacSet.has(String(f.id).trim().toLowerCase()))
+                .map((f) => [f.id, f])
+            );
             for (const inc of facRes.facilities) {
+              if (!inc || !inc.id || deletedFacSet.has(String(inc.id).trim().toLowerCase())) continue;
               const prev = localMap.get(inc.id);
               const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : -1;
               const incTs = inc?.updatedAt ? new Date(inc.updatedAt).getTime() : 0;
@@ -305,9 +341,14 @@ export const OrderSyncService = {
             }
           }
           if (facUsageRes.success && Array.isArray(facUsageRes.usages)) {
-            const localUsageMap = new Map(StorageService.getFacilityUsages().map((u) => [u.id, u]));
+            const localUsageMap = new Map(
+              StorageService.getFacilityUsages()
+                .filter((u) => u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()))
+                .map((u) => [u.id, u])
+            );
             let usageChanged = false;
             for (const inc of facUsageRes.usages) {
+              if (!inc || !inc.id || deletedFacUsageSet.has(String(inc.id).trim().toLowerCase())) continue;
               const prev = localUsageMap.get(inc.id);
               const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : -1;
               const incTs = inc?.updatedAt ? new Date(inc.updatedAt).getTime() : 0;

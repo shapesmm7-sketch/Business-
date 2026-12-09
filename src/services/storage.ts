@@ -139,6 +139,7 @@ const STORAGE_KEYS = {
   APP_LOCKED_STATE: 'quickreceipt_app_locked_state_v1',
   CLOUDFLARE: 'quickreceipt_cloudflare_config_v1',
   DELETED_RECEIPTS: 'quickreceipt_deleted_receipt_ids_v1',
+  DELETED_PRODUCTS: 'brivu_deleted_products_v1',
   DELETED_EVENTS_QR: 'quickreceipt_deleted_events_qr_v1',
   DELETED_ROOMS: 'brivu_deleted_rooms_v1',
   DELETED_QR_ASSETS: 'quickreceipt_deleted_qr_assets_v1',
@@ -160,12 +161,16 @@ const STORAGE_KEYS = {
   BRANCHES: 'brivu_branches_v1',
   DEPARTMENTS: 'brivu_departments_v1',
   MENU_CATEGORIES: 'brivu_menu_categories_v1',
+  DELETED_MENU_CATEGORIES: 'brivu_menu_cats_deleted_ids_v1',
   MENU_ITEMS: 'brivu_menu_items_v1',
+  DELETED_MENU_ITEMS: 'brivu_deleted_menu_items_v1',
   BUSINESS_ROOMS: 'brivu_business_rooms_v1',
   ORDER_NOTIFICATIONS: 'brivu_order_notifications_v1',
   OFFLINE_ORDER_QUEUE: 'brivu_offline_order_queue_v1',
   HOTEL_FACILITIES: 'brivu_hotel_facilities_v1',
+  DELETED_FACILITIES: 'brivu_deleted_facilities_v1',
   FACILITY_USAGES: 'brivu_facility_usages_v1',
+  DELETED_FACILITY_USAGES: 'brivu_deleted_facility_usages_v1',
 };
 
 export const ADMIN_LIFETIME_EMAILS = [
@@ -344,12 +349,24 @@ const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.GUEST_AMENITY_CATALOG,
   STORAGE_KEYS.GUEST_REQUESTS,
   STORAGE_KEYS.ORDERS,
+  STORAGE_KEYS.DELETED_ORDERS,
+  STORAGE_KEYS.DELETED_PRODUCTS,
+  STORAGE_KEYS.MENU_CATEGORIES,
+  STORAGE_KEYS.DELETED_MENU_CATEGORIES,
+  STORAGE_KEYS.MENU_ITEMS,
+  STORAGE_KEYS.DELETED_MENU_ITEMS,
+  STORAGE_KEYS.BUSINESS_ROOMS,
+  STORAGE_KEYS.HOTEL_FACILITIES,
+  STORAGE_KEYS.DELETED_FACILITIES,
+  STORAGE_KEYS.FACILITY_USAGES,
+  STORAGE_KEYS.DELETED_FACILITY_USAGES,
 ]);
 
 const AUTO_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.PROFILE,
   STORAGE_KEYS.SETTINGS,
   STORAGE_KEYS.RECEIPTS,
+  STORAGE_KEYS.DELETED_RECEIPTS,
   ...INVENTORY_CLOUD_SYNC_STORAGE_KEYS,
 ]);
 
@@ -1126,19 +1143,30 @@ export const StorageService = {
       }
     }
 
+    if (success && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_receipts_changed', { detail: receiptToSave }));
+      window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+    }
+
     return success;
   },
 
   /**
-   * Local-Only Receipt Save: Saves receipt/invoice/quotation data strictly to localStorage
-   * so documents persist regardless of login state and remain available on-device (plus optional Google Drive backup).
+   * Saves receipt/invoice/quotation locally and syncs metadata to Cloudflare D1 (never to R2).
    */
   async saveReceiptAsync(receipt: Receipt): Promise<{ success: boolean; cloudSynced: boolean; message: string }> {
     const localSuccess = this.saveReceipt(receipt);
+    let cloudSynced = false;
+    if (localSuccess) {
+      try {
+        const cloudRes = await CloudflareService.saveSingleReceipt(receipt);
+        cloudSynced = Boolean(cloudRes?.success);
+      } catch {}
+    }
     return {
       success: localSuccess,
-      cloudSynced: false,
-      message: `Receipt saved to device successfully!`,
+      cloudSynced,
+      message: cloudSynced ? 'Receipt saved and synced to Cloud!' : 'Receipt saved to device successfully!',
     };
   },
 
@@ -1203,15 +1231,27 @@ export const StorageService = {
     this.removeSyncedStaffSaleBySource('receipt', id);
 
     const filtered = receipts.filter((r) => r.id !== id);
-    return writeToStorage(STORAGE_KEYS.RECEIPTS, filtered);
+    const ok = writeToStorage(STORAGE_KEYS.RECEIPTS, filtered);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_receipts_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+    }
+    return ok;
   },
 
   /**
-   * Permanent Local Receipt Deletion
+   * Permanent Receipt Deletion (local + Cloudflare D1 tombstone)
    */
   async deleteReceiptAsync(id: string): Promise<{ success: boolean; cloudSynced: boolean }> {
     const success = this.deleteReceipt(id);
-    return { success, cloudSynced: false };
+    let cloudSynced = false;
+    if (success) {
+      try {
+        const res = await CloudflareService.deleteReceipt(id);
+        cloudSynced = Boolean(res?.success);
+      } catch {}
+    }
+    return { success, cloudSynced };
   },
 
   /**
@@ -1413,6 +1453,7 @@ export const StorageService = {
       receipts: this.getReceipts(),
       deletedReceiptIds: this.getDeletedReceiptIds(),
       inventoryProducts: this.getInventoryProducts(),
+      deletedProductIds: this.getDeletedProductIds(),
       inventorySales: this.getInventorySales(),
       inventoryExpenses: this.getInventoryExpenses(),
       inventoryDebts: this.getInventoryDebts(),
@@ -1451,11 +1492,15 @@ export const StorageService = {
       branches: this.getBranches(),
       departments: this.getDepartments(),
       menuCategories: this.getMenuCategories(),
+      deletedMenuCategoryIds: this.getDeletedMenuCategoryIds(),
       menuItems: this.getMenuItems(),
+      deletedMenuItemIds: this.getDeletedMenuItemIds(),
       businessRooms: this.getBusinessRooms(),
       orderNotifications: this.getOrderNotifications(),
       hotelFacilities: this.getHotelFacilities(),
+      deletedFacilityIds: this.getDeletedFacilityIds(),
       facilityUsages: this.getFacilityUsages(),
+      deletedFacilityUsageIds: this.getDeletedFacilityUsageIds(),
     };
   },
 
@@ -1617,34 +1662,38 @@ export const StorageService = {
         return custA === custB && Math.abs(totalA - totalB) < 0.01 && itemsLenA === itemsLenB;
       };
 
-      // 3. Receipts, Invoices & Quotations
-      // Preserve ALL existing local receipts/invoices/quotations created before restoring (in BOTH Replace & Merge modes)
+      // 3. Receipts, Invoices & Quotations (respect persistent deletedReceiptIds tombstones in Merge Mode)
+      const incomingDeletedReceipts = Array.isArray(backupData.deletedReceiptIds) ? backupData.deletedReceiptIds : [];
+      if (replaceExisting) {
+        writeToStorage(STORAGE_KEYS.DELETED_RECEIPTS, []);
+      } else if (incomingDeletedReceipts.length > 0) {
+        const mergedDeletedSet = new Set([
+          ...this.getDeletedReceiptIds().map((s) => String(s).trim().toLowerCase()),
+          ...incomingDeletedReceipts.map((s) => String(s).trim().toLowerCase()),
+        ].filter(Boolean));
+        writeToStorage(STORAGE_KEYS.DELETED_RECEIPTS, Array.from(mergedDeletedSet));
+      }
+
+      const activeDeletedReceiptSet = new Set(
+        this.getDeletedReceiptIds().map((s) => String(s).trim().toLowerCase())
+      );
+      const isReceiptDeleted = (r: any): boolean => {
+        if (!r || typeof r !== 'object') return false;
+        const rId = String(r.id || '').trim().toLowerCase();
+        const rNum = String(r.receiptNumber || '').trim().toLowerCase();
+        const rCust = r.customerName ? `cust:${String(r.customerName).trim().toLowerCase()}` : '';
+        return Boolean(
+          (rId && activeDeletedReceiptSet.has(rId)) ||
+          (rNum && activeDeletedReceiptSet.has(rNum)) ||
+          (rCust && activeDeletedReceiptSet.has(rCust))
+        );
+      };
+
       if (incomingReceipts) {
-        const currentDeleted = this.getDeletedReceiptIds();
-        const incomingTombstonesToRemove = new Set<string>();
-        incomingReceipts.forEach((r) => {
-          if (!r) return;
-          if (r.id) incomingTombstonesToRemove.add(String(r.id).trim().toLowerCase());
-          if (r.receiptNumber) incomingTombstonesToRemove.add(String(r.receiptNumber).trim().toLowerCase());
-          if (r.customerName) incomingTombstonesToRemove.add(`cust:${String(r.customerName).trim().toLowerCase()}`);
-        });
-
-        if (replaceExisting) {
-          // Clear deleted tombstones so all restored receipts appear immediately
-          writeToStorage(STORAGE_KEYS.DELETED_RECEIPTS, []);
-        } else {
-          const cleanDeleted = currentDeleted.filter((item) => {
-            const itemLower = String(item).trim().toLowerCase();
-            return !incomingTombstonesToRemove.has(itemLower);
-          });
-          writeToStorage(STORAGE_KEYS.DELETED_RECEIPTS, cleanDeleted);
-        }
-
-        // Read raw existing receipts so none are lost, while keeping non-matching local receipts intact
         const existing = readFromStorage<Receipt[]>(STORAGE_KEYS.RECEIPTS, []);
         const receiptMap = new Map<string, any>();
         existing.forEach((r) => {
-          if (r && r.id && !String(r.id).startsWith('sample-')) {
+          if (r && r.id && !String(r.id).startsWith('sample-') && (replaceExisting || !isReceiptDeleted(r))) {
             receiptMap.set(String(r.id), r);
           }
         });
@@ -1659,31 +1708,28 @@ export const StorageService = {
                 : `rec-restored-${idx}-${Date.now()}`)
           );
           const normalizedRec = { ...r, id: rid };
+          if (!replaceExisting && isReceiptDeleted(normalizedRec)) return;
           const prev = receiptMap.get(rid);
           if (!prev) {
             receiptMap.set(rid, normalizedRec);
           } else if (!isSameReceiptRecord(prev, normalizedRec)) {
-            // Same ID but different receipt details: preserve the local receipt AND keep the restored receipt under a unique ID
             const uniqueRestoredId = `${rid}-restored-${idx}-${Math.random().toString(36).slice(2, 6)}`;
             receiptMap.set(uniqueRestoredId, { ...normalizedRec, id: uniqueRestoredId });
           } else if (replaceExisting) {
-            // Same receipt in Replace Mode: update with backup copy
             receiptMap.set(rid, normalizedRec);
           }
-          // Merge Mode + same receipt: keep existing local copy intact
         });
 
         const sortedReceipts = Array.from(receiptMap.values()).sort(
           (a, b) => new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime()
         );
         writeToStorage(STORAGE_KEYS.RECEIPTS, sortedReceipts);
-      } else if (Array.isArray(backupData.deletedReceiptIds) && backupData.deletedReceiptIds.length > 0 && !replaceExisting) {
-        const currentDeleted = this.getDeletedReceiptIds();
-        const mergedSet = new Set([
-          ...currentDeleted.map((s) => String(s).trim().toLowerCase()),
-          ...backupData.deletedReceiptIds.map((s) => String(s).trim().toLowerCase()),
-        ]);
-        writeToStorage(STORAGE_KEYS.DELETED_RECEIPTS, Array.from(mergedSet));
+      } else if (!replaceExisting && activeDeletedReceiptSet.size > 0) {
+        const existing = readFromStorage<Receipt[]>(STORAGE_KEYS.RECEIPTS, []);
+        const filteredExisting = existing.filter((r) => !isReceiptDeleted(r));
+        if (filteredExisting.length !== existing.length) {
+          writeToStorage(STORAGE_KEYS.RECEIPTS, filteredExisting);
+        }
       }
 
       // 4. Inventory Products (normalize image/photo aliases, prefer embedded data URIs over broken local/workers.dev URIs, preserve existing local products)
@@ -1710,6 +1756,26 @@ export const StorageService = {
         if (isValidDataImage(backupImg)) return backupImg;
         return undefined;
       };
+
+      const incomingDeletedProducts = Array.isArray((backupData as any).deletedProductIds)
+        ? (backupData as any).deletedProductIds
+        : [];
+      if (replaceExisting) {
+        writeToStorage(STORAGE_KEYS.DELETED_PRODUCTS, []);
+      } else if (incomingDeletedProducts.length > 0) {
+        const mergedDelProducts = Array.from(
+          new Set(
+            [
+              ...this.getDeletedProductIds().map((s) => String(s).trim().toLowerCase()),
+              ...incomingDeletedProducts.map((s: any) => String(s || '').trim().toLowerCase()),
+            ].filter(Boolean)
+          )
+        ).slice(-500);
+        writeToStorage(STORAGE_KEYS.DELETED_PRODUCTS, mergedDelProducts);
+      }
+      const deletedProductIdSet = new Set(
+        this.getDeletedProductIds().map((s) => String(s).trim().toLowerCase())
+      );
 
       if (Array.isArray(incomingProducts)) {
         const normalizeProduct = (raw: any, existing?: any, preferExisting = false): InventoryProduct => {
@@ -1766,11 +1832,16 @@ export const StorageService = {
 
         const existing = this.getInventoryProducts();
         const productMap = new Map<string, any>();
-        existing.forEach((p) => { if (p && p.id) productMap.set(String(p.id), p); });
+        existing.forEach((p) => {
+          if (p && p.id && (replaceExisting || !deletedProductIdSet.has(String(p.id).trim().toLowerCase()))) {
+            productMap.set(String(p.id), p);
+          }
+        });
         incomingProducts.forEach((p: any, idx: number) => {
           if (!p || typeof p !== 'object') return;
           const fallbackId = p.id || p.productId || (p.itemId ? `prod-${p.itemId}` : `prod-restored-${idx}`);
           const pid = String(fallbackId);
+          if (!replaceExisting && deletedProductIdSet.has(pid.trim().toLowerCase())) return;
           const prev = productMap.get(pid);
           if (!prev) {
             productMap.set(pid, normalizeProduct({ ...p, id: pid }));
@@ -2442,14 +2513,42 @@ export const StorageService = {
           mergeByIdPreservingLocalNonMatching(this.getGuestRequests(), backupData.guestRequests, replaceExisting)
         );
       }
+      if (replaceExisting) {
+        writeToStorage(STORAGE_KEYS.DELETED_ORDERS, []);
+      } else if (Array.isArray(backupData.deletedOrderIds) && backupData.deletedOrderIds.length > 0) {
+        const mergedDeletedOrders = Array.from(
+          new Set(
+            [
+              ...this.getDeletedOrderIds().map((s) => String(s).trim().toLowerCase()),
+              ...backupData.deletedOrderIds.map((s) => String(s).trim().toLowerCase()),
+            ].filter(Boolean)
+          )
+        ).slice(-500);
+        writeToStorage(STORAGE_KEYS.DELETED_ORDERS, mergedDeletedOrders);
+      }
+      const deletedOrderIdSet = new Set(
+        this.getDeletedOrderIds().map((s) => String(s).trim().toLowerCase())
+      );
+
       if (Array.isArray(backupData.orders) && backupData.orders.length > 0) {
+        const filteredIncomingOrders = replaceExisting
+          ? backupData.orders
+          : backupData.orders.filter((o: any) => o && o.id && !deletedOrderIdSet.has(String(o.id).trim().toLowerCase()));
         const mergedOrders = mergeByIdPreservingLocalNonMatching(
           this.getOrders(),
-          backupData.orders,
+          filteredIncomingOrders,
           replaceExisting
-        ).sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+        )
+          .filter((o: any) => replaceExisting || (o && o.id && !deletedOrderIdSet.has(String(o.id).trim().toLowerCase())))
+          .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
         writeToStorage(STORAGE_KEYS.ORDERS, mergedOrders);
+      } else if (!replaceExisting && deletedOrderIdSet.size > 0) {
+        const filteredLocalOrders = this.getOrders().filter(
+          (o: any) => o && o.id && !deletedOrderIdSet.has(String(o.id).trim().toLowerCase())
+        );
+        writeToStorage(STORAGE_KEYS.ORDERS, filteredLocalOrders);
       }
+
       if (Array.isArray(backupData.branches) && backupData.branches.length > 0) {
         writeToStorage(
           STORAGE_KEYS.BRANCHES,
@@ -2462,18 +2561,80 @@ export const StorageService = {
           mergeByIdPreservingLocalNonMatching(readFromStorage<BusinessDepartment[]>(STORAGE_KEYS.DEPARTMENTS, []), backupData.departments, replaceExisting)
         );
       }
+
+      if (replaceExisting) {
+        writeToStorage(STORAGE_KEYS.DELETED_MENU_CATEGORIES, []);
+        writeToStorage(STORAGE_KEYS.DELETED_MENU_ITEMS, []);
+      } else {
+        const incDelCats = Array.isArray((backupData as any).deletedMenuCategoryIds)
+          ? (backupData as any).deletedMenuCategoryIds
+          : [];
+        if (incDelCats.length > 0) {
+          const mergedCats = Array.from(
+            new Set(
+              [
+                ...this.getDeletedMenuCategoryIds().map((s) => String(s).trim().toLowerCase()),
+                ...incDelCats.map((s: any) => String(s || '').trim().toLowerCase()),
+              ].filter(Boolean)
+            )
+          ).slice(-500);
+          writeToStorage(STORAGE_KEYS.DELETED_MENU_CATEGORIES, mergedCats);
+        }
+        const incDelItems = Array.isArray((backupData as any).deletedMenuItemIds)
+          ? (backupData as any).deletedMenuItemIds
+          : [];
+        if (incDelItems.length > 0) {
+          const mergedItems = Array.from(
+            new Set(
+              [
+                ...this.getDeletedMenuItemIds().map((s) => String(s).trim().toLowerCase()),
+                ...incDelItems.map((s: any) => String(s || '').trim().toLowerCase()),
+              ].filter(Boolean)
+            )
+          ).slice(-500);
+          writeToStorage(STORAGE_KEYS.DELETED_MENU_ITEMS, mergedItems);
+        }
+      }
+      const deletedMenuCatSet = new Set(
+        this.getDeletedMenuCategoryIds().map((s) => String(s).trim().toLowerCase())
+      );
+      const deletedMenuItemSet = new Set(
+        this.getDeletedMenuItemIds().map((s) => String(s).trim().toLowerCase())
+      );
+
       if (Array.isArray(backupData.menuCategories) && backupData.menuCategories.length > 0) {
+        const filteredCats = replaceExisting
+          ? backupData.menuCategories
+          : backupData.menuCategories.filter((c: any) => c && c.id && !deletedMenuCatSet.has(String(c.id).trim().toLowerCase()));
         writeToStorage(
           STORAGE_KEYS.MENU_CATEGORIES,
-          mergeByIdPreservingLocalNonMatching(this.getMenuCategories(), backupData.menuCategories, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(this.getMenuCategories(), filteredCats, replaceExisting).filter(
+            (c: any) => replaceExisting || (c && c.id && !deletedMenuCatSet.has(String(c.id).trim().toLowerCase()))
+          )
+        );
+      } else if (!replaceExisting && deletedMenuCatSet.size > 0) {
+        writeToStorage(
+          STORAGE_KEYS.MENU_CATEGORIES,
+          this.getMenuCategories().filter((c: any) => c && c.id && !deletedMenuCatSet.has(String(c.id).trim().toLowerCase()))
         );
       }
       if (Array.isArray(backupData.menuItems) && backupData.menuItems.length > 0) {
+        const filteredItems = replaceExisting
+          ? backupData.menuItems
+          : backupData.menuItems.filter((m: any) => m && m.id && !deletedMenuItemSet.has(String(m.id).trim().toLowerCase()));
         writeToStorage(
           STORAGE_KEYS.MENU_ITEMS,
-          mergeByIdPreservingLocalNonMatching(this.getMenuItems(), backupData.menuItems, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(this.getMenuItems(), filteredItems, replaceExisting).filter(
+            (m: any) => replaceExisting || (m && m.id && !deletedMenuItemSet.has(String(m.id).trim().toLowerCase()))
+          )
+        );
+      } else if (!replaceExisting && deletedMenuItemSet.size > 0) {
+        writeToStorage(
+          STORAGE_KEYS.MENU_ITEMS,
+          this.getMenuItems().filter((m: any) => m && m.id && !deletedMenuItemSet.has(String(m.id).trim().toLowerCase()))
         );
       }
+
       if (Array.isArray(backupData.businessRooms) && backupData.businessRooms.length > 0) {
         const filteredIncomingBizRooms = backupData.businessRooms.filter((rm: any) => {
           if (!rm || !rm.id) return false;
@@ -2501,21 +2662,91 @@ export const StorageService = {
         writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, filteredLocalBizRooms);
       }
       if (Array.isArray(backupData.orderNotifications) && backupData.orderNotifications.length > 0) {
+        const mergedNotifs = mergeByIdPreservingLocalNonMatching(
+          this.getOrderNotifications(),
+          backupData.orderNotifications,
+          replaceExisting
+        )
+          .filter((n: any) => replaceExisting || !n?.orderId || !deletedOrderIdSet.has(String(n.orderId).trim().toLowerCase()))
+          .slice(0, 150);
+        writeToStorage(STORAGE_KEYS.ORDER_NOTIFICATIONS, mergedNotifs);
+      } else if (!replaceExisting && deletedOrderIdSet.size > 0) {
         writeToStorage(
           STORAGE_KEYS.ORDER_NOTIFICATIONS,
-          mergeByIdPreservingLocalNonMatching(this.getOrderNotifications(), backupData.orderNotifications, replaceExisting).slice(0, 150)
+          this.getOrderNotifications().filter((n: any) => !n?.orderId || !deletedOrderIdSet.has(String(n.orderId).trim().toLowerCase()))
         );
       }
+
+      if (replaceExisting) {
+        writeToStorage(STORAGE_KEYS.DELETED_FACILITIES, []);
+        writeToStorage(STORAGE_KEYS.DELETED_FACILITY_USAGES, []);
+      } else {
+        const incDelFac = Array.isArray((backupData as any).deletedFacilityIds)
+          ? (backupData as any).deletedFacilityIds
+          : [];
+        if (incDelFac.length > 0) {
+          const mergedFac = Array.from(
+            new Set(
+              [
+                ...this.getDeletedFacilityIds().map((s) => String(s).trim().toLowerCase()),
+                ...incDelFac.map((s: any) => String(s || '').trim().toLowerCase()),
+              ].filter(Boolean)
+            )
+          ).slice(-500);
+          writeToStorage(STORAGE_KEYS.DELETED_FACILITIES, mergedFac);
+        }
+        const incDelFacUsage = Array.isArray((backupData as any).deletedFacilityUsageIds)
+          ? (backupData as any).deletedFacilityUsageIds
+          : [];
+        if (incDelFacUsage.length > 0) {
+          const mergedUsage = Array.from(
+            new Set(
+              [
+                ...this.getDeletedFacilityUsageIds().map((s) => String(s).trim().toLowerCase()),
+                ...incDelFacUsage.map((s: any) => String(s || '').trim().toLowerCase()),
+              ].filter(Boolean)
+            )
+          ).slice(-500);
+          writeToStorage(STORAGE_KEYS.DELETED_FACILITY_USAGES, mergedUsage);
+        }
+      }
+      const deletedFacSet = new Set(
+        this.getDeletedFacilityIds().map((s) => String(s).trim().toLowerCase())
+      );
+      const deletedFacUsageSet = new Set(
+        this.getDeletedFacilityUsageIds().map((s) => String(s).trim().toLowerCase())
+      );
+
       if (Array.isArray(backupData.hotelFacilities) && backupData.hotelFacilities.length > 0) {
+        const filteredFacs = replaceExisting
+          ? backupData.hotelFacilities
+          : backupData.hotelFacilities.filter((f: any) => f && f.id && !deletedFacSet.has(String(f.id).trim().toLowerCase()));
         writeToStorage(
           STORAGE_KEYS.HOTEL_FACILITIES,
-          mergeByIdPreservingLocalNonMatching(this.getHotelFacilities(), backupData.hotelFacilities, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(this.getHotelFacilities(), filteredFacs, replaceExisting).filter(
+            (f: any) => replaceExisting || (f && f.id && !deletedFacSet.has(String(f.id).trim().toLowerCase()))
+          )
+        );
+      } else if (!replaceExisting && deletedFacSet.size > 0) {
+        writeToStorage(
+          STORAGE_KEYS.HOTEL_FACILITIES,
+          this.getHotelFacilities().filter((f: any) => f && f.id && !deletedFacSet.has(String(f.id).trim().toLowerCase()))
         );
       }
       if (Array.isArray(backupData.facilityUsages) && backupData.facilityUsages.length > 0) {
+        const filteredUsages = replaceExisting
+          ? backupData.facilityUsages
+          : backupData.facilityUsages.filter((u: any) => u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()));
         writeToStorage(
           STORAGE_KEYS.FACILITY_USAGES,
-          mergeByIdPreservingLocalNonMatching(this.getFacilityUsages(), backupData.facilityUsages, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(this.getFacilityUsages(), filteredUsages, replaceExisting).filter(
+            (u: any) => replaceExisting || (u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()))
+          )
+        );
+      } else if (!replaceExisting && deletedFacUsageSet.size > 0) {
+        writeToStorage(
+          STORAGE_KEYS.FACILITY_USAGES,
+          this.getFacilityUsages().filter((u: any) => u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()))
         );
       }
       const recCount = Array.isArray(incomingReceipts) ? incomingReceipts.length : 0;
@@ -2535,9 +2766,35 @@ export const StorageService = {
   },
 
   // --- INVENTORY & STOCK MANAGEMENT ---
+  getDeletedProductIds(): string[] {
+    const raw = readFromStorage<string[]>(STORAGE_KEYS.DELETED_PRODUCTS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  recordDeletedProductId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedProductIds().map((x) => String(x).trim().toLowerCase());
+    if (!current.includes(clean)) {
+      writeToStorage(STORAGE_KEYS.DELETED_PRODUCTS, [...current, clean].slice(-500));
+    }
+  },
+
+  unmarkDeletedProductId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedProductIds();
+    const next = current.filter((x) => String(x).trim().toLowerCase() !== clean);
+    if (next.length !== current.length) {
+      writeToStorage(STORAGE_KEYS.DELETED_PRODUCTS, next);
+    }
+  },
+
   getInventoryProducts(): InventoryProduct[] {
     const products = readFromStorage<InventoryProduct[]>(STORAGE_KEYS.INVENTORY_PRODUCTS, []);
-    return products;
+    const deletedSet = new Set(this.getDeletedProductIds().map((x) => String(x || '').trim().toLowerCase()));
+    if (deletedSet.size === 0) return products;
+    return (products || []).filter((p) => p && p.id && !deletedSet.has(String(p.id).trim().toLowerCase()));
   },
 
   isItemIdTaken(itemId: string, excludeProductId?: string): boolean {
@@ -2550,6 +2807,7 @@ export const StorageService = {
   },
 
   saveInventoryProduct(product: InventoryProduct): boolean {
+    if (product?.id) this.unmarkDeletedProductId(product.id);
     const products = this.getInventoryProducts();
 
     // Prevent saving duplicate Item ID
@@ -2645,8 +2903,9 @@ export const StorageService = {
   },
 
   deleteInventoryProduct(id: string): void {
-    const products = this.getInventoryProducts();
-    const remaining = products.filter((p) => p.id !== id);
+    this.recordDeletedProductId(id);
+    const products = readFromStorage<InventoryProduct[]>(STORAGE_KEYS.INVENTORY_PRODUCTS, []);
+    const remaining = (products || []).filter((p) => p.id !== id);
     writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, remaining);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
@@ -5567,8 +5826,61 @@ export const StorageService = {
     if (!pagesData || typeof pagesData !== 'object') return;
     let updated = false;
     let sectorUpdated = false;
+    if (Array.isArray(pagesData.deletedProductIds)) {
+      const merged = Array.from(
+        new Set(
+          [
+            ...this.getDeletedProductIds().map((s) => String(s).trim().toLowerCase()),
+            ...pagesData.deletedProductIds.map((s: any) => String(s || '').trim().toLowerCase()),
+          ].filter(Boolean)
+        )
+      ).slice(-500);
+      writeRawToStorage(STORAGE_KEYS.DELETED_PRODUCTS, merged);
+    }
+    if (Array.isArray(pagesData.deletedReceiptIds)) {
+      const merged = Array.from(
+        new Set(
+          [
+            ...this.getDeletedReceiptIds().map((s) => String(s).trim().toLowerCase()),
+            ...pagesData.deletedReceiptIds.map((s: any) => String(s || '').trim().toLowerCase()),
+          ].filter(Boolean)
+        )
+      ).slice(-500);
+      writeRawToStorage(STORAGE_KEYS.DELETED_RECEIPTS, merged);
+    }
+    if (Array.isArray(pagesData.deletedFacilityIds)) {
+      const merged = Array.from(
+        new Set(
+          [
+            ...this.getDeletedFacilityIds().map((s) => String(s).trim().toLowerCase()),
+            ...pagesData.deletedFacilityIds.map((s: any) => String(s || '').trim().toLowerCase()),
+          ].filter(Boolean)
+        )
+      ).slice(-500);
+      writeRawToStorage(STORAGE_KEYS.DELETED_FACILITIES, merged);
+    }
+    if (Array.isArray(pagesData.deletedFacilityUsageIds)) {
+      const merged = Array.from(
+        new Set(
+          [
+            ...this.getDeletedFacilityUsageIds().map((s) => String(s).trim().toLowerCase()),
+            ...pagesData.deletedFacilityUsageIds.map((s: any) => String(s || '').trim().toLowerCase()),
+          ].filter(Boolean)
+        )
+      ).slice(-500);
+      writeRawToStorage(STORAGE_KEYS.DELETED_FACILITY_USAGES, merged);
+    }
+
+    const delProdSet = new Set(this.getDeletedProductIds().map((x) => String(x || '').trim().toLowerCase()));
+    const delRecSet = new Set(this.getDeletedReceiptIds().map((x) => String(x || '').trim().toLowerCase()));
+    const delFacSet = new Set(this.getDeletedFacilityIds().map((x) => String(x || '').trim().toLowerCase()));
+    const delFacUsageSet = new Set(this.getDeletedFacilityUsageIds().map((x) => String(x || '').trim().toLowerCase()));
+
     if (Array.isArray(pagesData.inventoryProducts)) {
-      writeRawToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, pagesData.inventoryProducts);
+      writeRawToStorage(
+        STORAGE_KEYS.INVENTORY_PRODUCTS,
+        pagesData.inventoryProducts.filter((p: any) => p && p.id && !delProdSet.has(String(p.id).trim().toLowerCase()))
+      );
       updated = true;
     }
     if (Array.isArray(pagesData.productCategories)) {
@@ -5608,7 +5920,10 @@ export const StorageService = {
       updated = true;
     }
     if (Array.isArray(pagesData.receipts)) {
-      writeRawToStorage(STORAGE_KEYS.RECEIPTS, pagesData.receipts);
+      writeRawToStorage(
+        STORAGE_KEYS.RECEIPTS,
+        pagesData.receipts.filter((r: any) => r && r.id && !delRecSet.has(String(r.id).trim().toLowerCase()))
+      );
       updated = true;
     }
     if (Array.isArray(pagesData.customers)) {
@@ -5697,16 +6012,23 @@ export const StorageService = {
       updated = true;
     }
     if (Array.isArray(pagesData.hotelFacilities)) {
-      writeRawToStorage(STORAGE_KEYS.HOTEL_FACILITIES, pagesData.hotelFacilities);
+      writeRawToStorage(
+        STORAGE_KEYS.HOTEL_FACILITIES,
+        pagesData.hotelFacilities.filter((f: any) => f && f.id && !delFacSet.has(String(f.id).trim().toLowerCase()))
+      );
       updated = true;
     }
     if (Array.isArray(pagesData.facilityUsages)) {
-      writeRawToStorage(STORAGE_KEYS.FACILITY_USAGES, pagesData.facilityUsages);
+      writeRawToStorage(
+        STORAGE_KEYS.FACILITY_USAGES,
+        pagesData.facilityUsages.filter((u: any) => u && u.id && !delFacUsageSet.has(String(u.id).trim().toLowerCase()))
+      );
       updated = true;
     }
     if (updated && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_receipts_changed'));
       if (sectorUpdated) {
         window.dispatchEvent(new CustomEvent('brivu_sector_records_changed'));
       }
@@ -5718,6 +6040,7 @@ export const StorageService = {
     const payload: Record<string, any> = {};
     if (allowedPages.stock || allowedPages.sales || allowedPages.receipts) {
       payload.inventoryProducts = readFromStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, []);
+      payload.deletedProductIds = readFromStorage(STORAGE_KEYS.DELETED_PRODUCTS, []);
       payload.productCategories = readFromStorage(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
       payload.stockMovements = readFromStorage(STORAGE_KEYS.STOCK_MOVEMENTS, []);
     }
@@ -5750,6 +6073,12 @@ export const StorageService = {
     }
     if (allowedPages.sectorWorkspace) {
       payload.sectorRecords = readFromStorage(STORAGE_KEYS.SECTOR_RECORDS, []);
+    }
+    if (allowedPages.services || allowedPages.orders) {
+      payload.hotelFacilities = readFromStorage(STORAGE_KEYS.HOTEL_FACILITIES, []);
+      payload.deletedFacilityIds = readFromStorage(STORAGE_KEYS.DELETED_FACILITIES, []);
+      payload.facilityUsages = readFromStorage(STORAGE_KEYS.FACILITY_USAGES, []);
+      payload.deletedFacilityUsageIds = readFromStorage(STORAGE_KEYS.DELETED_FACILITY_USAGES, []);
     }
     if (allowedPages.workers) {
       payload.workers = readFromStorage(STORAGE_KEYS.WORKERS, []);
@@ -6001,25 +6330,57 @@ export const StorageService = {
     return writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, merged);
   },
 
+  getDeletedMenuCategoryIds(): string[] {
+    const raw = readFromStorage<string[]>(STORAGE_KEYS.DELETED_MENU_CATEGORIES, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
   deleteMenuCategory(id: string): boolean {
-    if (typeof window !== 'undefined') {
-      try {
-        const rawDeleted = window.localStorage.getItem('brivu_menu_cats_deleted_ids_v1');
-        const parsed = rawDeleted ? JSON.parse(rawDeleted) : [];
-        const nextSet = new Set(Array.isArray(parsed) ? parsed : []);
-        nextSet.add(id);
-        window.localStorage.setItem('brivu_menu_cats_deleted_ids_v1', JSON.stringify(Array.from(nextSet)));
-      } catch {}
+    const current = this.getDeletedMenuCategoryIds();
+    const nextSet = new Set(current.map((x) => String(x || '').trim()));
+    if (id) nextSet.add(String(id).trim());
+    writeToStorage(STORAGE_KEYS.DELETED_MENU_CATEGORIES, Array.from(nextSet).slice(-500));
+    const ok = writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, this.getMenuCategories().filter((c) => c.id !== id));
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
     }
-    return writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, this.getMenuCategories().filter((c) => c.id !== id));
+    return ok;
+  },
+
+  getDeletedMenuItemIds(): string[] {
+    const raw = readFromStorage<string[]>(STORAGE_KEYS.DELETED_MENU_ITEMS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  recordDeletedMenuItemId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedMenuItemIds().map((x) => String(x).trim().toLowerCase());
+    if (!current.includes(clean)) {
+      writeToStorage(STORAGE_KEYS.DELETED_MENU_ITEMS, [...current, clean].slice(-500));
+    }
+  },
+
+  unmarkDeletedMenuItemId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedMenuItemIds();
+    const next = current.filter((x) => String(x).trim().toLowerCase() !== clean);
+    if (next.length !== current.length) {
+      writeToStorage(STORAGE_KEYS.DELETED_MENU_ITEMS, next);
+    }
   },
 
   getMenuItems(): MenuItem[] {
     const raw = readFromStorage<MenuItem[]>(STORAGE_KEYS.MENU_ITEMS, []);
-    return Array.isArray(raw) ? raw : [];
+    const deletedSet = new Set(this.getDeletedMenuItemIds().map((x) => String(x || '').trim().toLowerCase()));
+    if (!Array.isArray(raw)) return [];
+    if (deletedSet.size === 0) return raw;
+    return raw.filter((m) => m && m.id && !deletedSet.has(String(m.id).trim().toLowerCase()));
   },
 
   saveMenuItem(item: MenuItem): boolean {
+    if (item?.id) this.unmarkDeletedMenuItemId(item.id);
     const list = this.getMenuItems();
     const idx = list.findIndex((m) => m.id === item.id);
     const next = idx >= 0 ? list.map((m) => (m.id === item.id ? item : m)) : [item, ...list];
@@ -6031,11 +6392,17 @@ export const StorageService = {
   },
 
   saveMenuItems(items: MenuItem[]): boolean {
-    return writeToStorage(STORAGE_KEYS.MENU_ITEMS, items);
+    const deletedSet = new Set(this.getDeletedMenuItemIds().map((x) => String(x || '').trim().toLowerCase()));
+    const filtered = (Array.isArray(items) ? items : []).filter(
+      (m) => m && m.id && !deletedSet.has(String(m.id).trim().toLowerCase())
+    );
+    return writeToStorage(STORAGE_KEYS.MENU_ITEMS, filtered);
   },
 
   deleteMenuItem(id: string): boolean {
-    const ok = writeToStorage(STORAGE_KEYS.MENU_ITEMS, this.getMenuItems().filter((m) => m.id !== id));
+    this.recordDeletedMenuItemId(id);
+    const raw = readFromStorage<MenuItem[]>(STORAGE_KEYS.MENU_ITEMS, []);
+    const ok = writeToStorage(STORAGE_KEYS.MENU_ITEMS, (raw || []).filter((m) => m.id !== id));
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
     }
@@ -6650,7 +7017,9 @@ export const StorageService = {
 
   getOrders(): BusinessOrder[] {
     const raw = readFromStorage<BusinessOrder[]>(STORAGE_KEYS.ORDERS, []);
-    return Array.isArray(raw) ? raw : [];
+    const list = Array.isArray(raw) ? raw : [];
+    const deletedSet = new Set(this.getDeletedOrderIds());
+    return deletedSet.size > 0 ? list.filter((o) => !deletedSet.has(o.id)) : list;
   },
 
   getDeletedOrderIds(): string[] {
@@ -6673,7 +7042,9 @@ export const StorageService = {
   },
 
   saveOrders(orders: BusinessOrder[]): boolean {
-    const ok = writeToStorage(STORAGE_KEYS.ORDERS, orders);
+    const deletedSet = new Set(this.getDeletedOrderIds());
+    const cleaned = deletedSet.size > 0 ? orders.filter((o) => !deletedSet.has(o.id)) : orders;
+    const ok = writeToStorage(STORAGE_KEYS.ORDERS, cleaned);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
     }
@@ -6703,8 +7074,10 @@ export const StorageService = {
     if (ok) {
       const deleted = this.getDeletedOrderIds();
       if (!deleted.includes(id)) {
-        writeToStorage(STORAGE_KEYS.DELETED_ORDERS, [...deleted, id].slice(-250));
+        writeToStorage(STORAGE_KEYS.DELETED_ORDERS, [...deleted, id].slice(-500));
       }
+      const nextNotifs = this.getOrderNotifications().filter((n) => n.orderId !== id);
+      writeToStorage(STORAGE_KEYS.ORDER_NOTIFICATIONS, nextNotifs);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
         window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
@@ -6713,12 +7086,44 @@ export const StorageService = {
     return ok;
   },
 
+  getDeletedFacilityIds(): string[] {
+    const raw = readFromStorage<string[]>(STORAGE_KEYS.DELETED_FACILITIES, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  recordDeletedFacilityId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedFacilityIds().map((x) => String(x).trim().toLowerCase());
+    if (!current.includes(clean)) {
+      writeToStorage(STORAGE_KEYS.DELETED_FACILITIES, [...current, clean].slice(-500));
+    }
+  },
+
+  unmarkDeletedFacilityId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedFacilityIds();
+    const next = current.filter((x) => String(x).trim().toLowerCase() !== clean);
+    if (next.length !== current.length) {
+      writeToStorage(STORAGE_KEYS.DELETED_FACILITIES, next);
+    }
+  },
+
   getHotelFacilities(): HotelFacility[] {
-    return readFromStorage<HotelFacility[]>(STORAGE_KEYS.HOTEL_FACILITIES, []);
+    const raw = readFromStorage<HotelFacility[]>(STORAGE_KEYS.HOTEL_FACILITIES, []);
+    const deletedSet = new Set(this.getDeletedFacilityIds().map((x) => String(x || '').trim().toLowerCase()));
+    if (!Array.isArray(raw)) return [];
+    if (deletedSet.size === 0) return raw;
+    return raw.filter((f) => f && f.id && !deletedSet.has(String(f.id).trim().toLowerCase()));
   },
 
   saveHotelFacilities(facilities: HotelFacility[]): boolean {
-    const ok = writeToStorage(STORAGE_KEYS.HOTEL_FACILITIES, facilities);
+    const deletedSet = new Set(this.getDeletedFacilityIds().map((x) => String(x || '').trim().toLowerCase()));
+    const filtered = (Array.isArray(facilities) ? facilities : []).filter(
+      (f) => f && f.id && !deletedSet.has(String(f.id).trim().toLowerCase())
+    );
+    const ok = writeToStorage(STORAGE_KEYS.HOTEL_FACILITIES, filtered);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
@@ -6727,6 +7132,7 @@ export const StorageService = {
   },
 
   saveHotelFacility(facility: HotelFacility): boolean {
+    if (facility?.id) this.unmarkDeletedFacilityId(facility.id);
     const all = this.getHotelFacilities();
     const idx = all.findIndex((f) => f.id === facility.id);
     const next = idx >= 0
@@ -6736,18 +7142,56 @@ export const StorageService = {
   },
 
   deleteHotelFacility(id: string): boolean {
-    const next = this.getHotelFacilities().filter((f) => f.id !== id);
-    return this.saveHotelFacilities(next);
+    this.recordDeletedFacilityId(id);
+    const raw = readFromStorage<HotelFacility[]>(STORAGE_KEYS.HOTEL_FACILITIES, []);
+    const next = (raw || []).filter((f) => f.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.HOTEL_FACILITIES, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  getDeletedFacilityUsageIds(): string[] {
+    const raw = readFromStorage<string[]>(STORAGE_KEYS.DELETED_FACILITY_USAGES, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  recordDeletedFacilityUsageId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedFacilityUsageIds().map((x) => String(x).trim().toLowerCase());
+    if (!current.includes(clean)) {
+      writeToStorage(STORAGE_KEYS.DELETED_FACILITY_USAGES, [...current, clean].slice(-500));
+    }
+  },
+
+  unmarkDeletedFacilityUsageId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedFacilityUsageIds();
+    const next = current.filter((x) => String(x).trim().toLowerCase() !== clean);
+    if (next.length !== current.length) {
+      writeToStorage(STORAGE_KEYS.DELETED_FACILITY_USAGES, next);
+    }
   },
 
   getFacilityUsages(): FacilityUsageRecord[] {
-    return readFromStorage<FacilityUsageRecord[]>(STORAGE_KEYS.FACILITY_USAGES, []);
+    const raw = readFromStorage<FacilityUsageRecord[]>(STORAGE_KEYS.FACILITY_USAGES, []);
+    const deletedSet = new Set(this.getDeletedFacilityUsageIds().map((x) => String(x || '').trim().toLowerCase()));
+    if (!Array.isArray(raw)) return [];
+    if (deletedSet.size === 0) return raw;
+    return raw.filter((u) => u && u.id && !deletedSet.has(String(u.id).trim().toLowerCase()));
   },
 
   saveFacilityUsages(usages: FacilityUsageRecord[]): boolean {
-    const sorted = [...usages].sort(
-      (a, b) => new Date(b.usedAt || b.createdAt || 0).getTime() - new Date(a.usedAt || a.createdAt || 0).getTime()
-    );
+    const deletedSet = new Set(this.getDeletedFacilityUsageIds().map((x) => String(x || '').trim().toLowerCase()));
+    const sorted = (Array.isArray(usages) ? usages : [])
+      .filter((u) => u && u.id && !deletedSet.has(String(u.id).trim().toLowerCase()))
+      .sort(
+        (a, b) => new Date(b.usedAt || b.createdAt || 0).getTime() - new Date(a.usedAt || a.createdAt || 0).getTime()
+      );
     const ok = writeToStorage(STORAGE_KEYS.FACILITY_USAGES, sorted);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
@@ -6757,6 +7201,7 @@ export const StorageService = {
   },
 
   saveFacilityUsage(usage: FacilityUsageRecord): boolean {
+    if (usage?.id) this.unmarkDeletedFacilityUsageId(usage.id);
     const all = this.getFacilityUsages();
     const idx = all.findIndex((u) => u.id === usage.id);
     const next = idx >= 0
@@ -6766,8 +7211,15 @@ export const StorageService = {
   },
 
   deleteFacilityUsage(id: string): boolean {
-    const next = this.getFacilityUsages().filter((u) => u.id !== id);
-    return this.saveFacilityUsages(next);
+    this.recordDeletedFacilityUsageId(id);
+    const raw = readFromStorage<FacilityUsageRecord[]>(STORAGE_KEYS.FACILITY_USAGES, []);
+    const next = (raw || []).filter((u) => u.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.FACILITY_USAGES, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
   },
 
   isAdminEmail(email?: string | null): boolean {
@@ -6778,6 +7230,7 @@ export const StorageService = {
     try {
       const authUser = this.getAuthUser();
       if (isAdminLifetimeEmail(authUser?.email)) return true;
+      if (isAdminLifetimeEmail(authUser?.businessOwnerEmail)) return true;
 
       const authSession = this.getAuthSession();
       if (isAdminLifetimeEmail(authSession?.userEmail)) return true;
@@ -6890,6 +7343,62 @@ export const StorageService = {
     return cleared;
   },
 
+  applyOwnerSubscriptionForWorker(ownerSubscription?: any, ownerTrialInfo?: any): void {
+    try {
+      if (ownerTrialInfo?.trialStartedAt && typeof ownerTrialInfo.trialStartedAt === 'string') {
+        localStorage.setItem(STORAGE_KEYS.INSTALL_DATE, ownerTrialInfo.trialStartedAt);
+      }
+      if (this.isCurrentUserAdmin()) {
+        const adminSub: UserSubscription = {
+          tierId: 'enterprise',
+          planId: '1-year',
+          planName: 'Enterprise (Lifetime Admin)',
+          status: 'active',
+          price: 0,
+          formattedPrice: '$0',
+          startDate: new Date(0).toISOString(),
+          expiresAt: '2099-12-31T23:59:59.000Z',
+        };
+        this.saveSubscription(adminSub);
+        return;
+      }
+      const subData = ownerSubscription && typeof ownerSubscription === 'object' ? ownerSubscription : null;
+      const tier = normalizeSubscriptionTier(
+        subData?.tierId || subData?.tier || subData?.planName || ownerTrialInfo?.subscriptionTier
+      );
+      const isSubscribed = Boolean(
+        (subData && (subData.status === 'active' || subData.isSubscribed === true)) ||
+        ownerTrialInfo?.isSubscribed
+      );
+      if (isSubscribed && tier !== ('free' as any)) {
+        const expiresAt =
+          subData?.expiresAt ||
+          subData?.expires_at ||
+          ownerTrialInfo?.subscriptionExpiresAt ||
+          new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+        const notExpired = new Date(expiresAt).getTime() > Date.now();
+        if (notExpired) {
+          const normalizedSub: UserSubscription = {
+            tierId: tier,
+            planId: subData?.planId || subData?.plan_id || '1-month',
+            planName:
+              subData?.planName ||
+              subData?.plan_name ||
+              (tier === 'enterprise' ? 'Brivu Enterprise' : tier === 'growth' ? 'Brivu Growth' : 'Brivu Basic'),
+            status: 'active',
+            price: Number(subData?.price || 0),
+            formattedPrice: String(subData?.formattedPrice || subData?.formatted_price || '$0'),
+            startDate: subData?.startDate || subData?.start_date || new Date().toISOString(),
+            expiresAt,
+          };
+          this.saveSubscription(normalizedSub);
+          return;
+        }
+      }
+      this.clearSubscription();
+    } catch {}
+  },
+
   // --- APP LOCK & INTRUDER SECURITY ---
   getAppLockConfig(): AppLockConfig | null {
     return readFromStorage<AppLockConfig | null>(STORAGE_KEYS.APP_LOCK, null);
@@ -6991,8 +7500,8 @@ export const StorageService = {
     return config;
   },
 
-  syncReceiptToCloudflare(_receipt: Receipt): void {
-    // Receipts, invoices, and quotations are saved strictly in localStorage (and optional Google Drive backup).
+  syncReceiptToCloudflare(receipt: Receipt): void {
+    CloudflareService.saveSingleReceipt(receipt).catch(() => {});
   },
 
   // --- FREE TRIAL, GRACE PERIOD, AND PURGE LIFE CYCLE ---
@@ -7439,6 +7948,9 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.EVENTS_QR, []);
     writeToStorage(STORAGE_KEYS.ROOMS_QR, []);
     writeToStorage(STORAGE_KEYS.DELETED_RECEIPTS, []);
+    writeToStorage(STORAGE_KEYS.DELETED_PRODUCTS, []);
+    writeToStorage(STORAGE_KEYS.DELETED_EVENTS_QR, []);
+    writeToStorage(STORAGE_KEYS.DELETED_ROOMS, []);
     writeToStorage(STORAGE_KEYS.GUEST_VISITS, []);
     writeToStorage(STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS, []);
     writeToStorage(STORAGE_KEYS.GUEST_AMENITIES, []);
@@ -7449,12 +7961,16 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.BRANCHES, []);
     writeToStorage(STORAGE_KEYS.DEPARTMENTS, []);
     writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, []);
+    writeToStorage(STORAGE_KEYS.DELETED_MENU_CATEGORIES, []);
     writeToStorage(STORAGE_KEYS.MENU_ITEMS, []);
+    writeToStorage(STORAGE_KEYS.DELETED_MENU_ITEMS, []);
     writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, []);
     writeToStorage(STORAGE_KEYS.ORDER_NOTIFICATIONS, []);
     writeToStorage(STORAGE_KEYS.OFFLINE_ORDER_QUEUE, []);
     writeToStorage(STORAGE_KEYS.HOTEL_FACILITIES, []);
+    writeToStorage(STORAGE_KEYS.DELETED_FACILITIES, []);
     writeToStorage(STORAGE_KEYS.FACILITY_USAGES, []);
+    writeToStorage(STORAGE_KEYS.DELETED_FACILITY_USAGES, []);
   },
 
   /**
@@ -7501,9 +8017,6 @@ export const StorageService = {
     // User signed in: update active auth metadata while preserving ALL localStorage receipts/invoices/quotations/inventory
     localStorage.setItem(STORAGE_KEYS.ACTIVE_WORKSPACE_USER, cleanNewEmail);
     writeToStorage(STORAGE_KEYS.BRIVU_USER_ID, cleanNewEmail);
-    try {
-      localStorage.removeItem('brivu_menu_cats_deleted_ids_v1');
-    } catch {}
 
     const cf = this.getCloudflareConfig();
     cf.apiKey = cleanNewEmail;

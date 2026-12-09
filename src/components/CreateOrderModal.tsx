@@ -195,6 +195,14 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     [isOpen]
   );
 
+  const availableBusinessRooms: BusinessRoom[] = useMemo(
+    () =>
+      businessRooms.filter(
+        (r) => r.isAvailable !== false || (Boolean(editingOrder) && editingOrder?.roomBooking?.roomId === r.id)
+      ),
+    [businessRooms, editingOrder]
+  );
+
   const [orderKind, setOrderKind] = useState<OrderKind>('menu');
   const [orderType, setOrderType] = useState<OrderType>(() =>
     editingOrder?.orderType === 'room_service'
@@ -394,10 +402,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       setCustomerName('');
       setCustomerPhone('');
       setTableNumber('');
-      setRoomNumber(initialRoom?.roomNumber || '');
-      setSelectedRoomId(initialRoom?.id || businessRooms[0]?.id || '');
+      const firstAvailRoom = initialRoom || (targetKind === 'room' ? availableBusinessRooms[0] : undefined);
+      setRoomNumber(firstAvailRoom?.roomNumber || '');
+      setSelectedRoomId(firstAvailRoom?.id || '');
       setStayType('overnight');
-      const dDates = defaultDatesForStay('overnight', initialRoom?.shortStayDurationHours);
+      const dDates = defaultDatesForStay('overnight', firstAvailRoom?.shortStayDurationHours);
       setCheckInAt(dDates.checkIn);
       setExpectedCheckoutAt(dDates.expectedOut);
       setCustomRoomRate('');
@@ -903,9 +912,18 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   onClick={() => {
                     setOrderKind('room');
                     setOrderType('room_booking');
-                    if (!selectedRoomId && businessRooms.length > 0) {
-                      setSelectedRoomId(businessRooms[0].id);
-                      setRoomNumber(businessRooms[0].roomNumber);
+                    setLines((prev) => prev.filter((l) => l.isRoomCharge));
+                    setItemSearch('');
+                    const firstAvailable = availableBusinessRooms[0];
+                    if (
+                      (!selectedRoomId || !availableBusinessRooms.some((r) => r.id === selectedRoomId)) &&
+                      firstAvailable
+                    ) {
+                      setSelectedRoomId(firstAvailable.id);
+                      setRoomNumber(firstAvailable.roomNumber);
+                    } else if (!firstAvailable) {
+                      setSelectedRoomId('');
+                      setRoomNumber('');
                     }
                     setFormError(null);
                   }}
@@ -996,15 +1014,14 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 )}
               </div>
 
-              {businessRooms.length > 0 ? (
+              {availableBusinessRooms.length > 0 ? (
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-40 overflow-y-auto pr-0.5">
-                  {businessRooms.map((r) => {
+                  {availableBusinessRooms.map((r) => {
                     const active = selectedRoomId === r.id;
                     return (
                       <button
                         key={r.id}
                         type="button"
-                        disabled={r.isAvailable === false}
                         onClick={() => {
                           setSelectedRoomId(r.id);
                           setRoomNumber(r.roomNumber);
@@ -1013,7 +1030,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           setExpectedCheckoutAt(d.expectedOut);
                           setCustomRoomRate('');
                         }}
-                        className={`p-2.5 rounded-xl border text-left transition cursor-pointer disabled:opacity-40 ${
+                        className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
                           active
                             ? 'bg-emerald-50 dark:bg-emerald-950/50 border-[#0E6A33] ring-1 ring-[#0E6A33]'
                             : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
@@ -1035,8 +1052,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   })}
                 </div>
               ) : (
-                <div>
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                <div className="space-y-1.5">
+                  {businessRooms.length > 0 && (
+                    <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                      No registered rooms are currently marked Available — enter a room number manually below.
+                    </p>
+                  )}
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
                     Room Number <span className="text-rose-500">*</span>
                   </label>
                   <input
@@ -1282,11 +1304,12 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             </div>
           </div>
 
-          {/* 3. Add Items (Menu Catalog + Stock Products + Custom) */}
+          {/* 3. Add Items (Menu Catalog + Stock Products + Custom) — hidden for Room bookings */}
+          {orderKind !== 'room' && (
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                {orderKind === 'room' ? '3. Optional Extra Room Charges / Menu Items' : '3. Order Items Builder'}
+                3. Order Items Builder
               </span>
               <button
                 type="button"
@@ -1594,12 +1617,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* 4. Selected Order Items Cart */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                4. Selected Items ({lines.length})
+                {orderKind === 'room' ? '3. Room Booking Summary' : `4. Selected Items (${lines.length})`}
               </span>
               {lines.length > 0 && (
                 <span className="text-xs font-bold text-slate-700 dark:text-slate-200 tabular-nums">
@@ -1610,7 +1634,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
             {lines.length === 0 ? (
               <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
-                Select dishes/drinks from Menu Catalog, Stock, or add a Custom item above.
+                {orderKind === 'room'
+                  ? 'Select an available room and stay schedule above to calculate the booking total.'
+                  : 'Select dishes/drinks from Menu Catalog, Stock, or add a Custom item above.'}
               </div>
             ) : (
               <div className="space-y-2">

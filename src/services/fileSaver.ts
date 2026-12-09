@@ -241,7 +241,7 @@ export async function saveFile(options: SaveFileOptions): Promise<SaveFileResult
         /\.(png|jpg|jpeg|webp|svg)$/i.test(filename);
       const destType: 'documents' | 'photos' = isPhoto ? 'photos' : 'documents';
       const autoCloudSync = StorageService.getEntitlements().autoCloudSync;
-      const targetR2Folder = folder || (autoCloudSync ? (isPhoto ? 'photos' : 'documents') : undefined);
+      const targetR2Folder = folder && isPhoto ? folder : (autoCloudSync && isPhoto ? 'photos' : undefined);
 
       // 2. Primary native storage route: Save directly to Android phone storage via MediaStore API
       try {
@@ -367,13 +367,14 @@ export async function saveFile(options: SaveFileOptions): Promise<SaveFileResult
       destination === 'photos' ||
       mimeType.startsWith('image/') ||
       /\.(png|jpg|jpeg|webp|svg)$/i.test(filename);
-    const webTargetFolder = folder || (StorageService.getEntitlements().autoCloudSync ? (isWebPhoto ? 'photos' : 'documents') : undefined);
+    const webTargetFolder = folder && isWebPhoto ? folder : (StorageService.getEntitlements().autoCloudSync && isWebPhoto ? 'photos' : undefined);
     return attachCloudflareUpload(webRes, data, filename, mimeType, webTargetFolder);
   }
 }
 
 /**
  * Convenience helper to export a jsPDF document directly to native phone storage (MediaStore) or web download.
+ * PDFs are strictly generated on demand locally and never uploaded to Cloudflare R2.
  */
 export async function saveJsPdf(
   doc: jsPDF,
@@ -382,7 +383,6 @@ export async function saveJsPdf(
   options?: { openShareSheet?: boolean; folder?: string }
 ): Promise<SaveFileResult> {
   const arrayBuffer = doc.output('arraybuffer');
-  const targetFolder = options?.folder;
   if (Capacitor.isNativePlatform()) {
     return saveFile({
       data: arrayBuffer,
@@ -391,17 +391,15 @@ export async function saveJsPdf(
       title: title || filename,
       openShareSheet: options?.openShareSheet || false,
       destination: 'documents',
-      folder: targetFolder,
     });
   } else {
     doc.save(filename);
-    const baseResult: SaveFileResult = {
+    return {
       success: true,
       filename,
       folder: 'Documents/Brivu',
       message: `Saved to your phone's Documents/Brivu folder!`,
     };
-    return attachCloudflareUpload(baseResult, arrayBuffer, filename, 'application/pdf', targetFolder);
   }
 }
 

@@ -714,7 +714,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
               <div className="flex items-center gap-2">
                 <h1 className="text-xl sm:text-2xl font-black tracking-tight">Rooms</h1>
                 <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-white/20 text-white border border-white/25">
-                  {rooms.length}/{MAX_ROOMS} Max
+                  {rooms.length} Rooms
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-emerald-100/90 font-medium mt-0.5 leading-snug">
@@ -757,7 +757,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                 }`}
               >
                 <Plus className="w-4 h-4" />
-                <span>{rooms.length >= MAX_ROOMS ? `Limit Reached (${MAX_ROOMS}/${MAX_ROOMS})` : 'Add Room'}</span>
+                <span>{rooms.length >= MAX_ROOMS ? 'Limit Reached' : 'Add Room'}</span>
               </button>
             )}
           </div>
@@ -811,7 +811,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
         <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Select Room ({rooms.length}/{MAX_ROOMS})
+              Select Room ({rooms.length})
             </span>
             {canUploadQr && (
               <button
@@ -825,7 +825,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                 }`}
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{rooms.length >= MAX_ROOMS ? `Limit (${MAX_ROOMS}/${MAX_ROOMS})` : 'Add Room'}</span>
+                <span>{rooms.length >= MAX_ROOMS ? 'Limit Reached' : 'Add Room'}</span>
               </button>
             )}
           </div>
@@ -1117,7 +1117,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
                 <BedDouble className="w-4 h-4 text-emerald-600" />
-                <span>Your Rooms ({rooms.length}/{MAX_ROOMS} · {totalUsedRoomPhotos}/{maxRoomPhotos} photos)</span>
+                <span>Your Rooms ({rooms.length} · {totalUsedRoomPhotos}/{maxRoomPhotos} photos)</span>
               </h3>
               {canUploadQr && (
                 <button
@@ -1131,7 +1131,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                   }`}
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{rooms.length >= MAX_ROOMS ? `Limit (${MAX_ROOMS}/${MAX_ROOMS})` : 'Add Room'}</span>
+                  <span>{rooms.length >= MAX_ROOMS ? 'Limit Reached' : 'Add Room'}</span>
                 </button>
               )}
             </div>

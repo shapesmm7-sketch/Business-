@@ -107,10 +107,10 @@ export function formatKampalaTimestamp(iso?: string | null): string {
       hour12: false,
     }).formatToParts(d);
     const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
-    return `${get('day')} ${get('month')} ${get('year')}, ${get('hour')}:${get('minute')} EAT`;
+    return `${get('day')} ${get('month')} ${get('year')}, ${get('hour')}:${get('minute')}`;
   } catch {
     const shifted = new Date(d.getTime() + KAMPALA_UTC_OFFSET_MS);
-    return `${shifted.toISOString().slice(0, 16).replace('T', ' ')} EAT`;
+    return `${shifted.toISOString().slice(0, 16).replace('T', ' ')}`;
   }
 }
 
