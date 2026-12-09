@@ -51,6 +51,7 @@ import {
 import { ForwardOrderModal } from './ForwardOrderModal';
 import { PhoneInputField } from './PhoneInputField';
 import { ThermalPrinterSetupModal } from './BluetoothPrinterSettings';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 interface OrderDetailModalProps {
   order: BusinessOrder | null;
@@ -437,6 +438,8 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     }
   };
 
+  const [showConfirmDelete, setShowConfirmDelete] = useState<boolean>(false);
+
   const executeDeleteOrder = async () => {
     if (!canDeleteOrder || isBusy) return;
     setActionError(null);
@@ -457,17 +460,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   const handleDeleteOrder = () => {
     if (!canDeleteOrder || isBusy) return;
-    if (showConfirm) {
-      showConfirm(
-        'Delete Order',
-        `Are you sure you want to permanently delete order #${order.orderNumber}?`,
-        () => {
-          void executeDeleteOrder();
-        }
-      );
-      return;
-    }
-    void executeDeleteOrder();
+    setShowConfirmDelete(true);
   };
 
   const handlePrintTicket = async () => {
@@ -1439,6 +1432,14 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             showToast(res.message);
           }
         }}
+      />
+
+      <ConfirmDeleteModal
+        isOpen={showConfirmDelete}
+        title="Delete Order"
+        message={`Are you sure you want to permanently delete order #${order.orderNumber}?`}
+        onConfirm={() => void executeDeleteOrder()}
+        onClose={() => setShowConfirmDelete(false)}
       />
     </div>
   );
