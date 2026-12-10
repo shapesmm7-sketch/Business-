@@ -4271,6 +4271,157 @@ export default {
       );
     }
 
+    // 2b. Live USD Exchange Rates proxy (/api/exchange-rates)
+    if (url.pathname === '/api/exchange-rates' && request.method === 'GET') {
+      try {
+        const forceRefresh = url.searchParams.get('refresh') === '1';
+        const cacheKey = 'live_usd_exchange_rates_v2';
+        if (!forceRefresh) {
+          const cached = getCachedQuery(cacheKey);
+          if (cached) {
+            return new Response(JSON.stringify({ ok: true, cached: true, ...cached }), {
+              status: 200,
+              headers: {
+                ...CORS_HEADERS,
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store',
+              },
+            });
+          }
+        }
+
+        const normalizeRateMap = (raw: Record<string, unknown>): Record<string, number> => {
+          const out: Record<string, number> = { USD: 1 };
+          for (const [k, v] of Object.entries(raw)) {
+            const num = Number(v);
+            if (/^[a-zA-Z]{2,5}$/.test(k) && Number.isFinite(num) && num > 0) {
+              out[k.toUpperCase()] = num;
+            }
+          }
+          out.USD = 1;
+          return out;
+        };
+
+        let resultPayload: {
+          base: 'USD';
+          rates: Record<string, number>;
+          updatedAt: number;
+          source: 'live';
+          provider: string;
+        } | null = null;
+
+        // Provider 1 & 2: frequently updated market rates (currency-api mirrors)
+        const currencyApiMirrors = [
+          {
+            url: 'https://latest.currency-api.pages.dev/v1/currencies/usd.json',
+            provider: 'currency-api-pages',
+          },
+          {
+            url: 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json',
+            provider: 'currency-api-cdn',
+          },
+        ];
+
+        for (const mirror of currencyApiMirrors) {
+          try {
+            const ctrl = new AbortController();
+            const t = setTimeout(() => ctrl.abort(), 5000);
+            try {
+              const res = await fetch(mirror.url, {
+                signal: ctrl.signal,
+                headers: { Accept: 'application/json' },
+              });
+              if (res.ok) {
+                const json: any = await res.json();
+                if (json && json.usd && typeof json.usd === 'object') {
+                  const rates = normalizeRateMap(json.usd);
+                  if (Object.keys(rates).length > 10) {
+                    resultPayload = {
+                      base: 'USD',
+                      rates,
+                      updatedAt: Date.now(),
+                      source: 'live',
+                      provider: mirror.provider,
+                    };
+                    break;
+                  }
+                }
+              }
+            } finally {
+              clearTimeout(t);
+            }
+          } catch {}
+        }
+
+        // Provider 3: open.er-api.com fallback
+        if (!resultPayload) {
+          try {
+            const ctrl = new AbortController();
+            const t = setTimeout(() => ctrl.abort(), 5000);
+            try {
+              const res = await fetch('https://open.er-api.com/v6/latest/USD', {
+                signal: ctrl.signal,
+                headers: { Accept: 'application/json' },
+              });
+              if (res.ok) {
+                const json: any = await res.json();
+                if (json && json.result === 'success' && json.rates && typeof json.rates === 'object') {
+                  const rates = normalizeRateMap(json.rates);
+                  if (Object.keys(rates).length > 10) {
+                    resultPayload = {
+                      base: 'USD',
+                      rates,
+                      updatedAt: Date.now(),
+                      source: 'live',
+                      provider: 'open.er-api.com',
+                    };
+                  }
+                }
+              }
+            } finally {
+              clearTimeout(t);
+            }
+          } catch {}
+        }
+
+        if (!resultPayload) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Live exchange rate providers unavailable.' }),
+            {
+              status: 503,
+              headers: {
+                ...CORS_HEADERS,
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store',
+              },
+            }
+          );
+        }
+
+        setCachedQuery(cacheKey, resultPayload, 300);
+        return new Response(JSON.stringify({ ok: true, ...resultPayload }), {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+          },
+        });
+      } catch {
+        return new Response(
+          JSON.stringify({ ok: false, error: 'Failed to load live exchange rates.' }),
+          {
+            status: 500,
+            headers: {
+              ...CORS_HEADERS,
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+            },
+          }
+        );
+      }
+    }
+
     // Optimized D1 Products API GET (/api/products)
     if (url.pathname === '/api/products' && request.method === 'GET') {
       try {
@@ -4632,12 +4783,19 @@ export default {
         }
 
         if (session.isWorkerSession && session.workerId && session.businessOwnerEmail) {
-          const staffRow: any = await db
-            .prepare('SELECT * FROM staff_directory WHERE id = ? AND LOWER(user_email) = ? LIMIT 1')
-            .bind(session.workerId, session.businessOwnerEmail)
-            .first()
-            .catch(() => null);
-          const worker = staffRow ? parseWorkerRow(staffRow) : null;
+          const [staffRow, bizTypeRow]: any[] = await Promise.all([
+            db
+              .prepare('SELECT * FROM staff_directory WHERE id = ? AND LOWER(user_email) = ? LIMIT 1')
+              .bind(session.workerId, session.businessOwnerEmail)
+              .first()
+              .catch(() => null),
+            db
+              .prepare('SELECT business_type FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+              .bind(session.businessOwnerEmail)
+              .first()
+              .catch(() => null),
+          ]);
+          const worker = staffRow ? parseWorkerRow(staffRow, bizTypeRow?.business_type) : null;
           if (!worker || worker.isActive === false) {
             return new Response(
               JSON.stringify({ ok: false, authenticated: false, error: 'Worker account has been deactivated.' }),
@@ -5222,7 +5380,13 @@ export default {
 
         if (staffMatches.length === 1) {
           const staffRow = staffMatches[0];
-          const worker = parseWorkerRow(staffRow);
+          const staffOwnerEmail = String(staffRow.user_email || '').toLowerCase().trim();
+          const bizRow: any = await db
+            .prepare('SELECT * FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+            .bind(staffOwnerEmail)
+            .first()
+            .catch(() => null);
+          const worker = parseWorkerRow(staffRow, bizRow?.business_type);
           if (worker.isActive === false) {
             return new Response(
               JSON.stringify({
@@ -5250,7 +5414,7 @@ export default {
           }
 
           if (workerCredentialOk) {
-            const ownerEmail = String(staffRow.user_email || '').toLowerCase().trim();
+            const ownerEmail = staffOwnerEmail;
             const rawSessionToken = generateSecureToken(32);
             const tokenHash = await sha256Hex(rawSessionToken);
             const nowMs = Date.now();
@@ -5286,12 +5450,6 @@ export default {
               .bind(nowIso, nowIso, worker.id, ownerEmail)
               .run()
               .catch(() => {});
-
-            const bizRow: any = await db
-              .prepare('SELECT * FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
-              .bind(ownerEmail)
-              .first()
-              .catch(() => null);
 
             const ownerSub = await buildOwnerSubscriptionPayload(db, ownerEmail).catch(() => null);
             const workerUserPayload = {
@@ -8204,31 +8362,58 @@ export default {
           const staffList = Array.isArray(backupData.staff)
             ? backupData.staff
             : (Array.isArray(backupData.workers) ? backupData.workers : []);
-          const existingStaffCredMap = new Map<string, { hasPw: boolean; hasPin: boolean }>();
+          const existingStaffMap = new Map<string, { hasPw: boolean; hasPin: boolean; prevWorker?: any }>();
           if (staffList.length > 0) {
             try {
               const existingStaffRows: any = await db
-                .prepare('SELECT id, password_hash, pin_hash FROM staff_directory WHERE LOWER(user_email) = ?')
+                .prepare('SELECT * FROM staff_directory WHERE LOWER(user_email) = ?')
                 .bind(userEmail)
                 .all();
               for (const row of (existingStaffRows?.results || [])) {
                 if (row?.id) {
-                  existingStaffCredMap.set(String(row.id), {
+                  existingStaffMap.set(String(row.id), {
                     hasPw: Boolean(row.password_hash),
                     hasPin: Boolean(row.pin_hash),
+                    prevWorker: parseWorkerRow(row),
                   });
                 }
               }
             } catch {}
           }
+          const hasObjKeys = (v: any) => Boolean(v && typeof v === 'object' && Object.keys(v).length > 0);
           for (const s of staffList) {
             if (s && (s.id || s.name)) {
               const staffId = s.id || `staff_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-              const prevCred = existingStaffCredMap.get(String(staffId));
+              const prevInfo = existingStaffMap.get(String(staffId));
+              const prevW = prevInfo?.prevWorker;
+              const resolvedOrderPerms = hasObjKeys(s.orderPermissions)
+                ? s.orderPermissions
+                : hasObjKeys(prevW?.orderPermissions)
+                ? prevW.orderPermissions
+                : undefined;
+              const resolvedGuestPerms = hasObjKeys(s.guestPermissions)
+                ? s.guestPermissions
+                : hasObjKeys(prevW?.guestPermissions)
+                ? prevW.guestPermissions
+                : undefined;
+              const resolvedAllowedPages = hasObjKeys(s.allowedPages)
+                ? s.allowedPages
+                : hasObjKeys(prevW?.allowedPages)
+                ? prevW.allowedPages
+                : undefined;
+              const resolvedQrPerms = hasObjKeys(s.qrPermissions)
+                ? s.qrPermissions
+                : hasObjKeys(prevW?.qrPermissions)
+                ? prevW.qrPermissions
+                : undefined;
               const safeWorkerDoc = {
                 ...s,
-                passwordConfigured: Boolean(s.passwordConfigured || prevCred?.hasPw),
-                hasPinConfigured: Boolean(s.hasPinConfigured || prevCred?.hasPin),
+                ...(resolvedOrderPerms ? { orderPermissions: resolvedOrderPerms } : {}),
+                ...(resolvedGuestPerms ? { guestPermissions: resolvedGuestPerms } : {}),
+                ...(resolvedAllowedPages ? { allowedPages: resolvedAllowedPages } : {}),
+                ...(resolvedQrPerms ? { qrPermissions: resolvedQrPerms } : {}),
+                passwordConfigured: Boolean(s.passwordConfigured || prevInfo?.hasPw),
+                hasPinConfigured: Boolean(s.hasPinConfigured || prevInfo?.hasPin),
               };
               batchStatements.push(
                 db.prepare(`
@@ -8251,8 +8436,8 @@ export default {
                     department_ids_json = excluded.department_ids_json,
                     default_attendant_id = excluded.default_attendant_id,
                     default_attendant_name = excluded.default_attendant_name,
-                    order_permissions_json = excluded.order_permissions_json,
-                    guest_permissions_json = excluded.guest_permissions_json,
+                    order_permissions_json = COALESCE(excluded.order_permissions_json, staff_directory.order_permissions_json),
+                    guest_permissions_json = COALESCE(excluded.guest_permissions_json, staff_directory.guest_permissions_json),
                     is_attendant = excluded.is_attendant,
                     worker_json = excluded.worker_json,
                     updated_at = excluded.updated_at
@@ -8271,8 +8456,8 @@ export default {
                   JSON.stringify(s.departmentIds || []),
                   s.defaultAttendantId || null,
                   s.defaultAttendantName || null,
-                  JSON.stringify(s.orderPermissions || {}),
-                  JSON.stringify(s.guestPermissions || {}),
+                  resolvedOrderPerms ? JSON.stringify(resolvedOrderPerms) : null,
+                  resolvedGuestPerms ? JSON.stringify(resolvedGuestPerms) : null,
                   s.isAttendant ? 1 : 0,
                   JSON.stringify(safeWorkerDoc),
                   now

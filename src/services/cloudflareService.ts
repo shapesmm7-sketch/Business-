@@ -2568,6 +2568,7 @@ export const CloudflareService = {
     expired?: boolean;
     offline?: boolean;
     user?: BrivuUser;
+    worker?: BusinessWorker;
     ownerSubscription?: any;
     ownerTrialInfo?: any;
     sessionId?: string;
@@ -2610,6 +2611,7 @@ export const CloudflareService = {
         return {
           valid: true,
           user: parsed.data.user as BrivuUser,
+          worker: parsed.data.worker as BusinessWorker | undefined,
           ownerSubscription: parsed.data.ownerSubscription,
           ownerTrialInfo: parsed.data.ownerTrialInfo,
           sessionId: parsed.data.sessionId ? String(parsed.data.sessionId) : undefined,

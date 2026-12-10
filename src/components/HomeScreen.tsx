@@ -129,12 +129,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       }
     } else if (spec.target.type === 'qr') {
       const qrCategory = spec.target.category;
-      const label = !hasCustomType && spec.id === 'btn-home-shortcut-events'
-        ? (t('events', lang) || 'Events')
-        : spec.label;
+      if (qrCategory === 'events' || spec.id === 'btn-home-shortcut-events') {
+        return;
+      }
       extraProductShortcuts.push({
         id: spec.id,
-        label,
+        label: spec.label,
         iconKind: spec.iconKind,
         onClick: () => openQrCategory(qrCategory),
       });

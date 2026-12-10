@@ -218,7 +218,11 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
       setNotifications(StorageService.getOrderNotifications());
     };
     const handleOpenCreateOrder = () => {
-      if (!effectiveIsOwner && !StorageService.hasWorkerOrderPermission(activeOperator, 'createOrders')) {
+      const latestCtx = StorageService.getActiveActorContext();
+      const canCreate = latestCtx.isOwner
+        ? true
+        : StorageService.hasCurrentActorPermission('createOrders');
+      if (!canCreate) {
         showToast('Permission required: Create Orders');
         return;
       }
@@ -237,6 +241,8 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
     const unsubSync = OrderSyncService.subscribeStatus(setSyncStatus);
     window.addEventListener('brivu_orders_changed', syncState);
     window.addEventListener('brivu_data_refreshed', syncState);
+    window.addEventListener('brivu_auth_changed', syncState);
+    window.addEventListener('brivu_inventory_changed', syncState);
     window.addEventListener('brivu_order_notification', syncState);
     window.addEventListener('brivu_open_create_order', handleOpenCreateOrder);
     window.addEventListener('brivu_open_orders_rooms', handleOpenOrdersRooms);
@@ -244,6 +250,8 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
       unsubSync();
       window.removeEventListener('brivu_orders_changed', syncState);
       window.removeEventListener('brivu_data_refreshed', syncState);
+      window.removeEventListener('brivu_auth_changed', syncState);
+      window.removeEventListener('brivu_inventory_changed', syncState);
       window.removeEventListener('brivu_order_notification', syncState);
       window.removeEventListener('brivu_open_create_order', handleOpenCreateOrder);
       window.removeEventListener('brivu_open_orders_rooms', handleOpenOrdersRooms);
@@ -271,6 +279,12 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
 
   const canDo = (perm: OrderPermissionKey) => {
     if (effectiveIsOwner) return true;
+    if (!actorCtx.isOwner) {
+      if (activeOperator) {
+        return StorageService.hasWorkerOrderPermission(activeOperator, perm);
+      }
+      return Boolean(actorCtx.permissions[perm]);
+    }
     return StorageService.hasWorkerOrderPermission(activeOperator, perm);
   };
 

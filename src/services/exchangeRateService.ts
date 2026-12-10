@@ -8,13 +8,14 @@ export interface UsdExchangeRatesSnapshot {
   provider?: string;
 }
 
-const RATES_STORAGE_KEY = 'brivu_usd_exchange_rates_v1';
-const CACHE_TTL_MS = 30 * 60 * 1000; // Refresh every 30 minutes
+const RATES_STORAGE_KEY = 'brivu_usd_exchange_rates_v2';
+const LEGACY_RATES_STORAGE_KEY = 'brivu_usd_exchange_rates_v1';
+const CACHE_TTL_MS = 5 * 60 * 1000; // Refresh every 5 minutes
 
 // Baseline fallback rates (1 USD -> target currency) only used if completely offline on first run
 const FALLBACK_USD_RATES: Record<string, number> = {
   USD: 1,
-  UGX: 3700,
+  UGX: 4300,
   KES: 129,
   TZS: 2650,
   RWF: 1380,
@@ -75,6 +76,9 @@ let inflightFetch: Promise<UsdExchangeRatesSnapshot> | null = null;
 
 function readCachedSnapshot(): UsdExchangeRatesSnapshot | null {
   try {
+    try {
+      localStorage.removeItem(LEGACY_RATES_STORAGE_KEY);
+    } catch {}
     const raw = localStorage.getItem(RATES_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
@@ -107,6 +111,18 @@ async function fetchWithTimeout(url: string, timeoutMs = 6000): Promise<Response
   }
 }
 
+function normalizeRateObject(raw: Record<string, unknown>): Record<string, number> {
+  const normalized: Record<string, number> = { ...FALLBACK_USD_RATES };
+  for (const [k, v] of Object.entries(raw)) {
+    const num = Number(v);
+    if (Number.isFinite(num) && num > 0) {
+      normalized[k.toUpperCase()] = num;
+    }
+  }
+  normalized.USD = 1;
+  return normalized;
+}
+
 export const ExchangeRateService = {
   getCachedOrFallbackRates(): UsdExchangeRatesSnapshot {
     const cached = readCachedSnapshot();
@@ -130,26 +146,52 @@ export const ExchangeRateService = {
     }
 
     inflightFetch = (async () => {
-      // Provider 1: open.er-api.com (no API key, CORS enabled, supports 160+ currencies including UGX/KES/TZS/RWF)
-      try {
-        const res = await fetchWithTimeout('https://open.er-api.com/v6/latest/USD', 6000);
-        if (res.ok) {
-          const data: any = await res.json();
-          if (data && data.result === 'success' && data.rates && typeof data.rates === 'object') {
-            const normalized: Record<string, number> = { ...FALLBACK_USD_RATES };
-            for (const [k, v] of Object.entries(data.rates)) {
-              const num = Number(v);
-              if (Number.isFinite(num) && num > 0) {
-                normalized[k.toUpperCase()] = num;
-              }
+      // Provider 1 & 2: Direct market currency-api feeds (live intraday market rates)
+      const marketMirrors = [
+        {
+          url: 'https://latest.currency-api.pages.dev/v1/currencies/usd.json',
+          provider: 'currency-api-pages',
+        },
+        {
+          url: 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json',
+          provider: 'currency-api-cdn',
+        },
+      ];
+
+      for (const mirror of marketMirrors) {
+        try {
+          const res = await fetchWithTimeout(mirror.url, 5500);
+          if (res.ok) {
+            const data: any = await res.json();
+            if (data && data.usd && typeof data.usd === 'object') {
+              const snap: UsdExchangeRatesSnapshot = {
+                base: 'USD',
+                rates: normalizeRateObject(data.usd),
+                updatedAt: Date.now(),
+                source: 'live',
+                provider: mirror.provider,
+              };
+              saveSnapshot(snap);
+              return snap;
             }
-            normalized.USD = 1;
+          }
+        } catch {}
+      }
+
+      // Provider 3: Brivu backend live FX proxy (useful when direct CDN mirrors are blocked by CORS/network)
+      try {
+        const proxyPath = forceRefresh ? '/api/exchange-rates?refresh=1' : '/api/exchange-rates';
+        const res = await fetchWithTimeout(proxyPath, 5500);
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data: any = await res.json();
+          if (data && data.ok && data.rates && typeof data.rates === 'object') {
             const snap: UsdExchangeRatesSnapshot = {
               base: 'USD',
-              rates: normalized,
+              rates: normalizeRateObject(data.rates),
               updatedAt: Date.now(),
               source: 'live',
-              provider: 'open.er-api.com',
+              provider: data.provider || 'brivu-fx',
             };
             saveSnapshot(snap);
             return snap;
@@ -157,29 +199,18 @@ export const ExchangeRateService = {
         }
       } catch {}
 
-      // Provider 2: jsdelivr currency-api mirror
+      // Provider 4: open.er-api.com (24h reference feed fallback)
       try {
-        const res = await fetchWithTimeout(
-          'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json',
-          6000
-        );
+        const res = await fetchWithTimeout('https://open.er-api.com/v6/latest/USD', 5500);
         if (res.ok) {
           const data: any = await res.json();
-          if (data && data.usd && typeof data.usd === 'object') {
-            const normalized: Record<string, number> = { ...FALLBACK_USD_RATES };
-            for (const [k, v] of Object.entries(data.usd)) {
-              const num = Number(v);
-              if (Number.isFinite(num) && num > 0) {
-                normalized[k.toUpperCase()] = num;
-              }
-            }
-            normalized.USD = 1;
+          if (data && data.result === 'success' && data.rates && typeof data.rates === 'object') {
             const snap: UsdExchangeRatesSnapshot = {
               base: 'USD',
-              rates: normalized,
+              rates: normalizeRateObject(data.rates),
               updatedAt: Date.now(),
               source: 'live',
-              provider: 'currency-api',
+              provider: 'open.er-api.com',
             };
             saveSnapshot(snap);
             return snap;

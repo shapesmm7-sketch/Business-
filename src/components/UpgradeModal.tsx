@@ -126,7 +126,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setBusinessCurrency(StorageService.getProfile().currency || 'UGX');
-      refreshLiveRates(false);
+      refreshLiveRates(true);
     }
     const syncCurrency = () => {
       setBusinessCurrency(StorageService.getProfile().currency || 'UGX');

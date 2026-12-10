@@ -4256,28 +4256,49 @@ export const StorageService = {
   saveWorkers(incoming: BusinessWorker[]): boolean {
     const existing = this.getWorkers();
     const existingMap = new Map(existing.map((w) => [w.id, w]));
+    const authUser = this.getAuthUser();
+    const hasKeys = (obj: any): boolean =>
+      Boolean(obj && typeof obj === 'object' && Object.keys(obj).length > 0);
+    const pickPermObj = (incObj: any, prevObj: any, authFallback?: any) => {
+      if (hasKeys(incObj)) return { ...incObj };
+      if (hasKeys(prevObj)) return { ...prevObj };
+      if (hasKeys(authFallback)) return { ...authFallback };
+      return undefined;
+    };
+
     const merged = incoming.map((rawInc) => {
       const inc = rawInc as any;
       const prev = existingMap.get(inc.id) as any;
-      if (!prev) return inc;
+      const isSelfWorker = Boolean(authUser?.isWorkerSession && authUser.workerId === inc.id);
+      const orderPermissions = pickPermObj(
+        inc.orderPermissions,
+        prev?.orderPermissions,
+        isSelfWorker ? authUser?.workerPermissions : undefined
+      );
+      const allowedPages = pickPermObj(
+        inc.allowedPages,
+        prev?.allowedPages,
+        isSelfWorker ? authUser?.allowedPages : undefined
+      );
+      const qrPermissions = pickPermObj(
+        inc.qrPermissions,
+        prev?.qrPermissions,
+        isSelfWorker ? authUser?.qrPermissions : undefined
+      );
+      const guestPermissions = pickPermObj(
+        inc.guestPermissions,
+        prev?.guestPermissions,
+        isSelfWorker ? authUser?.guestPermissions : undefined
+      );
       return {
+        ...(prev || {}),
         ...inc,
-        orderPermissions: {
-          ...(inc.orderPermissions || {}),
-          ...(prev.orderPermissions || {}),
-        },
-        allowedPages: {
-          ...(inc.allowedPages || {}),
-          ...(prev.allowedPages || {}),
-        },
-        qrPermissions: {
-          ...(inc.qrPermissions || {}),
-          ...(prev.qrPermissions || {}),
-        },
-        guestPermissions: {
-          ...(inc.guestPermissions || {}),
-          ...(prev.guestPermissions || {}),
-        },
+        phone: inc.phone || prev?.phone || '',
+        salary: typeof inc.salary === 'number' && inc.salary > 0 ? inc.salary : (prev?.salary ?? inc.salary ?? 0),
+        ...(orderPermissions ? { orderPermissions } : {}),
+        ...(allowedPages ? { allowedPages } : {}),
+        ...(qrPermissions ? { qrPermissions } : {}),
+        ...(guestPermissions ? { guestPermissions } : {}),
       };
     });
     const incomingIds = new Set(incoming.map((w) => w.id));
@@ -4388,7 +4409,11 @@ export const StorageService = {
   },
 
   saveStaffLosses(records: StaffLossRecord[]): boolean {
-    return writeToStorage(STORAGE_KEYS.STAFF_LOSSES, records);
+    const ok = writeToStorage(STORAGE_KEYS.STAFF_LOSSES, records);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+    }
+    return ok;
   },
 
   addStaffLoss(record: Omit<StaffLossRecord, 'id' | 'createdAt'>): StaffLossRecord {
@@ -4400,6 +4425,9 @@ export const StorageService = {
     };
     records.unshift(newRecord);
     writeToStorage(STORAGE_KEYS.STAFF_LOSSES, records);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+    }
     return newRecord;
   },
 
@@ -4408,13 +4436,21 @@ export const StorageService = {
     const index = records.findIndex((r) => r.id === id);
     if (index === -1) return false;
     records[index] = { ...records[index], ...updates };
-    return writeToStorage(STORAGE_KEYS.STAFF_LOSSES, records);
+    const ok = writeToStorage(STORAGE_KEYS.STAFF_LOSSES, records);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+    }
+    return ok;
   },
 
   deleteStaffLoss(id: string): boolean {
     const records = this.getStaffLosses();
     const filtered = records.filter((r) => r.id !== id);
-    return writeToStorage(STORAGE_KEYS.STAFF_LOSSES, filtered);
+    const ok = writeToStorage(STORAGE_KEYS.STAFF_LOSSES, filtered);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+    }
+    return ok;
   },
 
   // --- STAFF SALES MANAGEMENT ---
@@ -4427,7 +4463,11 @@ export const StorageService = {
   },
 
   saveStaffSales(records: StaffSaleRecord[]): boolean {
-    return writeToStorage(STORAGE_KEYS.STAFF_SALES, records);
+    const ok = writeToStorage(STORAGE_KEYS.STAFF_SALES, records);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+    }
+    return ok;
   },
 
   addStaffSale(record: Omit<StaffSaleRecord, 'id' | 'createdAt'>): StaffSaleRecord {
@@ -4439,6 +4479,9 @@ export const StorageService = {
     };
     records.unshift(newRecord);
     writeToStorage(STORAGE_KEYS.STAFF_SALES, records);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+    }
     return newRecord;
   },
 
@@ -4447,7 +4490,11 @@ export const StorageService = {
     const index = records.findIndex((r) => r.id === id);
     if (index === -1) return false;
     records[index] = { ...records[index], ...updates };
-    return writeToStorage(STORAGE_KEYS.STAFF_SALES, records);
+    const ok = writeToStorage(STORAGE_KEYS.STAFF_SALES, records);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+    }
+    return ok;
   },
 
   syncStaffSaleForInventorySale(sale: InventorySale): void {
@@ -4699,13 +4746,20 @@ export const StorageService = {
     };
     records.unshift(newRecord);
     writeToStorage(STORAGE_KEYS.STAFF_SALARY_PAYMENTS, records);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+    }
     return newRecord;
   },
 
   deleteStaffSalaryPayment(id: string): boolean {
     const records = this.getStaffSalaryPayments();
     const filtered = records.filter((r) => r.id !== id);
-    return writeToStorage(STORAGE_KEYS.STAFF_SALARY_PAYMENTS, filtered);
+    const ok = writeToStorage(STORAGE_KEYS.STAFF_SALARY_PAYMENTS, filtered);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+    }
+    return ok;
   },
 
   // --- SCHOOL TERMS CONFIGURATION & ACTIVE FILTER ---
@@ -5743,10 +5797,28 @@ export const StorageService = {
   ): boolean {
     if (!worker) return true;
     if (worker.isActive === false) return false;
-    if (!worker.orderPermissions) {
-      return Boolean(DEFAULT_STAFF_ORDER_PERMISSIONS[permission]);
+    const rawPerms = worker.orderPermissions;
+    const hasExplicitPerms = Boolean(
+      rawPerms && typeof rawPerms === 'object' && Object.keys(rawPerms).length > 0
+    );
+    if (hasExplicitPerms) {
+      const explicitVal = rawPerms![permission];
+      if (explicitVal !== undefined) {
+        return Boolean(explicitVal);
+      }
     }
-    return Boolean(worker.orderPermissions[permission]);
+    const authUser = this.getAuthUser();
+    if (
+      authUser?.isWorkerSession &&
+      authUser.workerId === worker.id &&
+      authUser.workerPermissions &&
+      typeof authUser.workerPermissions === 'object' &&
+      Object.keys(authUser.workerPermissions).length > 0 &&
+      authUser.workerPermissions[permission] !== undefined
+    ) {
+      return Boolean(authUser.workerPermissions[permission]);
+    }
+    return Boolean(DEFAULT_STAFF_ORDER_PERMISSIONS[permission]);
   },
 
   getActiveActorContext(): {
@@ -5766,9 +5838,19 @@ export const StorageService = {
     const profile = this.getProfile();
     if (authUser?.isWorkerSession && authUser.workerId) {
       const liveWorker = this.getWorkers().find((w) => w.id === authUser.workerId);
-      const perms: StaffOrderPermissions = liveWorker?.orderPermissions
-        ? { ...DEFAULT_STAFF_ORDER_PERMISSIONS, ...liveWorker.orderPermissions }
-        : authUser.workerPermissions
+      const hasLivePerms = Boolean(
+        liveWorker?.orderPermissions &&
+          typeof liveWorker.orderPermissions === 'object' &&
+          Object.keys(liveWorker.orderPermissions).length > 0
+      );
+      const hasAuthPerms = Boolean(
+        authUser.workerPermissions &&
+          typeof authUser.workerPermissions === 'object' &&
+          Object.keys(authUser.workerPermissions).length > 0
+      );
+      const perms: StaffOrderPermissions = hasLivePerms
+        ? { ...DEFAULT_STAFF_ORDER_PERMISSIONS, ...liveWorker!.orderPermissions }
+        : hasAuthPerms
         ? { ...DEFAULT_STAFF_ORDER_PERMISSIONS, ...authUser.workerPermissions }
         : { ...DEFAULT_STAFF_ORDER_PERMISSIONS };
       const allowedPages = resolveWorkerAllowedPages(liveWorker, authUser, profile?.businessType);
@@ -5948,7 +6030,7 @@ export const StorageService = {
       updated = true;
     }
     if (Array.isArray(pagesData.workers)) {
-      writeRawToStorage(STORAGE_KEYS.WORKERS, pagesData.workers);
+      this.saveWorkers(pagesData.workers);
       updated = true;
     }
     if (Array.isArray(pagesData.staffAttendance)) {

@@ -568,11 +568,18 @@ export function canActorAccessBranch(actor: ActorContext, targetBranchId?: strin
 
 export function parseWorkerRow(row: any, businessType?: any): BusinessWorker {
   const embedded = safeParseJson<Partial<BusinessWorker>>(row?.worker_json, {});
-  const orderPermissions = safeParseJson<StaffOrderPermissions>(
-    row?.order_permissions_json,
-    embedded.orderPermissions || getRolePresetPermissions(row?.role || embedded.role)
-  );
-  const guestPermissions = safeParseJson<any>(row?.guest_permissions_json, embedded.guestPermissions);
+  const rawOrderPerms = safeParseJson<Record<string, any> | null>(row?.order_permissions_json, null);
+  const orderPermissions: StaffOrderPermissions =
+    rawOrderPerms && typeof rawOrderPerms === 'object' && Object.keys(rawOrderPerms).length > 0
+      ? (rawOrderPerms as StaffOrderPermissions)
+      : embedded.orderPermissions && typeof embedded.orderPermissions === 'object' && Object.keys(embedded.orderPermissions).length > 0
+      ? embedded.orderPermissions
+      : getRolePresetPermissions(row?.role || embedded.role);
+  const rawGuestPerms = safeParseJson<Record<string, any> | null>(row?.guest_permissions_json, null);
+  const guestPermissions: BusinessWorker['guestPermissions'] =
+    rawGuestPerms && typeof rawGuestPerms === 'object' && Object.keys(rawGuestPerms).length > 0
+      ? (rawGuestPerms as BusinessWorker['guestPermissions'])
+      : embedded.guestPermissions;
   const departmentIds = safeParseJson<string[]>(
     row?.department_ids_json,
     Array.isArray(embedded.departmentIds) ? embedded.departmentIds : []
@@ -2779,16 +2786,24 @@ export async function handleHospitalityApiRequest(
 
     if (path === '/api/workers' && method === 'GET') {
       const canFullManage = hasActorPerm(actor, 'manageWorkers');
-      const rowsRes: any = await db
-        .prepare('SELECT * FROM staff_directory WHERE LOWER(user_email) = ? ORDER BY name ASC')
-        .bind(actor.ownerEmail)
-        .all();
-      let list = (rowsRes?.results || []).map((r: any) => parseWorkerRow(r));
+      const [rowsRes, bizTypeRow]: any[] = await Promise.all([
+        db
+          .prepare('SELECT * FROM staff_directory WHERE LOWER(user_email) = ? ORDER BY name ASC')
+          .bind(actor.ownerEmail)
+          .all(),
+        db
+          .prepare('SELECT business_type FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+          .bind(actor.ownerEmail)
+          .first()
+          .catch(() => null),
+      ]);
+      let list = (rowsRes?.results || []).map((r: any) => parseWorkerRow(r, bizTypeRow?.business_type));
       if (!actor.isOwner && actor.branchId && actor.branchId !== 'all') {
         list = list.filter((w: BusinessWorker) => !w.branchId || w.branchId === actor.branchId);
       }
       if (!canFullManage) {
-        // Non-managers receive safe roster for order assignment/forwarding without salary/NIN
+        // Non-managers receive safe roster for order assignment/forwarding without coworkers' salary/NIN/permissions,
+        // while keeping the signed-in worker's own permissions & allowedPages intact.
         list = list.map((w: BusinessWorker) => ({
           id: w.id,
           name: w.name,
@@ -2804,6 +2819,14 @@ export async function handleHospitalityApiRequest(
           defaultAttendantName: w.defaultAttendantName,
           isAttendant: w.isAttendant,
           createdAt: w.createdAt,
+          ...(w.id === actor.actorId
+            ? {
+                orderPermissions: w.orderPermissions,
+                guestPermissions: w.guestPermissions,
+                allowedPages: w.allowedPages,
+                qrPermissions: w.qrPermissions,
+              }
+            : {}),
         }));
       }
       return jsonResp({ ok: true, success: true, workers: list }, 200, cors);
@@ -2839,7 +2862,13 @@ export async function handleHospitalityApiRequest(
         .first()
         .catch(() => null);
 
-      const requestedOrderPerms: StaffOrderPermissions = workerInput.orderPermissions || getRolePresetPermissions(workerInput.role);
+      const rawReqOrderPerms = workerInput.orderPermissions;
+      const requestedOrderPerms: StaffOrderPermissions =
+        rawReqOrderPerms && typeof rawReqOrderPerms === 'object' && Object.keys(rawReqOrderPerms).length > 0
+          ? rawReqOrderPerms
+          : existingWorkerEmbedded?.orderPermissions && Object.keys(existingWorkerEmbedded.orderPermissions).length > 0
+          ? existingWorkerEmbedded.orderPermissions
+          : getRolePresetPermissions(workerInput.role);
       let effectiveOrderPerms: StaffOrderPermissions = { ...requestedOrderPerms };
       let effectiveAllowedPages = resolveWorkerAllowedPages(workerInput, null, bizTypeRow?.business_type);
       let effectiveQrPerms = resolveWorkerQrPermissions({ ...workerInput, allowedPages: effectiveAllowedPages });

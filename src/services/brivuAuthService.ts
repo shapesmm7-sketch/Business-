@@ -467,6 +467,9 @@ export const BrivuAuthService = {
       };
       StorageService.saveAuthUser(workerUser);
       StorageService.saveAuthSession(session);
+      if (res.worker && res.worker.id) {
+        StorageService.saveWorkers([res.worker]);
+      }
       StorageService.applyOwnerSubscriptionForWorker(res.ownerSubscription, res.ownerTrialInfo);
       lastSessionCheckAt = Date.now();
 
@@ -486,7 +489,7 @@ export const BrivuAuthService = {
       await this.hydrateWorkerWorkspace().catch(() => {});
 
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: workerUser }));
+        window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: StorageService.getAuthUser() || workerUser }));
         window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
         window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       }
@@ -595,6 +598,9 @@ export const BrivuAuthService = {
 
     StorageService.saveAuthUser(workerUser);
     StorageService.saveAuthSession(session);
+    if (res.worker && res.worker.id) {
+      StorageService.saveWorkers([res.worker]);
+    }
     StorageService.applyOwnerSubscriptionForWorker(res.ownerSubscription, res.ownerTrialInfo);
     lastSessionCheckAt = Date.now();
 
@@ -614,7 +620,7 @@ export const BrivuAuthService = {
     await this.hydrateWorkerWorkspace().catch(() => {});
 
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: workerUser }));
+      window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: StorageService.getAuthUser() || workerUser }));
       window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
@@ -622,7 +628,7 @@ export const BrivuAuthService = {
 
     return {
       success: true,
-      user: workerUser,
+      user: StorageService.getAuthUser() || workerUser,
       message: res.message || `Signed in as ${workerUser.name} (${workerUser.workerRole || 'Staff'})`,
     };
   },
@@ -640,6 +646,9 @@ export const BrivuAuthService = {
       CloudflareService.fetchFacilityUsagesFromD1().catch(() => ({ success: false as const })),
     ]);
 
+    const hasKeys = (obj: any): boolean =>
+      Boolean(obj && typeof obj === 'object' && Object.keys(obj).length > 0);
+
     if (workersRes.success && Array.isArray(workersRes.workers)) {
       StorageService.saveWorkers(workersRes.workers);
       const currentAuth = StorageService.getAuthUser();
@@ -654,10 +663,18 @@ export const BrivuAuthService = {
             departmentIds: selfWorker.departmentIds || [],
             defaultAttendantId: selfWorker.defaultAttendantId,
             defaultAttendantName: selfWorker.defaultAttendantName,
-            workerPermissions: selfWorker.orderPermissions || currentAuth.workerPermissions,
-            guestPermissions: selfWorker.guestPermissions || currentAuth.guestPermissions,
-            allowedPages: selfWorker.allowedPages || currentAuth.allowedPages,
-            qrPermissions: selfWorker.qrPermissions || currentAuth.qrPermissions,
+            workerPermissions: hasKeys(selfWorker.orderPermissions)
+              ? selfWorker.orderPermissions
+              : currentAuth.workerPermissions,
+            guestPermissions: hasKeys(selfWorker.guestPermissions)
+              ? selfWorker.guestPermissions
+              : currentAuth.guestPermissions,
+            allowedPages: hasKeys(selfWorker.allowedPages)
+              ? selfWorker.allowedPages
+              : currentAuth.allowedPages,
+            qrPermissions: hasKeys(selfWorker.qrPermissions)
+              ? selfWorker.qrPermissions
+              : currentAuth.qrPermissions,
           });
         }
       }
@@ -735,6 +752,15 @@ export const BrivuAuthService = {
       if (pagesRes.success && pagesRes.pagesData) {
         StorageService.applyWorkerPagesData(pagesRes.pagesData);
       }
+    }
+
+    if (typeof window !== 'undefined') {
+      const latestAuth = StorageService.getAuthUser();
+      if (latestAuth) {
+        window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: latestAuth }));
+      }
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
     }
   },
 
@@ -980,7 +1006,14 @@ export const BrivuAuthService = {
           userEmail: mergedUser.email,
         });
         if (mergedUser.isWorkerSession) {
+          if (remote.worker && remote.worker.id) {
+            StorageService.saveWorkers([remote.worker]);
+          }
           StorageService.applyOwnerSubscriptionForWorker(remote.ownerSubscription, remote.ownerTrialInfo);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: mergedUser }));
+            window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+          }
         }
         return { valid: true, user: mergedUser };
       }

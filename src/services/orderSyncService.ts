@@ -303,6 +303,38 @@ export const OrderSyncService = {
         }
         if (workersRes.success && Array.isArray(workersRes.workers) && workersRes.workers.length > 0) {
           StorageService.saveWorkers(workersRes.workers);
+          const currentAuth = StorageService.getAuthUser();
+          const hasKeys = (obj: any): boolean =>
+            Boolean(obj && typeof obj === 'object' && Object.keys(obj).length > 0);
+          if (currentAuth?.isWorkerSession && currentAuth.workerId) {
+            const selfWorker = workersRes.workers.find((w) => w.id === currentAuth.workerId);
+            if (selfWorker) {
+              StorageService.saveAuthUser({
+                ...currentAuth,
+                workerRole: selfWorker.role || currentAuth.workerRole,
+                branchId: selfWorker.branchId,
+                branchName: selfWorker.branchName,
+                departmentIds: selfWorker.departmentIds || [],
+                defaultAttendantId: selfWorker.defaultAttendantId,
+                defaultAttendantName: selfWorker.defaultAttendantName,
+                workerPermissions: hasKeys(selfWorker.orderPermissions)
+                  ? selfWorker.orderPermissions
+                  : currentAuth.workerPermissions,
+                guestPermissions: hasKeys(selfWorker.guestPermissions)
+                  ? selfWorker.guestPermissions
+                  : currentAuth.guestPermissions,
+                allowedPages: hasKeys(selfWorker.allowedPages)
+                  ? selfWorker.allowedPages
+                  : currentAuth.allowedPages,
+                qrPermissions: hasKeys(selfWorker.qrPermissions)
+                  ? selfWorker.qrPermissions
+                  : currentAuth.qrPermissions,
+              });
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: StorageService.getAuthUser() || currentAuth }));
+              }
+            }
+          }
           catalogChanged = true;
         }
         const isHotelBiz =

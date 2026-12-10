@@ -92,6 +92,8 @@ import {
   BusinessAgent,
   BusinessWorker,
   StaffSaleRecord,
+  StaffLossRecord,
+  StaffSalaryPaymentRecord,
   AgentLedgerRecord,
   ProductUnitConfig,
   Supplier,
@@ -180,6 +182,12 @@ import {
   validateUnitConfigs,
 } from '../utils/unitConversion';
 import { useUsbBarcodeScanner } from '../hooks/useUsbBarcodeScanner';
+import {
+  computeStaffAccruedSalary,
+  computeWorkerPayrollSummary,
+  getLocalTodayIsoDate,
+  StaffPayrollSummary,
+} from '../utils/staffPayroll';
 
 interface InventoryScreenProps {
   business: BusinessProfile;
@@ -370,6 +378,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [products, setProducts] = useState<InventoryProduct[]>(() => StorageService.getInventoryProducts());
   const [sales, setSales] = useState<InventorySale[]>(() => StorageService.getInventorySales());
   const [staffSales, setStaffSales] = useState<StaffSaleRecord[]>(() => StorageService.getStaffSales());
+  const [staffLosses, setStaffLosses] = useState<StaffLossRecord[]>(() => StorageService.getStaffLosses());
+  const [staffSalaryPayments, setStaffSalaryPayments] = useState<StaffSalaryPaymentRecord[]>(() =>
+    StorageService.getStaffSalaryPayments()
+  );
   const [agentLedger, setAgentLedger] = useState<AgentLedgerRecord[]>(() => StorageService.getAgentLedger());
   const [expenses, setExpenses] = useState<InventoryExpense[]>(() => StorageService.getInventoryExpenses());
   const [debts, setDebts] = useState<InventoryDebt[]>(() => StorageService.getInventoryDebts());
@@ -406,6 +418,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       setProducts(StorageService.getInventoryProducts());
       setSales(StorageService.getInventorySales());
       setStaffSales(StorageService.getStaffSales());
+      setStaffLosses(StorageService.getStaffLosses());
+      setStaffSalaryPayments(StorageService.getStaffSalaryPayments());
       setAgentLedger(StorageService.getAgentLedger());
       setExpenses(StorageService.getInventoryExpenses());
       setDebts(StorageService.getInventoryDebts());
@@ -911,6 +925,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [expandedWorkerIds, setExpandedWorkerIds] = useState<Record<string, boolean>>({});
   const [managedWorker, setManagedWorker] = useState<BusinessWorker | null>(null);
   const [managedWorkerInitialTab, setManagedWorkerInitialTab] = useState<'sales' | 'losses' | 'incidents' | 'payroll' | 'analytics' | 'manage_attendance' | 'duties' | 'guest_access' | 'order_access'>('sales');
+  const [quickPayWorker, setQuickPayWorker] = useState<BusinessWorker | null>(null);
+  const [quickPayAmount, setQuickPayAmount] = useState<string>('');
+  const [quickPayType, setQuickPayType] = useState<'salary' | 'advance' | 'allowance'>('salary');
+  const [quickPayDate, setQuickPayDate] = useState<string>(() => getLocalTodayIsoDate());
+  const [quickPayNotes, setQuickPayNotes] = useState<string>('');
 
   const toggleWorkerExpand = (id: string) => {
     setExpandedWorkerIds(prev => ({
@@ -1017,6 +1036,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setProducts(StorageService.getInventoryProducts());
     setSales(StorageService.getInventorySales());
     setStaffSales(StorageService.getStaffSales());
+    setStaffLosses(StorageService.getStaffLosses());
+    setStaffSalaryPayments(StorageService.getStaffSalaryPayments());
     setAgentLedger(StorageService.getAgentLedger());
     setExpenses(StorageService.getInventoryExpenses());
     setDebts(StorageService.getInventoryDebts());
@@ -1635,6 +1656,81 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       return acc + sal;
     }, 0);
   }, [yearFilteredWorkers]);
+
+  const workerPayrollMap = useMemo(() => {
+    const map = new Map<string, StaffPayrollSummary>();
+    workers.forEach((w) => {
+      map.set(
+        w.id,
+        computeWorkerPayrollSummary({
+          worker: w,
+          currencyCode: currency,
+          payments: staffSalaryPayments,
+          losses: staffLosses,
+          sales: staffSales,
+          includeCommissions: !isSchoolMode && !isServicesMode,
+          includeLosses: !isSchoolMode,
+        })
+      );
+    });
+    return map;
+  }, [workers, currency, staffSalaryPayments, staffLosses, staffSales, isSchoolMode, isServicesMode]);
+
+  const workerPayrollTotals = useMemo(() => {
+    let totalAccrued = 0;
+    let totalPaid = 0;
+    let totalBalance = 0;
+    yearFilteredWorkers.forEach((w) => {
+      const summary = workerPayrollMap.get(w.id);
+      if (summary) {
+        totalAccrued += summary.grossEarned;
+        totalPaid += summary.totalPaid;
+        totalBalance += summary.balanceDue;
+      }
+    });
+    return { totalAccrued, totalPaid, totalBalance };
+  }, [yearFilteredWorkers, workerPayrollMap]);
+
+  const openQuickStaffPayModal = (worker: BusinessWorker) => {
+    const summary = workerPayrollMap.get(worker.id);
+    const defaultAmt =
+      summary && summary.balanceDue > 0
+        ? summary.balanceDue
+        : Math.max(0, Number(worker.salary) || 0);
+    setQuickPayWorker(worker);
+    setQuickPayType('salary');
+    setQuickPayDate(getLocalTodayIsoDate());
+    setQuickPayAmount(defaultAmt > 0 ? String(defaultAmt) : '');
+    setQuickPayNotes(
+      summary?.hasStartDate && summary.cycleShortLabel
+        ? `Salary payment (${summary.cycleShortLabel})`
+        : ''
+    );
+  };
+
+  const handleSaveQuickStaffPayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickPayWorker) return;
+    const amt = parseFloat(quickPayAmount);
+    if (isNaN(amt) || amt <= 0) {
+      showToast('Please enter a valid payment amount');
+      return;
+    }
+    StorageService.addStaffSalaryPayment({
+      workerId: quickPayWorker.id,
+      date: quickPayDate || getLocalTodayIsoDate(),
+      amount: amt,
+      type: quickPayType,
+      notes: quickPayNotes.trim() || undefined,
+    });
+    setStaffSalaryPayments(StorageService.getStaffSalaryPayments());
+    showToast(
+      `Recorded ${quickPayType} for ${quickPayWorker.name}: ${currency} ${amt.toLocaleString()}`
+    );
+    setQuickPayWorker(null);
+    setQuickPayAmount('');
+    setQuickPayNotes('');
+  };
 
   /* -------------------------------------------------------------------------- */
   /* TAB 1: ADD PRODUCT FORM STATE                                              */
@@ -4876,25 +4972,30 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       let rows: string[][] = [];
 
       if (section === 'workers') {
-        reportTitle = 'STAFF DIRECTORY REPORT';
+        reportTitle = 'STAFF & PAYROLL DIRECTORY REPORT';
         summaryCards = [
           { label: 'TOTAL STAFF', value: `${filteredWorkers.length}` },
-          { label: 'EST. MONTHLY PAYROLL', value: `${currency} ${totalMonthlyPayroll.toLocaleString()}`, color: '#0284c7' },
+          { label: 'TOTAL ACCRUED', value: `${currency} ${workerPayrollTotals.totalAccrued.toLocaleString()}`, color: '#0284c7' },
+          { label: 'TOTAL PAID', value: `${currency} ${workerPayrollTotals.totalPaid.toLocaleString()}`, color: '#15803d' },
+          { label: 'BALANCE DUE', value: `${currency} ${workerPayrollTotals.totalBalance.toLocaleString()}`, color: '#b45309' },
         ];
         columns = [
           { header: '#', x: boxX + 16, align: 'left' },
-          { header: 'NAME & ROLE', x: boxX + 60, align: 'left' },
-          { header: 'PHONE', x: boxX + 300, align: 'left' },
-          { header: 'SCHEDULE', x: boxX + 460, align: 'left' },
-          { header: 'SALARY', x: boxX + boxWidth - 16, align: 'right' },
+          { header: 'NAME & ROLE', x: boxX + 46, align: 'left' },
+          { header: 'EARNED', x: boxX + 340, align: 'right' },
+          { header: 'PAID', x: boxX + 510, align: 'right' },
+          { header: 'BALANCE DUE', x: boxX + boxWidth - 16, align: 'right' },
         ];
-        rows = filteredWorkers.map((w, idx) => [
-          String(idx + 1),
-          w.role ? `${w.name} (${w.role})` : w.name,
-          w.phone || '-',
-          [w.workDays, w.workHours].filter(Boolean).join(', ') || 'Regular',
-          `${currency} ${w.salary.toLocaleString()}${w.salaryPeriod === 'daily' ? '/day' : w.salaryPeriod === 'weekly' ? '/wk' : '/mo'}`,
-        ]);
+        rows = filteredWorkers.map((w, idx) => {
+          const payroll = workerPayrollMap.get(w.id);
+          return [
+            String(idx + 1),
+            w.role ? `${w.name} (${w.role})` : w.name,
+            `${currency} ${(payroll ? payroll.grossEarned : w.salary || 0).toLocaleString()}`,
+            `${currency} ${(payroll ? payroll.totalPaid : 0).toLocaleString()}`,
+            `${currency} ${(payroll ? payroll.balanceDue : w.salary || 0).toLocaleString()}`,
+          ];
+        });
       } else if (section === 'agents') {
         reportTitle = 'AGENTS DIRECTORY REPORT';
         summaryCards = [
@@ -5281,8 +5382,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         y += 6;
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(9);
-        doc.text(`Total Staff Members: ${filteredWorkers.length}`, margin, y);
-        doc.text(`Est. Monthly Payroll: ${currency} ${totalMonthlyPayroll.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`, margin + 60, y);
+        doc.text(`Total Staff: ${filteredWorkers.length}`, margin, y);
+        doc.text(`Accrued: ${currency} ${workerPayrollTotals.totalAccrued.toLocaleString()}   |   Paid: ${currency} ${workerPayrollTotals.totalPaid.toLocaleString()}   |   Balance Due: ${currency} ${workerPayrollTotals.totalBalance.toLocaleString()}`, margin + 38, y);
         y += 8;
 
         // Table headers
@@ -5294,19 +5395,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
         const colIdx = margin + 2;
         const colName = margin + 7;
-        const colNin = margin + 44;
-        const colPhone = margin + 72;
-        const colAddress = margin + 102;
-        const colSchedule = margin + 134;
-        const colSalary = margin + 166;
+        const colPhone = margin + 54;
+        const colRate = margin + 84;
+        const colEarned = margin + 116;
+        const colPaid = margin + 144;
+        const colBalance = margin + 168;
 
         doc.text('#', colIdx, y + 5);
         doc.text('NAME & ROLE', colName, y + 5);
-        doc.text('NIN / NAT. ID', colNin, y + 5);
         doc.text('PHONE', colPhone, y + 5);
-        doc.text('ADDRESS', colAddress, y + 5);
-        doc.text('SCHEDULE', colSchedule, y + 5);
-        doc.text('SALARY', colSalary, y + 5);
+        doc.text('RATE', colRate, y + 5);
+        doc.text('EARNED', colEarned, y + 5);
+        doc.text('PAID', colPaid, y + 5);
+        doc.text('BALANCE', colBalance, y + 5);
         y += 8;
 
         doc.setTextColor(0, 0, 0);
@@ -5325,16 +5426,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               doc.setFillColor(248, 250, 252);
               doc.rect(margin, y - 2, pageWidth - 2 * margin, 7, 'F');
             }
+            const payroll = workerPayrollMap.get(w.id);
             doc.text(`${index + 1}`, colIdx, y + 3);
             const nameAndRole = w.role ? `${w.name} (${w.role})` : w.name;
-            doc.text(nameAndRole.substring(0, 20), colName, y + 3);
-            doc.text((w.nin || 'N/A').substring(0, 15), colNin, y + 3);
-            doc.text(w.phone.substring(0, 14), colPhone, y + 3);
-            doc.text((w.homeAddress || 'N/A').substring(0, 16), colAddress, y + 3);
-            const schedule = [w.workDays, w.workHours].filter(Boolean).join(', ') || 'N/A';
-            doc.text(schedule.substring(0, 16), colSchedule, y + 3);
-            const periodLabel = w.salaryPeriod === 'daily' ? '/day' : w.salaryPeriod === 'weekly' ? '/wk' : '/mo';
-            doc.text(`${w.salary.toLocaleString()}${periodLabel}`, colSalary, y + 3);
+            doc.text(nameAndRole.substring(0, 24), colName, y + 3);
+            doc.text((w.phone || '-').substring(0, 14), colPhone, y + 3);
+            const periodLabel = w.salaryPeriod === 'daily' ? '/d' : w.salaryPeriod === 'weekly' ? '/wk' : '/mo';
+            doc.text(`${(w.salary || 0).toLocaleString()}${periodLabel}`, colRate, y + 3);
+            doc.text(`${(payroll ? payroll.grossEarned : w.salary || 0).toLocaleString()}`, colEarned, y + 3);
+            doc.text(`${(payroll ? payroll.totalPaid : 0).toLocaleString()}`, colPaid, y + 3);
+            doc.text(`${(payroll ? payroll.balanceDue : w.salary || 0).toLocaleString()}`, colBalance, y + 3);
             y += 6;
           });
         }
@@ -14596,27 +14697,51 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
             {/* Micro Stats Strip */}
             {yearFilteredWorkers.length > 0 && (
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-sky-100 dark:border-slate-800 flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950 text-sky-600 dark:text-sky-400 flex items-center justify-center font-bold">
+                  <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950 text-sky-600 dark:text-sky-400 flex items-center justify-center font-bold shrink-0">
                     <UserCheck className="w-4 h-4" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">Total Staff</span>
-                    <span className="text-sm font-extrabold text-slate-800 dark:text-white leading-tight">
+                    <span className="text-sm font-extrabold text-slate-800 dark:text-white leading-tight block truncate">
                       {yearFilteredWorkers.length}
                     </span>
                   </div>
                 </div>
 
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-sky-100 dark:border-slate-800 flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
+                  <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0">
                     <DollarSign className="w-4 h-4" />
                   </div>
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">Est. Monthly Payroll</span>
-                    <span className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 leading-tight">
-                      {currency} {totalMonthlyPayroll.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                  <div className="min-w-0">
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">Total Accrued</span>
+                    <span className="text-sm font-extrabold text-slate-800 dark:text-white leading-tight block truncate">
+                      {currency} {workerPayrollTotals.totalAccrued.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-emerald-100 dark:border-slate-800 flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold shrink-0">
+                    <CheckCircle2 className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">Total Paid</span>
+                    <span className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 leading-tight block truncate">
+                      {currency} {workerPayrollTotals.totalPaid.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-amber-100 dark:border-slate-800 flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold shrink-0">
+                    <Wallet className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">Balance Due</span>
+                    <span className="text-sm font-extrabold text-amber-600 dark:text-amber-400 leading-tight block truncate">
+                      {currency} {workerPayrollTotals.totalBalance.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
                     </span>
                   </div>
                 </div>
@@ -14874,6 +14999,31 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       </select>
                     </div>
                   </div>
+
+                  {/* Live Auto-Accrued Salary Preview */}
+                  {(parseFloat(workerSalaryInput) > 0 || workerStartDateInput) && (() => {
+                    const preview = computeStaffAccruedSalary(
+                      {
+                        salary: parseFloat(workerSalaryInput) || 0,
+                        salaryPeriod: workerSalaryPeriod,
+                        startDate: workerStartDateInput || undefined,
+                      },
+                      currency
+                    );
+                    return (
+                      <div className="sm:col-span-2 px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-semibold">
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Auto-Accrued Salary ({preview.cycleSummaryLabel}):
+                          </span>
+                        </div>
+                        <span className="font-black text-emerald-700 dark:text-emerald-300">
+                          {currency} {preview.accruedBaseSalary.toLocaleString()}
+                        </span>
+                      </div>
+                    );
+                  })()}
 
                   {/* Working Days */}
                   <div className="space-y-1">
@@ -15619,6 +15769,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       : '/ month';
 
                   const isExpanded = !!expandedWorkerIds[worker.id];
+                  const payroll = workerPayrollMap.get(worker.id);
 
                   return (
                     <React.Fragment key={worker.id}>
@@ -15744,13 +15895,60 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         </div>
                       </div>
 
-                      {/* Action Bar: Manage Staff, Brivu Permissions & More Info */}
+                      {/* Accrued Salary, Paid Amount & Balance Due Strip */}
+                      {payroll && (
+                        <div className="rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 p-2.5 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+                            <span className="font-semibold">
+                              Rate: {currency} {(worker.salary || 0).toLocaleString()} {periodLabel}
+                              {payroll.startDateStr ? ` • Started ${payroll.startDateStr}` : ''}
+                            </span>
+                            <span className="font-bold text-sky-700 dark:text-sky-300">
+                              {payroll.cycleSummaryLabel}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
+                            <div className="min-w-0">
+                              <span className="text-[9.5px] uppercase font-bold text-slate-400 block">Earned</span>
+                              <span className="text-xs font-extrabold text-slate-800 dark:text-white block truncate">
+                                {currency} {payroll.grossEarned.toLocaleString()}
+                              </span>
+                            </div>
+                            <div className="min-w-0">
+                              <span className="text-[9.5px] uppercase font-bold text-slate-400 block">Paid Amount</span>
+                              <span className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 block truncate">
+                                {currency} {payroll.totalPaid.toLocaleString()}
+                              </span>
+                            </div>
+                            <div className="min-w-0 text-right">
+                              <span className="text-[9.5px] uppercase font-bold text-slate-400 block">
+                                {payroll.overpaidAmount > 0 ? 'Overpaid' : 'Balance Due'}
+                              </span>
+                              <span
+                                className={`text-xs font-black block truncate ${
+                                  payroll.balanceDue > 0
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {currency}{' '}
+                                {(payroll.overpaidAmount > 0
+                                  ? payroll.overpaidAmount
+                                  : payroll.balanceDue
+                                ).toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Action Bar: Manage Staff, Mark Paid, Brivu Permissions & More Info */}
                       <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           id={`btn-worker-manage-${worker.id}`}
                           onClick={() => {
-                            setManagedWorkerInitialTab(isSchoolMode ? 'duties' : isServicesMode ? 'losses' : 'sales');
+                            setManagedWorkerInitialTab('payroll');
                             setManagedWorker(worker);
                           }}
                           className="flex-1 py-1.5 px-3 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition active:scale-[0.98] cursor-pointer"
@@ -15760,6 +15958,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             Manage {worker.name ? worker.name.trim().split(/\s+/).slice(-1)[0] : 'Staff'}
                           </span>
                         </button>
+
+                        {(actorCtx.isOwner || actorCtx.permissions.manageWorkers) && (
+                          <button
+                            type="button"
+                            id={`btn-worker-pay-${worker.id}`}
+                            onClick={() => openQuickStaffPayModal(worker)}
+                            className="py-1.5 px-3 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition active:scale-[0.98] cursor-pointer"
+                          >
+                            <Wallet className="w-3.5 h-3.5" />
+                            <span>
+                              {payroll && payroll.balanceDue > 0 ? 'Mark Paid' : 'Pay / Advance'}
+                            </span>
+                          </button>
+                        )}
 
                         {actorCtx.isOwner && (
                           <button
@@ -17979,6 +18191,151 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           }}
         />
       )}
+
+      {/* Quick Mark Salary Paid / Advance Modal */}
+      {quickPayWorker && (() => {
+        const summary = workerPayrollMap.get(quickPayWorker.id);
+        return (
+          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-sm border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-scaleUp p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-[#0E6A33] text-white flex items-center justify-center shrink-0">
+                    <Wallet className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white truncate">
+                      Pay {quickPayWorker.name}
+                    </h3>
+                    {summary && (
+                      <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                        {summary.cycleSummaryLabel}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQuickPayWorker(null)}
+                  className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 flex items-center justify-center shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {summary && (
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                    <span className="text-[9.5px] font-bold uppercase text-slate-400 block">Earned</span>
+                    <span className="text-xs font-extrabold text-slate-800 dark:text-white block truncate">
+                      {currency} {summary.grossEarned.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30">
+                    <span className="text-[9.5px] font-bold uppercase text-emerald-700 dark:text-emerald-300 block">Paid</span>
+                    <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300 block truncate">
+                      {currency} {summary.totalPaid.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/30">
+                    <span className="text-[9.5px] font-bold uppercase text-amber-700 dark:text-amber-300 block">Balance</span>
+                    <span className="text-xs font-black text-amber-700 dark:text-amber-300 block truncate">
+                      {currency} {summary.balanceDue.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleSaveQuickStaffPayment} className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Payment Type
+                    </label>
+                    <select
+                      value={quickPayType}
+                      onChange={(e) => setQuickPayType(e.target.value as 'salary' | 'advance' | 'allowance')}
+                      className="w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
+                    >
+                      <option value="salary">Salary Paid</option>
+                      <option value="advance">Salary Advance</option>
+                      <option value="allowance">Allowance / Bonus</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Date
+                    </label>
+                    <input
+                      type="date"
+                      value={quickPayDate}
+                      onChange={(e) => setQuickPayDate(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500">
+                      Amount ({currency}) *
+                    </label>
+                    {summary && summary.balanceDue > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setQuickPayAmount(String(summary.balanceDue))}
+                        className="text-[10px] font-bold text-[#0E6A33] dark:text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        Pay Full Balance ({currency} {summary.balanceDue.toLocaleString()})
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    required
+                    value={quickPayAmount}
+                    onChange={(e) => setQuickPayAmount(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Notes (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={quickPayNotes}
+                    onChange={(e) => setQuickPayNotes(e.target.value)}
+                    placeholder="e.g. Monthly salary, partial advance"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setQuickPayWorker(null)}
+                    className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 py-2.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Mark Paid</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Agent Management Modal for Items Taken, Prices, Cash Paid & Remaining Balance */}
       {managingAgent && (

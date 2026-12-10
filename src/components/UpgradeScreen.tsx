@@ -244,7 +244,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
   }, []);
 
   useEffect(() => {
-    refreshLiveRates(false);
+    refreshLiveRates(true);
     const syncCurrency = () => {
       setBusinessCurrency(StorageService.getProfile().currency || 'UGX');
     };

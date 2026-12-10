@@ -90,6 +90,7 @@ import { AdMobService } from '../services/admobService';
 import { StockProductPickerModal, SelectedStockItem } from './StockProductPickerModal';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { useSchoolTerms, formatShortTermDate } from './SchoolTermBar';
+import { computeWorkerPayrollSummary, getLocalTodayIsoDate } from '../utils/staffPayroll';
 
 interface StaffManageModalProps {
   worker: BusinessWorker;
@@ -512,7 +513,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
 
   // --- SALARY / ADVANCE PAYMENT FORM STATE ---
   const [showAddSalaryPayment, setShowAddSalaryPayment] = useState(false);
-  const [payDate, setPayDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [payDate, setPayDate] = useState<string>(() => getLocalTodayIsoDate());
   const [payAmount, setPayAmount] = useState<string>('');
   const [payType, setPayType] = useState<'salary' | 'advance' | 'allowance'>('salary');
   const [payNotes, setPayNotes] = useState<string>('');
@@ -753,6 +754,20 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   const totalMistakes = timeframeIncidentsList.filter((i) => i.type === 'mistake' || i.type === 'warning').length;
   const totalCommendations = timeframeIncidentsList.filter((i) => i.type === 'appreciation').length;
 
+  const lifetimePayroll = useMemo(
+    () =>
+      computeWorkerPayrollSummary({
+        worker,
+        currencyCode: currency,
+        payments: salaryPaymentsList,
+        losses: lossesList,
+        sales: salesList,
+        includeCommissions: !isSchoolMode && !isServicesMode,
+        includeLosses: !isSchoolMode,
+      }),
+    [worker, currency, salaryPaymentsList, lossesList, salesList, isSchoolMode, isServicesMode]
+  );
+
   const totalSalaryAllowances = timeframeSalaryPaymentsList
     .filter((p) => p.type === 'allowance')
     .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
@@ -760,12 +775,8 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
     .filter((p) => p.type === 'salary' || p.type === 'advance')
     .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
 
-  // Net Estimated Salary Payable
-  const netEstimatedPay = isSchoolMode
-    ? Math.max(0, (worker.salary || 0) + totalSalaryAllowances - totalSalaryPaidOut)
-    : isServicesMode
-      ? Math.max(0, (worker.salary || 0) - totalLossesDeducted)
-      : Math.max(0, (worker.salary || 0) + totalCommissions - totalLossesDeducted);
+  // Remaining Balance Due from auto-accrued salary since startDate minus all paid amounts
+  const netEstimatedPay = lifetimePayroll.balanceDue;
 
   // --- DUTY / CLASS ASSIGNMENT HANDLERS (SCHOOL MODE) ---
   const handleSaveDuty = (e: React.FormEvent) => {
@@ -828,12 +839,32 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
     }
     StorageService.addStaffSalaryPayment({
       workerId: worker.id,
-      date: payDate || new Date().toISOString().split('T')[0],
+      date: payDate || getLocalTodayIsoDate(),
       amount: amt,
       type: payType,
       notes: payNotes.trim() || undefined,
     });
     showToast(`Recorded ${payType}: ${currency} ${amt.toLocaleString()}`);
+    setShowAddSalaryPayment(false);
+    setPayAmount('');
+    setPayNotes('');
+    loadStaffData();
+  };
+
+  const handleMarkFullBalancePaid = () => {
+    const remaining = lifetimePayroll.balanceDue;
+    if (remaining <= 0) {
+      showToast('Salary balance is already settled');
+      return;
+    }
+    StorageService.addStaffSalaryPayment({
+      workerId: worker.id,
+      date: getLocalTodayIsoDate(),
+      amount: remaining,
+      type: 'salary',
+      notes: `Full balance settled (${lifetimePayroll.cycleShortLabel})`,
+    });
+    showToast(`Marked paid: ${currency} ${remaining.toLocaleString()}`);
     setShowAddSalaryPayment(false);
     setPayAmount('');
     setPayNotes('');
@@ -1446,7 +1477,11 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       doc.setFontSize(9);
       doc.setTextColor(100, 116, 139);
       doc.text(`Role: ${worker.role || 'Staff Member'}   |   Phone: ${worker.phone || 'N/A'}   |   NIN: ${worker.nin || 'N/A'}`, 45, y + 38);
-      doc.text(`Base Salary: ${currency} ${worker.salary?.toLocaleString() || '0'} / ${worker.salaryPeriod || 'month'}`, 45, y + 54);
+      doc.text(
+        `Salary Rate: ${currency} ${worker.salary?.toLocaleString() || '0'} / ${worker.salaryPeriod || 'month'}${lifetimePayroll.startDateStr ? `   |   Started: ${lifetimePayroll.startDateStr} (${lifetimePayroll.cycleShortLabel})` : ''}`,
+        45,
+        y + 54
+      );
       doc.text(`Timeframe: ${getTimeframeLabel(timeframeFilter)}   |   Generated On: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`, 45, y + 70);
 
       // KPI Boxes on PDF
@@ -1460,50 +1495,38 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       doc.setFontSize(8);
       doc.setTextColor(22, 101, 52);
       doc.text('DAYS WORKED', 38, kpiY + 15);
-      doc.setFontSize(12);
+      doc.setFontSize(11);
       doc.text(`${totalDaysPresent} Days (${attendanceRate}%)`, 38, kpiY + 34);
 
-      // Box 2: Total Sales OR Classes/Duties OR Mistakes/Conduct (Services)
+      // Box 2: Auto-Accrued Net Earned
       doc.setFillColor(239, 246, 255); // Blue 50
       doc.roundedRect(30 + kpiW + 10, kpiY, kpiW, 45, 4, 4, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
       doc.setTextColor(30, 64, 175);
-      doc.text(isSchoolMode ? 'CLASSES & DUTIES' : isServicesMode ? 'CONDUCT / NOTES' : 'TOTAL SALES', 38 + kpiW + 10, kpiY + 15);
+      doc.text('EARNED (ACCRUED)', 38 + kpiW + 10, kpiY + 15);
       doc.setFontSize(11);
-      doc.text(
-        isSchoolMode
-          ? `${timeframeDutiesList.length} Assigned`
-          : isServicesMode
-            ? `${timeframeIncidentsList.length} Logged`
-            : `${currency} ${totalSalesAmount.toLocaleString()}`,
-        38 + kpiW + 10,
-        kpiY + 34
-      );
+      doc.text(`${currency} ${lifetimePayroll.grossEarned.toLocaleString()}`, 38 + kpiW + 10, kpiY + 34);
 
-      // Box 3: Total Losses OR Salary Paid
-      doc.setFillColor(254, 242, 242); // Red 50
+      // Box 3: Paid Amount
+      doc.setFillColor(224, 242, 254); // Sky 100
       doc.roundedRect(30 + (kpiW + 10) * 2, kpiY, kpiW, 45, 4, 4, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
-      doc.setTextColor(153, 27, 27);
-      doc.text(isSchoolMode ? 'SALARY PAID' : 'TOTAL LOSSES', 38 + (kpiW + 10) * 2, kpiY + 15);
+      doc.setTextColor(3, 105, 161);
+      doc.text('PAID AMOUNT', 38 + (kpiW + 10) * 2, kpiY + 15);
       doc.setFontSize(11);
-      doc.text(
-        isSchoolMode ? `${currency} ${totalSalaryPaidOut.toLocaleString()}` : `${currency} ${totalLossesIncurred.toLocaleString()}`,
-        38 + (kpiW + 10) * 2,
-        kpiY + 34
-      );
+      doc.text(`${currency} ${lifetimePayroll.totalPaid.toLocaleString()}`, 38 + (kpiW + 10) * 2, kpiY + 34);
 
-      // Box 4: Net Estimated Pay / Due Pay
+      // Box 4: Remaining Balance Due
       doc.setFillColor(254, 243, 199); // Amber 50
       doc.roundedRect(30 + (kpiW + 10) * 3, kpiY, kpiW, 45, 4, 4, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
       doc.setTextColor(146, 64, 14);
-      doc.text(isSchoolMode ? 'DUE PAY' : 'EST. PAYABLE', 38 + (kpiW + 10) * 3, kpiY + 15);
+      doc.text('BALANCE DUE', 38 + (kpiW + 10) * 3, kpiY + 15);
       doc.setFontSize(11);
-      doc.text(`${currency} ${netEstimatedPay.toLocaleString()}`, 38 + (kpiW + 10) * 3, kpiY + 34);
+      doc.text(`${currency} ${lifetimePayroll.balanceDue.toLocaleString()}`, 38 + (kpiW + 10) * 3, kpiY + 34);
 
       y = kpiY + 65;
 
@@ -1662,23 +1685,12 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       const boxWidth = baseWidth - 56;
       const scale = 2;
 
-      const summaryCards = isSchoolMode
-        ? [
-            { label: 'ATTENDANCE', value: `${attendanceRate}% (${totalDaysPresent}/${totalDaysTotal} days)`, color: '#0284c7' },
-            { label: 'CLASSES & DUTIES', value: `${timeframeDutiesList.length} Assigned`, color: '#15803d' },
-            { label: 'DUE PAY', value: `${currency} ${netEstimatedPay.toLocaleString()}`, color: '#4f46e5' },
-          ]
-        : isServicesMode
-          ? [
-              { label: 'ATTENDANCE', value: `${attendanceRate}% (${totalDaysPresent}/${totalDaysTotal} days)`, color: '#0284c7' },
-              { label: 'LOSSES', value: `${currency} ${totalLossesIncurred.toLocaleString()}`, color: '#dc2626' },
-              { label: 'NET PAYABLE', value: `${currency} ${netEstimatedPay.toLocaleString()}`, color: '#4f46e5' },
-            ]
-          : [
-              { label: 'ATTENDANCE', value: `${attendanceRate}% (${totalDaysPresent}/${totalDaysTotal} days)`, color: '#0284c7' },
-              { label: 'SALES GENERATED', value: `${currency} ${totalSalesAmount.toLocaleString()}`, color: '#15803d' },
-              { label: 'NET PAYABLE', value: `${currency} ${netEstimatedPay.toLocaleString()}`, color: '#4f46e5' },
-            ];
+      const summaryCards = [
+        { label: 'ATTENDANCE', value: `${attendanceRate}% (${totalDaysPresent}/${totalDaysTotal}d)`, color: '#0284c7' },
+        { label: 'ACCRUED EARNED', value: `${currency} ${lifetimePayroll.grossEarned.toLocaleString()}`, color: '#15803d' },
+        { label: 'PAID AMOUNT', value: `${currency} ${lifetimePayroll.totalPaid.toLocaleString()}`, color: '#0369a1' },
+        { label: 'BALANCE DUE', value: `${currency} ${lifetimePayroll.balanceDue.toLocaleString()}`, color: '#b45309' },
+      ];
 
       const columns = [
         { header: 'SECTION / RECORD', x: boxX + 16, align: 'left' as const },
@@ -1787,7 +1799,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       curY += 20;
       ctx.fillStyle = '#64748b';
       ctx.font = '12px system-ui, -apple-system, sans-serif';
-      const infoLine = `Timeframe: ${getTimeframeLabel(timeframeFilter)}  •  Phone: ${worker.phone || (worker as any).contact || 'N/A'}  •  Base Salary: ${currency} ${(worker.salary || 0).toLocaleString()}`;
+      const infoLine = `Timeframe: ${getTimeframeLabel(timeframeFilter)}  •  Rate: ${currency} ${(worker.salary || 0).toLocaleString()}/${worker.salaryPeriod || 'mo'}${lifetimePayroll.startDateStr ? `  •  Started: ${lifetimePayroll.startDateStr}` : ''}`;
       ctx.fillText(infoLine, baseWidth / 2, curY);
 
       curY += 24;
@@ -2475,24 +2487,24 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                   </div>
                 </div>
 
-                {/* Est. Net Pay KPI */}
+                {/* Balance Due KPI */}
                 <div className="col-span-2 sm:col-span-1 bg-gradient-to-tr from-emerald-500/15 via-emerald-500/10 to-teal-500/5 dark:bg-emerald-950/30 rounded-2xl p-3.5 sm:p-4 border border-emerald-300 dark:border-emerald-800 shadow-xs flex flex-col justify-between">
                   <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-300">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-400">Est. Net Due</span>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-400">Balance Due</span>
                     <div className="w-7 h-7 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
                       <Wallet className="w-3.5 h-3.5" />
                     </div>
                   </div>
                   <div className="mt-2">
                     <div className="text-base sm:text-lg font-black text-emerald-700 dark:text-emerald-300 truncate">
-                      {currency} {netEstimatedPay.toLocaleString()}
+                      {currency} {lifetimePayroll.balanceDue.toLocaleString()}
                     </div>
-                    <div className="mt-1 text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-                      Base: {currency} {(worker.salary || 0).toLocaleString()}
+                    <div className="mt-1 text-xs text-emerald-600 dark:text-emerald-400 font-medium truncate">
+                      Earned: {currency} {lifetimePayroll.grossEarned.toLocaleString()} • Paid: {currency} {lifetimePayroll.totalPaid.toLocaleString()}
                     </div>
                   </div>
-                  <div className="mt-2 pt-2 border-t border-emerald-200/80 dark:border-emerald-800/80 text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold">
-                    Payable for {getTimeframeLabel(timeframeFilter)}
+                  <div className="mt-2 pt-2 border-t border-emerald-200/80 dark:border-emerald-800/80 text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold truncate">
+                    {lifetimePayroll.cycleSummaryLabel}
                   </div>
                 </div>
               </div>
@@ -2765,7 +2777,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                         Estimated Salary & Settlement Breakdown
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Audit calculation of net pay based on active timeframe ({getTimeframeLabel(timeframeFilter)})
+                        Automatic salary accrual ({lifetimePayroll.cycleSummaryLabel}) minus paid amounts
                       </p>
                     </div>
                   </div>
@@ -2782,52 +2794,51 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                 <div className="space-y-2.5 text-xs">
                   <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50">
                     <span className="font-semibold text-slate-700 dark:text-slate-300">
-                      Base Salary ({worker.salaryPeriod || 'monthly'})
+                      Auto-Accrued Salary ({lifetimePayroll.cycleSummaryLabel} @ {currency} {(worker.salary || 0).toLocaleString()}/{worker.salaryPeriod || 'monthly'})
                     </span>
                     <span className="font-bold text-slate-900 dark:text-white">
-                      +{currency} {worker.salary ? worker.salary.toLocaleString() : '0'}
+                      +{currency} {lifetimePayroll.accruedBaseSalary.toLocaleString()}
                     </span>
                   </div>
 
-                  {isSchoolMode ? (
-                    <>
-                      <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
-                        <span className="font-semibold">Allowances &amp; Bonuses</span>
-                        <span className="font-bold">
-                          +{currency} {totalSalaryAllowances.toLocaleString()}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between p-3 rounded-2xl bg-sky-50/60 dark:bg-sky-950/20 text-sky-900 dark:text-sky-300">
-                        <span className="font-semibold">Salary &amp; Advances Paid</span>
-                        <span className="font-bold">
-                          -{currency} {totalSalaryPaidOut.toLocaleString()}
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      {!isServicesMode && (
-                        <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
-                          <span className="font-semibold">Sales Commissions & Bonuses</span>
-                          <span className="font-bold">
-                            +{currency} {totalCommissions.toLocaleString()}
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between p-3 rounded-2xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
-                        <span className="font-semibold">Losses Deducted from Salary</span>
-                        <span className="font-bold">
-                          -{currency} {totalLossesDeducted.toLocaleString()}
-                        </span>
-                      </div>
-                    </>
+                  {(isSchoolMode || lifetimePayroll.allowances > 0) && (
+                    <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                      <span className="font-semibold">Allowances &amp; Bonuses</span>
+                      <span className="font-bold">
+                        +{currency} {lifetimePayroll.allowances.toLocaleString()}
+                      </span>
+                    </div>
                   )}
 
+                  {!isSchoolMode && !isServicesMode && (
+                    <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                      <span className="font-semibold">Sales Commissions &amp; Bonuses</span>
+                      <span className="font-bold">
+                        +{currency} {lifetimePayroll.commissions.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+
+                  {!isSchoolMode && (
+                    <div className="flex items-center justify-between p-3 rounded-2xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
+                      <span className="font-semibold">Losses Deducted from Salary</span>
+                      <span className="font-bold">
+                        -{currency} {lifetimePayroll.lossesDeducted.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between p-3 rounded-2xl bg-sky-50/60 dark:bg-sky-950/20 text-sky-900 dark:text-sky-300">
+                    <span className="font-semibold">Paid Amount ({lifetimePayroll.paymentCount} salary / advance)</span>
+                    <span className="font-bold">
+                      -{currency} {lifetimePayroll.totalPaid.toLocaleString()}
+                    </span>
+                  </div>
+
                   <div className="flex items-center justify-between p-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black text-sm sm:text-base shadow-md mt-2">
-                    <span>{isSchoolMode ? 'Remaining Due Pay' : 'Estimated Net Payable'}</span>
+                    <span>Remaining Balance Due</span>
                     <span>
-                      {currency} {netEstimatedPay.toLocaleString()}
+                      {currency} {lifetimePayroll.balanceDue.toLocaleString()}
                     </span>
                   </div>
                 </div>
@@ -4257,88 +4268,152 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       <span>Net Salary &amp; Payroll Breakdown</span>
                     </h4>
                     <p className="text-[11px] text-slate-400">
-                      {isSchoolMode
-                        ? `Salary, allowances, paid advances & remaining due pay for ${worker.name}`
-                        : `Calculated net payout for ${worker.name} taking into account base wage, bonuses, and loss deductions.`}
+                      Automatic pay accrued from {lifetimePayroll.startDateStr || 'hire rate'} ({lifetimePayroll.cycleSummaryLabel}) minus paid amounts.
                     </p>
                   </div>
-                  <div className="text-right">
+                  <div className="text-right shrink-0">
                     <span className="text-[10px] uppercase font-bold text-slate-400 block">
-                      {isSchoolMode ? 'Remaining Due' : 'Est. Net Due'}
+                      Balance Due
                     </span>
-                    <span className="text-lg font-black text-emerald-600 dark:text-emerald-400">
-                      {currency} {netEstimatedPay.toLocaleString()}
+                    <span className={`text-lg font-black ${lifetimePayroll.balanceDue > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                      {currency} {lifetimePayroll.balanceDue.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 3-card Accrued / Paid / Balance summary */}
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Earned / Accrued</span>
+                    <span className="text-sm font-black text-slate-900 dark:text-white block mt-0.5 truncate">
+                      {currency} {lifetimePayroll.grossEarned.toLocaleString()}
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
+                      {lifetimePayroll.cycleShortLabel}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-800/70">
+                    <span className="text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300 block">Paid Amount</span>
+                    <span className="text-sm font-black text-sky-700 dark:text-sky-300 block mt-0.5 truncate">
+                      {currency} {lifetimePayroll.totalPaid.toLocaleString()}
+                    </span>
+                    <span className="text-[10px] text-sky-600 dark:text-sky-400 block truncate">
+                      {lifetimePayroll.paymentCount} payment{lifetimePayroll.paymentCount === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <div className={`p-3 rounded-2xl border ${lifetimePayroll.balanceDue > 0 ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/80 dark:border-amber-800/70' : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/70'}`}>
+                    <span className={`text-[10px] font-bold uppercase block ${lifetimePayroll.balanceDue > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
+                      {lifetimePayroll.overpaidAmount > 0 ? 'Overpaid' : 'Balance Due'}
+                    </span>
+                    <span className={`text-sm font-black block mt-0.5 truncate ${lifetimePayroll.balanceDue > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
+                      {currency} {(lifetimePayroll.overpaidAmount > 0 ? lifetimePayroll.overpaidAmount : lifetimePayroll.balanceDue).toLocaleString()}
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
+                      {lifetimePayroll.balanceDue === 0 && lifetimePayroll.grossEarned > 0 ? 'Fully Paid' : 'Demanding'}
                     </span>
                   </div>
                 </div>
 
                 <div className="space-y-2 text-xs">
                   <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50">
-                    <span className="font-semibold text-slate-700 dark:text-slate-300">Base Salary ({worker.salaryPeriod || 'monthly'})</span>
+                    <div>
+                      <span className="font-semibold text-slate-700 dark:text-slate-300 block">
+                        Salary Rate ({worker.salaryPeriod || 'monthly'})
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        {lifetimePayroll.startDateStr
+                          ? `Started ${lifetimePayroll.startDateStr} • ${lifetimePayroll.cycleSummaryLabel}`
+                          : 'Set Start Date on Staff profile for multi-period auto-accrual'}
+                      </span>
+                    </div>
                     <span className="font-bold text-slate-900 dark:text-white">
-                      +{currency} {worker.salary ? worker.salary.toLocaleString() : '0'}
+                      {currency} {worker.salary ? worker.salary.toLocaleString() : '0'} / {worker.salaryPeriod || 'mo'}
                     </span>
                   </div>
 
-                  {isSchoolMode ? (
-                    <>
-                      <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
-                        <span className="font-semibold">Allowances &amp; Bonuses</span>
-                        <span className="font-bold">
-                          +{currency} {totalSalaryAllowances.toLocaleString()}
-                        </span>
-                      </div>
+                  <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                      Auto-Accrued Base Salary ({lifetimePayroll.cycleSummaryLabel})
+                    </span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      +{currency} {lifetimePayroll.accruedBaseSalary.toLocaleString()}
+                    </span>
+                  </div>
 
-                      <div className="flex items-center justify-between p-3 rounded-xl bg-sky-50/60 dark:bg-sky-950/20 text-sky-900 dark:text-sky-300">
-                        <span className="font-semibold">Salary &amp; Advances Paid</span>
-                        <span className="font-bold">
-                          -{currency} {totalSalaryPaidOut.toLocaleString()}
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      {!isServicesMode && (
-                        <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
-                          <span className="font-semibold">Sales Commissions & Performance Bonuses</span>
-                          <span className="font-bold">
-                            +{currency} {totalCommissions.toLocaleString()}
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between p-3 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
-                        <span className="font-semibold">Losses Deducted from Salary</span>
-                        <span className="font-bold">
-                          -{currency} {totalLossesDeducted.toLocaleString()}
-                        </span>
-                      </div>
-                    </>
+                  {(isSchoolMode || lifetimePayroll.allowances > 0) && (
+                    <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                      <span className="font-semibold">Allowances &amp; Bonuses</span>
+                      <span className="font-bold">
+                        +{currency} {lifetimePayroll.allowances.toLocaleString()}
+                      </span>
+                    </div>
                   )}
 
+                  {!isSchoolMode && !isServicesMode && (
+                    <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                      <span className="font-semibold">Sales Commissions &amp; Performance Bonuses</span>
+                      <span className="font-bold">
+                        +{currency} {lifetimePayroll.commissions.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+
+                  {!isSchoolMode && (
+                    <div className="flex items-center justify-between p-3 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
+                      <span className="font-semibold">Losses Deducted from Salary</span>
+                      <span className="font-bold">
+                        -{currency} {lifetimePayroll.lossesDeducted.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between p-3 rounded-xl bg-sky-50/60 dark:bg-sky-950/20 text-sky-900 dark:text-sky-300">
+                    <span className="font-semibold">Salary &amp; Advances Paid ({lifetimePayroll.paymentCount})</span>
+                    <span className="font-bold">
+                      -{currency} {lifetimePayroll.totalPaid.toLocaleString()}
+                    </span>
+                  </div>
+
                   <div className="flex items-center justify-between p-4 rounded-2xl bg-emerald-600 text-white font-black text-sm shadow-md mt-3">
-                    <span>{isSchoolMode ? 'Remaining Salary Due' : 'Final Estimated Pay'}</span>
+                    <span>Remaining Balance Due</span>
                     <span>
-                      {currency} {netEstimatedPay.toLocaleString()}
+                      {currency} {lifetimePayroll.balanceDue.toLocaleString()}
                     </span>
                   </div>
                 </div>
 
                 {/* Salary / Advance Payment Recorder */}
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
-                      Salary &amp; Advance Payments ({timeframeSalaryPaymentsList.length})
+                      Salary &amp; Advance Payments ({salaryPaymentsList.length})
                     </span>
-                    <button
-                      id="btn-add-staff-salary-payment"
-                      type="button"
-                      onClick={() => setShowAddSalaryPayment(!showAddSalaryPayment)}
-                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{showAddSalaryPayment ? 'Close' : 'Record Payment'}</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {lifetimePayroll.balanceDue > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleMarkFullBalancePaid}
+                          className="px-3 py-1.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Mark Full Paid</span>
+                        </button>
+                      )}
+                      <button
+                        id="btn-add-staff-salary-payment"
+                        type="button"
+                        onClick={() => {
+                          if (!showAddSalaryPayment && !payAmount && lifetimePayroll.balanceDue > 0) {
+                            setPayAmount(String(lifetimePayroll.balanceDue));
+                          }
+                          setShowAddSalaryPayment(!showAddSalaryPayment);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{showAddSalaryPayment ? 'Close' : 'Record Payment'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {showAddSalaryPayment && (
@@ -4362,9 +4437,20 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                           </select>
                         </div>
                         <div>
-                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                            Amount ({currency}) *
-                          </label>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-[10px] font-bold uppercase text-slate-500">
+                              Amount ({currency}) *
+                            </label>
+                            {lifetimePayroll.balanceDue > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setPayAmount(String(lifetimePayroll.balanceDue))}
+                                className="text-[10px] font-bold text-emerald-600 hover:underline cursor-pointer"
+                              >
+                                Full Balance
+                              </button>
+                            )}
+                          </div>
                           <input
                             type="number"
                             min="0"
@@ -4393,7 +4479,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                           type="text"
                           value={payNotes}
                           onChange={(e) => setPayNotes(e.target.value)}
-                          placeholder="Notes (e.g. Term 1 salary, transport allowance)"
+                          placeholder="Notes (e.g. Monthly salary, partial payment, advance)"
                           className="flex-1 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                         />
                         <button
@@ -4452,11 +4538,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                 <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/40 text-[11px] text-sky-800 dark:text-sky-300 space-y-1">
                   <strong>Audit Summary:</strong>
                   <p>
-                    {isSchoolMode
-                      ? `${worker.name} worked ${totalDaysPresent} days (Attendance rate: ${attendanceRate}%), handles ${timeframeDutiesList.length} assigned class/duty record(s), and has received ${currency} ${totalSalaryPaidOut.toLocaleString()} in salary payments.`
-                      : isServicesMode
-                        ? `${worker.name} worked ${totalDaysPresent} days (Attendance rate: ${attendanceRate}%), and incurred ${currency} ${totalLossesIncurred.toLocaleString()} in losses (${currency} ${totalLossesDeducted.toLocaleString()} deducted).`
-                        : `${worker.name} worked ${totalDaysPresent} days (Attendance rate: ${attendanceRate}%), generated ${currency} ${totalSalesAmount.toLocaleString()} in sales, and incurred ${currency} ${totalLossesIncurred.toLocaleString()} in losses (${currency} ${totalLossesDeducted.toLocaleString()} deducted).`}
+                    {worker.name} has accrued {currency} {lifetimePayroll.grossEarned.toLocaleString()} ({lifetimePayroll.cycleSummaryLabel}), received {currency} {lifetimePayroll.totalPaid.toLocaleString()} in payments/advances, and has a remaining balance due of {currency} {lifetimePayroll.balanceDue.toLocaleString()}.
                   </p>
                 </div>
               </div>
