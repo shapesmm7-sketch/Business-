@@ -15,6 +15,7 @@ import {
   ConciergeBell,
   ExternalLink,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { BusinessProfile, QRCodeHostedPage } from '../types';
 import { QRHostingService } from '../services/qrHostingService';
@@ -61,7 +62,7 @@ export const CustomerOrdersQrSection: React.FC<CustomerOrdersQrSectionProps> = (
   const [ownerEmail, setOwnerEmail] = useState<string>(
     () => StorageService.getAuthenticatedEmail() || business.email || activePage?.email || ''
   );
-  const [tableOrRoomLabel, setTableOrRoomLabel] = useState<string>('');
+  const [qrCodeName, setQrCodeName] = useState<string>('');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [isCopied, setIsCopied] = useState<boolean>(false);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState<boolean>(false);
@@ -139,10 +140,9 @@ export const CustomerOrdersQrSection: React.FC<CustomerOrdersQrSectionProps> = (
   const customerOrdersUrl = useMemo(() => {
     return QRHostingService.getCustomerOrdersUrl(
       business.name || activePage?.title,
-      ownerEmail || business.email,
-      tableOrRoomLabel.trim() || undefined
+      ownerEmail || business.email
     );
-  }, [business.name, business.email, activePage?.title, ownerEmail, tableOrRoomLabel]);
+  }, [business.name, business.email, activePage?.title, ownerEmail]);
 
   const customerOrdersPage = useMemo(() => {
     const built = QRHostingService.convertCustomerOrdersToHostedPage(business, activePage);
@@ -202,24 +202,24 @@ export const CustomerOrdersQrSection: React.FC<CustomerOrdersQrSectionProps> = (
 
   const handleDownloadPng = async () => {
     if (!qrDataUrl) return;
-    const customLabel = tableOrRoomLabel.trim();
+    const customName = qrCodeName.trim();
     const bizName = (business.name || activePage?.title || '').trim();
     const finalPngUrl = await QRHostingService.generateNamedQrPng({
       qrDataUrl,
-      name: customLabel || 'Customer Orders',
-      businessName: customLabel && bizName && bizName !== customLabel ? bizName : undefined,
+      name: customName,
+      businessName: customName && bizName && bizName !== customName ? bizName : undefined,
       boxBgColor: colors.boxBgColor,
       boxBorderColor: colors.boxBorderColor,
       darkColor: colors.darkColor,
       lightColor: colors.lightColor,
       accentColor: colors.darkColor,
     });
-    const safeName = (customLabel || bizName || 'Customer_Orders').replace(/[^a-zA-Z0-9]/g, '_');
+    const safeName = (customName || bizName || 'Customer_Orders').replace(/[^a-zA-Z0-9]/g, '_');
     await saveFile({
       data: finalPngUrl,
       filename: `${safeName}_Customer_Orders_QR.png`,
       mimeType: 'image/png',
-      title: customLabel ? `${customLabel} — Customer Orders QR` : 'Customer Orders QR Code',
+      title: customName ? `${customName} — Customer Orders QR` : 'Customer Orders QR Code',
       destination: 'photos',
     });
     showToast('Customer Orders QR code image saved!');
@@ -230,12 +230,13 @@ export const CustomerOrdersQrSection: React.FC<CustomerOrdersQrSectionProps> = (
     setIsGeneratingPdf(true);
     try {
       const bizName = business.name || StorageService.getProfile().name || activePage?.title || '';
-      const safeName = (tableOrRoomLabel.trim() || bizName || 'Customer_Orders').replace(/[^a-zA-Z0-9]/g, '_');
+      const customName = qrCodeName.trim();
+      const safeName = (customName || bizName || 'Customer_Orders').replace(/[^a-zA-Z0-9]/g, '_');
       const res = await QRHostingService.downloadGenericTableStand({
         businessName: bizName,
         headline: 'Customer Orders',
         subline: 'Menu items, rooms & hotel services',
-        qrNameOrTableNumber: tableOrRoomLabel.trim() || undefined,
+        qrNameOrTableNumber: customName || undefined,
         qrDataUrl,
         calloutText: 'SCAN TO ORDER & BOOK',
         accentColor: colors.darkColor,
@@ -382,23 +383,39 @@ export const CustomerOrdersQrSection: React.FC<CustomerOrdersQrSectionProps> = (
           />
         </div>
 
-        {/* Optional Table or Room Tag */}
-        <div>
-          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1">
-            Table / Room Label (Optional — e.g. Table 5 or Room 201)
-          </label>
-          <input
-            type="text"
-            placeholder="Leave blank for general venue QR, or enter Table 5 / Room 201"
-            value={tableOrRoomLabel}
-            onChange={(e) => setTableOrRoomLabel(e.target.value)}
-            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-          />
-        </div>
-
         <div className="flex flex-col md:flex-row items-center gap-6">
           {/* QR Box Preview */}
-          <div className="flex flex-col items-center gap-2.5 shrink-0">
+          <div className="flex flex-col items-center gap-2.5 shrink-0 w-full md:w-auto">
+            <div className="w-full max-w-[240px] sm:max-w-[260px] text-left mb-1">
+              <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1 flex items-center justify-between">
+                <span>{t('qr_code_name', business?.language) || 'QR Code Name'}</span>
+                {qrCodeName.trim() && (
+                  <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-medium">
+                    {t('included_on_downloads', business?.language) || 'Included on downloads'}
+                  </span>
+                )}
+              </label>
+              <div className="relative flex items-center">
+                <input
+                  type="text"
+                  placeholder="e.g. Table 5, Room 201, Reception"
+                  value={qrCodeName}
+                  onChange={(e) => setQrCodeName(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none text-slate-800 dark:text-slate-200 placeholder:text-slate-400"
+                />
+                {qrCodeName && (
+                  <button
+                    type="button"
+                    onClick={() => setQrCodeName('')}
+                    className="absolute right-2 p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                    title={t('close', business?.language) || 'Clear'}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+
             <div
               className="p-4 rounded-3xl border-2 shadow-sm flex flex-col items-center justify-center transition-colors"
               style={{
@@ -406,27 +423,20 @@ export const CustomerOrdersQrSection: React.FC<CustomerOrdersQrSectionProps> = (
                 borderColor: colors.boxBorderColor,
               }}
             >
+              {qrCodeName.trim() && (
+                <span className="mb-2 text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-600 text-white shadow-2xs">
+                  {qrCodeName.trim()}
+                </span>
+              )}
               {qrDataUrl ? (
                 <img
                   src={qrDataUrl}
-                  alt="Customer Orders QR Code"
+                  alt={qrCodeName.trim() || 'Customer Orders QR Code'}
                   className="w-48 h-48 sm:w-52 sm:h-52 rounded-xl object-contain"
                 />
               ) : (
                 <div className="w-48 h-48 sm:w-52 sm:h-52 rounded-xl bg-slate-100 flex items-center justify-center">
                   <Loader2 className="w-7 h-7 animate-spin text-emerald-600" />
-                </div>
-              )}
-              {(tableOrRoomLabel.trim() || business.name) && (
-                <div className="mt-2 text-center">
-                  <div className="text-xs font-black tracking-tight" style={{ color: colors.darkColor }}>
-                    {tableOrRoomLabel.trim() || 'SCAN TO ORDER'}
-                  </div>
-                  {business.name && (
-                    <div className="text-[10px] font-bold opacity-75" style={{ color: colors.darkColor }}>
-                      {business.name}
-                    </div>
-                  )}
                 </div>
               )}
             </div>
@@ -531,7 +541,7 @@ export const CustomerOrdersQrSection: React.FC<CustomerOrdersQrSectionProps> = (
         qrValue={customerOrdersUrl}
         qrDataUrl={qrDataUrl}
         title={business.name || activePage?.title || 'Customer Orders'}
-        defaultLabel={tableOrRoomLabel.trim() || 'Scan to Order'}
+        defaultLabel={qrCodeName.trim()}
         accentColor={colors.darkColor}
         qrColor={{
           dark: colors.darkColor,

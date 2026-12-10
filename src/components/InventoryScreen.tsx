@@ -186,6 +186,7 @@ import {
   computeStaffAccruedSalary,
   computeWorkerPayrollSummary,
   getLocalTodayIsoDate,
+  getResponsiveMoneySizeClass,
   StaffPayrollSummary,
 } from '../utils/staffPayroll';
 
@@ -7698,24 +7699,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {currentCategory !== null && activeTab === 'orders' && actorCtx.allowedPages.orders && actorCtx.permissions.createOrders !== false && (
-                <button
-                  id="btn-worker-topbar-create-order"
-                  type="button"
-                  onClick={() => {
-                    setCurrentCategory('products');
-                    setActiveTab('orders');
-                    setTimeout(() => {
-                      window.dispatchEvent(new CustomEvent('brivu_open_create_order'));
-                    }, 40);
-                  }}
-                  className="h-9 px-3.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-2xs transition active:scale-95 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Create Order</span>
-                </button>
-              )}
+
               {countEnabledWorkerPages(actorCtx.allowedPages) > 1 && (
                 <button
                   id="btn-worker-topbar-home"
@@ -7726,7 +7710,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   {t('home', business?.language)}
                 </button>
               )}
-            </div>
           </div>
         </div>
       ) : currentCategory === null ? (
@@ -14710,39 +14693,54 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-sky-100 dark:border-slate-800 flex items-center gap-3">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-2.5 sm:p-3 shadow-sm border border-sky-100 dark:border-slate-800 flex items-center gap-2.5 sm:gap-3">
                   <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0">
                     <DollarSign className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
                     <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">Total Accrued</span>
-                    <span className="text-sm font-extrabold text-slate-800 dark:text-white leading-tight block truncate">
-                      {currency} {workerPayrollTotals.totalAccrued.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                    </span>
+                    {(() => {
+                      const val = workerPayrollTotals.totalAccrued.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+                      return (
+                        <span className={`font-extrabold text-slate-800 dark:text-white leading-tight block tabular-nums break-words ${getResponsiveMoneySizeClass(`${currency} ${val}`, 'strip')}`}>
+                          {currency} <span className="whitespace-nowrap">{val}</span>
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-emerald-100 dark:border-slate-800 flex items-center gap-3">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-2.5 sm:p-3 shadow-sm border border-emerald-100 dark:border-slate-800 flex items-center gap-2.5 sm:gap-3">
                   <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold shrink-0">
                     <CheckCircle2 className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
                     <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">Total Paid</span>
-                    <span className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 leading-tight block truncate">
-                      {currency} {workerPayrollTotals.totalPaid.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                    </span>
+                    {(() => {
+                      const val = workerPayrollTotals.totalPaid.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+                      return (
+                        <span className={`font-extrabold text-emerald-600 dark:text-emerald-400 leading-tight block tabular-nums break-words ${getResponsiveMoneySizeClass(`${currency} ${val}`, 'strip')}`}>
+                          {currency} <span className="whitespace-nowrap">{val}</span>
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 shadow-sm border border-amber-100 dark:border-slate-800 flex items-center gap-3">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-2.5 sm:p-3 shadow-sm border border-amber-100 dark:border-slate-800 flex items-center gap-2.5 sm:gap-3">
                   <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold shrink-0">
                     <Wallet className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
                     <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">Balance Due</span>
-                    <span className="text-sm font-extrabold text-amber-600 dark:text-amber-400 leading-tight block truncate">
-                      {currency} {workerPayrollTotals.totalBalance.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                    </span>
+                    {(() => {
+                      const val = workerPayrollTotals.totalBalance.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+                      return (
+                        <span className={`font-extrabold text-amber-600 dark:text-amber-400 leading-tight block tabular-nums break-words ${getResponsiveMoneySizeClass(`${currency} ${val}`, 'strip')}`}>
+                          {currency} <span className="whitespace-nowrap">{val}</span>
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -15774,11 +15772,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   return (
                     <React.Fragment key={worker.id}>
                       <div
-                        className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 shadow-sm border border-slate-100 dark:border-slate-800 hover:border-sky-200 dark:hover:border-slate-700 transition space-y-2.5"
+                        className="bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 shadow-sm border border-slate-100 dark:border-slate-800 hover:border-sky-200 dark:hover:border-slate-700 transition space-y-2.5"
                       >
-                      {/* Top Row: Avatar, Name, Role, Actions */}
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
+                      {/* Top Row (Required Info Only): Avatar, Name, Role & More Info Toggle */}
+                      <div className="flex items-center justify-between gap-2.5">
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => toggleWorkerExpand(worker.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              toggleWorkerExpand(worker.id);
+                            }
+                          }}
+                          className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 cursor-pointer text-left"
+                        >
                           {worker.profilePic ? (
                             <img
                               src={worker.profilePic}
@@ -15790,208 +15799,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               {initials}
                             </div>
                           )}
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h4 className="text-sm font-bold text-slate-900 dark:text-white leading-tight truncate">
-                                {worker.name}
-                              </h4>
-                              {worker.role && (
-                                <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 text-[10px] font-bold shrink-0">
-                                  {worker.role}
-                                </span>
-                              )}
-                              {(worker.passwordConfigured || worker.hasPinConfigured) && (
-                                <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9.5px] font-extrabold shrink-0">
-                                  {worker.passwordConfigured && worker.hasPinConfigured
-                                    ? '✓ Password & PIN Saved'
-                                    : worker.passwordConfigured
-                                    ? '✓ Password Saved'
-                                    : '✓ PIN Saved'}
-                                </span>
-                              )}
-                            </div>
+                          <div className="min-w-0 flex-1">
+                            <h4 className="text-sm font-bold text-slate-900 dark:text-white leading-snug break-words">
+                              {worker.name}
+                            </h4>
+                            {worker.role && (
+                              <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 text-[10px] font-bold">
+                                {worker.role}
+                              </span>
+                            )}
                           </div>
                         </div>
-
-                        {/* Quick Actions */}
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {/* Brivu Permissions & Login Quick Button */}
-                          {actorCtx.isOwner && (
-                            <button
-                              type="button"
-                              id={`btn-worker-permissions-${worker.id}`}
-                              onClick={() => {
-                                setManagedWorkerInitialTab('order_access');
-                                setManagedWorker(worker);
-                              }}
-                              className="p-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-[#0E6A33] dark:text-emerald-400 transition cursor-pointer"
-                              title="Brivu Permissions & Staff Login"
-                            >
-                              <KeyRound className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-
-                          {/* Manage Attendance Quick Icon Button */}
-                          <button
-                            type="button"
-                            id={`btn-worker-quick-attendance-${worker.id}`}
-                            onClick={() => {
-                              setManagedWorkerInitialTab('manage_attendance');
-                              setManagedWorker(worker);
-                            }}
-                            className="p-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 text-sky-600 dark:text-sky-400 transition cursor-pointer"
-                            title="Attendance Management"
-                          >
-                            <CalendarCheck className="w-3.5 h-3.5" />
-                          </button>
-
-                          {/* Call Button */}
-                          {cleanPhone && (
-                            <a
-                              href={`tel:${cleanPhone}`}
-                              className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                              title="Call staff member"
-                            >
-                              <PhoneCall className="w-3.5 h-3.5" />
-                            </a>
-                          )}
-
-                          {/* WhatsApp Button */}
-                          {cleanPhone && (
-                            <a
-                              href={`https://wa.me/${cleanPhone.replace('+', '')}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                              title="WhatsApp message"
-                            >
-                              <MessageCircle className="w-3.5 h-3.5" />
-                            </a>
-                          )}
-
-                          {/* Edit Staff */}
-                          {(actorCtx.isOwner || actorCtx.permissions.manageWorkers) && (
-                            <button
-                              type="button"
-                              onClick={() => handleEditWorker(worker)}
-                              className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 hover:text-sky-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
-                              title="Edit staff details"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-
-                          {/* Delete Staff */}
-                          {(actorCtx.isOwner || actorCtx.permissions.deleteStaff) && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteWorker(worker.id, worker.name)}
-                              className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
-                              title="Delete staff member"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Accrued Salary, Paid Amount & Balance Due Strip */}
-                      {payroll && (
-                        <div className="rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 p-2.5 space-y-1.5">
-                          <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
-                            <span className="font-semibold">
-                              Rate: {currency} {(worker.salary || 0).toLocaleString()} {periodLabel}
-                              {payroll.startDateStr ? ` • Started ${payroll.startDateStr}` : ''}
-                            </span>
-                            <span className="font-bold text-sky-700 dark:text-sky-300">
-                              {payroll.cycleSummaryLabel}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
-                            <div className="min-w-0">
-                              <span className="text-[9.5px] uppercase font-bold text-slate-400 block">Earned</span>
-                              <span className="text-xs font-extrabold text-slate-800 dark:text-white block truncate">
-                                {currency} {payroll.grossEarned.toLocaleString()}
-                              </span>
-                            </div>
-                            <div className="min-w-0">
-                              <span className="text-[9.5px] uppercase font-bold text-slate-400 block">Paid Amount</span>
-                              <span className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 block truncate">
-                                {currency} {payroll.totalPaid.toLocaleString()}
-                              </span>
-                            </div>
-                            <div className="min-w-0 text-right">
-                              <span className="text-[9.5px] uppercase font-bold text-slate-400 block">
-                                {payroll.overpaidAmount > 0 ? 'Overpaid' : 'Balance Due'}
-                              </span>
-                              <span
-                                className={`text-xs font-black block truncate ${
-                                  payroll.balanceDue > 0
-                                    ? 'text-amber-600 dark:text-amber-400'
-                                    : 'text-emerald-600 dark:text-emerald-400'
-                                }`}
-                              >
-                                {currency}{' '}
-                                {(payroll.overpaidAmount > 0
-                                  ? payroll.overpaidAmount
-                                  : payroll.balanceDue
-                                ).toLocaleString()}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Action Bar: Manage Staff, Mark Paid, Brivu Permissions & More Info */}
-                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          id={`btn-worker-manage-${worker.id}`}
-                          onClick={() => {
-                            setManagedWorkerInitialTab('payroll');
-                            setManagedWorker(worker);
-                          }}
-                          className="flex-1 py-1.5 px-3 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition active:scale-[0.98] cursor-pointer"
-                        >
-                          <UserCheck className="w-3.5 h-3.5 text-white" />
-                          <span>
-                            Manage {worker.name ? worker.name.trim().split(/\s+/).slice(-1)[0] : 'Staff'}
-                          </span>
-                        </button>
-
-                        {(actorCtx.isOwner || actorCtx.permissions.manageWorkers) && (
-                          <button
-                            type="button"
-                            id={`btn-worker-pay-${worker.id}`}
-                            onClick={() => openQuickStaffPayModal(worker)}
-                            className="py-1.5 px-3 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition active:scale-[0.98] cursor-pointer"
-                          >
-                            <Wallet className="w-3.5 h-3.5" />
-                            <span>
-                              {payroll && payroll.balanceDue > 0 ? 'Mark Paid' : 'Pay / Advance'}
-                            </span>
-                          </button>
-                        )}
-
-                        {actorCtx.isOwner && (
-                          <button
-                            type="button"
-                            id={`btn-worker-access-${worker.id}`}
-                            onClick={() => {
-                              setManagedWorkerInitialTab('order_access');
-                              setManagedWorker(worker);
-                            }}
-                            className="py-1.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/70 text-[#0E6A33] dark:text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition border border-emerald-200/80 dark:border-emerald-800/60 cursor-pointer"
-                          >
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>Permissions &amp; Login</span>
-                          </button>
-                        )}
 
                         <button
                           type="button"
                           onClick={() => toggleWorkerExpand(worker.id)}
-                          className="py-1.5 px-3 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 text-xs font-bold flex items-center gap-1.5 transition border border-slate-200/50 dark:border-slate-700/60 cursor-pointer"
+                          className="py-1.5 px-2.5 sm:px-3 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 text-xs font-bold flex items-center gap-1.5 transition border border-slate-200/60 dark:border-slate-700/60 shrink-0 cursor-pointer"
                         >
                           <Info className="w-3.5 h-3.5 text-sky-500" />
                           <span>{isExpanded ? 'Hide Info' : 'More Info'}</span>
@@ -16005,7 +15828,205 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                       {/* Expandable Details Section */}
                       {isExpanded && (
-                        <div className="space-y-2.5 pt-1.5 animate-fadeIn">
+                        <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800/80 animate-fadeIn">
+                          {/* Login Status & Quick Actions */}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(worker.passwordConfigured || worker.hasPinConfigured) && (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[9.5px] font-extrabold shrink-0">
+                                  {worker.passwordConfigured && worker.hasPinConfigured
+                                    ? '✓ Password & PIN Saved'
+                                    : worker.passwordConfigured
+                                    ? '✓ Password Saved'
+                                    : '✓ PIN Saved'}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Quick Actions */}
+                            <div className="flex items-center gap-1.5 ml-auto shrink-0">
+                              {/* Brivu Permissions & Login Quick Button */}
+                              {actorCtx.isOwner && (
+                                <button
+                                  type="button"
+                                  id={`btn-worker-permissions-${worker.id}`}
+                                  onClick={() => {
+                                    setManagedWorkerInitialTab('order_access');
+                                    setManagedWorker(worker);
+                                  }}
+                                  className="p-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-[#0E6A33] dark:text-emerald-400 transition cursor-pointer"
+                                  title="Brivu Permissions & Staff Login"
+                                >
+                                  <KeyRound className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+
+                              {/* Manage Attendance Quick Icon Button */}
+                              <button
+                                type="button"
+                                id={`btn-worker-quick-attendance-${worker.id}`}
+                                onClick={() => {
+                                  setManagedWorkerInitialTab('manage_attendance');
+                                  setManagedWorker(worker);
+                                }}
+                                className="p-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 text-sky-600 dark:text-sky-400 transition cursor-pointer"
+                                title="Attendance Management"
+                              >
+                                <CalendarCheck className="w-3.5 h-3.5" />
+                              </button>
+
+                              {/* Call Button */}
+                              {cleanPhone && (
+                                <a
+                                  href={`tel:${cleanPhone}`}
+                                  className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
+                                  title="Call staff member"
+                                >
+                                  <PhoneCall className="w-3.5 h-3.5" />
+                                </a>
+                              )}
+
+                              {/* WhatsApp Button */}
+                              {cleanPhone && (
+                                <a
+                                  href={`https://wa.me/${cleanPhone.replace('+', '')}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
+                                  title="WhatsApp message"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                </a>
+                              )}
+
+                              {/* Edit Staff */}
+                              {(actorCtx.isOwner || actorCtx.permissions.manageWorkers) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditWorker(worker)}
+                                  className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 hover:text-sky-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                                  title="Edit staff details"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+
+                              {/* Delete Staff */}
+                              {(actorCtx.isOwner || actorCtx.permissions.deleteStaff) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteWorker(worker.id, worker.name)}
+                                  className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                                  title="Delete staff member"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Accrued Salary, Paid Amount & Balance Due Strip */}
+                          {payroll && (
+                            <div className="rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 p-2.5 space-y-1.5">
+                              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+                                <span className="font-semibold">
+                                  Rate: {currency} {(worker.salary || 0).toLocaleString()} {periodLabel}
+                                  {payroll.startDateStr ? ` • Started ${payroll.startDateStr}` : ''}
+                                </span>
+                                <span className="font-bold text-sky-700 dark:text-sky-300">
+                                  {payroll.cycleSummaryLabel}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-3 gap-1.5 sm:gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
+                                <div className="min-w-0">
+                                  <span className="text-[9.5px] uppercase font-bold text-slate-400 block">Earned</span>
+                                  <span className={`font-extrabold text-slate-800 dark:text-white block tabular-nums leading-tight break-words ${getResponsiveMoneySizeClass(`${currency} ${payroll.grossEarned.toLocaleString()}`, 'strip')}`}>
+                                    {currency}{' '}
+                                    <span className="whitespace-nowrap">{payroll.grossEarned.toLocaleString()}</span>
+                                  </span>
+                                </div>
+                                <div className="min-w-0">
+                                  <span className="text-[9.5px] uppercase font-bold text-slate-400 block">Paid Amount</span>
+                                  <span className={`font-extrabold text-emerald-600 dark:text-emerald-400 block tabular-nums leading-tight break-words ${getResponsiveMoneySizeClass(`${currency} ${payroll.totalPaid.toLocaleString()}`, 'strip')}`}>
+                                    {currency}{' '}
+                                    <span className="whitespace-nowrap">{payroll.totalPaid.toLocaleString()}</span>
+                                  </span>
+                                </div>
+                                <div className="min-w-0 text-right">
+                                  <span className="text-[9.5px] uppercase font-bold text-slate-400 block">
+                                    {payroll.overpaidAmount > 0 ? 'Overpaid' : 'Balance Due'}
+                                  </span>
+                                  {(() => {
+                                    const dueStr = (
+                                      payroll.overpaidAmount > 0
+                                        ? payroll.overpaidAmount
+                                        : payroll.balanceDue
+                                    ).toLocaleString();
+                                    return (
+                                      <span
+                                        className={`font-black block tabular-nums leading-tight break-words ${getResponsiveMoneySizeClass(`${currency} ${dueStr}`, 'strip')} ${
+                                          payroll.balanceDue > 0
+                                            ? 'text-amber-600 dark:text-amber-400'
+                                            : 'text-emerald-600 dark:text-emerald-400'
+                                        }`}
+                                      >
+                                        {currency}{' '}
+                                        <span className="whitespace-nowrap">{dueStr}</span>
+                                      </span>
+                                    );
+                                  })()}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Action Bar: Manage Staff, Mark Paid & Brivu Permissions */}
+                          <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              id={`btn-worker-manage-${worker.id}`}
+                              onClick={() => {
+                                setManagedWorkerInitialTab('payroll');
+                                setManagedWorker(worker);
+                              }}
+                              className="flex-1 py-1.5 px-3 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition active:scale-[0.98] cursor-pointer"
+                            >
+                              <UserCheck className="w-3.5 h-3.5 text-white" />
+                              <span>
+                                Manage {worker.name ? worker.name.trim().split(/\s+/).slice(-1)[0] : 'Staff'}
+                              </span>
+                            </button>
+
+                            {(actorCtx.isOwner || actorCtx.permissions.manageWorkers) && (
+                              <button
+                                type="button"
+                                id={`btn-worker-pay-${worker.id}`}
+                                onClick={() => openQuickStaffPayModal(worker)}
+                                className="py-1.5 px-3 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition active:scale-[0.98] cursor-pointer"
+                              >
+                                <Wallet className="w-3.5 h-3.5" />
+                                <span>
+                                  {payroll && payroll.balanceDue > 0 ? 'Mark Paid' : 'Pay / Advance'}
+                                </span>
+                              </button>
+                            )}
+
+                            {actorCtx.isOwner && (
+                              <button
+                                type="button"
+                                id={`btn-worker-access-${worker.id}`}
+                                onClick={() => {
+                                  setManagedWorkerInitialTab('order_access');
+                                  setManagedWorker(worker);
+                                }}
+                                className="py-1.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/70 text-[#0E6A33] dark:text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition border border-emerald-200/80 dark:border-emerald-800/60 cursor-pointer"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                                <span>Permissions &amp; Login</span>
+                              </button>
+                            )}
+                          </div>
+
                           {/* Contact Details (Phone, Email, NIN) */}
                           {(worker.phone || worker.email || worker.nin) && (
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/50 rounded-xl p-2.5 border border-slate-100 dark:border-slate-800">

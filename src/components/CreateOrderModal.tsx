@@ -730,7 +730,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     if (orderKind === 'room') {
       const targetRoomNum = selectedRoomObj?.roomNumber || roomNumber.trim();
       if (!targetRoomNum) {
-        setFormError('Select or enter a Room Number for this room booking.');
+        setFormError('Select or enter a Room Number / Name for this room booking.');
         return;
       }
       if (!checkInAt || !expectedCheckoutAt || new Date(expectedCheckoutAt) <= new Date(checkInAt)) {
@@ -1055,17 +1055,17 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 <div className="space-y-1.5">
                   {businessRooms.length > 0 && (
                     <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                      No registered rooms are currently marked Available — enter a room number manually below.
+                      No registered rooms are currently marked Available — enter a room number / name manually below.
                     </p>
                   )}
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                    Room Number <span className="text-rose-500">*</span>
+                    Room Number / Name <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
                     value={roomNumber}
                     onChange={(e) => setRoomNumber(e.target.value)}
-                    placeholder="e.g. 101"
+                    placeholder="e.g. 101 or Deluxe Suite"
                     className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
                   />
                 </div>

@@ -339,3 +339,36 @@ export function computeWorkerPayrollSummary(params: {
     paymentCount: workerPayments.filter((p) => p.type === 'salary' || p.type === 'advance').length,
   };
 }
+
+/**
+ * Returns responsive Tailwind font-size classes for formatted currency figures so
+ * multi-digit amounts automatically shrink to remain fully readable without truncation.
+ */
+export function getResponsiveMoneySizeClass(
+  formattedText: string,
+  variant: 'card' | 'kpi' | 'strip' = 'card'
+): string {
+  const len = (formattedText || '').trim().length;
+
+  if (variant === 'kpi') {
+    if (len <= 9) return 'text-base sm:text-lg';
+    if (len <= 13) return 'text-sm sm:text-base';
+    if (len <= 17) return 'text-xs sm:text-sm';
+    return 'text-[10.5px] sm:text-xs';
+  }
+
+  if (variant === 'strip') {
+    if (len <= 8) return 'text-xs sm:text-sm';
+    if (len <= 11) return 'text-[11px] sm:text-xs';
+    if (len <= 14) return 'text-[10px] sm:text-[11px]';
+    return 'text-[9px] sm:text-[10px]';
+  }
+
+  // 'card' — compact 3-column summary cards (Earned / Accrued, Paid Amount, Balance Due)
+  if (len <= 7) return 'text-sm sm:text-base';
+  if (len <= 10) return 'text-[11px] sm:text-sm';
+  if (len <= 13) return 'text-[10px] sm:text-xs';
+  if (len <= 16) return 'text-[9px] sm:text-[11px]';
+  return 'text-[8.5px] sm:text-[10px]';
+}
+

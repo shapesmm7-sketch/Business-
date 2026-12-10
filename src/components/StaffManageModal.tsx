@@ -90,7 +90,11 @@ import { AdMobService } from '../services/admobService';
 import { StockProductPickerModal, SelectedStockItem } from './StockProductPickerModal';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { useSchoolTerms, formatShortTermDate } from './SchoolTermBar';
-import { computeWorkerPayrollSummary, getLocalTodayIsoDate } from '../utils/staffPayroll';
+import {
+  computeWorkerPayrollSummary,
+  getLocalTodayIsoDate,
+  getResponsiveMoneySizeClass,
+} from '../utils/staffPayroll';
 
 interface StaffManageModalProps {
   worker: BusinessWorker;
@@ -2432,14 +2436,14 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                       </div>
                     </div>
                     <div className="mt-2">
-                      <div className="text-base sm:text-lg font-black text-sky-700 dark:text-sky-300 truncate">
-                        {currency} {totalSalesAmount.toLocaleString()}
+                      <div className={`font-black text-sky-700 dark:text-sky-300 tabular-nums leading-tight break-words ${getResponsiveMoneySizeClass(`${currency} ${totalSalesAmount.toLocaleString()}`, 'kpi')}`}>
+                        {currency} <span className="whitespace-nowrap">{totalSalesAmount.toLocaleString()}</span>
                       </div>
                       <div className="mt-1 text-xs font-bold text-slate-700 dark:text-slate-300">
                         {timeframeSalesList.length} sales logged
                       </div>
                     </div>
-                    <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] text-sky-600 dark:text-sky-400 font-medium truncate">
+                    <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] text-sky-600 dark:text-sky-400 font-medium break-words">
                       +{currency} {totalCommissions.toLocaleString()} commission
                     </div>
                   </div>
@@ -2454,14 +2458,14 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                     </div>
                   </div>
                   <div className="mt-2">
-                    <div className="text-base sm:text-lg font-black text-rose-600 dark:text-rose-400 truncate">
-                      {currency} {totalLossesIncurred.toLocaleString()}
+                    <div className={`font-black text-rose-600 dark:text-rose-400 tabular-nums leading-tight break-words ${getResponsiveMoneySizeClass(`${currency} ${totalLossesIncurred.toLocaleString()}`, 'kpi')}`}>
+                      {currency} <span className="whitespace-nowrap">{totalLossesIncurred.toLocaleString()}</span>
                     </div>
                     <div className="mt-1 text-xs font-semibold text-slate-600 dark:text-slate-400">
                       {timeframeLossesList.length} incidents recorded
                     </div>
                   </div>
-                  <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] text-rose-600 dark:text-rose-400 font-medium truncate">
+                  <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] text-rose-600 dark:text-rose-400 font-medium break-words">
                     {currency} {totalLossesDeducted.toLocaleString()} deducted
                   </div>
                 </div>
@@ -2496,11 +2500,11 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                     </div>
                   </div>
                   <div className="mt-2">
-                    <div className="text-base sm:text-lg font-black text-emerald-700 dark:text-emerald-300 truncate">
-                      {currency} {lifetimePayroll.balanceDue.toLocaleString()}
+                    <div className={`font-black text-emerald-700 dark:text-emerald-300 tabular-nums leading-tight break-words ${getResponsiveMoneySizeClass(`${currency} ${lifetimePayroll.balanceDue.toLocaleString()}`, 'kpi')}`}>
+                      {currency} <span className="whitespace-nowrap">{lifetimePayroll.balanceDue.toLocaleString()}</span>
                     </div>
-                    <div className="mt-1 text-xs text-emerald-600 dark:text-emerald-400 font-medium truncate">
-                      Earned: {currency} {lifetimePayroll.grossEarned.toLocaleString()} • Paid: {currency} {lifetimePayroll.totalPaid.toLocaleString()}
+                    <div className="mt-1 text-[11px] sm:text-xs text-emerald-600 dark:text-emerald-400 font-medium leading-snug break-words">
+                      Earned: {currency} <span className="whitespace-nowrap">{lifetimePayroll.grossEarned.toLocaleString()}</span> • Paid: {currency} <span className="whitespace-nowrap">{lifetimePayroll.totalPaid.toLocaleString()}</span>
                     </div>
                   </div>
                   <div className="mt-2 pt-2 border-t border-emerald-200/80 dark:border-emerald-800/80 text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold truncate">
@@ -4261,62 +4265,79 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
           {activeTab === 'payroll' && (
             <div className="space-y-4 animate-fadeIn">
               <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-                  <div>
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+                  <div className="min-w-0">
                     <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <Wallet className="w-4 h-4 text-emerald-600" />
+                      <Wallet className="w-4 h-4 text-emerald-600 shrink-0" />
                       <span>Net Salary &amp; Payroll Breakdown</span>
                     </h4>
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-slate-400 mt-0.5">
                       Automatic pay accrued from {lifetimePayroll.startDateStr || 'hire rate'} ({lifetimePayroll.cycleSummaryLabel}) minus paid amounts.
                     </p>
                   </div>
-                  <div className="text-right shrink-0">
+                  <div className="text-right shrink-0 max-w-[46%]">
                     <span className="text-[10px] uppercase font-bold text-slate-400 block">
                       Balance Due
                     </span>
-                    <span className={`text-lg font-black ${lifetimePayroll.balanceDue > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                      {currency} {lifetimePayroll.balanceDue.toLocaleString()}
+                    <span className={`font-black tabular-nums leading-tight block break-words ${getResponsiveMoneySizeClass(`${currency} ${lifetimePayroll.balanceDue.toLocaleString()}`, 'kpi')} ${lifetimePayroll.balanceDue > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                      {currency}{' '}
+                      <span className="whitespace-nowrap">{lifetimePayroll.balanceDue.toLocaleString()}</span>
                     </span>
                   </div>
                 </div>
 
                 {/* 3-card Accrued / Paid / Balance summary */}
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
-                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Earned / Accrued</span>
-                    <span className="text-sm font-black text-slate-900 dark:text-white block mt-0.5 truncate">
-                      {currency} {lifetimePayroll.grossEarned.toLocaleString()}
+                <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+                  <div className="min-w-0 p-2.5 sm:p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                    <span className="text-[9.5px] sm:text-[10px] font-bold uppercase text-slate-400 block leading-tight">
+                      Earned / Accrued
                     </span>
-                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
+                    <span className={`font-black text-slate-900 dark:text-white block mt-1 tabular-nums leading-tight break-words ${getResponsiveMoneySizeClass(`${currency} ${lifetimePayroll.grossEarned.toLocaleString()}`, 'card')}`}>
+                      {currency}{' '}
+                      <span className="whitespace-nowrap">{lifetimePayroll.grossEarned.toLocaleString()}</span>
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-0.5 leading-tight">
                       {lifetimePayroll.cycleShortLabel}
                     </span>
                   </div>
-                  <div className="p-3 rounded-2xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-800/70">
-                    <span className="text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300 block">Paid Amount</span>
-                    <span className="text-sm font-black text-sky-700 dark:text-sky-300 block mt-0.5 truncate">
-                      {currency} {lifetimePayroll.totalPaid.toLocaleString()}
+                  <div className="min-w-0 p-2.5 sm:p-3 rounded-2xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-800/70">
+                    <span className="text-[9.5px] sm:text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300 block leading-tight">
+                      Paid Amount
                     </span>
-                    <span className="text-[10px] text-sky-600 dark:text-sky-400 block truncate">
+                    <span className={`font-black text-sky-700 dark:text-sky-300 block mt-1 tabular-nums leading-tight break-words ${getResponsiveMoneySizeClass(`${currency} ${lifetimePayroll.totalPaid.toLocaleString()}`, 'card')}`}>
+                      {currency}{' '}
+                      <span className="whitespace-nowrap">{lifetimePayroll.totalPaid.toLocaleString()}</span>
+                    </span>
+                    <span className="text-[10px] text-sky-600 dark:text-sky-400 block mt-0.5 leading-tight">
                       {lifetimePayroll.paymentCount} payment{lifetimePayroll.paymentCount === 1 ? '' : 's'}
                     </span>
                   </div>
-                  <div className={`p-3 rounded-2xl border ${lifetimePayroll.balanceDue > 0 ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/80 dark:border-amber-800/70' : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/70'}`}>
-                    <span className={`text-[10px] font-bold uppercase block ${lifetimePayroll.balanceDue > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
+                  <div className={`min-w-0 p-2.5 sm:p-3 rounded-2xl border ${lifetimePayroll.balanceDue > 0 ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/80 dark:border-amber-800/70' : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/70'}`}>
+                    <span className={`text-[9.5px] sm:text-[10px] font-bold uppercase block leading-tight ${lifetimePayroll.balanceDue > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
                       {lifetimePayroll.overpaidAmount > 0 ? 'Overpaid' : 'Balance Due'}
                     </span>
-                    <span className={`text-sm font-black block mt-0.5 truncate ${lifetimePayroll.balanceDue > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
-                      {currency} {(lifetimePayroll.overpaidAmount > 0 ? lifetimePayroll.overpaidAmount : lifetimePayroll.balanceDue).toLocaleString()}
-                    </span>
-                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
+                    {(() => {
+                      const dueDisplay = (
+                        lifetimePayroll.overpaidAmount > 0
+                          ? lifetimePayroll.overpaidAmount
+                          : lifetimePayroll.balanceDue
+                      ).toLocaleString();
+                      return (
+                        <span className={`font-black block mt-1 tabular-nums leading-tight break-words ${getResponsiveMoneySizeClass(`${currency} ${dueDisplay}`, 'card')} ${lifetimePayroll.balanceDue > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
+                          {currency}{' '}
+                          <span className="whitespace-nowrap">{dueDisplay}</span>
+                        </span>
+                      );
+                    })()}
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-0.5 leading-tight">
                       {lifetimePayroll.balanceDue === 0 && lifetimePayroll.grossEarned > 0 ? 'Fully Paid' : 'Demanding'}
                     </span>
                   </div>
                 </div>
 
                 <div className="space-y-2 text-xs">
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50">
-                    <div>
+                  <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50">
+                    <div className="min-w-0">
                       <span className="font-semibold text-slate-700 dark:text-slate-300 block">
                         Salary Rate ({worker.salaryPeriod || 'monthly'})
                       </span>
@@ -4326,58 +4347,58 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                           : 'Set Start Date on Staff profile for multi-period auto-accrual'}
                       </span>
                     </div>
-                    <span className="font-bold text-slate-900 dark:text-white">
+                    <span className={`font-bold text-slate-900 dark:text-white shrink-0 text-right tabular-nums ${getResponsiveMoneySizeClass(`${currency} ${worker.salary ? worker.salary.toLocaleString() : '0'} / ${worker.salaryPeriod || 'mo'}`, 'strip')}`}>
                       {currency} {worker.salary ? worker.salary.toLocaleString() : '0'} / {worker.salaryPeriod || 'mo'}
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50">
+                  <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50">
                     <span className="font-semibold text-slate-700 dark:text-slate-300">
                       Auto-Accrued Base Salary ({lifetimePayroll.cycleSummaryLabel})
                     </span>
-                    <span className="font-bold text-slate-900 dark:text-white">
-                      +{currency} {lifetimePayroll.accruedBaseSalary.toLocaleString()}
+                    <span className={`font-bold text-slate-900 dark:text-white shrink-0 text-right tabular-nums ${getResponsiveMoneySizeClass(`+${currency} ${lifetimePayroll.accruedBaseSalary.toLocaleString()}`, 'strip')}`}>
+                      +{currency} <span className="whitespace-nowrap">{lifetimePayroll.accruedBaseSalary.toLocaleString()}</span>
                     </span>
                   </div>
 
                   {(isSchoolMode || lifetimePayroll.allowances > 0) && (
-                    <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                    <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
                       <span className="font-semibold">Allowances &amp; Bonuses</span>
-                      <span className="font-bold">
-                        +{currency} {lifetimePayroll.allowances.toLocaleString()}
+                      <span className={`font-bold shrink-0 text-right tabular-nums ${getResponsiveMoneySizeClass(`+${currency} ${lifetimePayroll.allowances.toLocaleString()}`, 'strip')}`}>
+                        +{currency} <span className="whitespace-nowrap">{lifetimePayroll.allowances.toLocaleString()}</span>
                       </span>
                     </div>
                   )}
 
                   {!isSchoolMode && !isServicesMode && (
-                    <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
+                    <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-300">
                       <span className="font-semibold">Sales Commissions &amp; Performance Bonuses</span>
-                      <span className="font-bold">
-                        +{currency} {lifetimePayroll.commissions.toLocaleString()}
+                      <span className={`font-bold shrink-0 text-right tabular-nums ${getResponsiveMoneySizeClass(`+${currency} ${lifetimePayroll.commissions.toLocaleString()}`, 'strip')}`}>
+                        +{currency} <span className="whitespace-nowrap">{lifetimePayroll.commissions.toLocaleString()}</span>
                       </span>
                     </div>
                   )}
 
                   {!isSchoolMode && (
-                    <div className="flex items-center justify-between p-3 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
+                    <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 text-rose-900 dark:text-rose-300">
                       <span className="font-semibold">Losses Deducted from Salary</span>
-                      <span className="font-bold">
-                        -{currency} {lifetimePayroll.lossesDeducted.toLocaleString()}
+                      <span className={`font-bold shrink-0 text-right tabular-nums ${getResponsiveMoneySizeClass(`-${currency} ${lifetimePayroll.lossesDeducted.toLocaleString()}`, 'strip')}`}>
+                        -{currency} <span className="whitespace-nowrap">{lifetimePayroll.lossesDeducted.toLocaleString()}</span>
                       </span>
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-sky-50/60 dark:bg-sky-950/20 text-sky-900 dark:text-sky-300">
+                  <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-sky-50/60 dark:bg-sky-950/20 text-sky-900 dark:text-sky-300">
                     <span className="font-semibold">Salary &amp; Advances Paid ({lifetimePayroll.paymentCount})</span>
-                    <span className="font-bold">
-                      -{currency} {lifetimePayroll.totalPaid.toLocaleString()}
+                    <span className={`font-bold shrink-0 text-right tabular-nums ${getResponsiveMoneySizeClass(`-${currency} ${lifetimePayroll.totalPaid.toLocaleString()}`, 'strip')}`}>
+                      -{currency} <span className="whitespace-nowrap">{lifetimePayroll.totalPaid.toLocaleString()}</span>
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between p-4 rounded-2xl bg-emerald-600 text-white font-black text-sm shadow-md mt-3">
-                    <span>Remaining Balance Due</span>
-                    <span>
-                      {currency} {lifetimePayroll.balanceDue.toLocaleString()}
+                  <div className="flex items-center justify-between gap-2 p-4 rounded-2xl bg-emerald-600 text-white font-black shadow-md mt-3">
+                    <span className="text-sm">Remaining Balance Due</span>
+                    <span className={`shrink-0 text-right tabular-nums ${getResponsiveMoneySizeClass(`${currency} ${lifetimePayroll.balanceDue.toLocaleString()}`, 'kpi')}`}>
+                      {currency} <span className="whitespace-nowrap">{lifetimePayroll.balanceDue.toLocaleString()}</span>
                     </span>
                   </div>
                 </div>
