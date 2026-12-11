@@ -1,4 +1,4 @@
-import { InventoryProduct, ProductUnitConfig, StockDisplayMode } from '../types';
+import { BatchAllocation, InventoryProduct, ProductUnitConfig, StockDisplayMode } from '../types';
 
 export interface MultiUnitPreset {
   id: string;
@@ -517,3 +517,72 @@ export function validateUnitConfigs(
 
   return { valid: true };
 }
+
+export type BatchExpiryStatus = 'Good' | 'Expiring Soon' | 'Critical' | 'Expired' | 'No Expiry';
+
+export function calculateBatchExpiryStatus(expiryDate?: string, warningDays: number = 30): BatchExpiryStatus {
+  if (!expiryDate || !String(expiryDate).trim()) return 'No Expiry';
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const exp = new Date(expiryDate);
+  exp.setHours(0, 0, 0, 0);
+  if (isNaN(exp.getTime())) return 'No Expiry';
+
+  const diffDays = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  if (diffDays < 0) return 'Expired';
+  if (diffDays <= Math.max(1, warningDays)) return 'Critical';
+  if (diffDays <= 90) return 'Expiring Soon';
+  return 'Good';
+}
+
+export function allocateStockFEFO(
+  product: InventoryProduct,
+  neededBaseUnits: number,
+  sellingPricePerBase: number
+): { allocations: BatchAllocation[]; remainingUnsatisfiedBase: number; error?: string } {
+  const batches = Array.isArray(product.batches) ? [...product.batches] : [];
+  batches.sort((a, b) => {
+    if (!a.expiryDate) return 1;
+    if (!b.expiryDate) return -1;
+    return new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime();
+  });
+
+  const allocations: BatchAllocation[] = [];
+  let remainingNeeded = roundStockQty(neededBaseUnits);
+
+  for (const batch of batches) {
+    if (remainingNeeded <= 1e-6) break;
+    const avail = roundStockQty(batch.remainingQuantityBase || 0);
+    if (avail <= 0) continue;
+
+    const status = calculateBatchExpiryStatus(batch.expiryDate);
+    if (status === 'Expired') continue;
+
+    const takeBase = Math.min(remainingNeeded, avail);
+    if (takeBase <= 0) continue;
+
+    const unitCost = Number(batch.unitCost || product.costPrice || 0);
+    const totalCost = roundCurrency(takeBase * unitCost);
+    const revenueShare = roundCurrency(takeBase * sellingPricePerBase);
+    const profit = roundCurrency(revenueShare - totalCost);
+
+    allocations.push({
+      batchId: batch.id,
+      batchNumber: batch.batchNumber,
+      expiryDate: batch.expiryDate,
+      quantityBase: takeBase,
+      unitCost,
+      totalCost,
+      profit,
+    });
+
+    remainingNeeded = roundStockQty(remainingNeeded - takeBase);
+  }
+
+  return {
+    allocations,
+    remainingUnsatisfiedBase: remainingNeeded,
+    ...(remainingNeeded > 1e-6 ? { error: `Insufficient unexpired stock batch quantities available for "${product.name}".` } : {}),
+  };
+}
+

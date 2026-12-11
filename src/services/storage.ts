@@ -44,6 +44,8 @@ import {
   StockMovement,
   StockMovementType,
   StockDisplayMode,
+  StockBatch,
+  BatchAllocation,
   StaffGuestPermissions,
   GuestPermissionKey,
   GuestVisit,
@@ -83,6 +85,7 @@ import {
   resolveWorkerQrPermissions,
 } from '../utils/orderHelpers';
 import {
+  allocateStockFEFO,
   formatInventoryStockLabel,
   getCostPerBaseUnit,
   getProductBaseUnit,
@@ -2820,9 +2823,29 @@ export const StorageService = {
     }
 
     const norm = normalizeProductUnits(product);
+    let batches = Array.isArray(product.batches) ? [...product.batches] : [];
+    const baseQty = roundStockQty(Number(product.quantity ?? 0));
+    if (batches.length === 0 && baseQty !== 0) {
+      batches = [
+        {
+          id: `batch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          batchNumber: 'INITIAL',
+          expiryDate: new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().slice(0, 10),
+          originalQuantityBase: baseQty,
+          remainingQuantityBase: baseQty,
+          purchaseUnitCost: norm.purchaseUnitCost,
+          unitCost: norm.costPerBaseUnit,
+          purchaseDate: new Date().toISOString().slice(0, 10),
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      ];
+    }
+    const totalQty = roundStockQty(batches.reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0));
+
     const normalizedProduct: InventoryProduct = {
       ...product,
-      quantity: roundStockQty(Number(product.quantity ?? 0)),
+      quantity: totalQty,
       unit: norm.baseUnit,
       baseUnit: norm.baseUnit,
       purchaseUnit: norm.purchaseUnit,
@@ -2832,6 +2855,7 @@ export const StorageService = {
       sellingPrice: norm.baseSellingPrice,
       unitConfigs: norm.unitConfigs,
       multiUnitEnabled: norm.multiUnitEnabled,
+      batches,
       updatedAt: new Date().toISOString(),
     };
 
@@ -3093,6 +3117,9 @@ export const StorageService = {
     quantityInUnit: number;
     conversionToBase: number;
     unitCost: number;
+    batchNumber?: string;
+    manufacturingDate?: string;
+    expiryDate?: string;
     date?: string;
     notes?: string;
     updateProductPurchaseCost?: boolean;
@@ -3115,10 +3142,34 @@ export const StorageService = {
 
     const baseUnitsAdded = toBaseUnits(qty, conv);
     const stockBefore = roundStockQty(prod.quantity || 0);
-    const stockAfter = roundStockQty(stockBefore + baseUnitsAdded);
     const costPerBase = roundCurrency(unitCost / conv);
     const totalCost = roundCurrency(qty * unitCost);
     const dateStr = input.date || new Date().toISOString().slice(0, 10);
+
+    const batchNumber = input.batchNumber?.trim() || `B-${Date.now().toString().slice(-6)}`;
+    const expiryDate = input.expiryDate || new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    const manufacturingDate = input.manufacturingDate?.trim() || undefined;
+
+    const newBatch: StockBatch = {
+      id: `batch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      batchNumber,
+      manufacturingDate,
+      expiryDate,
+      originalQuantityBase: baseUnitsAdded,
+      remainingQuantityBase: baseUnitsAdded,
+      purchaseUnitCost: unitCost,
+      unitCost: costPerBase,
+      supplierId: input.supplierId,
+      supplierName: input.supplierName,
+      purchaseDate: dateStr,
+      notes: input.notes,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    prod.batches = [...(Array.isArray(prod.batches) ? prod.batches : []), newBatch];
+    const totalQty = (prod.batches || []).reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0);
+    const stockAfter = roundStockQty(totalQty);
 
     prod.quantity = stockAfter;
     prod.updatedAt = new Date().toISOString();
@@ -3152,6 +3203,9 @@ export const StorageService = {
       baseUnitsAdded,
       unitCost,
       totalCost,
+      batchNumber,
+      manufacturingDate,
+      expiryDate,
       date: dateStr,
       notes: input.notes,
       createdAt: new Date().toISOString(),
@@ -3304,7 +3358,8 @@ export const StorageService = {
     const linkedProduct = saleData.productId
       ? this.getInventoryProducts().find((p) => p.id === saleData.productId)
       : undefined;
-    const costPerBaseUnit = saleData.costPerBaseUnit !== undefined
+
+    let costPerBaseUnit = saleData.costPerBaseUnit !== undefined
       ? saleData.costPerBaseUnit
       : linkedProduct
         ? getCostPerBaseUnit(linkedProduct)
@@ -3313,34 +3368,66 @@ export const StorageService = {
     const totalPrice = roundCurrency(
       saleData.totalPrice !== undefined ? saleData.totalPrice : saleData.quantity * saleData.sellingPrice
     );
-    const totalCost = roundCurrency(baseUnitsDeducted * costPerBaseUnit);
-    const profit = roundCurrency(totalPrice - totalCost);
+    let totalCost = roundCurrency(baseUnitsDeducted * costPerBaseUnit);
+    let profit = roundCurrency(totalPrice - totalCost);
+    let batchAllocations = saleData.batchAllocations;
 
     const saleId = `sale-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     let remainingStock = saleData.remainingStock;
 
     if (linkedProduct) {
-      const adj = this.tryAdjustInventoryProductStock(linkedProduct.id, -baseUnitsDeducted);
-      if (adj.success) {
-        remainingStock = adj.stockAfter;
-        this.addStockMovement({
-          productId: linkedProduct.id,
-          productName: linkedProduct.name,
-          type: 'sale',
-          unitName: saleData.unitName || getProductBaseUnit(linkedProduct),
-          unitQuantity: saleData.quantity,
-          conversionToBase: conv,
-          baseDelta: roundStockQty(adj.stockAfter - adj.stockBefore),
-          stockBeforeBase: adj.stockBefore,
-          stockAfterBase: adj.stockAfter,
-          unitCostPerBase: costPerBaseUnit,
-          totalValue: totalPrice,
-          partyName: saleData.customerName,
-          referenceId: saleId,
-          reason: `Sold ${saleData.quantity} ${saleData.unitName || getProductBaseUnit(linkedProduct)}`,
-          date: saleData.date,
-        });
+      const sellingPricePerBase = roundCurrency(saleData.sellingPrice / conv);
+      const fefoResult = allocateStockFEFO(linkedProduct, baseUnitsDeducted, sellingPricePerBase);
+      if (fefoResult.allocations.length > 0) {
+        batchAllocations = fefoResult.allocations;
+        const batchMap = new Map<string, StockBatch>((linkedProduct.batches || []).map((b) => [b.id, b]));
+        for (const alloc of fefoResult.allocations) {
+          const b = batchMap.get(alloc.batchId);
+          if (b) {
+            b.remainingQuantityBase = roundStockQty(Math.max(0, b.remainingQuantityBase - alloc.quantityBase));
+            b.updatedAt = new Date().toISOString();
+          }
+        }
+        linkedProduct.quantity = roundStockQty(
+          (linkedProduct.batches || []).reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0)
+        );
+        const allProducts = this.getInventoryProducts();
+        const pIdx = allProducts.findIndex((p) => p.id === linkedProduct.id);
+        if (pIdx >= 0) {
+          allProducts[pIdx] = linkedProduct;
+          writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
+        }
+
+        const totalBatchCost = roundCurrency(fefoResult.allocations.reduce((sum, a) => sum + a.totalCost, 0));
+        const totalBatchProfit = roundCurrency(fefoResult.allocations.reduce((sum, a) => sum + a.profit, 0));
+        costPerBaseUnit = roundCurrency(totalBatchCost / (baseUnitsDeducted > 0 ? baseUnitsDeducted : 1));
+        totalCost = totalBatchCost;
+        profit = totalBatchProfit;
+        remainingStock = linkedProduct.quantity;
+      } else {
+        const adj = this.tryAdjustInventoryProductStock(linkedProduct.id, -baseUnitsDeducted);
+        if (adj.success) {
+          remainingStock = adj.stockAfter;
+        }
       }
+
+      this.addStockMovement({
+        productId: linkedProduct.id,
+        productName: linkedProduct.name,
+        type: 'sale',
+        unitName: saleData.unitName || getProductBaseUnit(linkedProduct),
+        unitQuantity: saleData.quantity,
+        conversionToBase: conv,
+        baseDelta: -baseUnitsDeducted,
+        stockBeforeBase: linkedProduct.quantity + baseUnitsDeducted,
+        stockAfterBase: linkedProduct.quantity,
+        unitCostPerBase: costPerBaseUnit,
+        totalValue: totalPrice,
+        partyName: saleData.customerName,
+        referenceId: saleId,
+        reason: `Sold ${saleData.quantity} ${saleData.unitName || getProductBaseUnit(linkedProduct)}`,
+        date: saleData.date,
+      });
     }
 
     const resolvedWorkerName =
@@ -3360,6 +3447,7 @@ export const StorageService = {
       costPrice: roundCurrency(costPerBaseUnit * conv),
       totalPrice,
       profit,
+      batchAllocations,
       remainingStock,
       createdAt: new Date().toISOString(),
     };

@@ -315,6 +315,33 @@ export interface ProductUnitConfig {
   isSellable?: boolean;
 }
 
+export interface StockBatch {
+  id: string;
+  batchNumber: string;
+  manufacturingDate?: string; // YYYY-MM-DD
+  expiryDate: string; // YYYY-MM-DD
+  originalQuantityBase: number;
+  remainingQuantityBase: number;
+  purchaseUnitCost: number; // Cost per 1 purchase unit
+  unitCost: number; // Cost per base unit for this batch
+  supplierId?: string;
+  supplierName?: string;
+  purchaseDate?: string; // YYYY-MM-DD
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BatchAllocation {
+  batchId: string;
+  batchNumber: string;
+  expiryDate?: string;
+  quantityBase: number;
+  unitCost: number;
+  totalCost: number;
+  profit: number;
+}
+
 export interface InventoryProduct {
   id: string;
   itemId: string;
@@ -333,6 +360,7 @@ export interface InventoryProduct {
   purchaseUnitCost?: number; // Purchase price per 1 purchase unit
   multiUnitEnabled?: boolean;
   unitConfigs?: ProductUnitConfig[];
+  batches?: StockBatch[];
   allowNegativeStock?: boolean;
   costPrice: number; // Canonical cost per base unit
   sellingPrice: number; // Canonical selling price per base unit
@@ -360,6 +388,7 @@ export interface InventorySale {
   sellingPrice: number; // Selling price per chosen selling unit
   totalPrice: number;
   profit: number;
+  batchAllocations?: BatchAllocation[];
   customerName?: string;
   servedByWorkerId?: string;
   servedByName?: string;
@@ -398,6 +427,9 @@ export interface StockPurchase {
   baseUnitsAdded: number;
   unitCost: number;
   totalCost: number;
+  batchNumber?: string;
+  manufacturingDate?: string;
+  expiryDate?: string;
   date: string; // YYYY-MM-DD
   notes?: string;
   createdAt: string;

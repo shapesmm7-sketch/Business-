@@ -3496,6 +3496,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [restockUnitId, setRestockUnitId] = useState<string>('');
   const [restockSupplierId, setRestockSupplierId] = useState<string>('');
   const [restockUnitCost, setRestockUnitCost] = useState<string>('');
+  const [restockBatchNumber, setRestockBatchNumber] = useState<string>('');
+  const [restockMfgDate, setRestockMfgDate] = useState<string>('');
+  const [restockExpiryDate, setRestockExpiryDate] = useState<string>('');
   const [restockNotes, setRestockNotes] = useState<string>('');
   const [showQuickSupplierAdd, setShowQuickSupplierAdd] = useState<boolean>(false);
   const [quickSupName, setQuickSupName] = useState<string>('');
@@ -3537,6 +3540,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setRestockQtyInput(1);
     setRestockUnitCost(String(getUnitCost(prod, defaultPurchUnit)));
     setRestockSupplierId('');
+    setRestockBatchNumber(`B-${Date.now().toString().slice(-6)}`);
+    setRestockMfgDate('');
+    setRestockExpiryDate(new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().slice(0, 10));
     setRestockNotes('');
     setShowQuickSupplierAdd(false);
   };
@@ -3710,6 +3716,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       quantityInUnit: roundStockQty(restockQtyInput),
       conversionToBase: chosenUnit.conversionToBase,
       unitCost: unitCostVal,
+      batchNumber: restockBatchNumber.trim() || undefined,
+      manufacturingDate: restockMfgDate || undefined,
+      expiryDate: restockExpiryDate || undefined,
       notes: restockNotes.trim() || undefined,
       updateProductPurchaseCost: unitCostVal > 0,
     });
