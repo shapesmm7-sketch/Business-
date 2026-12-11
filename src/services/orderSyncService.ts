@@ -1,6 +1,6 @@
 import { BusinessOrder, OrderNotificationItem } from '../types';
 import { CloudflareService } from './cloudflareService';
-import { playOrderAlertSound } from './orderService';
+import { OrderService, playOrderAlertSound } from './orderService';
 import { PushNotificationService } from './pushNotificationService';
 import { StorageService } from './storage';
 import {
@@ -8,6 +8,7 @@ import {
   isImportantOrderStatusEvent,
   isNotificationInCurrentKampalaMonth,
 } from '../utils/notificationHelpers';
+import { syncHotelOrdersToGuests } from '../utils/hotelGuestSync';
 
 export type OrderSyncConnectionState = 'online_synced' | 'syncing' | 'offline_queued' | 'error';
 
@@ -43,7 +44,7 @@ function emitStatus(patch?: Partial<OrderSyncStatusSnapshot>): void {
   listeners.forEach((fn) => fn(currentSnapshot));
 }
 
-function mergeIncomingOrders(incoming: BusinessOrder[]): boolean {
+function mergeIncomingOrders(incoming: BusinessOrder[]): { ordersChanged: boolean; guestChanged: boolean } {
   const deletedSet = new Set(
     StorageService.getDeletedOrderIds().map((s) => String(s || '').trim().toLowerCase())
   );
@@ -73,7 +74,11 @@ function mergeIncomingOrders(incoming: BusinessOrder[]): boolean {
     );
     StorageService.saveOrders(sorted);
   }
-  return changed;
+  let guestChanged = false;
+  if (Array.isArray(incoming) && incoming.length > 0) {
+    guestChanged = syncHotelOrdersToGuests(incoming).changed;
+  }
+  return { ordersChanged: changed, guestChanged };
 }
 
 function mergeIncomingNotifications(incoming: OrderNotificationItem[]): void {
@@ -252,17 +257,28 @@ export const OrderSyncService = {
       if (res.success) {
         if (res.serverTime) lastServerCursor = res.serverTime;
         if (Array.isArray(res.orders)) {
-          mergeIncomingOrders(res.orders);
+          const { ordersChanged, guestChanged } = mergeIncomingOrders(res.orders);
+          if (guestChanged && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('brivu_guests_changed'));
+          }
+          if (ordersChanged && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+          }
+          if (guestChanged) {
+            CloudflareService.syncAllToCloudflare().catch(() => {});
+          }
         }
         if (Array.isArray(res.notifications)) {
           mergeIncomingNotifications(res.notifications);
         }
+        await OrderService.processExpiredRoomCheckouts().catch(() => {});
         emitStatus({
           state: 'online_synced',
           lastSyncedAt: new Date().toISOString(),
           lastError: undefined,
         });
       } else if (res.message) {
+        await OrderService.processExpiredRoomCheckouts().catch(() => {});
         emitStatus({ state: 'error', lastError: res.message });
       }
 

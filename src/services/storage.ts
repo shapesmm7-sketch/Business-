@@ -6148,10 +6148,16 @@ export const StorageService = {
       payload.receipts = readFromStorage(STORAGE_KEYS.RECEIPTS, []);
       payload.deletedReceiptIds = readFromStorage(STORAGE_KEYS.DELETED_RECEIPTS, []);
     }
-    if (allowedPages.customers) {
+    if (allowedPages.customers || allowedPages.orders) {
       payload.customers = readFromStorage(STORAGE_KEYS.CUSTOMERS, []);
+      payload.guestVisits = readFromStorage(STORAGE_KEYS.GUEST_VISITS, []);
+      payload.guestRoomAssignments = readFromStorage(STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS, []);
+    }
+    if (allowedPages.customers) {
       payload.agents = readFromStorage(STORAGE_KEYS.AGENTS, []);
       payload.agentLedger = readFromStorage(STORAGE_KEYS.AGENT_LEDGER, []);
+      payload.guestAmenities = readFromStorage(STORAGE_KEYS.GUEST_AMENITIES, []);
+      payload.guestRequests = readFromStorage(STORAGE_KEYS.GUEST_REQUESTS, []);
     }
     if (allowedPages.sectorWorkspace) {
       payload.sectorRecords = readFromStorage(STORAGE_KEYS.SECTOR_RECORDS, []);

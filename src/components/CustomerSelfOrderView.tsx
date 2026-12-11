@@ -284,6 +284,7 @@ function buildLocalCatalogFallback(page: QRCodeHostedPage): {
       presetKey: f.presetKey,
       pricingMethod: f.pricingMethod || 'per_person',
       price: Number(f.price || 0),
+      additionalFees: Array.isArray(f.additionalFees) ? f.additionalFees : undefined,
       description: f.description || undefined,
       isAvailable: true,
     }));
@@ -366,6 +367,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
   // Facility / Service Request Modal State
   const [bookingService, setBookingService] = useState<PublicCustomerService | null>(null);
   const [serviceUnits, setServiceUnits] = useState<number>(1);
+  const [serviceExtraQtyById, setServiceExtraQtyById] = useState<Record<string, number>>({});
   const [serviceGuestName, setServiceGuestName] = useState<string>('');
   const [serviceGuestPhone, setServiceGuestPhone] = useState<string>('');
   const [serviceLocationNote, setServiceLocationNote] = useState<string>(initialTable || initialRoom || '');
@@ -794,10 +796,19 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
   const openServiceBooking = (srv: PublicCustomerService) => {
     setBookingService(srv);
     setServiceUnits(1);
+    setServiceExtraQtyById({});
     setServiceNotes('');
     setServiceSubmitError('');
     serviceRequestIdRef.current = '';
   };
+
+  const computedServiceExtrasTotal = useMemo(() => {
+    if (!bookingService || !Array.isArray(bookingService.additionalFees)) return 0;
+    return bookingService.additionalFees.reduce((sum, fee) => {
+      const qty = Math.max(0, Number(serviceExtraQtyById[fee.id] || 0));
+      return sum + Number(fee.price || 0) * qty;
+    }, 0);
+  }, [bookingService, serviceExtraQtyById]);
 
   const handleSubmitServiceBooking = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -807,6 +818,13 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
     if (!serviceRequestIdRef.current) {
       serviceRequestIdRef.current = `qr_srv_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     }
+
+    const additionalFeeSelections = (bookingService.additionalFees || [])
+      .map((fee) => ({
+        id: fee.id,
+        quantity: Math.max(0, Math.round(Number(serviceExtraQtyById[fee.id] || 0))),
+      }))
+      .filter((sel) => sel.quantity > 0);
 
     setIsSubmittingService(true);
     const res = await CloudflareService.submitPublicCustomerOrder({
@@ -826,6 +844,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
           itemName: bookingService.name,
           quantity: Math.max(1, serviceUnits),
           specialInstructions: serviceNotes.trim() || undefined,
+          ...(additionalFeeSelections.length > 0 ? { additionalFeeSelections } : {}),
         },
       ],
     });
@@ -1382,6 +1401,18 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                             {srv.description}
                           </p>
+                        )}
+                        {Array.isArray(srv.additionalFees) && srv.additionalFees.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {srv.additionalFees.map((fee) => (
+                              <span
+                                key={fee.id}
+                                className="inline-flex items-center px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums"
+                              >
+                                +{fee.name}: {resolvedCurrency} {formatNumber(fee.price)}
+                              </span>
+                            ))}
+                          </div>
                         )}
                       </div>
 
@@ -2029,6 +2060,56 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                 </div>
               </div>
 
+              {Array.isArray(bookingService.additionalFees) && bookingService.additionalFees.length > 0 && (
+                <div className="space-y-2 rounded-2xl p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    Optional Additional Extras
+                  </div>
+                  <div className="space-y-2">
+                    {bookingService.additionalFees.map((fee) => {
+                      const feeQty = Math.max(0, Number(serviceExtraQtyById[fee.id] || 0));
+                      return (
+                        <div key={fee.id} className="flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">{fee.name}</div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {resolvedCurrency} {formatNumber(fee.price)} each
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setServiceExtraQtyById((prev) => ({
+                                  ...prev,
+                                  [fee.id]: Math.max(0, (prev[fee.id] || 0) - 1),
+                                }))
+                              }
+                              className="w-8 h-8 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 flex items-center justify-center cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="w-6 text-center font-bold tabular-nums">{feeQty}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setServiceExtraQtyById((prev) => ({
+                                  ...prev,
+                                  [fee.id]: Math.min(99, (prev[fee.id] || 0) + 1),
+                                }))
+                              }
+                              className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
                   Room / Table / Spot (Optional)
@@ -2088,7 +2169,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                 <div>
                   <span className="text-xs text-slate-500 dark:text-slate-400 block">Estimated Total</span>
                   <span className="text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                    {resolvedCurrency} {formatNumber(bookingService.price * Math.max(1, serviceUnits))}
+                    {resolvedCurrency} {formatNumber(bookingService.price * Math.max(1, serviceUnits) + computedServiceExtrasTotal)}
                   </span>
                 </div>
                 <button

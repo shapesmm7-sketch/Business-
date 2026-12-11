@@ -5,6 +5,7 @@ import {
   Edit3,
   History,
   Lock,
+  Minus,
   Plus,
   Search,
   Trash2,
@@ -15,9 +16,11 @@ import {
 import {
   BusinessWorker,
   Customer,
+  FacilityAdditionalFee,
   FacilityPaymentStatus,
   FacilityPresetKey,
   FacilityPricingMethod,
+  FacilitySelectedAdditionalFee,
   FacilityUsageRecord,
   GuestVisit,
   HotelFacility,
@@ -59,6 +62,16 @@ function getNowTimeString(): string {
   return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 }
 
+const FACILITY_EXTRA_FEE_SUGGESTIONS: Record<string, string[]> = {
+  swimming_pool: ['Swimming Costume', 'Towel Hire', 'Locker Rental', 'Swimming Goggles', 'Life Jacket'],
+  sauna: ['Towel Hire', 'Bathrobe Rental', 'Locker Rental'],
+  steam_bath: ['Towel Hire', 'Bathrobe Rental', 'Locker Rental'],
+  gym: ['Towel Hire', 'Locker Rental', 'Personal Trainer'],
+  spa_massage: ['Aromatherapy Oil Upgrade', 'Hot Stone Add-On', 'Bathrobe Rental'],
+  conference_facilities: ['Projector Hire', 'Tea & Snacks Break', 'PA / Mic System'],
+  custom: ['Towel Hire', 'Locker Rental', 'Equipment Rental'],
+};
+
 export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionProps> = ({
   currency,
   workers,
@@ -96,6 +109,9 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
   const [facPricingMethod, setFacPricingMethod] = useState<FacilityPricingMethod>('per_person');
   const [facIsAvailable, setFacIsAvailable] = useState(true);
   const [facAssignedWorkerIds, setFacAssignedWorkerIds] = useState<string[]>([]);
+  const [facAdditionalFees, setFacAdditionalFees] = useState<
+    Array<{ id: string; name: string; price: string }>
+  >([]);
   const [savingFacility, setSavingFacility] = useState(false);
 
   // Usage modal state
@@ -111,6 +127,12 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
   const [uRoomNumber, setURoomNumber] = useState('');
   const [uUnitPrice, setUUnitPrice] = useState('');
   const [uUnitsCount, setUUnitsCount] = useState('1');
+  const [uExtraQtyById, setUExtraQtyById] = useState<Record<string, number>>({});
+  const [uCustomExtras, setUCustomExtras] = useState<
+    Array<{ id: string; name: string; price: string; quantity: number }>
+  >([]);
+  const [uNewExtraName, setUNewExtraName] = useState('');
+  const [uNewExtraPrice, setUNewExtraPrice] = useState('');
   const [uDate, setUDate] = useState(() => getTodayDateString());
   const [uTime, setUTime] = useState(() => getNowTimeString());
   const [uAssignedWorkerId, setUAssignedWorkerId] = useState('');
@@ -341,6 +363,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
     setFacPricingMethod(preset.defaultPricingMethod);
     setFacIsAvailable(true);
     setFacAssignedWorkerIds([]);
+    setFacAdditionalFees([]);
     setFacilityModalOpen(true);
   };
 
@@ -357,6 +380,13 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
     setFacPricingMethod(fac.pricingMethod);
     setFacIsAvailable(fac.isAvailable !== false);
     setFacAssignedWorkerIds(fac.assignedWorkerIds || []);
+    setFacAdditionalFees(
+      (fac.additionalFees || []).map((fee) => ({
+        id: fee.id,
+        name: fee.name,
+        price: String(fee.price),
+      }))
+    );
     setFacilityModalOpen(true);
   };
 
@@ -365,6 +395,13 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
     if (savingFacility) return;
     setSavingFacility(true);
     try {
+      const sanitizedAdditionalFees: FacilityAdditionalFee[] = facAdditionalFees
+        .map((fee) => ({
+          id: fee.id,
+          name: fee.name.trim(),
+          price: Math.max(0, Number(fee.price) || 0),
+        }))
+        .filter((fee) => fee.name.length > 0);
       const res = await FacilityService.saveFacility({
         id: editingFacility?.id,
         presetKey: facPresetKey,
@@ -372,6 +409,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
         description: facDescription,
         price: Number(facPrice) || 0,
         pricingMethod: facPricingMethod,
+        additionalFees: sanitizedAdditionalFees,
         isAvailable: facIsAvailable,
         assignedWorkerIds: facAssignedWorkerIds,
       });
@@ -395,6 +433,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
       name: fac.name,
       price: fac.price,
       pricingMethod: fac.pricingMethod,
+      additionalFees: fac.additionalFees,
       isAvailable: !fac.isAvailable,
     });
     if (res.ok) {
@@ -432,6 +471,10 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
     setURoomNumber('');
     setUUnitPrice(String(chosenFac.price));
     setUUnitsCount('1');
+    setUExtraQtyById({});
+    setUCustomExtras([]);
+    setUNewExtraName('');
+    setUNewExtraPrice('');
     setUDate(getTodayDateString());
     setUTime(getNowTimeString());
     setUAssignedWorkerId(
@@ -453,6 +496,23 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
       notify?.('error', 'You do not have permission to edit this usage record.');
       return;
     }
+    const matchedFac = facilities.find((f) => f.id === usage.facilityId);
+    const configuredFeeIds = new Set((matchedFac?.additionalFees || []).map((f) => f.id));
+    const nextQtyMap: Record<string, number> = {};
+    const nextCustomExtras: Array<{ id: string; name: string; price: string; quantity: number }> = [];
+    for (const sel of usage.selectedAdditionalFees || []) {
+      if (configuredFeeIds.has(sel.id)) {
+        nextQtyMap[sel.id] = Math.max(0, Math.round(Number(sel.quantity) || 0));
+      } else {
+        nextCustomExtras.push({
+          id: sel.id,
+          name: sel.name,
+          price: String(sel.unitPrice),
+          quantity: Math.max(1, Math.round(Number(sel.quantity) || 1)),
+        });
+      }
+    }
+
     setEditingUsage(usage);
     setUFacilityId(usage.facilityId);
     setUCustomerType(usage.customerType);
@@ -464,6 +524,10 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
     setURoomNumber(usage.roomNumber || '');
     setUUnitPrice(String(usage.unitPrice));
     setUUnitsCount(String(usage.unitsCount));
+    setUExtraQtyById(nextQtyMap);
+    setUCustomExtras(nextCustomExtras);
+    setUNewExtraName('');
+    setUNewExtraPrice('');
     setUDate(usage.usageDate || getTodayDateString());
     setUTime(usage.usageTime || getNowTimeString());
     setUAssignedWorkerId(usage.assignedWorkerId || '');
@@ -473,6 +537,51 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
     setUNotes(usage.notes || '');
     setUsageModalOpen(true);
   };
+
+  const currentModalFacility = facilities.find((f) => f.id === uFacilityId);
+  const modalUnitPrice = Number(uUnitPrice) || 0;
+  const modalUnits = Math.max(0.5, Number(uUnitsCount) || 1);
+  const modalBaseTotal = Math.round(modalUnitPrice * modalUnits * 100) / 100;
+  const modalConfiguredExtras: FacilitySelectedAdditionalFee[] = (currentModalFacility?.additionalFees || [])
+    .map((fee) => {
+      const qty = Math.max(0, Math.round(Number(uExtraQtyById[fee.id] || 0)));
+      const unitPrice = Math.max(0, Number(fee.price || 0));
+      return {
+        id: fee.id,
+        name: fee.name,
+        unitPrice,
+        quantity: qty,
+        subtotal: Math.round(unitPrice * qty * 100) / 100,
+      };
+    })
+    .filter((fee) => fee.quantity > 0);
+  const modalCustomExtrasList: FacilitySelectedAdditionalFee[] = uCustomExtras
+    .map((fee) => {
+      const qty = Math.max(0, Math.round(Number(fee.quantity) || 0));
+      const unitPrice = Math.max(0, Number(fee.price) || 0);
+      return {
+        id: fee.id,
+        name: fee.name.trim(),
+        unitPrice,
+        quantity: qty,
+        subtotal: Math.round(unitPrice * qty * 100) / 100,
+      };
+    })
+    .filter((fee) => fee.name.length > 0 && fee.quantity > 0);
+  const modalSelectedAdditionalFees: FacilitySelectedAdditionalFee[] = [
+    ...modalConfiguredExtras,
+    ...modalCustomExtrasList,
+  ];
+  const modalExtrasTotal =
+    Math.round(modalSelectedAdditionalFees.reduce((sum, fee) => sum + fee.subtotal, 0) * 100) / 100;
+  const modalTotal = Math.round((modalBaseTotal + modalExtrasTotal) * 100) / 100;
+  const modalPaidPreview =
+    uPaymentStatus === 'paid'
+      ? modalTotal
+      : uPaymentStatus === 'partial'
+      ? Math.min(modalTotal, Math.max(0, Number(uAmountPaid) || 0))
+      : 0;
+  const modalBalancePreview = Math.max(0, modalTotal - modalPaidPreview);
 
   const handleSaveUsage = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -490,6 +599,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
         roomNumber: uCustomerType === 'resident' ? uRoomNumber : undefined,
         unitPrice: Number(uUnitPrice) || 0,
         unitsCount: Math.max(0.5, Number(uUnitsCount) || 1),
+        selectedAdditionalFees: modalSelectedAdditionalFees,
         usageDate: uDate,
         usageTime: uTime,
         assignedWorkerId: uAssignedWorkerId || undefined,
@@ -539,18 +649,6 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
     reloadLocal();
     onDataChanged?.();
   };
-
-  const currentModalFacility = facilities.find((f) => f.id === uFacilityId);
-  const modalUnitPrice = Number(uUnitPrice) || 0;
-  const modalUnits = Math.max(0.5, Number(uUnitsCount) || 1);
-  const modalTotal = Math.round(modalUnitPrice * modalUnits * 100) / 100;
-  const modalPaidPreview =
-    uPaymentStatus === 'paid'
-      ? modalTotal
-      : uPaymentStatus === 'partial'
-      ? Math.min(modalTotal, Math.max(0, Number(uAmountPaid) || 0))
-      : 0;
-  const modalBalancePreview = Math.max(0, modalTotal - modalPaidPreview);
 
   const maxPopularCount = Math.max(1, ...(analytics.popularFacilities.map((f) => f.totalCustomers)));
   const maxRevenueAmount = Math.max(1, ...(analytics.revenueComparison.map((f) => f.revenueReceived)));
@@ -754,6 +852,16 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                   </>
                 )}
               </div>
+              {selectedFacility.additionalFees && selectedFacility.additionalFees.length > 0 && (
+                <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                  Additional fees:{' '}
+                  <span className="text-slate-800 dark:text-slate-200 font-medium">
+                    {selectedFacility.additionalFees
+                      .map((f) => `${f.name} (${formatCurrency(f.price, currency)})`)
+                      .join(', ')}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -869,6 +977,11 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                           {u.usageDate} {u.usageTime} · {u.unitsCount} {formatPricingUnitShort(u.pricingMethod)} · Registered by {u.registeredByName}
                           {u.assignedWorkerName ? ` · Assigned: ${u.assignedWorkerName}` : ''}
                         </div>
+                        {u.selectedAdditionalFees && u.selectedAdditionalFees.length > 0 && (
+                          <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
+                            Extras: {u.selectedAdditionalFees.map((f) => `${f.name} ×${f.quantity} (${formatCurrency(f.subtotal, currency)})`).join(', ')}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
@@ -1168,6 +1281,13 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                         <span>Revenue: <strong className="text-emerald-700 dark:text-emerald-400 font-mono">{formatCurrency(metrics?.revenueReceived || 0, currency)}</strong></span>
                       </div>
 
+                      {fac.additionalFees && fac.additionalFees.length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400">
+                          <span className="font-semibold text-slate-700 dark:text-slate-300">Additional Fees: </span>
+                          {fac.additionalFees.map((fee) => `${fee.name} (${formatCurrency(fee.price, currency)})`).join(' · ')}
+                        </div>
+                      )}
+
                       {fac.assignedWorkerNames && fac.assignedWorkerNames.length > 0 && (
                         <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                           Assigned: {fac.assignedWorkerNames.join(', ')}
@@ -1333,6 +1453,14 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                           <span aria-hidden="true"> · </span>
                           <span className="tabular-nums">{u.usageDate} {u.usageTime}</span>
                         </div>
+                        {u.selectedAdditionalFees && u.selectedAdditionalFees.length > 0 && (
+                          <div className="text-xs text-emerald-700 dark:text-emerald-400 tabular-nums">
+                            + Additional Payments:{' '}
+                            {u.selectedAdditionalFees
+                              .map((f) => `${f.name} ×${f.quantity} (${formatCurrency(f.subtotal, currency)})`)
+                              .join(', ')}
+                          </div>
+                        )}
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
                           Registered by: <strong className="text-slate-700 dark:text-slate-300">{u.registeredByName}</strong>
                           {u.assignedWorkerName && (
@@ -1556,6 +1684,110 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                     <option value="per_hour">Per Hour</option>
                   </select>
                 </div>
+              </div>
+
+              {/* Optional Additional Fees / Extra Payments */}
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 space-y-2.5 bg-slate-50/70 dark:bg-slate-800/30">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Additional Fees / Extra Payments (Optional)
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Add optional add-on charges such as swimming costume, towel hire, locker, or other extra payments.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFacAdditionalFees((prev) => [
+                        ...prev,
+                        { id: `facfee_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name: '', price: '' },
+                      ])
+                    }
+                    className="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white inline-flex items-center gap-1 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Fee
+                  </button>
+                </div>
+
+                {/* Quick Fee Suggestions */}
+                <div className="flex flex-wrap gap-1.5">
+                  {(FACILITY_EXTRA_FEE_SUGGESTIONS[facPresetKey] || FACILITY_EXTRA_FEE_SUGGESTIONS.custom).map(
+                    (label) => {
+                      const exists = facAdditionalFees.some(
+                        (f) => f.name.trim().toLowerCase() === label.toLowerCase()
+                      );
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          disabled={exists}
+                          onClick={() =>
+                            setFacAdditionalFees((prev) => [
+                              ...prev,
+                              {
+                                id: `facfee_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                                name: label,
+                                price: '',
+                              },
+                            ])
+                          }
+                          className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors ${
+                            exists
+                              ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 cursor-default'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-emerald-500'
+                          }`}
+                        >
+                          {exists ? `✓ ${label}` : `+ ${label}`}
+                        </button>
+                      );
+                    }
+                  )}
+                </div>
+
+                {facAdditionalFees.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    {facAdditionalFees.map((fee, idx) => (
+                      <div key={fee.id} className="grid grid-cols-12 gap-2 items-center">
+                        <input
+                          type="text"
+                          value={fee.name}
+                          onChange={(e) =>
+                            setFacAdditionalFees((prev) =>
+                              prev.map((row, rIdx) => (rIdx === idx ? { ...row, name: e.target.value } : row))
+                            )
+                          }
+                          placeholder="e.g., Swimming Costume"
+                          className="col-span-7 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={fee.price}
+                          onChange={(e) =>
+                            setFacAdditionalFees((prev) =>
+                              prev.map((row, rIdx) => (rIdx === idx ? { ...row, price: e.target.value } : row))
+                            )
+                          }
+                          placeholder={`Price (${currency})`}
+                          className="col-span-4 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 tabular-nums font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFacAdditionalFees((prev) => prev.filter((_, rIdx) => rIdx !== idx))
+                          }
+                          className="col-span-1 p-1.5 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center justify-center"
+                          title="Remove additional fee"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between p-3 rounded-lg border border-slate-200 dark:border-slate-800">
@@ -1783,6 +2015,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setUFacilityId(nextId);
+                      setUExtraQtyById({});
                       const f = facilities.find((fac) => fac.id === nextId);
                       if (f) {
                         setUUnitPrice(String(f.price));
@@ -1833,6 +2066,149 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                     onChange={(e) => setUUnitsCount(e.target.value)}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 tabular-nums font-mono"
                   />
+                </div>
+              </div>
+
+              {/* Additional Fees / Extra Payments Selection */}
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Additional Fees & Extra Payments (Optional)
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Select extras like swimming costume or add another one-off charge.
+                    </div>
+                  </div>
+                  {modalExtrasTotal > 0 && (
+                    <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums font-mono">
+                      +{formatCurrency(modalExtrasTotal, currency)}
+                    </span>
+                  )}
+                </div>
+
+                {currentModalFacility?.additionalFees && currentModalFacility.additionalFees.length > 0 && (
+                  <div className="space-y-1.5">
+                    {currentModalFacility.additionalFees.map((fee) => {
+                      const qty = Math.max(0, Math.round(Number(uExtraQtyById[fee.id] || 0)));
+                      return (
+                        <div
+                          key={fee.id}
+                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs ${
+                            qty > 0
+                              ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-950/30'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {fee.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums font-mono">
+                              {formatCurrency(fee.price, currency)} each
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setUExtraQtyById((prev) => ({
+                                  ...prev,
+                                  [fee.id]: Math.max(0, (prev[fee.id] || 0) - 1),
+                                }))
+                              }
+                              className="w-7 h-7 rounded-md border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span className="w-6 text-center font-semibold tabular-nums font-mono text-slate-900 dark:text-slate-100">
+                              {qty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setUExtraQtyById((prev) => ({
+                                  ...prev,
+                                  [fee.id]: (prev[fee.id] || 0) + 1,
+                                }))
+                              }
+                              className="w-7 h-7 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {uCustomExtras.length > 0 && (
+                  <div className="space-y-1.5">
+                    {uCustomExtras.map((extra, idx) => (
+                      <div
+                        key={extra.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium text-slate-900 dark:text-slate-100">{extra.name}</span>{' '}
+                          <span className="text-slate-600 dark:text-slate-400 tabular-nums font-mono">
+                            ({formatCurrency(Number(extra.price) || 0, currency)} × {extra.quantity})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setUCustomExtras((prev) => prev.filter((_, rowIdx) => rowIdx !== idx))
+                          }
+                          className="p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded"
+                          title="Remove custom extra"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-12 gap-2 items-center pt-0.5">
+                  <input
+                    type="text"
+                    value={uNewExtraName}
+                    onChange={(e) => setUNewExtraName(e.target.value)}
+                    placeholder="Other extra payment (e.g. Towel)"
+                    className="col-span-6 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={uNewExtraPrice}
+                    onChange={(e) => setUNewExtraPrice(e.target.value)}
+                    placeholder={`Amount (${currency})`}
+                    className="col-span-4 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 tabular-nums font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cleanName = uNewExtraName.trim();
+                      if (!cleanName) return;
+                      setUCustomExtras((prev) => [
+                        ...prev,
+                        {
+                          id: `customfee_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                          name: cleanName,
+                          price: String(Math.max(0, Number(uNewExtraPrice) || 0)),
+                          quantity: 1,
+                        },
+                      ]);
+                      setUNewExtraName('');
+                      setUNewExtraPrice('');
+                    }}
+                    className="col-span-2 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:border-emerald-500"
+                  >
+                    + Add
+                  </button>
                 </div>
               </div>
 
@@ -1983,6 +2359,11 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                 <div>
                   <div className="text-slate-600 dark:text-slate-400">
                     Total Charge: <strong className="text-slate-900 dark:text-slate-100 font-mono">{formatCurrency(modalTotal, currency)}</strong>
+                    {modalExtrasTotal > 0 && (
+                      <span className="ml-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        (Base {formatCurrency(modalBaseTotal, currency)} + Extras {formatCurrency(modalExtrasTotal, currency)})
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {uPaymentStatus === 'paid'

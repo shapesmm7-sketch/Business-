@@ -54,6 +54,10 @@ import {
   RoomQrItem,
 } from '../types';
 import { StorageService } from '../services/storage';
+import { OrderService } from '../services/orderService';
+import { OrderSyncService } from '../services/orderSyncService';
+import { CloudflareService } from '../services/cloudflareService';
+import { syncHotelOrdersToGuests } from '../utils/hotelGuestSync';
 import { GoogleDriveService } from '../services/googleDriveService';
 import { AdMobService, ADMOB_UNITS } from '../services/admobService';
 import { AdMobNativeAd } from './AdMobNativeAd';
@@ -122,6 +126,30 @@ const QUICK_AMENITY_PRESETS = [
   'Air conditioning',
   'Room service',
 ];
+
+const toLocalTimeStr = (iso?: string): string => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+};
+
+const buildCheckoutDateAndIso = (
+  dateStr: string,
+  timeStr: string,
+  defaultDate: string
+): { date?: string; iso?: string } => {
+  const cleanDate = dateStr.trim();
+  const cleanTime = timeStr.trim();
+  if (!cleanDate && !cleanTime) return { date: undefined, iso: undefined };
+  const effectiveDate = cleanDate || defaultDate;
+  if (!cleanTime) return { date: effectiveDate, iso: undefined };
+  const parsed = new Date(`${effectiveDate}T${cleanTime}`);
+  if (Number.isNaN(parsed.getTime())) return { date: effectiveDate, iso: undefined };
+  return { date: effectiveDate, iso: parsed.toISOString() };
+};
 
 export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
   business,
@@ -229,6 +257,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
   );
   const [arrivalDate, setArrivalDate] = useState<string>(todayStr);
   const [expectedDepartureDate, setExpectedDepartureDate] = useState<string>('');
+  const [expectedDepartureTime, setExpectedDepartureTime] = useState<string>('');
   const [reservationNumber, setReservationNumber] = useState<string>(() =>
     generateReservationNumber()
   );
@@ -275,6 +304,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
     isHotel ? HOTEL_VISIT_TYPES[0] : RESTAURANT_BAR_VISIT_TYPES[0]
   );
   const [ciDepartureDate, setCiDepartureDate] = useState<string>('');
+  const [ciDepartureTime, setCiDepartureTime] = useState<string>('');
   const [ciRoomNumber, setCiRoomNumber] = useState<string>('');
   const [ciRoomType, setCiRoomType] = useState<string>('Standard');
   const [ciRoomsBooked, setCiRoomsBooked] = useState<number>(1);
@@ -317,6 +347,50 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
     setCiVisitType(isHotel ? HOTEL_VISIT_TYPES[0] : RESTAURANT_BAR_VISIT_TYPES[0]);
     setReqCategory(isHotel ? 'Room Preference' : 'Table Preference');
   }, [isHotel]);
+
+  // Automatic hotel room/guest checkout at scheduled checkout time + live order/guest sync listener
+  useEffect(() => {
+    const syncAndRefresh = async () => {
+      try {
+        if (syncHotelOrdersToGuests(StorageService.getOrders()).changed) {
+          reloadGuestCollections();
+        }
+        await OrderSyncService.syncOnce().catch(() => {});
+        const res = await OrderService.processExpiredRoomCheckouts();
+        if (res.checkedOutOrderIds.length > 0 || res.checkedOutVisitIds.length > 0) {
+          reloadGuestCollections();
+        }
+      } catch {}
+    };
+    void syncAndRefresh();
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const res = await OrderService.processExpiredRoomCheckouts();
+          if (res.checkedOutOrderIds.length > 0 || res.checkedOutVisitIds.length > 0) {
+            reloadGuestCollections();
+          }
+        } catch {}
+      })();
+    }, 15000);
+    const onExternalUpdate = () => {
+      setVisits(StorageService.getGuestVisits());
+      setRoomAssignments(StorageService.getGuestRoomAssignments());
+      setAmenities(StorageService.getGuestAmenities());
+      setRequests(StorageService.getGuestRequests());
+    };
+    window.addEventListener('brivu_inventory_changed', onExternalUpdate);
+    window.addEventListener('brivu_orders_changed', onExternalUpdate);
+    window.addEventListener('brivu_guests_changed', onExternalUpdate);
+    window.addEventListener('brivu_data_refreshed', onExternalUpdate);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('brivu_inventory_changed', onExternalUpdate);
+      window.removeEventListener('brivu_orders_changed', onExternalUpdate);
+      window.removeEventListener('brivu_guests_changed', onExternalUpdate);
+      window.removeEventListener('brivu_data_refreshed', onExternalUpdate);
+    };
+  }, []);
 
   // Returning Guest Auto-Recognition when typing in registration form
   const detectedReturningGuest = useMemo(() => {
@@ -563,6 +637,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
     setVisitType(isHotel ? HOTEL_VISIT_TYPES[0] : RESTAURANT_BAR_VISIT_TYPES[0]);
     setArrivalDate(todayStr);
     setExpectedDepartureDate('');
+    setExpectedDepartureTime('');
     setReservationNumber(generateReservationNumber());
     setInitialVisitStatus('Expected');
     setTablePreference('');
@@ -722,6 +797,13 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
 
       const actor = actorMeta();
       const visitId = `visit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const regCheckout = isHotel
+        ? buildCheckoutDateAndIso(
+            expectedDepartureDate,
+            expectedDepartureTime,
+            arrivalDate || todayStr
+          )
+        : { date: expectedDepartureDate || undefined, iso: undefined };
       const newVisit: GuestVisit = {
         id: visitId,
         guestId: targetGuest.id,
@@ -738,7 +820,8 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
           : 0,
         visitType,
         arrivalDate: arrivalDate || todayStr,
-        expectedDepartureDate: expectedDepartureDate || undefined,
+        expectedDepartureDate: regCheckout.date,
+        expectedCheckOutAt: regCheckout.iso,
         actualCheckInAt: effectiveStatus === 'Checked In' ? nowIso : undefined,
         status: effectiveStatus,
         tablePreference: !isHotel ? tablePreference.trim() || undefined : undefined,
@@ -773,7 +856,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
           bedPreference: regBedPreference || undefined,
           bedPreferenceRequired: regBedRequired,
           checkInDate: arrivalDate || todayStr,
-          expectedCheckoutDate: expectedDepartureDate || undefined,
+          expectedCheckoutDate: regCheckout.date,
           status: effectiveStatus === 'Checked In' ? 'Occupied' : 'Reserved',
           assignedByWorkerId: actor.performedByWorkerId,
           assignedByName: actor.performedByName,
@@ -843,6 +926,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
     );
     resetRegisterForm();
     reloadGuestCollections();
+    CloudflareService.syncAllToCloudflare().catch(() => {});
   };
 
   const handleDeleteGuest = (cust: Customer) => {
@@ -857,6 +941,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
       () => {
         StorageService.deleteCustomer(cust.id);
         reloadGuestCollections();
+        CloudflareService.syncAllToCloudflare().catch(() => {});
         showToast('Guest removed');
       }
     );
@@ -889,6 +974,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
           (isHotel ? HOTEL_VISIT_TYPES[0] : RESTAURANT_BAR_VISIT_TYPES[0])
       );
       setCiDepartureDate(existingVisit?.expectedDepartureDate || '');
+      setCiDepartureTime(toLocalTimeStr(existingVisit?.expectedCheckOutAt));
       setCiTablePreference(existingVisit?.tablePreference || '');
       const existingRoom = existingVisit
         ? getRoomForVisit(existingVisit.id)
@@ -911,6 +997,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
       setCiAccompanying(0);
       setCiVisitType(isHotel ? HOTEL_VISIT_TYPES[0] : RESTAURANT_BAR_VISIT_TYPES[0]);
       setCiDepartureDate('');
+      setCiDepartureTime('');
       setCiRoomNumber('');
       setCiRoomType('Standard');
       setCiRoomsBooked(1);
@@ -987,6 +1074,13 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
       ciVisitId ||
       `visit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const prevVisit = visits.find((v) => v.id === ciVisitId);
+    const ciCheckout = isHotel
+      ? buildCheckoutDateAndIso(
+          ciDepartureDate,
+          ciDepartureTime,
+          prevVisit?.arrivalDate || todayStr
+        )
+      : { date: ciDepartureDate || undefined, iso: undefined };
     const updatedVisit: GuestVisit = {
       id: targetVisitId,
       guestId: targetGuest.id,
@@ -1001,7 +1095,8 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
       accompanyingCount: ciIsGroup ? Math.max(0, Number(ciAccompanying) || 0) : 0,
       visitType: ciVisitType,
       arrivalDate: prevVisit?.arrivalDate || todayStr,
-      expectedDepartureDate: ciDepartureDate || prevVisit?.expectedDepartureDate || undefined,
+      expectedDepartureDate: ciCheckout.date || prevVisit?.expectedDepartureDate || undefined,
+      expectedCheckOutAt: ciCheckout.iso,
       actualCheckInAt: nowIso,
       status: 'Checked In',
       tablePreference: !isHotel
@@ -1012,10 +1107,42 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
       checkedInByName: actor.performedByName,
       createdByWorkerId: prevVisit?.createdByWorkerId || actor.performedByWorkerId,
       createdByName: prevVisit?.createdByName || actor.performedByName,
+      sourceOrderId: prevVisit?.sourceOrderId,
       createdAt: prevVisit?.createdAt || nowIso,
       updatedAt: nowIso,
     };
     StorageService.saveGuestVisit(updatedVisit);
+
+    if (updatedVisit.sourceOrderId) {
+      const linkedOrder = StorageService.getOrders().find(
+        (o) => o.id === updatedVisit.sourceOrderId
+      );
+      if (linkedOrder) {
+        if (
+          linkedOrder.roomBooking &&
+          ciCheckout.iso &&
+          linkedOrder.roomBooking.expectedCheckoutAt !== ciCheckout.iso
+        ) {
+          StorageService.saveOrder({
+            ...linkedOrder,
+            roomBooking: {
+              ...linkedOrder.roomBooking,
+              expectedCheckoutAt: ciCheckout.iso,
+              actualCheckInAt: linkedOrder.roomBooking.actualCheckInAt || nowIso,
+            },
+            updatedAt: nowIso,
+          });
+        }
+        if (linkedOrder.status !== 'Checked In') {
+          void OrderService.transitionOrderStatus(
+            updatedVisit.sourceOrderId,
+            'Checked In',
+            { staffId: actor.performedByWorkerId, staffName: actor.performedByName },
+            { reason: 'Checked in from Guests page' }
+          ).catch(() => {});
+        }
+      }
+    }
 
     if (isHotel && ciRoomNumber.trim()) {
       const existingRoomAssign = getRoomForVisit(targetVisitId);
@@ -1065,6 +1192,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
 
     setShowCheckInModal(false);
     reloadGuestCollections();
+    CloudflareService.syncAllToCloudflare().catch(() => {});
     showToast(`${targetGuest.name} checked in successfully`);
   };
 
@@ -1145,8 +1273,23 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
         });
       });
 
+    if (selectedCoVisit.sourceOrderId) {
+      const linkedOrder = StorageService.getOrders().find(
+        (o) => o.id === selectedCoVisit.sourceOrderId
+      );
+      if (linkedOrder && linkedOrder.status !== 'Checked Out') {
+        void OrderService.transitionOrderStatus(
+          selectedCoVisit.sourceOrderId,
+          'Checked Out',
+          { staffId: actor.performedByWorkerId, staffName: actor.performedByName },
+          { reason: 'Checked out from Guests page' }
+        ).catch(() => {});
+      }
+    }
+
     setShowCheckOutModal(false);
     reloadGuestCollections();
+    CloudflareService.syncAllToCloudflare().catch(() => {});
     showToast(`${selectedCoVisit.guestNameSnapshot} checked out`);
   };
 
@@ -2064,15 +2207,34 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                     </div>
                     <div>
                       <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                        {isHotel ? 'Expected Departure Date' : 'End Date (Optional)'}
+                        {isHotel ? 'Expected Departure & Time' : 'End Date (Optional)'}
                       </label>
-                      <input
-                        type="date"
-                        min={arrivalDate}
-                        value={expectedDepartureDate}
-                        onChange={(e) => setExpectedDepartureDate(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
-                      />
+                      {isHotel ? (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="date"
+                            min={arrivalDate}
+                            value={expectedDepartureDate}
+                            onChange={(e) => setExpectedDepartureDate(e.target.value)}
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+                          />
+                          <input
+                            type="time"
+                            value={expectedDepartureTime}
+                            onChange={(e) => setExpectedDepartureTime(e.target.value)}
+                            title="Checkout Time (auto-checks out when reached)"
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+                          />
+                        </div>
+                      ) : (
+                        <input
+                          type="date"
+                          min={arrivalDate}
+                          value={expectedDepartureDate}
+                          onChange={(e) => setExpectedDepartureDate(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+                        />
+                      )}
                     </div>
                   </div>
 
@@ -2811,7 +2973,14 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                             <span>
                               {displayVisit.arrivalDate}
                               {displayVisit.expectedDepartureDate
-                                ? ` → ${displayVisit.expectedDepartureDate}`
+                                ? ` → ${displayVisit.expectedDepartureDate}${
+                                    displayVisit.expectedCheckOutAt
+                                      ? ` (${new Date(displayVisit.expectedCheckOutAt).toLocaleTimeString([], {
+                                          hour: '2-digit',
+                                          minute: '2-digit',
+                                        })})`
+                                      : ''
+                                  }`
                                 : ''}
                             </span>
 
@@ -3072,6 +3241,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                         setCiIsGroup(exp.isGroupBooking);
                         setCiAccompanying(exp.accompanyingCount);
                         setCiDepartureDate(exp.expectedDepartureDate || '');
+                        setCiDepartureTime(toLocalTimeStr(exp.expectedCheckOutAt));
                         setCiTablePreference(exp.tablePreference || '');
                         const rm = getRoomForVisit(exp.id);
                         if (rm) {
@@ -3081,6 +3251,9 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                           setCiBedPreference(rm.bedPreference || 'Double bed');
                           setCiBedRequired(rm.bedPreferenceRequired);
                         }
+                      } else {
+                        setCiDepartureDate('');
+                        setCiDepartureTime('');
                       }
                     }}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
@@ -3215,17 +3388,31 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                   </select>
                 </div>
                 {isHotel && (
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                      Expected Departure
-                    </label>
-                    <input
-                      type="date"
-                      min={todayStr}
-                      value={ciDepartureDate}
-                      onChange={(e) => setCiDepartureDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
-                    />
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Checkout Date
+                      </label>
+                      <input
+                        type="date"
+                        min={todayStr}
+                        value={ciDepartureDate}
+                        onChange={(e) => setCiDepartureDate(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Checkout Time
+                      </label>
+                      <input
+                        type="time"
+                        value={ciDepartureTime}
+                        onChange={(e) => setCiDepartureTime(e.target.value)}
+                        title="Automatically checks guest out when this time arrives"
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                      />
+                    </div>
                   </div>
                 )}
               </div>

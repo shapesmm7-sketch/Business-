@@ -48,6 +48,9 @@ import {
   getOrderNotificationTag,
   isImportantOrderStatusEvent,
 } from '../utils/notificationHelpers';
+import { syncHotelOrderToGuests, syncHotelOrdersToGuests } from '../utils/hotelGuestSync';
+
+let isAutoCheckoutRunning = false;
 
 export interface OrderActor {
   staffId?: string;
@@ -769,6 +772,9 @@ export const OrderService = {
     }
 
     StorageService.saveOrder(finalOrder);
+    if (syncHotelOrderToGuests(finalOrder).changed) {
+      CloudflareService.syncAllToCloudflare().catch(() => {});
+    }
     broadcastOrdersDelta(finalOrder.id);
 
     upsertLocalOrderNotification(
@@ -899,6 +905,9 @@ export const OrderService = {
       if (remoteRes.success && remoteRes.order) {
         const finalSynced = { ...remoteRes.order, syncState: 'synced' as const };
         StorageService.saveOrder(finalSynced);
+        if (syncHotelOrderToGuests(finalSynced).changed) {
+          CloudflareService.syncAllToCloudflare().catch(() => {});
+        }
         upsertLocalOrderNotification(finalSynced, 'order_edited', actorCtx, {
           previousStatus: existing.status,
         });
@@ -908,6 +917,9 @@ export const OrderService = {
     }
 
     StorageService.saveOrder(updated);
+    if (syncHotelOrderToGuests(updated).changed) {
+      CloudflareService.syncAllToCloudflare().catch(() => {});
+    }
     upsertLocalOrderNotification(updated, 'order_edited', actorCtx, {
       previousStatus: existing.status,
     });
@@ -1387,7 +1399,7 @@ export const OrderService = {
     orderId: string,
     targetStatus: OrderStatus,
     actor?: OrderActor,
-    options?: { reason?: string }
+    options?: { reason?: string; expectedCheckoutAt?: string }
   ): Promise<{ success: boolean; order?: BusinessOrder; error?: string }> {
     const actorCtx = StorageService.getActiveActorContext();
     const existing = StorageService.getOrders().find((o) => o.id === orderId);
@@ -1426,9 +1438,17 @@ export const OrderService = {
 
     const hasSession = Boolean(StorageService.getAuthSession()?.sessionToken);
     if (hasSession && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-      const remote = await CloudflareService.transitionOrderInD1(existing, targetStatus, options?.reason);
+      const remote = await CloudflareService.transitionOrderInD1(
+        existing,
+        targetStatus,
+        options?.reason,
+        options?.expectedCheckoutAt
+      );
       if (remote.success && remote.order) {
         StorageService.saveOrder({ ...remote.order, syncState: 'synced' });
+        if (syncHotelOrderToGuests(remote.order).changed) {
+          CloudflareService.syncAllToCloudflare().catch(() => {});
+        }
         const statusEvt: OrderNotificationItem['eventType'] =
           targetStatus === 'Accepted'
             ? 'order_accepted'
@@ -1467,8 +1487,13 @@ export const OrderService = {
     }
 
     const roomBooking = workingOrder.roomBooking ? { ...workingOrder.roomBooking } : undefined;
-    if (roomBooking && targetStatus === 'Checked In' && !roomBooking.actualCheckInAt) {
-      roomBooking.actualCheckInAt = now;
+    if (roomBooking && targetStatus === 'Checked In') {
+      if (!roomBooking.actualCheckInAt) {
+        roomBooking.actualCheckInAt = now;
+      }
+      if (options?.expectedCheckoutAt && Number.isFinite(new Date(options.expectedCheckoutAt).getTime())) {
+        roomBooking.expectedCheckoutAt = options.expectedCheckoutAt;
+      }
     }
     if (roomBooking && targetStatus === 'Checked Out') {
       roomBooking.actualCheckoutAt = now;
@@ -1533,6 +1558,9 @@ export const OrderService = {
         : 'order_edited';
 
     StorageService.saveOrder(updatedOrder);
+    if (syncHotelOrderToGuests(updatedOrder).changed) {
+      CloudflareService.syncAllToCloudflare().catch(() => {});
+    }
     upsertLocalOrderNotification(updatedOrder, statusEvt, actorCtx, {
       previousStatus: existing.status,
       reason: options?.reason,
@@ -1585,6 +1613,9 @@ export const OrderService = {
           });
         }
         StorageService.saveOrder(finalOrd);
+        if (syncHotelOrderToGuests(finalOrd).changed) {
+          CloudflareService.syncAllToCloudflare().catch(() => {});
+        }
         const payEvt: OrderNotificationItem['eventType'] =
           finalOrd.status === 'Completed'
             ? 'order_completed'
@@ -1674,6 +1705,9 @@ export const OrderService = {
     ];
 
     StorageService.saveOrder(workingOrder);
+    if (syncHotelOrderToGuests(workingOrder).changed) {
+      CloudflareService.syncAllToCloudflare().catch(() => {});
+    }
     const payEvt: OrderNotificationItem['eventType'] =
       workingOrder.status === 'Awaiting Payment Confirmation'
         ? 'awaiting_payment_verification'
@@ -2026,6 +2060,9 @@ export const OrderService = {
     );
 
     StorageService.saveOrder(finalOrder);
+    if (syncHotelOrderToGuests(finalOrder).changed) {
+      CloudflareService.syncAllToCloudflare().catch(() => {});
+    }
     upsertLocalOrderNotification(finalOrder, 'order_completed', actorCtx, {
       previousStatus: existing.status,
       triggerPushAlert: true,
@@ -2120,5 +2157,200 @@ export const OrderService = {
     });
     broadcastOrdersDelta(updated.id);
     return { success: true, order: updated };
+  },
+
+  async processExpiredRoomCheckouts(): Promise<{
+    checkedOutOrderIds: string[];
+    checkedOutVisitIds: string[];
+  }> {
+    if (isAutoCheckoutRunning) {
+      return { checkedOutOrderIds: [], checkedOutVisitIds: [] };
+    }
+    isAutoCheckoutRunning = true;
+    const checkedOutOrderIds: string[] = [];
+    const checkedOutVisitIds: string[] = [];
+    let guestRecordsUpdated = false;
+
+    try {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const actorCtx = StorageService.getActiveActorContext();
+      const hasSession = Boolean(StorageService.getAuthSession()?.sessionToken);
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+
+      const orders = StorageService.getOrders();
+      // Keep guest records aligned with hotel orders first
+      if (syncHotelOrdersToGuests(orders).changed) {
+        guestRecordsUpdated = true;
+      }
+
+      for (const ord of orders) {
+        if (!ord) continue;
+        const isRoomOrder =
+          ord.orderKind === 'room' ||
+          ord.orderType === 'room_booking' ||
+          Boolean(ord.roomBooking);
+        if (!isRoomOrder) continue;
+        const isCheckedIn =
+          ord.status === 'Checked In' ||
+          (ord.roomStatus === 'Checked In' &&
+            !['Checked Out', 'Cancelled', 'No Show', 'Completed'].includes(ord.status));
+        if (!isCheckedIn) continue;
+
+        const rawOut = ord.roomBooking?.expectedCheckoutAt;
+        if (!rawOut) continue;
+        const outMs = new Date(rawOut).getTime();
+        if (!Number.isFinite(outMs) || nowMs < outMs) continue;
+
+        let checkedOutOrder: BusinessOrder | null = null;
+        if (hasSession && isOnline) {
+          const remote = await CloudflareService.transitionOrderInD1(
+            ord,
+            'Checked Out',
+            'Automatically checked out at scheduled checkout time'
+          ).catch(() => ({ success: false as const, order: undefined }));
+          if (remote.success && remote.order) {
+            checkedOutOrder = { ...remote.order, syncState: 'synced' };
+          }
+        }
+
+        if (!checkedOutOrder) {
+          const roomBooking = ord.roomBooking
+            ? {
+                ...ord.roomBooking,
+                actualCheckoutAt: ord.roomBooking.actualCheckoutAt || nowIso,
+              }
+            : undefined;
+          checkedOutOrder = {
+            ...ord,
+            status: 'Checked Out',
+            roomStatus: 'Checked Out',
+            roomBooking,
+            statusHistory: [
+              ...(ord.statusHistory || []),
+              {
+                status: 'Checked Out',
+                at: nowIso,
+                staffName: 'Auto Check-Out',
+                note: 'Automatically checked out at scheduled checkout time',
+              },
+            ],
+            activityHistory: [
+              ...(ord.activityHistory || []),
+              {
+                id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                at: nowIso,
+                action: 'status_checked_out',
+                summary: `System automatically checked out ${ord.orderNumber} at scheduled checkout time`,
+                actorId: actorCtx.actorId,
+                actorName: 'Auto Check-Out',
+                actorRole: 'System',
+                previousStatus: ord.status,
+                newStatus: 'Checked Out',
+                branchId: ord.branchId,
+              },
+            ],
+            updatedAt: nowIso,
+          };
+        }
+
+        StorageService.saveOrder(checkedOutOrder);
+        if (syncHotelOrderToGuests(checkedOutOrder).changed) {
+          guestRecordsUpdated = true;
+        }
+        upsertLocalOrderNotification(checkedOutOrder, 'room_checked_out', actorCtx, {
+          previousStatus: ord.status,
+          reason: 'Scheduled checkout time reached',
+          triggerPushAlert: true,
+        });
+        broadcastOrdersDelta(checkedOutOrder.id);
+        checkedOutOrderIds.push(checkedOutOrder.id);
+      }
+
+      // Also check any directly checked-in GuestVisits whose scheduled expectedCheckOutAt time has arrived
+      const visits = StorageService.getGuestVisits();
+      const assignments = StorageService.getGuestRoomAssignments();
+      for (const visit of visits) {
+        if (!visit || visit.status !== 'Checked In' || !visit.expectedCheckOutAt) continue;
+        const visitOutMs = new Date(visit.expectedCheckOutAt).getTime();
+        if (!Number.isFinite(visitOutMs) || nowMs < visitOutMs) continue;
+
+        const updatedVisit = {
+          ...visit,
+          status: 'Checked Out' as const,
+          actualCheckOutAt: visit.actualCheckOutAt || nowIso,
+          checkedOutByName: visit.checkedOutByName || 'Auto Check-Out',
+          updatedAt: nowIso,
+        };
+        StorageService.saveGuestVisit(updatedVisit);
+        checkedOutVisitIds.push(visit.id);
+        guestRecordsUpdated = true;
+
+        assignments
+          .filter((a) => a.visitId === visit.id && a.status !== 'Released' && a.status !== 'Cancelled')
+          .forEach((a) => {
+            StorageService.saveGuestRoomAssignment({
+              ...a,
+              status: 'Released',
+              updatedAt: nowIso,
+            });
+          });
+
+        if (visit.sourceOrderId && !checkedOutOrderIds.includes(visit.sourceOrderId)) {
+          const linkedOrd = StorageService.getOrders().find((o) => o.id === visit.sourceOrderId);
+          if (linkedOrd && (linkedOrd.status === 'Checked In' || linkedOrd.roomStatus === 'Checked In')) {
+            let checkedOutLinked: BusinessOrder | null = null;
+            if (hasSession && isOnline) {
+              const remote = await CloudflareService.transitionOrderInD1(
+                linkedOrd,
+                'Checked Out',
+                'Automatically checked out at scheduled guest checkout time'
+              ).catch(() => ({ success: false as const, order: undefined }));
+              if (remote.success && remote.order) {
+                checkedOutLinked = { ...remote.order, syncState: 'synced' };
+              }
+            }
+            if (!checkedOutLinked) {
+              checkedOutLinked = {
+                ...linkedOrd,
+                status: 'Checked Out',
+                roomStatus: linkedOrd.orderKind === 'room' ? 'Checked Out' : linkedOrd.roomStatus,
+                roomBooking: linkedOrd.roomBooking
+                  ? {
+                      ...linkedOrd.roomBooking,
+                      actualCheckoutAt: linkedOrd.roomBooking.actualCheckoutAt || nowIso,
+                    }
+                  : undefined,
+                statusHistory: [
+                  ...(linkedOrd.statusHistory || []),
+                  {
+                    status: 'Checked Out',
+                    at: nowIso,
+                    staffName: 'Auto Check-Out',
+                    note: 'Automatically checked out at scheduled checkout time',
+                  },
+                ],
+                updatedAt: nowIso,
+              };
+            }
+            StorageService.saveOrder(checkedOutLinked);
+            broadcastOrdersDelta(checkedOutLinked.id);
+            checkedOutOrderIds.push(checkedOutLinked.id);
+          }
+        }
+      }
+
+      if (guestRecordsUpdated) {
+        CloudflareService.syncAllToCloudflare().catch(() => {});
+      }
+      if ((checkedOutOrderIds.length > 0 || checkedOutVisitIds.length > 0) && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+        window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      }
+    } finally {
+      isAutoCheckoutRunning = false;
+    }
+
+    return { checkedOutOrderIds, checkedOutVisitIds };
   },
 };

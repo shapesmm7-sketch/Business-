@@ -594,6 +594,7 @@ export interface GuestVisit {
   visitType: string;
   arrivalDate: string; // YYYY-MM-DD
   expectedDepartureDate?: string; // YYYY-MM-DD
+  expectedCheckOutAt?: string; // Full ISO datetime when exact checkout time is specified
   actualCheckInAt?: string; // ISO string
   actualCheckOutAt?: string; // ISO string
   status: GuestVisitStatus;
@@ -607,6 +608,7 @@ export interface GuestVisit {
   checkedOutByName?: string;
   createdByWorkerId?: string;
   createdByName?: string;
+  sourceOrderId?: string; // Linked BusinessOrder ID if synced from Orders & Rooms
   createdAt: string;
   updatedAt: string;
 }
@@ -1321,6 +1323,20 @@ export type FacilityPresetKey =
   | 'conference_facilities'
   | 'custom';
 
+export interface FacilityAdditionalFee {
+  id: string;
+  name: string;
+  price: number;
+}
+
+export interface FacilitySelectedAdditionalFee {
+  id: string;
+  name: string;
+  unitPrice: number;
+  quantity: number;
+  subtotal: number;
+}
+
 export interface HotelFacility {
   id: string;
   name: string;
@@ -1328,6 +1344,7 @@ export interface HotelFacility {
   description?: string;
   price: number;
   pricingMethod: FacilityPricingMethod;
+  additionalFees?: FacilityAdditionalFee[];
   isAvailable: boolean;
   assignedWorkerIds: string[];
   assignedWorkerNames?: string[];
@@ -1367,6 +1384,8 @@ export interface FacilityUsageRecord {
   pricingMethod: FacilityPricingMethod;
   unitPrice: number;
   unitsCount: number; // number of persons, sessions, or hours
+  selectedAdditionalFees?: FacilitySelectedAdditionalFee[];
+  additionalFeesTotal?: number;
   totalAmount: number;
   amountPaid: number;
   paymentStatus: FacilityPaymentStatus;
@@ -1702,6 +1721,7 @@ export interface PublicCustomerService {
   presetKey?: string;
   pricingMethod: FacilityPricingMethod;
   price: number;
+  additionalFees?: FacilityAdditionalFee[];
   description?: string;
   isAvailable: boolean;
 }

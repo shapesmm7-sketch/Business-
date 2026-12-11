@@ -1,8 +1,10 @@
 import {
   FacilityActivityEntry,
+  FacilityAdditionalFee,
   FacilityPaymentStatus,
   FacilityPresetKey,
   FacilityPricingMethod,
+  FacilitySelectedAdditionalFee,
   FacilityUsageRecord,
   HotelFacility,
   InventoryDebt,
@@ -370,6 +372,18 @@ export const FacilityService = {
       .map((wid) => workers.find((w) => w.id === wid)?.name)
       .filter((n): n is string => Boolean(n));
 
+    const rawAdditionalFees =
+      input.additionalFees !== undefined ? input.additionalFees : existing?.additionalFees;
+    const sanitizedAdditionalFees: FacilityAdditionalFee[] = Array.isArray(rawAdditionalFees)
+      ? rawAdditionalFees
+          .map((fee, idx) => ({
+            id: String(fee?.id || `facfee_${Date.now()}_${idx}`),
+            name: String(fee?.name || '').trim(),
+            price: roundCurrency(Math.max(0, Number(fee?.price) || 0)),
+          }))
+          .filter((fee) => fee.name.length > 0)
+      : [];
+
     const facility: HotelFacility = {
       id: existing?.id || input.id || `fac_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
@@ -377,6 +391,7 @@ export const FacilityService = {
       description: input.description !== undefined ? input.description.trim() : existing?.description,
       price: roundCurrency(Math.max(0, Number(input.price) || 0)),
       pricingMethod: input.pricingMethod || existing?.pricingMethod || 'per_session',
+      additionalFees: sanitizedAdditionalFees,
       isAvailable: input.isAvailable !== undefined ? Boolean(input.isAvailable) : existing?.isAvailable !== false,
       assignedWorkerIds: assignedIds,
       assignedWorkerNames: assignedNames,
@@ -425,6 +440,7 @@ export const FacilityService = {
     roomNumber?: string;
     unitPrice?: number;
     unitsCount?: number;
+    selectedAdditionalFees?: FacilitySelectedAdditionalFee[];
     usageDate: string;
     usageTime: string;
     assignedWorkerId?: string;
@@ -466,7 +482,30 @@ export const FacilityService = {
         : facility.price;
 
     const unitsCount = Math.max(0.5, Number(input.unitsCount ?? existing?.unitsCount ?? 1) || 1);
-    const totalAmount = roundCurrency(resolvedUnitPrice * unitsCount);
+    const rawSelectedExtras =
+      input.selectedAdditionalFees !== undefined
+        ? input.selectedAdditionalFees
+        : existing?.selectedAdditionalFees || [];
+    const selectedAdditionalFees: FacilitySelectedAdditionalFee[] = Array.isArray(rawSelectedExtras)
+      ? rawSelectedExtras
+          .map((fee) => {
+            const qty = Math.max(0, Math.round(Number(fee?.quantity) || 0));
+            const unitPrice = roundCurrency(Math.max(0, Number(fee?.unitPrice) || 0));
+            return {
+              id: String(fee?.id || `extra_${Date.now()}`),
+              name: String(fee?.name || '').trim(),
+              unitPrice,
+              quantity: qty,
+              subtotal: roundCurrency(unitPrice * qty),
+            };
+          })
+          .filter((fee) => fee.name.length > 0 && fee.quantity > 0)
+      : [];
+    const additionalFeesTotal = roundCurrency(
+      selectedAdditionalFees.reduce((sum, f) => sum + Number(f.subtotal || 0), 0)
+    );
+    const baseAmount = roundCurrency(resolvedUnitPrice * unitsCount);
+    const totalAmount = roundCurrency(baseAmount + additionalFeesTotal);
 
     const workers = StorageService.getWorkers();
     const assignedWorker = input.assignedWorkerId
@@ -501,16 +540,21 @@ export const FacilityService = {
     let salesRecorded = false;
     let debtId = existing?.debtId;
 
+    const extrasSummaryLabel =
+      selectedAdditionalFees.length > 0
+        ? ` + ${selectedAdditionalFees.map((f) => `${f.name} x${f.quantity}`).join(', ')}`
+        : '';
+
     // 1) Accounting Integration — strict deduplication
     if (requestedStatus === 'paid') {
       // Record or update single InventorySale
       const sale = StorageService.recordCompletedOrderSale({
         skipStockAdjustment: true,
-        productName: `${facility.name} · Facility Service`,
+        productName: `${facility.name}${extrasSummaryLabel} · Facility Service`,
         quantity: unitsCount,
         unitName: unitLabel,
         costPrice: 0,
-        sellingPrice: resolvedUnitPrice,
+        sellingPrice: unitsCount > 0 ? roundCurrency(totalAmount / unitsCount) : totalAmount,
         totalPrice: totalAmount,
         profit: totalAmount,
         customerName: cleanCustomerName,
@@ -558,7 +602,7 @@ export const FacilityService = {
           {
             customerName: cleanCustomerName,
             phone: (input.customerPhone || existingDebt.phone || 'N/A').trim() || 'N/A',
-            productTaken: `${facility.name}${input.roomNumber ? ` (Room ${input.roomNumber})` : ''}`,
+            productTaken: `${facility.name}${extrasSummaryLabel}${input.roomNumber ? ` (Room ${input.roomNumber})` : ''}`,
             quantity: unitsCount,
             unitName: unitLabel,
             amount: totalAmount,
@@ -566,7 +610,7 @@ export const FacilityService = {
             status: requestedStatus,
             description:
               input.notes?.trim() ||
-              `Facility usage: ${facility.name} (${unitsCount} ${unitLabel}) · ${cleanDate} ${cleanTime}`,
+              `Facility usage: ${facility.name} (${unitsCount} ${unitLabel}${extrasSummaryLabel}) · ${cleanDate} ${cleanTime}`,
             date: cleanDate,
             settledAt: undefined,
             sourceFacilityUsageId: usageId,
@@ -580,7 +624,7 @@ export const FacilityService = {
         const createdDebt = StorageService.recordInventoryDebt({
           customerName: cleanCustomerName,
           phone: (input.customerPhone || 'N/A').trim() || 'N/A',
-          productTaken: `${facility.name}${input.roomNumber ? ` (Room ${input.roomNumber})` : ''}`,
+          productTaken: `${facility.name}${extrasSummaryLabel}${input.roomNumber ? ` (Room ${input.roomNumber})` : ''}`,
           quantity: unitsCount,
           unitName: unitLabel,
           amount: totalAmount,
@@ -589,7 +633,7 @@ export const FacilityService = {
           payments: resolvedAmountPaid > 0 ? [{ amount: resolvedAmountPaid, date: nowIso }] : [],
           description:
             input.notes?.trim() ||
-            `Facility usage: ${facility.name} (${unitsCount} ${unitLabel}) · ${cleanDate} ${cleanTime}`,
+            `Facility usage: ${facility.name} (${unitsCount} ${unitLabel}${extrasSummaryLabel}) · ${cleanDate} ${cleanTime}`,
           date: cleanDate,
           sourceFacilityUsageId: usageId,
           sourceFacilityId: facility.id,
@@ -631,6 +675,8 @@ export const FacilityService = {
       pricingMethod: facility.pricingMethod,
       unitPrice: resolvedUnitPrice,
       unitsCount,
+      selectedAdditionalFees: selectedAdditionalFees.length > 0 ? selectedAdditionalFees : undefined,
+      additionalFeesTotal: additionalFeesTotal > 0 ? additionalFeesTotal : undefined,
       totalAmount,
       amountPaid: resolvedAmountPaid,
       paymentStatus: requestedStatus,

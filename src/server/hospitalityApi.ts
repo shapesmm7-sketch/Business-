@@ -4,10 +4,17 @@ import {
   BusinessOrder,
   BusinessRoom,
   BusinessWorker,
+  Customer,
   FacilityActivityEntry,
+  FacilityAdditionalFee,
   FacilityPaymentStatus,
   FacilityPricingMethod,
+  FacilitySelectedAdditionalFee,
   FacilityUsageRecord,
+  GuestPermissionKey,
+  GuestRoomAssignment,
+  GuestVisit,
+  GuestVisitStatus,
   HotelFacility,
   MenuCategory,
   MenuItem,
@@ -551,12 +558,360 @@ async function appendOwnerBackupTombstones(
   } catch {}
 }
 
+function normalizePhoneTailForGuest(phone?: string): string {
+  return String(phone || '').replace(/\D/g, '').slice(-9);
+}
+
+async function syncHotelOrderIntoOwnerBackup(
+  db: any,
+  ownerEmail: string,
+  order: BusinessOrder
+): Promise<void> {
+  if (!db || !ownerEmail || !order?.id) return;
+  const cleanOwner = ownerEmail.toLowerCase().trim();
+  const isRoomOrder =
+    order.orderKind === 'room' ||
+    order.orderType === 'room_booking' ||
+    Boolean(order.roomBooking);
+
+  try {
+    const bRow: any = await db
+      .prepare('SELECT id, backup_data FROM backups WHERE id = ? OR LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+      .bind(`user_${cleanOwner}`, cleanOwner)
+      .first()
+      .catch(() => null);
+    const backup = safeParseJson<Record<string, any> | null>(bRow?.backup_data, null);
+    if (!bRow?.id || !backup || typeof backup !== 'object') return;
+
+    const bizType = String(backup?.profile?.businessType || '').toLowerCase();
+    const isHotelBiz =
+      order.venueType === 'hotel' ||
+      order.venueType === 'lodge' ||
+      bizType === 'hotels-restaurant';
+    if (!isHotelBiz) return;
+
+    const nowIso = new Date().toISOString();
+    const customers: Customer[] = Array.isArray(backup.customers) ? [...backup.customers] : [];
+    const visits: GuestVisit[] = Array.isArray(backup.guestVisits) ? [...backup.guestVisits] : [];
+    const assignments: GuestRoomAssignment[] = Array.isArray(backup.guestRoomAssignments)
+      ? [...backup.guestRoomAssignments]
+      : [];
+
+    const rawName = String(order.customerName || '').trim();
+    const cleanName = rawName.toLowerCase() === 'walk-in guest' ? '' : rawName;
+    const cleanPhone = String(order.customerPhone || '').trim();
+    const rawRoom = String(order.roomBooking?.roomNumber || order.roomNumber || '').trim();
+    const cleanRoomNum = rawRoom.replace(/^room\s+/i, '').trim();
+
+    const findCustomer = (detId?: string): Customer | undefined => {
+      if (detId) {
+        const byDet = customers.find((c) => c.id === detId);
+        if (byDet) return byDet;
+      }
+      if (order.customerId) {
+        const byId = customers.find((c) => c.id === order.customerId);
+        if (byId) return byId;
+      }
+      const tail = normalizePhoneTailForGuest(cleanPhone);
+      if (tail.length >= 7) {
+        const byPhone = customers.find((c) => normalizePhoneTailForGuest(c.contact) === tail);
+        if (byPhone) return byPhone;
+      }
+      const lcName = cleanName.toLowerCase();
+      if (lcName) {
+        const byName = customers.find((c) => String(c.name || '').trim().toLowerCase() === lcName);
+        if (byName) return byName;
+      }
+      return undefined;
+    };
+
+    const existingVisitIdx = visits.findIndex(
+      (v) =>
+        v.sourceOrderId === order.id ||
+        v.id === `visit-ord-${order.id}` ||
+        (order.orderNumber && v.reservationNumber === order.orderNumber)
+    );
+    const existingOrderVisit = existingVisitIdx >= 0 ? visits[existingVisitIdx] : undefined;
+    let changed = false;
+
+    if (!isRoomOrder) {
+      const matchedCust = findCustomer(`cust-ord-${order.id}`);
+      const effectivePhone = cleanPhone || String(matchedCust?.contact || '').trim();
+      const effectiveName = cleanName || String(matchedCust?.name || '').trim();
+      if (!effectiveName || !effectivePhone) {
+        if (!existingOrderVisit) return;
+      }
+
+      let customer = matchedCust;
+      if (!customer) {
+        const displayName = effectiveName || effectivePhone;
+        if (!displayName) return;
+        customer = {
+          id: `cust-ord-${order.id}`,
+          name: displayName,
+          contact: effectivePhone,
+          createdAt: nowIso,
+        };
+        customers.unshift(customer);
+        changed = true;
+      } else if (effectivePhone && !String(customer.contact || '').trim()) {
+        customer = { ...customer, contact: effectivePhone };
+        const cIdx = customers.findIndex((c) => c.id === customer!.id);
+        if (cIdx >= 0) customers[cIdx] = customer;
+        changed = true;
+      }
+
+      const hasOtherActiveStay = visits.some(
+        (v) =>
+          v.guestId === customer!.id &&
+          v.id !== existingOrderVisit?.id &&
+          (v.status === 'Checked In' || v.status === 'Expected')
+      );
+      if (hasOtherActiveStay && !existingOrderVisit) return;
+
+      const st = order.status;
+      const mappedStatus: GuestVisitStatus =
+        st === 'Checked In'
+          ? 'Checked In'
+          : st === 'Checked Out' || st === 'Completed'
+          ? 'Checked Out'
+          : st === 'Cancelled'
+          ? 'Cancelled'
+          : st === 'No Show'
+          ? 'No Show'
+          : st === 'Reserved'
+          ? 'Expected'
+          : order.orderType === 'dine_in' ||
+            order.orderType === 'room_service' ||
+            order.orderType === 'bar_counter' ||
+            Boolean(order.tableNumber || order.roomNumber)
+          ? 'Checked In'
+          : 'Expected';
+
+      const visitId = existingOrderVisit?.id || `visit-ord-${order.id}`;
+      const nextVisit: GuestVisit = {
+        id: visitId,
+        guestId: customer.id,
+        guestNameSnapshot: cleanName || existingOrderVisit?.guestNameSnapshot || customer.name,
+        guestPhoneSnapshot: cleanPhone || existingOrderVisit?.guestPhoneSnapshot || customer.contact || '',
+        reservationNumber: order.orderNumber || existingOrderVisit?.reservationNumber || '',
+        venueType: order.venueType || 'hotel',
+        isGroupBooking: existingOrderVisit?.isGroupBooking || false,
+        adultsCount: existingOrderVisit?.adultsCount || 1,
+        childrenCount: existingOrderVisit?.childrenCount || 0,
+        accompanyingCount: existingOrderVisit?.accompanyingCount || 0,
+        visitType:
+          existingOrderVisit?.visitType ||
+          (order.orderType === 'room_service'
+            ? 'Room Service'
+            : order.orderType === 'dine_in'
+            ? 'Walk-in'
+            : 'Order'),
+        arrivalDate: existingOrderVisit?.arrivalDate || (order.createdAt || nowIso).slice(0, 10),
+        expectedDepartureDate: existingOrderVisit?.expectedDepartureDate,
+        expectedCheckOutAt: existingOrderVisit?.expectedCheckOutAt,
+        actualCheckInAt:
+          mappedStatus === 'Checked In' || mappedStatus === 'Checked Out'
+            ? existingOrderVisit?.actualCheckInAt || order.createdAt || nowIso
+            : existingOrderVisit?.actualCheckInAt,
+        actualCheckOutAt:
+          mappedStatus === 'Checked Out'
+            ? existingOrderVisit?.actualCheckOutAt || order.completedAt || order.updatedAt || nowIso
+            : existingOrderVisit?.actualCheckOutAt,
+        status: mappedStatus,
+        tablePreference: order.tableNumber || existingOrderVisit?.tablePreference,
+        specialNotes: order.notes || existingOrderVisit?.specialNotes,
+        checkedInByWorkerId:
+          existingOrderVisit?.checkedInByWorkerId || order.createdByWorkerId || order.staffId,
+        checkedInByName:
+          existingOrderVisit?.checkedInByName || order.createdByWorkerName || order.staffName,
+        checkedOutByWorkerId:
+          mappedStatus === 'Checked Out'
+            ? existingOrderVisit?.checkedOutByWorkerId || order.paymentVerifiedById
+            : existingOrderVisit?.checkedOutByWorkerId,
+        checkedOutByName:
+          mappedStatus === 'Checked Out'
+            ? existingOrderVisit?.checkedOutByName || order.paymentVerifiedByName
+            : existingOrderVisit?.checkedOutByName,
+        createdByWorkerId:
+          existingOrderVisit?.createdByWorkerId || order.createdByWorkerId || order.staffId,
+        createdByName:
+          existingOrderVisit?.createdByName || order.createdByWorkerName || order.staffName,
+        sourceOrderId: order.id,
+        createdAt: existingOrderVisit?.createdAt || order.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      if (existingVisitIdx >= 0) visits[existingVisitIdx] = nextVisit;
+      else visits.unshift(nextVisit);
+      changed = true;
+    } else {
+      if (!cleanName && !cleanPhone && !cleanRoomNum && !existingOrderVisit) return;
+      const st = order.status;
+      const rmSt = order.roomStatus;
+      const mappedStatus: GuestVisitStatus =
+        st === 'Checked In' || (rmSt === 'Checked In' && !['Checked Out', 'Cancelled', 'No Show', 'Completed'].includes(st))
+          ? 'Checked In'
+          : st === 'Checked Out' || rmSt === 'Checked Out' || st === 'Completed'
+          ? 'Checked Out'
+          : st === 'Cancelled' || rmSt === 'Cancelled'
+          ? 'Cancelled'
+          : st === 'No Show' || rmSt === 'No Show'
+          ? 'No Show'
+          : 'Expected';
+
+      const detCustId = !cleanName && !cleanPhone ? `cust-ord-${order.id}` : undefined;
+      let customer = findCustomer(detCustId);
+      if (!customer) {
+        const displayName =
+          cleanName || cleanPhone || (cleanRoomNum ? `Room ${cleanRoomNum} Guest` : 'Hotel Guest');
+        customer = {
+          id: `cust-ord-${order.id}`,
+          name: displayName,
+          contact: cleanPhone,
+          createdAt: nowIso,
+        };
+        customers.unshift(customer);
+        changed = true;
+      } else if (cleanPhone && !String(customer.contact || '').trim()) {
+        customer = { ...customer, contact: cleanPhone };
+        const cIdx = customers.findIndex((c) => c.id === customer!.id);
+        if (cIdx >= 0) customers[cIdx] = customer;
+        changed = true;
+      }
+
+      const expectedOutIso = order.roomBooking?.expectedCheckoutAt || existingOrderVisit?.expectedCheckOutAt;
+      const expectedDepDate = expectedOutIso
+        ? expectedOutIso.slice(0, 10)
+        : existingOrderVisit?.expectedDepartureDate;
+      const arrivalDate = (
+        order.roomBooking?.actualCheckInAt ||
+        order.roomBooking?.checkInAt ||
+        order.createdAt ||
+        nowIso
+      ).slice(0, 10);
+      const visitId = existingOrderVisit?.id || `visit-ord-${order.id}`;
+
+      const nextVisit: GuestVisit = {
+        id: visitId,
+        guestId: customer.id,
+        guestNameSnapshot: cleanName || existingOrderVisit?.guestNameSnapshot || customer.name,
+        guestPhoneSnapshot: cleanPhone || existingOrderVisit?.guestPhoneSnapshot || customer.contact || '',
+        reservationNumber: order.orderNumber || existingOrderVisit?.reservationNumber || '',
+        venueType: order.venueType || 'hotel',
+        isGroupBooking: existingOrderVisit?.isGroupBooking || false,
+        adultsCount:
+          existingOrderVisit?.adultsCount || Math.max(1, Number(order.roomBooking?.guestsCount) || 1),
+        childrenCount: existingOrderVisit?.childrenCount || 0,
+        accompanyingCount: existingOrderVisit?.accompanyingCount || 0,
+        visitType: existingOrderVisit?.visitType || 'Reservation',
+        arrivalDate,
+        expectedDepartureDate: expectedDepDate,
+        expectedCheckOutAt: expectedOutIso,
+        actualCheckInAt:
+          mappedStatus === 'Checked In' || mappedStatus === 'Checked Out'
+            ? order.roomBooking?.actualCheckInAt || existingOrderVisit?.actualCheckInAt || order.updatedAt || nowIso
+            : existingOrderVisit?.actualCheckInAt,
+        actualCheckOutAt:
+          mappedStatus === 'Checked Out'
+            ? order.roomBooking?.actualCheckoutAt || existingOrderVisit?.actualCheckOutAt || order.updatedAt || nowIso
+            : existingOrderVisit?.actualCheckOutAt,
+        status: mappedStatus,
+        specialNotes: order.notes || existingOrderVisit?.specialNotes,
+        checkedInByWorkerId:
+          mappedStatus === 'Checked In' || mappedStatus === 'Checked Out'
+            ? existingOrderVisit?.checkedInByWorkerId || order.createdByWorkerId || order.staffId
+            : existingOrderVisit?.checkedInByWorkerId,
+        checkedInByName:
+          mappedStatus === 'Checked In' || mappedStatus === 'Checked Out'
+            ? existingOrderVisit?.checkedInByName || order.createdByWorkerName || order.staffName
+            : existingOrderVisit?.checkedInByName,
+        checkedOutByWorkerId:
+          mappedStatus === 'Checked Out'
+            ? existingOrderVisit?.checkedOutByWorkerId || order.staffId
+            : existingOrderVisit?.checkedOutByWorkerId,
+        checkedOutByName:
+          mappedStatus === 'Checked Out'
+            ? existingOrderVisit?.checkedOutByName || order.staffName
+            : existingOrderVisit?.checkedOutByName,
+        createdByWorkerId:
+          existingOrderVisit?.createdByWorkerId || order.createdByWorkerId || order.staffId,
+        createdByName:
+          existingOrderVisit?.createdByName || order.createdByWorkerName || order.staffName,
+        sourceOrderId: order.id,
+        createdAt: existingOrderVisit?.createdAt || order.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      if (existingVisitIdx >= 0) visits[existingVisitIdx] = nextVisit;
+      else visits.unshift(nextVisit);
+      changed = true;
+
+      if (cleanRoomNum) {
+        const assignIdx = assignments.findIndex(
+          (a) => a.visitId === visitId || a.id === `groom-ord-${order.id}`
+        );
+        const existingAssign = assignIdx >= 0 ? assignments[assignIdx] : undefined;
+        const nextAssignStatus: GuestRoomAssignment['status'] =
+          mappedStatus === 'Checked In'
+            ? 'Occupied'
+            : mappedStatus === 'Checked Out'
+            ? 'Released'
+            : mappedStatus === 'Cancelled' || mappedStatus === 'No Show'
+            ? 'Cancelled'
+            : 'Reserved';
+        const nextAssign: GuestRoomAssignment = {
+          id: existingAssign?.id || `groom-ord-${order.id}`,
+          visitId,
+          guestId: customer.id,
+          roomNumber: cleanRoomNum,
+          roomType: order.roomBooking?.roomType || existingAssign?.roomType || 'Standard',
+          assignedRoom: cleanRoomNum,
+          roomsBooked: existingAssign?.roomsBooked || 1,
+          occupantsCount:
+            existingAssign?.occupantsCount || Math.max(1, Number(order.roomBooking?.guestsCount) || 1),
+          bedPreference: existingAssign?.bedPreference,
+          bedPreferenceRequired: existingAssign?.bedPreferenceRequired || 'optional',
+          checkInDate: arrivalDate,
+          expectedCheckoutDate: expectedDepDate,
+          status: nextAssignStatus,
+          assignedByWorkerId:
+            existingAssign?.assignedByWorkerId || order.createdByWorkerId || order.staffId,
+          assignedByName:
+            existingAssign?.assignedByName || order.createdByWorkerName || order.staffName,
+          createdAt: existingAssign?.createdAt || order.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+        if (assignIdx >= 0) assignments[assignIdx] = nextAssign;
+        else assignments.unshift(nextAssign);
+      }
+    }
+
+    if (changed) {
+      backup.customers = customers;
+      backup.guestVisits = visits;
+      backup.guestRoomAssignments = assignments;
+      await db
+        .prepare('UPDATE backups SET backup_data = ?, updated_at = ? WHERE id = ?')
+        .bind(JSON.stringify(backup), nowIso, bRow.id)
+        .run()
+        .catch(() => {});
+    }
+  } catch {}
+}
+
 export function hasActorPerm(actor: ActorContext, key: OrderPermissionKey): boolean {
   if (actor.isOwner) return true;
   if (key === 'viewOrders') {
     return Boolean(actor.permissions.viewOrders || actor.permissions.viewAllOrders);
   }
   return Boolean(actor.permissions[key]);
+}
+
+export function hasActorGuestPerm(actor: ActorContext, key: GuestPermissionKey): boolean {
+  if (actor.isOwner) return true;
+  if (!actor.worker?.guestPermissions) return true;
+  return Boolean(actor.worker.guestPermissions[key]);
 }
 
 export function canActorAccessBranch(actor: ActorContext, targetBranchId?: string | null): boolean {
@@ -1965,6 +2320,8 @@ function buildPublicCatalogSnapshot(params: {
       presetKey: f.presetKey,
       pricingMethod: f.pricingMethod || 'per_person',
       price: Number(f.price || 0),
+      additionalFees:
+        Array.isArray(f.additionalFees) && f.additionalFees.length > 0 ? f.additionalFees : undefined,
       description: f.description || undefined,
       isAvailable: true,
     }));
@@ -2345,6 +2702,29 @@ export async function handleHospitalityApiRequest(
               : undefined,
             subtotal: roundCurrency(qty * unitPrice),
           });
+          if (Array.isArray(rawIt.additionalFeeSelections) && Array.isArray(matchedService.additionalFees)) {
+            const feeMap = new Map(matchedService.additionalFees.map((af) => [String(af.id), af]));
+            rawIt.additionalFeeSelections.forEach((sel: any, selIdx: number) => {
+              const selId = String(sel?.id || '').trim();
+              const matchedFee = feeMap.get(selId);
+              const selQty = Math.min(99, Math.max(0, Math.round(Number(sel?.quantity) || 0)));
+              if (!matchedFee || selQty <= 0) return;
+              const feeUnitPrice = roundCurrency(Math.max(0, Number(matchedFee.price || 0)));
+              finalItems.push({
+                id: `${orderId}_item_${idx}_extra_${selIdx}`,
+                menuItemId: `${matchedService.id}_extra_${matchedFee.id}`,
+                unitName: 'Extra',
+                categoryName: 'Services',
+                departmentId: serviceDept?.id || 'dept-services',
+                departmentName: serviceDept?.name || 'Facilities & Services',
+                itemName: `${matchedFee.name} (${matchedService.name} Extra)`,
+                quantity: selQty,
+                unitPrice: feeUnitPrice,
+                officialUnitPrice: feeUnitPrice,
+                subtotal: roundCurrency(selQty * feeUnitPrice),
+              });
+            });
+          }
           continue;
         }
 
@@ -2540,6 +2920,7 @@ export async function handleHospitalityApiRequest(
     );
 
     await upsertOrderToD1(db, deps.executeD1Batch, ownerEmail, finalOrder);
+    await syncHotelOrderIntoOwnerBackup(db, ownerEmail, finalOrder);
 
     await upsertOrderNotificationsForOrder(
       db,
@@ -3837,6 +4218,15 @@ export async function handleHospitalityApiRequest(
       const pricingMethod: FacilityPricingMethod = validMethods.includes(raw?.pricingMethod)
         ? raw.pricingMethod
         : 'per_person';
+      const sanitizedAdditionalFees: FacilityAdditionalFee[] = Array.isArray(raw?.additionalFees)
+        ? raw.additionalFees
+            .map((fee: any, feeIdx: number) => ({
+              id: String(fee?.id || `facfee_${Date.now()}_${feeIdx}`).trim(),
+              name: String(fee?.name || '').trim().slice(0, 100),
+              price: roundCurrency(Math.max(0, Number(fee?.price) || 0)),
+            }))
+            .filter((fee: FacilityAdditionalFee) => fee.name.length > 0)
+        : [];
       const nowIso = new Date().toISOString();
       const doc: HotelFacility = {
         id: String(raw.id || `fac_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
@@ -3845,6 +4235,7 @@ export async function handleHospitalityApiRequest(
         description: String(raw.description || '').trim() || undefined,
         price: roundCurrency(Math.max(0, Number(raw.price) || 0)),
         pricingMethod,
+        additionalFees: sanitizedAdditionalFees,
         isAvailable: raw.isAvailable !== false,
         assignedWorkerIds: Array.isArray(raw.assignedWorkerIds) ? raw.assignedWorkerIds.map(String) : [],
         assignedWorkerNames: Array.isArray(raw.assignedWorkerNames) ? raw.assignedWorkerNames.map(String) : [],
@@ -4008,7 +4399,42 @@ export async function handleHospitalityApiRequest(
       const unitPrice = canOverridePrice
         ? roundCurrency(Math.max(0, Number(raw.unitPrice ?? officialPrice) || 0))
         : roundCurrency(Math.max(0, officialPrice));
-      const totalAmount = roundCurrency(unitPrice * unitsCount);
+      const officialFeeMap = new Map<string, FacilityAdditionalFee>(
+        (Array.isArray(facilityDoc?.additionalFees) ? facilityDoc.additionalFees : []).map((af) => [
+          String(af.id),
+          af,
+        ])
+      );
+      const rawSelectedFees = Array.isArray(raw.selectedAdditionalFees)
+        ? raw.selectedAdditionalFees
+        : Array.isArray(existingDoc?.selectedAdditionalFees)
+        ? existingDoc.selectedAdditionalFees
+        : [];
+      const selectedAdditionalFees: FacilitySelectedAdditionalFee[] = rawSelectedFees
+        .map((sel: any, selIdx: number) => {
+          const selId = String(sel?.id || `extra_${Date.now()}_${selIdx}`).trim();
+          const officialFee = officialFeeMap.get(selId);
+          const qty = Math.min(99, Math.max(0, Math.round(Number(sel?.quantity) || 0)));
+          const feeName = String(officialFee?.name || sel?.name || '').trim().slice(0, 100);
+          const requestedUnit = Number(sel?.unitPrice);
+          const feeUnitPrice = officialFee
+            ? canOverridePrice && Number.isFinite(requestedUnit) && requestedUnit >= 0
+              ? roundCurrency(requestedUnit)
+              : roundCurrency(Math.max(0, Number(officialFee.price) || 0))
+            : roundCurrency(Math.max(0, Number.isFinite(requestedUnit) ? requestedUnit : 0));
+          return {
+            id: selId,
+            name: feeName,
+            unitPrice: feeUnitPrice,
+            quantity: qty,
+            subtotal: roundCurrency(feeUnitPrice * qty),
+          };
+        })
+        .filter((f: FacilitySelectedAdditionalFee) => f.name.length > 0 && f.quantity > 0);
+      const additionalFeesTotal = roundCurrency(
+        selectedAdditionalFees.reduce((sum, f) => sum + Number(f.subtotal || 0), 0)
+      );
+      const totalAmount = roundCurrency(unitPrice * unitsCount + additionalFeesTotal);
 
       const validStatuses: FacilityPaymentStatus[] = ['paid', 'unpaid', 'partial'];
       const requestedStatus: FacilityPaymentStatus = validStatuses.includes(raw.paymentStatus)
@@ -4046,6 +4472,8 @@ export async function handleHospitalityApiRequest(
         pricingMethod: (facilityDoc?.pricingMethod || raw.pricingMethod || 'per_person') as FacilityPricingMethod,
         unitPrice,
         unitsCount,
+        selectedAdditionalFees,
+        additionalFeesTotal,
         totalAmount,
         customerType: raw.customerType === 'resident' ? 'resident' : 'external',
         customerId: raw.customerId ? String(raw.customerId) : undefined,
@@ -4823,6 +5251,7 @@ export async function handleHospitalityApiRequest(
         }
       );
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, finalOrder);
+      await syncHotelOrderIntoOwnerBackup(db, actor.ownerEmail, finalOrder);
 
       await upsertOrderNotificationsForOrder(
         db,
@@ -5065,6 +5494,7 @@ export async function handleHospitalityApiRequest(
         }
       );
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, updatedOrder);
+      await syncHotelOrderIntoOwnerBackup(db, actor.ownerEmail, updatedOrder);
       await upsertOrderNotificationsForOrder(db, actor.ownerEmail, actor, updatedOrder, 'order_edited', {
         previousStatus: currentOrder.status,
         cfg,
@@ -5418,8 +5848,14 @@ export async function handleHospitalityApiRequest(
       currentOrder.status = nextStatus;
       if (currentOrder.orderKind === 'room' && ['Reserved', 'Checked In', 'Checked Out', 'Cancelled', 'No Show'].includes(nextStatus)) {
         currentOrder.roomStatus = nextStatus as any;
-        if (nextStatus === 'Checked In' && currentOrder.roomBooking && !currentOrder.roomBooking.actualCheckInAt) {
-          currentOrder.roomBooking.actualCheckInAt = nowIso;
+        if (nextStatus === 'Checked In' && currentOrder.roomBooking) {
+          if (!currentOrder.roomBooking.actualCheckInAt) {
+            currentOrder.roomBooking.actualCheckInAt = nowIso;
+          }
+          const incomingExpOut = String(body?.expectedCheckoutAt || '').trim();
+          if (incomingExpOut && Number.isFinite(new Date(incomingExpOut).getTime())) {
+            currentOrder.roomBooking.expectedCheckoutAt = incomingExpOut;
+          }
         }
         if (nextStatus === 'Checked Out' && currentOrder.roomBooking) {
           // Keep expectedCheckoutAt untouched; record actualCheckoutAt separately
@@ -5481,6 +5917,7 @@ export async function handleHospitalityApiRequest(
         }
       );
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, currentOrder);
+      await syncHotelOrderIntoOwnerBackup(db, actor.ownerEmail, currentOrder);
 
       const notifEvent: OrderNotificationItem['eventType'] =
         nextStatus === 'Awaiting Payment Confirmation'
@@ -5613,6 +6050,7 @@ export async function handleHospitalityApiRequest(
         }
       );
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, currentOrder);
+      await syncHotelOrderIntoOwnerBackup(db, actor.ownerEmail, currentOrder);
 
       const payNotifEvent: OrderNotificationItem['eventType'] =
         currentOrder.status === 'Completed'
@@ -5719,6 +6157,7 @@ export async function handleHospitalityApiRequest(
         }
       );
       await upsertOrderToD1(db, deps.executeD1Batch, actor.ownerEmail, currentOrder);
+      await syncHotelOrderIntoOwnerBackup(db, actor.ownerEmail, currentOrder);
 
       await upsertOrderNotificationsForOrder(db, actor.ownerEmail, actor, currentOrder, 'order_completed', {
         previousStatus,
@@ -5876,13 +6315,15 @@ export async function handleHospitalityApiRequest(
         return !delRecSet.has(rId) && (!rNum || !delRecSet.has(rNum));
       });
     }
-    if (allowed.customers || allowed.services) {
+    if (allowed.customers || allowed.services || allowed.orders) {
       pagesData.customers = Array.isArray(backup.customers) ? backup.customers : [];
+      pagesData.guestVisits = Array.isArray(backup.guestVisits) ? backup.guestVisits : [];
+      pagesData.guestRoomAssignments = Array.isArray(backup.guestRoomAssignments) ? backup.guestRoomAssignments : [];
+    }
+    if (allowed.customers || allowed.services) {
       pagesData.agents = Array.isArray(backup.agents) ? backup.agents : [];
       pagesData.agentLedger = Array.isArray(backup.agentLedger) ? backup.agentLedger : [];
-      pagesData.guestVisits = Array.isArray(backup.guestVisits) ? backup.guestVisits : [];
       if (allowed.customers) {
-        pagesData.guestRoomAssignments = Array.isArray(backup.guestRoomAssignments) ? backup.guestRoomAssignments : [];
         pagesData.guestAmenities = Array.isArray(backup.guestAmenities) ? backup.guestAmenities : [];
         pagesData.guestRequests = Array.isArray(backup.guestRequests) ? backup.guestRequests : [];
       }
@@ -6168,11 +6609,56 @@ export async function handleHospitalityApiRequest(
         }).filter((u: any) => u?.id && !delUsageSet.has(String(u.id).trim().toLowerCase()));
       }
     }
-    if (Array.isArray(incoming.customers) && allowed.customers) {
+    const canWriteGuestCustomerRecords =
+      allowed.customers ||
+      (allowed.orders &&
+        (hasActorPerm(actor, 'createOrders') ||
+          hasActorPerm(actor, 'updateOrderStatus') ||
+          hasActorPerm(actor, 'manageCustomers') ||
+          hasActorGuestPerm(actor, 'checkInGuests') ||
+          hasActorGuestPerm(actor, 'checkOutGuests') ||
+          hasActorGuestPerm(actor, 'registerGuests')));
+    if (Array.isArray(incoming.customers) && canWriteGuestCustomerRecords) {
       backup.customers = reconcileAuthorizedArray(backup.customers, incoming.customers, {
-        allowAdd: hasActorPerm(actor, 'manageCustomers'),
-        allowEdit: hasActorPerm(actor, 'manageCustomers'),
-        allowDelete: hasActorPerm(actor, 'deleteGuests'),
+        allowAdd: allowed.customers
+          ? hasActorPerm(actor, 'manageCustomers') || hasActorGuestPerm(actor, 'registerGuests')
+          : true,
+        allowEdit: allowed.customers
+          ? hasActorPerm(actor, 'manageCustomers') || hasActorGuestPerm(actor, 'registerGuests')
+          : true,
+        allowDelete: allowed.customers && hasActorPerm(actor, 'deleteGuests'),
+      });
+    }
+    if (Array.isArray(incoming.guestVisits) && canWriteGuestCustomerRecords) {
+      backup.guestVisits = reconcileAuthorizedArray(backup.guestVisits, incoming.guestVisits, {
+        allowAdd: true,
+        allowEdit: true,
+        allowDelete: allowed.customers && hasActorPerm(actor, 'deleteGuests'),
+      });
+    }
+    if (Array.isArray(incoming.guestRoomAssignments) && canWriteGuestCustomerRecords) {
+      backup.guestRoomAssignments = reconcileAuthorizedArray(
+        backup.guestRoomAssignments,
+        incoming.guestRoomAssignments,
+        {
+          allowAdd: true,
+          allowEdit: true,
+          allowDelete: allowed.customers && hasActorPerm(actor, 'deleteGuests'),
+        }
+      );
+    }
+    if (Array.isArray(incoming.guestAmenities) && allowed.customers) {
+      backup.guestAmenities = reconcileAuthorizedArray(backup.guestAmenities, incoming.guestAmenities, {
+        allowAdd: hasActorGuestPerm(actor, 'manageAmenities'),
+        allowEdit: hasActorGuestPerm(actor, 'manageAmenities'),
+        allowDelete: allowed.customers && hasActorPerm(actor, 'deleteGuests'),
+      });
+    }
+    if (Array.isArray(incoming.guestRequests) && allowed.customers) {
+      backup.guestRequests = reconcileAuthorizedArray(backup.guestRequests, incoming.guestRequests, {
+        allowAdd: hasActorGuestPerm(actor, 'manageRequests'),
+        allowEdit: hasActorGuestPerm(actor, 'manageRequests'),
+        allowDelete: allowed.customers && hasActorPerm(actor, 'deleteGuests'),
       });
     }
     if (Array.isArray(incoming.agents) && allowed.customers) {

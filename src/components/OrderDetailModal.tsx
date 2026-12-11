@@ -134,6 +134,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     error?: string;
     retryAction?: () => Promise<{ success: boolean; message: string; needsPrinterSetup?: boolean }>;
   }>({ open: false });
+  const [showConfirmDelete, setShowConfirmDelete] = useState<boolean>(false);
+  const [showRoomCheckInBox, setShowRoomCheckInBox] = useState<boolean>(false);
+  const [roomCheckInExpectedOut, setRoomCheckInExpectedOut] = useState<string>('');
 
   useEffect(() => {
     if (!order) return;
@@ -142,6 +145,15 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     setShowPaymentBox(false);
     setShowInstallmentBox(false);
     setShowRefundBox(false);
+    setShowConfirmDelete(false);
+    setShowRoomCheckInBox(false);
+    const expIso = order.roomBooking?.expectedCheckoutAt;
+    const baseDate = expIso ? new Date(expIso) : new Date(Date.now() + 86400000);
+    const validDate = Number.isNaN(baseDate.getTime()) ? new Date(Date.now() + 86400000) : baseDate;
+    if (!expIso) validDate.setHours(11, 0, 0, 0);
+    setRoomCheckInExpectedOut(
+      new Date(validDate.getTime() - validDate.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+    );
     setPaymentMethod(order.paymentMethod || 'Cash');
     const remaining = Math.max(0, (order.totalAmount || 0) - Math.max(0, (order.amountPaid || 0) - (order.refundedAmount || 0)));
     setAmountPaid(String(order.amountPaid > 0 ? order.amountPaid : order.totalAmount || 0));
@@ -263,17 +275,23 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     }
   };
 
-  const handleRoomTransition = async (target: 'Checked In' | 'Checked Out' | 'No Show') => {
+  const handleRoomTransition = async (
+    target: 'Checked In' | 'Checked Out' | 'No Show',
+    expectedCheckoutAtOverride?: string
+  ) => {
     if (isBusy) return;
     const executeTransition = async () => {
       setActionError(null);
       setIsBusy(true);
       try {
-        const res = await OrderService.transitionOrderStatus(order.id, target, actor);
+        const res = await OrderService.transitionOrderStatus(order.id, target, actor, {
+          expectedCheckoutAt: expectedCheckoutAtOverride,
+        });
         if (!res.success || !res.order) {
           setActionError(res.error || `Could not mark ${target}.`);
           return;
         }
+        setShowRoomCheckInBox(false);
         showToast(`Room ${order.roomBooking?.roomNumber || order.roomNumber || ''} → ${res.order.status}`);
         onOrderUpdated(res.order);
       } finally {
@@ -281,7 +299,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       }
     };
 
-    if (showConfirm) {
+    if (showConfirm && target !== 'Checked In') {
       showConfirm(
         'Confirm Room Status Change',
         `Are you sure you want to change this room order to ${target}?`,
@@ -437,8 +455,6 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       setIsBusy(false);
     }
   };
-
-  const [showConfirmDelete, setShowConfirmDelete] = useState<boolean>(false);
 
   const executeDeleteOrder = async () => {
     if (!canDeleteOrder || isBusy) return;
@@ -654,7 +670,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() => void handleRoomTransition('Checked In')}
+                      onClick={() => setShowRoomCheckInBox((prev) => !prev)}
                       className="px-2.5 py-1 rounded-lg bg-[#0E6A33] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <LogIn className="w-3 h-3" />
@@ -674,6 +690,42 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                   )}
                 </div>
               </div>
+              {showRoomCheckInBox && order.status === 'Reserved' && (
+                <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-sky-900 dark:text-sky-200">
+                      Set Scheduled Checkout Time (Auto-Checkout Enabled)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowRoomCheckInBox(false)}
+                      className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="datetime-local"
+                      value={roomCheckInExpectedOut}
+                      onChange={(e) => setRoomCheckInExpectedOut(e.target.value)}
+                      className="flex-1 min-h-[36px] px-2.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        const parsed = roomCheckInExpectedOut ? new Date(roomCheckInExpectedOut) : null;
+                        const iso = parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : undefined;
+                        void handleRoomTransition('Checked In', iso);
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      {isBusy ? 'Checking In...' : 'Confirm Check-In'}
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                 <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60">
                   <div className="text-slate-400 font-semibold">Scheduled In</div>

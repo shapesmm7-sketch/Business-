@@ -42,6 +42,7 @@ import { QRHostingService } from './services/qrHostingService';
 import { PdfGenerator } from './services/pdfGenerator';
 import { PushNotificationService } from './services/pushNotificationService';
 import { OrderSyncService } from './services/orderSyncService';
+import { OrderService } from './services/orderService';
 import { App as CapApp } from '@capacitor/app';
 import { BrivuAuthService } from './services/brivuAuthService';
 import { AlertCircle, Ticket, Sparkles, Loader2, Crown, X } from 'lucide-react';
@@ -1473,10 +1474,25 @@ export function App() {
       }
     };
     syncLifecycle();
+    const runAutoCheckoutSweep = () => {
+      void OrderService.processExpiredRoomCheckouts().catch(() => {});
+    };
+    const handleVisibilitySweep = () => {
+      if (document.visibilityState === 'visible') {
+        runAutoCheckoutSweep();
+      }
+    };
+    runAutoCheckoutSweep();
+    const autoCheckoutTimer = window.setInterval(runAutoCheckoutSweep, 15000);
+    window.addEventListener('focus', runAutoCheckoutSweep);
+    document.addEventListener('visibilitychange', handleVisibilitySweep);
     window.addEventListener('brivu_auth_changed', syncLifecycle);
     window.addEventListener('brivu_auth_expired', syncLifecycle);
     return () => {
       stopSync();
+      window.clearInterval(autoCheckoutTimer);
+      window.removeEventListener('focus', runAutoCheckoutSweep);
+      document.removeEventListener('visibilitychange', handleVisibilitySweep);
       window.removeEventListener('brivu_auth_changed', syncLifecycle);
       window.removeEventListener('brivu_auth_expired', syncLifecycle);
     };

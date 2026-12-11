@@ -137,6 +137,7 @@ import {
   resolveWorkerQrPermissions,
 } from '../utils/orderHelpers';
 import { StorageService } from '../services/storage';
+import { syncHotelOrdersToGuests } from '../utils/hotelGuestSync';
 import { CloudflareService } from '../services/cloudflareService';
 import { GoogleDriveService } from '../services/googleDriveService';
 import { AdMobService, ADMOB_UNITS } from '../services/admobService';
@@ -432,6 +433,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       setSchoolStudentRecords(
         StorageService.getSectorRecords('school').filter((r) => r.sectionKey === 'students')
       );
+      syncHotelOrdersToGuests(StorageService.getOrders());
       setGuestVisits(StorageService.getGuestVisits());
       setHotelFacilities(StorageService.getHotelFacilities());
       setFacilityUsages(StorageService.getFacilityUsages());

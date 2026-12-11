@@ -3639,7 +3639,8 @@ export const CloudflareService = {
   async transitionOrderInD1(
     order: any,
     status: string,
-    reason?: string
+    reason?: string,
+    expectedCheckoutAt?: string
   ): Promise<{ success: boolean; status?: number; order?: BusinessOrder; message?: string }> {
     if (!this.isConfigured() || !StorageService.getAuthSession()?.sessionToken) {
       return { success: false, message: 'Offline or unauthenticated' };
@@ -3651,7 +3652,7 @@ export const CloudflareService = {
           ...this.getAuthHeaders(),
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ order, status, reason }),
+        body: JSON.stringify({ order, status, reason, ...(expectedCheckoutAt ? { expectedCheckoutAt } : {}) }),
       });
       const parsed = parseWorkerResponse(await res.text().catch(() => ''));
       if (!res.ok || !parsed.data?.ok) {
@@ -3910,6 +3911,7 @@ export const CloudflareService = {
       quantity: number;
       variant?: string;
       specialInstructions?: string;
+      additionalFeeSelections?: Array<{ id: string; quantity: number }>;
     }>;
     roomBooking?: {
       roomId?: string;

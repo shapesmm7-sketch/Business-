@@ -1761,9 +1761,21 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                               ))}
                             </select>
                           ) : (
-                            <div className="h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate">
-                              {line.unitName || 'unit'}
-                            </div>
+                            <input
+                              type="text"
+                              readOnly={line.isRoomCharge}
+                              aria-label={`Unit name for ${line.itemName}`}
+                              value={line.unitName || ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setLines((prev) =>
+                                  prev.map((l) =>
+                                    l.key === line.key ? { ...l, unitName: val } : l
+                                  )
+                                );
+                              }}
+                              className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-800 dark:text-white"
+                            />
                           )}
                         </div>
 

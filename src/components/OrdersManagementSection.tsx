@@ -238,6 +238,18 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
       } catch {}
       setWorkspaceTab('rooms');
     };
+    const runAutoCheckout = async () => {
+      try {
+        const res = await OrderService.processExpiredRoomCheckouts();
+        if (res.checkedOutOrderIds.length > 0 || res.checkedOutVisitIds.length > 0) {
+          syncState();
+        }
+      } catch {}
+    };
+    void runAutoCheckout();
+    const autoCheckoutTimer = window.setInterval(() => {
+      void runAutoCheckout();
+    }, 15000);
     const unsubSync = OrderSyncService.subscribeStatus(setSyncStatus);
     window.addEventListener('brivu_orders_changed', syncState);
     window.addEventListener('brivu_data_refreshed', syncState);
@@ -248,6 +260,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
     window.addEventListener('brivu_open_orders_rooms', handleOpenOrdersRooms);
     return () => {
       unsubSync();
+      window.clearInterval(autoCheckoutTimer);
       window.removeEventListener('brivu_orders_changed', syncState);
       window.removeEventListener('brivu_data_refreshed', syncState);
       window.removeEventListener('brivu_auth_changed', syncState);

@@ -90,6 +90,9 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
     order: BusinessOrder;
   } | null>(null);
   const [isCancellingReservation, setIsCancellingReservation] = useState(false);
+  const [pendingCheckInOrder, setPendingCheckInOrder] = useState<BusinessOrder | null>(null);
+  const [checkInExpectedOutInput, setCheckInExpectedOutInput] = useState('');
+  const [isSubmittingCheckIn, setIsSubmittingCheckIn] = useState(false);
 
   const maxRooms = entitlements.maxRooms;
   const maxRoomPhotos = entitlements.maxRoomPhotos;
@@ -449,7 +452,57 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
     return map;
   }, [rooms, orders]);
 
+  const toLocalDateTimeInputValue = (iso?: string): string => {
+    const baseDate = iso ? new Date(iso) : new Date(Date.now() + 86400000);
+    const d = Number.isNaN(baseDate.getTime()) ? new Date(Date.now() + 86400000) : baseDate;
+    if (!iso) {
+      d.setHours(11, 0, 0, 0);
+    }
+    const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+    return local.toISOString().slice(0, 16);
+  };
+
+  const openRoomCheckInModal = (order: BusinessOrder) => {
+    setPendingCheckInOrder(order);
+    setCheckInExpectedOutInput(toLocalDateTimeInputValue(order.roomBooking?.expectedCheckoutAt));
+  };
+
+  const confirmRoomCheckIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingCheckInOrder || isSubmittingCheckIn) return;
+    let expectedCheckoutAt: string | undefined = undefined;
+    if (checkInExpectedOutInput.trim()) {
+      const parsed = new Date(checkInExpectedOutInput.trim());
+      if (Number.isNaN(parsed.getTime())) {
+        showToast('Please select a valid checkout date and time.');
+        return;
+      }
+      expectedCheckoutAt = parsed.toISOString();
+    }
+    setIsSubmittingCheckIn(true);
+    try {
+      const res = await OrderService.transitionOrderStatus(pendingCheckInOrder.id, 'Checked In', actor, {
+        expectedCheckoutAt,
+      });
+      if (!res.success) {
+        showToast(res.error || 'Failed to check in guest.');
+        return;
+      }
+      showToast(
+        `Room ${pendingCheckInOrder.roomBooking?.roomNumber || pendingCheckInOrder.roomNumber} -> Checked In`
+      );
+      setPendingCheckInOrder(null);
+      onDataChanged();
+    } finally {
+      setIsSubmittingCheckIn(false);
+    }
+  };
+
   const handleRoomTransition = async (order: BusinessOrder, nextStatus: 'Checked In' | 'Checked Out') => {
+    if (nextStatus === 'Checked In') {
+      openRoomCheckInModal(order);
+      return;
+    }
     const res = await OrderService.transitionOrderStatus(order.id, nextStatus, actor);
     if (!res.success) {
       showToast(res.error || `Failed to update room status to ${nextStatus}`);
@@ -1078,6 +1131,81 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
                 </button>
               </div>
             </div>
+          </div>,
+          document.body
+        )}
+
+      {/* CHECK IN & SCHEDULED CHECKOUT TIME MODAL */}
+      {pendingCheckInOrder &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+            onClick={() => !isSubmittingCheckIn && setPendingCheckInOrder(null)}
+          >
+            <form
+              onSubmit={confirmRoomCheckIn}
+              className="bg-white dark:bg-slate-900 rounded-3xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 text-slate-900 dark:text-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-sky-100 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                    <LogIn className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-black">
+                      Check In Room {pendingCheckInOrder.roomBooking?.roomNumber || pendingCheckInOrder.roomNumber}
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                      {pendingCheckInOrder.customerName || 'Guest'} · #{pendingCheckInOrder.orderNumber}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSubmittingCheckIn}
+                  onClick={() => setPendingCheckInOrder(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Scheduled Checkout Date &amp; Time
+                </label>
+                <input
+                  type="datetime-local"
+                  value={checkInExpectedOutInput}
+                  onChange={(e) => setCheckInExpectedOutInput(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
+                  The room and guest stay will automatically check out when this scheduled checkout time is reached.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isSubmittingCheckIn}
+                  onClick={() => setPendingCheckInOrder(null)}
+                  className="min-h-[38px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingCheckIn}
+                  className="min-h-[38px] px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {isSubmittingCheckIn ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogIn className="w-3.5 h-3.5" />}
+                  <span>{isSubmittingCheckIn ? 'Checking In...' : 'Confirm Check-In'}</span>
+                </button>
+              </div>
+            </form>
           </div>,
           document.body
         )}
