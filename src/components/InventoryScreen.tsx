@@ -7663,12 +7663,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       type="number"
                       step="any"
                       min={allowProductNegativeStock || allowNegativeInventory ? undefined : '0'}
-                      value={quantity}
+                      value={quantity === 0 ? '' : quantity}
                       onChange={(e) => {
-                        const parsed = parseFloat(e.target.value);
+                        const val = e.target.value;
+                        if (val === '') {
+                          setQuantity(0);
+                          return;
+                        }
+                        const parsed = parseFloat(val);
                         const safeVal = Number.isFinite(parsed) ? roundStockQty(parsed) : 0;
                         setQuantity(allowProductNegativeStock || allowNegativeInventory ? safeVal : Math.max(0, safeVal));
                       }}
+                      placeholder="0"
                       className="flex-1 text-center px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-base focus:ring-2 focus:ring-sky-500 focus:outline-none"
                     />
                     <button
@@ -7749,6 +7755,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   onClick={() => {
                     setShowUnitsSection(true);
                     setMultiUnitEnabled(true);
+                    if (name.trim() && (!mainUnitName || mainUnitName === 'Box')) {
+                      setMainUnitName(name.trim());
+                    }
                   }}
                   className="w-full p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 border border-emerald-200/80 dark:border-emerald-800/70 flex items-center justify-between text-left transition"
                 >
@@ -7807,20 +7816,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                   </div>
 
-                  {/* Quick Multi-Level Templates */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase mr-1">Quick Preset:</span>
-                    {MULTI_UNIT_PRESETS.slice(0, 4).map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => applyMultiUnitPreset(preset.id)}
-                        className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-400 text-[10px] font-bold text-slate-700 dark:text-slate-300 transition"
-                      >
-                        {preset.label.split(':')[0]} ({preset.purchaseUnit}→{preset.baseUnit})
-                      </button>
-                    ))}
-                  </div>
+
 
                   {/* Section 1: Main Unit (Linked to Cost Price & Selling Price above) */}
                   <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-800/60 space-y-2">
