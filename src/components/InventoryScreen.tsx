@@ -10571,17 +10571,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 Served by: {sale.servedByName}
                               </span>
                             )}
-                            {sale.remainingStock !== undefined && (() => {
-                              const linkedP = sale.productId ? products.find((p) => p.id === sale.productId) : undefined;
-                              const remText = linkedP
-                                ? formatInventoryStockLabel(linkedP, stockDisplayMode, sale.remainingStock)
-                                : formatQtyNumber(sale.remainingStock);
-                              return (
-                                <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold text-[10px]">
-                                  Balance left: {remText}
-                                </span>
-                              );
-                            })()}
+
                           </div>
                           <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
                             {sale.customerName && <span>Client: <strong className="text-slate-600 dark:text-slate-300">{sale.customerName}</strong></span>}
