@@ -4035,6 +4035,100 @@ export const CloudflareService = {
       return { success: false, message: err?.message || 'Unable to track orders' };
     }
   },
+
+  async requestPasswordReset(email: string): Promise<{ success: boolean; message?: string }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const cleanUrl = isWorkerHostOrigin(currentOrigin)
+      ? normalizeUrl(currentOrigin)
+      : normalizeUrl(config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+
+    try {
+      const res = await fetch(`${cleanUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (res.ok && parsed.ok) {
+        return {
+          success: true,
+          message: parsed.data?.message || 'Check your email for the 6-digit password reset code.',
+        };
+      }
+      return {
+        success: false,
+        message: parsed.data?.error || parsed.error || `Request failed (HTTP ${res.status}).`,
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Unable to send reset code.' };
+    }
+  },
+
+  async confirmPasswordReset(
+    email: string,
+    code: string,
+    newPassword: string
+  ): Promise<{ success: boolean; message?: string }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const cleanUrl = isWorkerHostOrigin(currentOrigin)
+      ? normalizeUrl(currentOrigin)
+      : normalizeUrl(config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+
+    try {
+      const res = await fetch(`${cleanUrl}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, code, newPassword }),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (res.ok && parsed.ok) {
+        return {
+          success: true,
+          message: parsed.data?.message || 'Password reset successfully! You can now sign in.',
+        };
+      }
+      return {
+        success: false,
+        message: parsed.data?.error || parsed.error || `Reset failed (HTTP ${res.status}).`,
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Unable to reset password.' };
+    }
+  },
+
+  async triggerBrevoAlert(params: {
+    type: 'low_stock_alert' | 'expiry_warning';
+    title: string;
+    message: string;
+    itemKey: string;
+    meta?: Record<string, any>;
+  }): Promise<void> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const sessionToken = StorageService.getAuthSession()?.sessionToken;
+    if (!sessionToken) return;
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const cleanUrl = isWorkerHostOrigin(currentOrigin)
+      ? normalizeUrl(currentOrigin)
+      : normalizeUrl(config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+    if (!cleanUrl) return;
+
+    try {
+      await fetch(`${cleanUrl}/api/notifications/brevo-alert`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Brivu-Session': sessionToken,
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify(params),
+      });
+    } catch {
+      // Non-blocking operational email notification
+    }
+  },
 };
 
 if (typeof window !== 'undefined') {

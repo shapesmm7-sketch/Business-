@@ -21,6 +21,7 @@ import { Capacitor } from '@capacitor/core';
 import { ActiveScreen, BrivuUser, BrivuActiveSessionInfo } from '../types';
 import { BrivuAuthService } from '../services/brivuAuthService';
 import { StorageService } from '../services/storage';
+import { CloudflareService } from '../services/cloudflareService';
 import { PlayBillingService } from '../services/playBillingService';
 
 interface BrivuGoogleAuthModalProps {
@@ -77,8 +78,15 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
   const [workerWorkspaces, setWorkerWorkspaces] = useState<Array<{ businessEmail: string; workerName: string; role: string }>>([]);
   const [selectedBusinessEmail, setSelectedBusinessEmail] = useState('');
 
+  // Forgot Password / Brevo Reset Code state
+  const [forgotPasswordMode, setForgotPasswordMode] = useState<'none' | 'request' | 'verify'>('none');
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [isResetLoading, setIsResetLoading] = useState(false);
+
   const webButtonRef = useRef<HTMLDivElement | null>(null);
-  const isBusy = isEmailLoading || isGoogleLoading || isSyncing || isSavingBackupPassword || isRestoringPlay;
+  const isBusy = isEmailLoading || isGoogleLoading || isSyncing || isSavingBackupPassword || isRestoringPlay || isResetLoading;
 
   useEffect(() => {
     if (isOpen) {
@@ -101,6 +109,10 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
       setWorkerPin('');
       setWorkerWorkspaces([]);
       setSelectedBusinessEmail('');
+      setForgotPasswordMode('none');
+      setResetCode('');
+      setResetNewPassword('');
+      setResetConfirmPassword('');
       setShowWebFallbackButton(!Capacitor.isNativePlatform());
 
       if (currentUser && !currentUser.isWorkerSession) {
@@ -319,6 +331,68 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
       setError(err?.message || 'Unable to sign in to Worker Mode.');
     } finally {
       setIsEmailLoading(false);
+    }
+  };
+
+  const handleRequestPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isBusy) return;
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setError('Please enter your account email address.');
+      return;
+    }
+    setIsResetLoading(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const res = await CloudflareService.requestPasswordReset(cleanEmail);
+      if (res.success) {
+        setForgotPasswordMode('verify');
+        setStatusMessage(res.message || `A 6-digit password reset code was sent to ${cleanEmail}.`);
+      } else {
+        setError(res.message || 'Could not send reset code.');
+      }
+    } finally {
+      setIsResetLoading(false);
+    }
+  };
+
+  const handleConfirmPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isBusy) return;
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanCode = resetCode.trim();
+    if (!cleanCode || cleanCode.length < 4) {
+      setError('Please enter the 6-digit reset code from your email.');
+      return;
+    }
+    if (resetNewPassword.length < 6) {
+      setError('New password must be at least 6 characters.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setIsResetLoading(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const res = await CloudflareService.confirmPasswordReset(cleanEmail, cleanCode, resetNewPassword);
+      if (res.success) {
+        setForgotPasswordMode('none');
+        setResetCode('');
+        setResetNewPassword('');
+        setResetConfirmPassword('');
+        setPassword('');
+        setAuthTab('login');
+        setStatusMessage(res.message || 'Password updated! Sign in with your new password.');
+      } else {
+        setError(res.message || 'Invalid or expired reset code.');
+      }
+    } finally {
+      setIsResetLoading(false);
     }
   };
 
@@ -826,6 +900,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                     aria-selected={authTab === 'login'}
                     onClick={() => {
                       setAuthTab('login');
+                      setForgotPasswordMode('none');
                       setError(null);
                       setNeedsPasswordSetupEmail(null);
                     }}
@@ -843,6 +918,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                     aria-selected={authTab === 'signup'}
                     onClick={() => {
                       setAuthTab('signup');
+                      setForgotPasswordMode('none');
                       setError(null);
                       setNeedsPasswordSetupEmail(null);
                     }}
@@ -860,6 +936,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                     aria-selected={authTab === 'worker'}
                     onClick={() => {
                       setAuthTab('worker');
+                      setForgotPasswordMode('none');
                       setError(null);
                       setNeedsPasswordSetupEmail(null);
                     }}
@@ -1016,7 +1093,108 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                   </form>
                 ) : (
                   <>
-                {/* Email & Password Form */}
+                {authTab === 'login' && forgotPasswordMode !== 'none' ? (
+                  <form
+                    onSubmit={forgotPasswordMode === 'request' ? handleRequestPasswordReset : handleConfirmPasswordReset}
+                    className="space-y-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black text-slate-900 dark:text-white">
+                        {forgotPasswordMode === 'request' ? 'Reset Account Password' : 'Enter 6-Digit Email Code'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForgotPasswordMode('none');
+                          setError(null);
+                          setStatusMessage(null);
+                        }}
+                        className="text-xs font-bold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        Back to Login
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {forgotPasswordMode === 'request'
+                        ? 'Enter your Brivu email address and we will email you a 6-digit password reset code.'
+                        : `Enter the 6-digit code sent to ${email.trim().toLowerCase()} and choose your new password.`}
+                    </p>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                        Email Address
+                      </label>
+                      <input
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="you@example.com"
+                        required
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    {forgotPasswordMode === 'verify' && (
+                      <>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                            6-Digit Reset Code
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            value={resetCode}
+                            onChange={(e) => setResetCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
+                            placeholder="123456"
+                            required
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-mono tracking-widest text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                            New Password
+                          </label>
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            value={resetNewPassword}
+                            onChange={(e) => setResetNewPassword(e.target.value)}
+                            placeholder="At least 6 characters"
+                            minLength={6}
+                            maxLength={128}
+                            required
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                            Confirm New Password
+                          </label>
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            value={resetConfirmPassword}
+                            onChange={(e) => setResetConfirmPassword(e.target.value)}
+                            placeholder="Re-enter new password"
+                            minLength={6}
+                            maxLength={128}
+                            required
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                          />
+                        </div>
+                      </>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={isBusy}
+                      className="w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer"
+                    >
+                      {isResetLoading
+                        ? 'Sending...'
+                        : forgotPasswordMode === 'request'
+                        ? 'Send 6-Digit Reset Code'
+                        : 'Update Password'}
+                    </button>
+                  </form>
+                ) : (
+                /* Email & Password Form */
                 <form onSubmit={handleEmailAuthSubmit} className="space-y-3">
                   {authTab === 'signup' && (
                     <div>
@@ -1084,9 +1262,24 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                   )}
 
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
-                      Password
-                    </label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        Password
+                      </label>
+                      {authTab === 'login' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForgotPasswordMode('request');
+                            setError(null);
+                            setStatusMessage(null);
+                          }}
+                          className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                        >
+                          Forgot password?
+                        </button>
+                      )}
+                    </div>
                     <div className="relative">
                       <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
@@ -1154,6 +1347,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                     )}
                   </button>
                 </form>
+                )}
 
                 {/* Hairline Divider */}
                 <div className="flex items-center gap-3">

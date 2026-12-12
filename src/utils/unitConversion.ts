@@ -17,12 +17,15 @@ export interface MultiUnitPreset {
 export const MULTI_UNIT_PRESETS: MultiUnitPreset[] = [
   {
     id: 'retail-matchbox',
-    label: 'Retail: Box -> Matchbox',
+    label: 'Retail: Box -> Packet -> 1 Matchbox',
     categoryHint: 'Matches, pens, batteries',
-    baseUnit: 'Matchbox',
+    baseUnit: '1 Matchbox',
     purchaseUnit: 'Box',
-    purchaseConversion: 50,
-    extraUnits: [{ unitName: 'Box', conversionToBase: 50, isSellable: true }],
+    purchaseConversion: 144,
+    extraUnits: [
+      { unitName: 'Packet', conversionToBase: 12, isSellable: true },
+      { unitName: 'Box', conversionToBase: 144, isSellable: true },
+    ],
   },
   {
     id: 'pharmacy-medicine',
@@ -113,6 +116,11 @@ export function roundCurrency(val: number): number {
   return Math.round(val * 100) / 100;
 }
 
+export function roundUnitCost(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.round(val * 1000000) / 1000000;
+}
+
 export function formatQtyNumber(val: number): string {
   const rounded = roundStockQty(val);
   if (Number.isInteger(rounded)) return rounded.toLocaleString();
@@ -122,20 +130,21 @@ export function formatQtyNumber(val: number): string {
 export function pluralizeUnitName(unitName: string, qty: number): string {
   const raw = (unitName || 'unit').trim();
   if (!raw) return 'units';
+  const cleaned = raw.replace(/^1\s+/i, '').trim() || raw;
   const absQty = Math.abs(roundStockQty(qty));
-  if (absQty === 1) return raw;
-  const lower = raw.toLowerCase();
-  if (INVARIANT_PLURAL_UNITS.has(lower)) return raw;
-  if (/(s|x|z|ch|sh)$/i.test(raw)) {
-    if (raw.endsWith('s') && !/(ss|us|is|x|ch|sh)$/i.test(raw)) {
-      return raw;
+  if (absQty === 1) return cleaned;
+  const lower = cleaned.toLowerCase();
+  if (INVARIANT_PLURAL_UNITS.has(lower)) return cleaned;
+  if (/(s|x|z|ch|sh)$/i.test(cleaned)) {
+    if (cleaned.endsWith('s') && !/(ss|us|is|x|ch|sh)$/i.test(cleaned)) {
+      return cleaned;
     }
-    return `${raw}es`;
+    return `${cleaned}es`;
   }
-  if (/[^aeiou]y$/i.test(raw)) {
-    return `${raw.slice(0, -1)}ies`;
+  if (/[^aeiou]y$/i.test(cleaned)) {
+    return `${cleaned.slice(0, -1)}ies`;
   }
-  return `${raw}s`;
+  return `${cleaned}s`;
 }
 
 export function toBaseUnits(quantityInUnit: number, conversionToBase: number): number {
@@ -248,16 +257,16 @@ export function normalizeProductUnits(product: Partial<InventoryProduct>): {
   // Sort ascending by conversionToBase so base unit is always first
   validConfigs.sort((a, b) => a.conversionToBase - b.conversionToBase);
 
-  // Derive cost per base unit
+  // Derive cost per base unit (high precision so larger-unit multiples stay exact)
   const purchCfg = validConfigs.find((u) => u.isPurchaseDefault) || validConfigs.find((u) => u.unitName.toLowerCase() === purchaseUnitName.toLowerCase());
   const rawPurchaseUnitCost = Number(product.purchaseUnitCost);
   let costPerBaseUnit = Number(product.costPrice) || 0;
   if (Number.isFinite(rawPurchaseUnitCost) && rawPurchaseUnitCost > 0 && purchaseConv > 0) {
-    costPerBaseUnit = roundCurrency(rawPurchaseUnitCost / purchaseConv);
+    costPerBaseUnit = roundUnitCost(rawPurchaseUnitCost / purchaseConv);
   } else if (purchCfg && Number(purchCfg.purchasePrice) > 0 && purchCfg.conversionToBase > 0) {
-    costPerBaseUnit = roundCurrency(Number(purchCfg.purchasePrice) / purchCfg.conversionToBase);
+    costPerBaseUnit = roundUnitCost(Number(purchCfg.purchasePrice) / purchCfg.conversionToBase);
   } else if (Number(baseEntry.purchasePrice) > 0) {
-    costPerBaseUnit = roundCurrency(Number(baseEntry.purchasePrice));
+    costPerBaseUnit = roundUnitCost(Number(baseEntry.purchasePrice));
   }
 
   // Derive selling price per base unit
@@ -314,8 +323,20 @@ export function getDefaultSellingUnit(product: Partial<InventoryProduct>): Produ
 }
 
 export function getUnitCost(product: Partial<InventoryProduct>, unit?: ProductUnitConfig): number {
-  const { costPerBaseUnit } = normalizeProductUnits(product);
-  if (!unit) return costPerBaseUnit;
+  const { costPerBaseUnit, purchaseUnitCost, purchaseConversion } = normalizeProductUnits(product);
+  const effectiveBaseCost =
+    purchaseUnitCost > 0 && purchaseConversion > 1
+      ? purchaseUnitCost / purchaseConversion
+      : costPerBaseUnit;
+  if (!unit) return roundCurrency(effectiveBaseCost);
+  if (unit.conversionToBase === 1) {
+    return unit.purchasePrice !== undefined && unit.purchasePrice > 0
+      ? roundCurrency(unit.purchasePrice)
+      : roundCurrency(effectiveBaseCost);
+  }
+  if (purchaseUnitCost > 0 && purchaseConversion > 1) {
+    return roundCurrency(effectiveBaseCost * unit.conversionToBase);
+  }
   if (unit.purchasePrice !== undefined && unit.purchasePrice > 0) {
     return roundCurrency(unit.purchasePrice);
   }
@@ -518,30 +539,238 @@ export function validateUnitConfigs(
   return { valid: true };
 }
 
+export interface UnitHierarchyInput {
+  baseUnitName: string;
+  baseSellingPrice: number;
+  costPerBaseUnit: number;
+  units: ProductUnitConfig[];
+}
+
+/**
+ * Resolves multi-level conversion chains (e.g. Box -> Blister -> Tablet),
+ * auto-calculates every unit's cost price from costPerBaseUnit (single purchase cost source),
+ * and calculates suggested larger-unit selling prices without overwriting manual prices.
+ */
+export function recalculateUnitHierarchy({
+  baseUnitName,
+  baseSellingPrice,
+  costPerBaseUnit,
+  units,
+}: UnitHierarchyInput): ProductUnitConfig[] {
+  const safeBaseCost = Math.max(0, Number(costPerBaseUnit) || 0);
+  const safeBaseSell = Math.max(0, Number(baseSellingPrice) || 0);
+  const byId = new Map<string, ProductUnitConfig>();
+  const cloned = units.map((u) => ({ ...u }));
+  for (const u of cloned) {
+    byId.set(u.id, u);
+  }
+
+  const resolveConv = (unit: ProductUnitConfig, visited: Set<string>): number => {
+    if (unit.isBase || unit.id === 'unit-base') return 1;
+    if (!unit.parentUnitId || unit.parentUnitId === 'unit-base') {
+      const qty = Number(unit.parentUnitQty);
+      if (Number.isFinite(qty) && qty > 0) return roundStockQty(qty);
+      return Number(unit.conversionToBase) > 0 ? roundStockQty(Number(unit.conversionToBase)) : 1;
+    }
+    const parent = byId.get(unit.parentUnitId);
+    const stepQty = Number(unit.parentUnitQty);
+    if (!parent || visited.has(unit.parentUnitId) || !Number.isFinite(stepQty) || stepQty <= 0) {
+      return Number(unit.conversionToBase) > 0 ? roundStockQty(Number(unit.conversionToBase)) : 1;
+    }
+    visited.add(unit.id);
+    const parentConv = resolveConv(parent, visited);
+    return roundStockQty(stepQty * parentConv);
+  };
+
+  for (const u of cloned) {
+    u.conversionToBase = resolveConv(u, new Set<string>());
+    u.purchasePrice = roundCurrency(safeBaseCost * u.conversionToBase);
+  }
+
+  // Sort ascending so smaller units resolve suggested selling prices before larger units
+  const ordered = [...cloned].sort((a, b) => a.conversionToBase - b.conversionToBase);
+  const resolvedSellMap = new Map<string, number>();
+  resolvedSellMap.set('unit-base', safeBaseSell);
+
+  for (const u of ordered) {
+    if (u.isBase || u.id === 'unit-base') {
+      u.unitName = baseUnitName || u.unitName || 'pcs';
+      u.suggestedSellingPrice = safeBaseSell;
+      u.sellingPrice = safeBaseSell;
+      resolvedSellMap.set(u.id, safeBaseSell);
+      continue;
+    }
+    const parentId = u.parentUnitId || 'unit-base';
+    const parentUnit = parentId === 'unit-base' ? undefined : byId.get(parentId);
+    const parentSell = resolvedSellMap.get(parentId) ?? safeBaseSell;
+    const stepQty =
+      parentId === 'unit-base'
+        ? u.conversionToBase
+        : Number(u.parentUnitQty) > 0
+        ? Number(u.parentUnitQty)
+        : parentUnit && parentUnit.conversionToBase > 0
+        ? u.conversionToBase / parentUnit.conversionToBase
+        : u.conversionToBase;
+
+    const suggested = roundCurrency(parentSell * stepQty);
+    u.suggestedSellingPrice = suggested;
+    if (!u.isSellingPriceManual && suggested > 0) {
+      u.sellingPrice = suggested;
+    }
+    resolvedSellMap.set(u.id, Math.max(0, Number(u.sellingPrice) || 0));
+  }
+
+  // Preserve original relative non-base order in return value
+  const mapById = new Map(ordered.map((u) => [u.id, u]));
+  return cloned.map((u) => mapById.get(u.id) || u);
+}
+
 export type BatchExpiryStatus = 'Good' | 'Expiring Soon' | 'Critical' | 'Expired' | 'No Expiry';
 
-export function calculateBatchExpiryStatus(expiryDate?: string, warningDays: number = 30): BatchExpiryStatus {
-  if (!expiryDate || !String(expiryDate).trim()) return 'No Expiry';
+export function getDaysUntilExpiry(expiryDate?: string): number | null {
+  if (!expiryDate || !String(expiryDate).trim()) return null;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const exp = new Date(expiryDate);
   exp.setHours(0, 0, 0, 0);
-  if (isNaN(exp.getTime())) return 'No Expiry';
+  if (isNaN(exp.getTime())) return null;
+  return Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+}
 
-  const diffDays = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+export function calculateBatchExpiryStatus(
+  expiryDate?: string,
+  warningDays: number = 90,
+  criticalDays: number = 30
+): BatchExpiryStatus {
+  const diffDays = getDaysUntilExpiry(expiryDate);
+  if (diffDays === null) return 'No Expiry';
+  const safeCrit = Math.max(0, Number.isFinite(criticalDays) ? criticalDays : 30);
+  const safeWarn = Math.max(safeCrit + 1, Number.isFinite(warningDays) ? warningDays : 90);
   if (diffDays < 0) return 'Expired';
-  if (diffDays <= Math.max(1, warningDays)) return 'Critical';
-  if (diffDays <= 90) return 'Expiring Soon';
+  if (diffDays <= safeCrit) return 'Critical';
+  if (diffDays <= safeWarn) return 'Expiring Soon';
   return 'Good';
+}
+
+export function getUnexpiredAvailableStockBase(
+  product: Partial<InventoryProduct>,
+  warningDays: number = 90,
+  criticalDays: number = 30
+): number {
+  const batches = Array.isArray(product.batches) ? product.batches : [];
+  if (batches.length === 0) {
+    return roundStockQty(Math.max(0, Number(product.quantity ?? product.stockQuantity ?? 0)));
+  }
+  return roundStockQty(
+    batches.reduce((sum, b) => {
+      const rem = roundStockQty(Number(b.remainingQuantityBase || 0));
+      if (rem <= 0) return sum;
+      if (calculateBatchExpiryStatus(b.expiryDate, warningDays, criticalDays) === 'Expired') return sum;
+      return sum + rem;
+    }, 0)
+  );
+}
+
+export function getExpiredStockBase(
+  product: Partial<InventoryProduct>,
+  warningDays: number = 90,
+  criticalDays: number = 30
+): number {
+  const batches = Array.isArray(product.batches) ? product.batches : [];
+  return roundStockQty(
+    batches.reduce((sum, b) => {
+      const rem = roundStockQty(Number(b.remainingQuantityBase || 0));
+      if (rem <= 0) return sum;
+      if (calculateBatchExpiryStatus(b.expiryDate, warningDays, criticalDays) !== 'Expired') return sum;
+      return sum + rem;
+    }, 0)
+  );
+}
+
+export function getProductBatchSummary(
+  product: Partial<InventoryProduct>,
+  warningDays: number = 90,
+  criticalDays: number = 30
+): {
+  totalBatches: number;
+  activeBatches: number;
+  expiredBatches: number;
+  criticalBatches: number;
+  expiringSoonBatches: number;
+  unexpiredBase: number;
+  expiredBase: number;
+  worstStatus: BatchExpiryStatus | null;
+  earliestExpiryDate?: string;
+} {
+  const batches = Array.isArray(product.batches) ? product.batches : [];
+  let activeBatches = 0;
+  let expiredBatches = 0;
+  let criticalBatches = 0;
+  let expiringSoonBatches = 0;
+  let unexpiredBase = 0;
+  let expiredBase = 0;
+  let earliestExpiryDate: string | undefined;
+
+  for (const b of batches) {
+    const rem = roundStockQty(Number(b.remainingQuantityBase || 0));
+    if (rem <= 0) continue;
+    activeBatches++;
+    const st = calculateBatchExpiryStatus(b.expiryDate, warningDays, criticalDays);
+    if (st === 'Expired') {
+      expiredBatches++;
+      expiredBase = roundStockQty(expiredBase + rem);
+    } else {
+      unexpiredBase = roundStockQty(unexpiredBase + rem);
+      if (st === 'Critical') criticalBatches++;
+      else if (st === 'Expiring Soon') expiringSoonBatches++;
+      if (b.expiryDate && (!earliestExpiryDate || b.expiryDate < earliestExpiryDate)) {
+        earliestExpiryDate = b.expiryDate;
+      }
+    }
+  }
+
+  let worstStatus: BatchExpiryStatus | null = null;
+  if (expiredBatches > 0) worstStatus = 'Expired';
+  else if (criticalBatches > 0) worstStatus = 'Critical';
+  else if (expiringSoonBatches > 0) worstStatus = 'Expiring Soon';
+  else if (activeBatches > 0) worstStatus = batches.some((b) => (b.remainingQuantityBase || 0) > 0 && b.expiryDate) ? 'Good' : 'No Expiry';
+
+  return {
+    totalBatches: batches.length,
+    activeBatches,
+    expiredBatches,
+    criticalBatches,
+    expiringSoonBatches,
+    unexpiredBase: batches.length > 0 ? unexpiredBase : roundStockQty(Math.max(0, Number(product.quantity ?? 0))),
+    expiredBase,
+    worstStatus,
+    earliestExpiryDate,
+  };
 }
 
 export function allocateStockFEFO(
   product: InventoryProduct,
   neededBaseUnits: number,
-  sellingPricePerBase: number
+  sellingPricePerBase: number,
+  preferredBatchId?: string
 ): { allocations: BatchAllocation[]; remainingUnsatisfiedBase: number; error?: string } {
   const batches = Array.isArray(product.batches) ? [...product.batches] : [];
+  if (preferredBatchId) {
+    const chosen = batches.find((b) => b.id === preferredBatchId);
+    if (chosen && calculateBatchExpiryStatus(chosen.expiryDate) === 'Expired') {
+      return {
+        allocations: [],
+        remainingUnsatisfiedBase: roundStockQty(neededBaseUnits),
+        error: `Batch "${chosen.batchNumber}" for "${product.name}" is expired (${chosen.expiryDate}) and cannot be sold.`,
+      };
+    }
+  }
+
   batches.sort((a, b) => {
+    if (preferredBatchId) {
+      if (a.id === preferredBatchId && b.id !== preferredBatchId) return -1;
+      if (b.id === preferredBatchId && a.id !== preferredBatchId) return 1;
+    }
     if (!a.expiryDate) return 1;
     if (!b.expiryDate) return -1;
     return new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime();
@@ -561,7 +790,7 @@ export function allocateStockFEFO(
     const takeBase = Math.min(remainingNeeded, avail);
     if (takeBase <= 0) continue;
 
-    const unitCost = Number(batch.unitCost || product.costPrice || 0);
+    const unitCost = Number(batch.unitCost ?? product.costPrice ?? 0);
     const totalCost = roundCurrency(takeBase * unitCost);
     const revenueShare = roundCurrency(takeBase * sellingPricePerBase);
     const profit = roundCurrency(revenueShare - totalCost);
@@ -579,10 +808,20 @@ export function allocateStockFEFO(
     remainingNeeded = roundStockQty(remainingNeeded - takeBase);
   }
 
+  const hasExpiredRemaining = batches.some(
+    (b) => (b.remainingQuantityBase || 0) > 0 && calculateBatchExpiryStatus(b.expiryDate) === 'Expired'
+  );
+
   return {
     allocations,
     remainingUnsatisfiedBase: remainingNeeded,
-    ...(remainingNeeded > 1e-6 ? { error: `Insufficient unexpired stock batch quantities available for "${product.name}".` } : {}),
+    ...(remainingNeeded > 1e-6
+      ? {
+          error: hasExpiredRemaining
+            ? `Insufficient unexpired stock batches for "${product.name}". Expired batches are blocked from sale.`
+            : `Insufficient unexpired stock batch quantities available for "${product.name}".`,
+        }
+      : {}),
   };
 }
 

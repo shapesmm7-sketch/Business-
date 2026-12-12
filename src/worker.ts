@@ -30,6 +30,11 @@ export interface Env {
   ADMIN_SECRET?: string;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
   FCM_SERVICE_ACCOUNT_JSON?: string;
+  BREVO_API_KEY?: string;
+  BREVO_WELCOME_LIST_ID?: string;
+  BREVO_WELCOME_TEMPLATE_ID?: string;
+  BREVO_SENDER_EMAIL?: string;
+  BREVO_SENDER_NAME?: string;
 }
 
 interface CachedFcmToken {
@@ -239,6 +244,284 @@ async function sendFcmPushForRecipients(
     } catch {
       // Non-blocking per-device push error
     }
+  }
+}
+
+let cachedBrevoListIds: { listIds: number[]; fetchedAt: number } | null = null;
+
+function dispatchBackgroundTask(ctx: { waitUntil?: (p: Promise<any>) => void } | undefined, promise: Promise<any>): void {
+  const safe = promise.catch((err) => {
+    console.warn('Background task note:', err);
+  });
+  if (ctx?.waitUntil) {
+    ctx.waitUntil(safe);
+  }
+}
+
+async function resolveBrevoWelcomeListIds(env: Env, apiKey: string): Promise<number[]> {
+  if (env.BREVO_WELCOME_LIST_ID && env.BREVO_WELCOME_LIST_ID.trim()) {
+    const parsed = env.BREVO_WELCOME_LIST_ID
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    if (parsed.length > 0) return parsed;
+  }
+
+  if (cachedBrevoListIds && Date.now() - cachedBrevoListIds.fetchedAt < 60 * 60 * 1000) {
+    return cachedBrevoListIds.listIds;
+  }
+
+  try {
+    const res = await fetch('https://api.brevo.com/v3/contacts/lists?limit=10&offset=0&sort=desc', {
+      method: 'GET',
+      headers: {
+        'api-key': apiKey,
+        Accept: 'application/json',
+      },
+    });
+    if (res.ok) {
+      const data: any = await res.json().catch(() => null);
+      const lists: any[] = Array.isArray(data?.lists) ? data.lists : [];
+      if (lists.length > 0) {
+        const preferred =
+          lists.find((l) => /welcome|brivu|users|signup|general/i.test(String(l?.name || ''))) ||
+          lists[0];
+        const idNum = Number(preferred?.id);
+        if (Number.isFinite(idNum) && idNum > 0) {
+          cachedBrevoListIds = { listIds: [idNum], fetchedAt: Date.now() };
+          return [idNum];
+        }
+      }
+    }
+  } catch {
+    // Non-blocking list lookup
+  }
+  return [];
+}
+
+async function sendBrevoWelcomeOnFirstSignup(
+  env: Env,
+  db: any,
+  params: {
+    email: string;
+    name?: string;
+    firstName?: string;
+    lastName?: string;
+    provider: 'google' | 'email';
+  }
+): Promise<boolean> {
+  const apiKey = String(env.BREVO_API_KEY || '').trim();
+  const cleanEmail = normalizeValidEmail(params.email);
+  if (!apiKey || !cleanEmail) return false;
+
+  try {
+    if (db) {
+      await ensureD1Tables(db);
+      const row: any = await db
+        .prepare('SELECT welcome_email_sent_at FROM users WHERE LOWER(email) = ? OR id = ? LIMIT 1')
+        .bind(cleanEmail, cleanEmail)
+        .first()
+        .catch(() => null);
+      if (row?.welcome_email_sent_at) {
+        return false;
+      }
+    }
+
+    const fullName = String(params.name || '').trim() || cleanEmail.split('@')[0] || 'Brivu User';
+    const parts = fullName.split(/\s+/);
+    const firstName = String(params.firstName || parts[0] || '').trim();
+    const lastName = String(params.lastName || parts.slice(1).join(' ') || '').trim();
+    const nowIso = new Date().toISOString();
+
+    const listIds = await resolveBrevoWelcomeListIds(env, apiKey);
+    const contactPayload: Record<string, any> = {
+      email: cleanEmail,
+      updateEnabled: true,
+      attributes: {
+        FIRSTNAME: firstName,
+        LASTNAME: lastName,
+        FNAME: firstName,
+        LNAME: lastName,
+        NAME: fullName,
+        SIGNUP_PROVIDER: params.provider,
+        SIGNED_UP_AT: nowIso,
+        BRIVU_PLAN: 'trial',
+      },
+    };
+    if (listIds.length > 0) {
+      contactPayload.listIds = listIds;
+    }
+
+    // 1. Add/update Brevo contact (triggers list-based & contact-created Welcome Automations)
+    const contactRes = await fetch('https://api.brevo.com/v3/contacts', {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(contactPayload),
+    });
+
+    // 2. Track Brevo custom event (triggers event-based Welcome Automations)
+    await fetch('https://api.brevo.com/v3/events', {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        event_name: 'user_signed_up',
+        event_date: nowIso,
+        identifiers: { email_id: cleanEmail },
+        contact_properties: {
+          FIRSTNAME: firstName,
+          LASTNAME: lastName,
+          NAME: fullName,
+        },
+        event_properties: {
+          provider: params.provider,
+          app: 'Brivu',
+        },
+      }),
+    }).catch(() => {});
+
+    // 3. Optional explicit Brevo transactional welcome template if configured
+    const templateIdNum = Number(env.BREVO_WELCOME_TEMPLATE_ID || 0);
+    if (Number.isFinite(templateIdNum) && templateIdNum > 0) {
+      await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          to: [{ email: cleanEmail, name: fullName }],
+          templateId: templateIdNum,
+          params: {
+            FIRSTNAME: firstName,
+            NAME: fullName,
+            EMAIL: cleanEmail,
+          },
+        }),
+      }).catch(() => {});
+    }
+
+    if (contactRes.ok || contactRes.status === 201 || contactRes.status === 204) {
+      if (db) {
+        await db
+          .prepare('UPDATE users SET welcome_email_sent_at = ? WHERE LOWER(email) = ? OR id = ?')
+          .bind(nowIso, cleanEmail, cleanEmail)
+          .run()
+          .catch(() => {});
+      }
+      return true;
+    }
+    return false;
+  } catch (err) {
+    console.warn('Brevo welcome automation note:', err);
+    return false;
+  }
+}
+
+type ApprovedBrevoAlertType =
+  | 'low_stock_alert'
+  | 'expiry_warning'
+  | 'subscription_renewal_reminder'
+  | 'password_reset_security';
+
+async function sendBrevoOperationalAlert(
+  env: Env,
+  db: any,
+  params: {
+    type: ApprovedBrevoAlertType;
+    recipientEmail: string;
+    recipientName?: string;
+    dedupeKey?: string;
+    subject: string;
+    htmlContent: string;
+    eventProperties?: Record<string, any>;
+  }
+): Promise<{ sent: boolean; deduplicated?: boolean }> {
+  const apiKey = String(env.BREVO_API_KEY || '').trim();
+  const cleanEmail = normalizeValidEmail(params.recipientEmail);
+  if (!apiKey || !cleanEmail) return { sent: false };
+
+  const eventNameMap: Record<ApprovedBrevoAlertType, string> = {
+    low_stock_alert: 'brivu_low_stock_alert',
+    expiry_warning: 'brivu_expiry_warning',
+    subscription_renewal_reminder: 'brivu_subscription_renewal_reminder',
+    password_reset_security: 'brivu_password_security',
+  };
+
+  try {
+    if (db && params.dedupeKey) {
+      await ensureD1Tables(db);
+      const existing: any = await db
+        .prepare('SELECT id FROM brevo_notification_log WHERE dedupe_key = ? LIMIT 1')
+        .bind(params.dedupeKey)
+        .first()
+        .catch(() => null);
+      if (existing) {
+        return { sent: false, deduplicated: true };
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const senderEmail = String(env.BREVO_SENDER_EMAIL || '').trim() || 'noreply@brivu.app';
+    const senderName = String(env.BREVO_SENDER_NAME || '').trim() || 'Brivu';
+    const displayName = String(params.recipientName || '').trim() || cleanEmail.split('@')[0] || 'Brivu User';
+
+    // Fire Brevo automation event
+    await fetch('https://api.brevo.com/v3/events', {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        event_name: eventNameMap[params.type],
+        event_date: nowIso,
+        identifiers: { email_id: cleanEmail },
+        contact_properties: { NAME: displayName },
+        event_properties: params.eventProperties || {},
+      }),
+    }).catch(() => {});
+
+    // Send transactional email directly via Brevo SMTP API
+    const smtpRes = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { email: senderEmail, name: senderName },
+        to: [{ email: cleanEmail, name: displayName }],
+        subject: params.subject,
+        htmlContent: params.htmlContent,
+      }),
+    });
+
+    if (smtpRes.ok && db && params.dedupeKey) {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO brevo_notification_log (id, user_email, notification_type, dedupe_key, sent_at)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .bind(`bnl_${generateSecureToken(8)}`, cleanEmail, params.type, params.dedupeKey, nowIso)
+        .run()
+        .catch(() => {});
+    }
+
+    return { sent: smtpRes.ok };
+  } catch (err) {
+    console.warn('Brevo operational alert note:', err);
+    return { sent: false };
   }
 }
 
@@ -1973,6 +2256,31 @@ export async function ensureD1Tables(db: any): Promise<void> {
         await db.prepare(`ALTER TABLE users ADD COLUMN grace_purged_at TEXT`).run();
       } catch (_) {}
       try {
+        await db.prepare(`ALTER TABLE users ADD COLUMN welcome_email_sent_at TEXT`).run();
+      } catch (_) {}
+      try {
+        await db.prepare(`
+          CREATE TABLE IF NOT EXISTS brevo_notification_log (
+            id TEXT PRIMARY KEY,
+            user_email TEXT NOT NULL,
+            notification_type TEXT NOT NULL,
+            dedupe_key TEXT UNIQUE NOT NULL,
+            sent_at TEXT NOT NULL
+          )
+        `).run();
+        await db.prepare(`CREATE INDEX IF NOT EXISTS idx_brevo_log_user ON brevo_notification_log(user_email)`).run();
+      } catch (_) {}
+      try {
+        await db.prepare(`
+          CREATE TABLE IF NOT EXISTS password_reset_codes (
+            email TEXT PRIMARY KEY,
+            code_hash TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+          )
+        `).run();
+      } catch (_) {}
+      try {
         await db.prepare(`CREATE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)`).run();
       } catch (_) {}
       try {
@@ -2709,6 +3017,33 @@ async function runScheduledGracePurgeSweep(
           deletedQrPages: res.deletedQrPages,
           deletedR2Keys: res.deletedR2Keys,
         });
+      }
+    } else if (state.userEmail && !state.isExpired) {
+      const daysUntilRenewal =
+        state.isSubscribed && state.subscriptionExpiresAt
+          ? Math.ceil((new Date(state.subscriptionExpiresAt).getTime() - Date.now()) / 86400000)
+          : state.remainingTrialDays;
+      if (daysUntilRenewal <= 3 && daysUntilRenewal >= 0) {
+        const stage = daysUntilRenewal <= 1 ? '1d' : '3d';
+        const cycleKey = String(row.subscription_expires_at || row.trial_started_at || 'trial').slice(0, 10);
+        await sendBrevoOperationalAlert(env, db, {
+          type: 'subscription_renewal_reminder',
+          recipientEmail: state.userEmail,
+          dedupeKey: `renewal:${state.userEmail}:${cycleKey}:${stage}`,
+          subject: `Brivu Plan Renewal Reminder (${daysUntilRenewal <= 1 ? 'Expires Tomorrow' : `${daysUntilRenewal} Days Left`})`,
+          htmlContent: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+          <h2 style="color:#0E6A33;margin-top:0;">Brivu Subscription Renewal Reminder</h2>
+          <p>Hello,</p>
+          <p>Your Brivu ${state.isSubscribed ? 'subscription' : 'trial'} plan has <strong>${daysUntilRenewal} day(s)</strong> remaining.</p>
+          <p>Renew your plan inside the Brivu app to keep uninterrupted access to cloud backup, QR hosting, and multi-device sync.</p>
+          <p style="color:#64748b;font-size:12px;">Brivu Business Management</p>
+        </div>`,
+          eventProperties: {
+            daysRemaining: daysUntilRenewal,
+            subscribed: state.isSubscribed,
+            stage,
+          },
+        }).catch(() => {});
       }
     }
   }
@@ -4724,6 +5059,19 @@ export default {
         const user = await upsertVerifiedGoogleUser(db, claims);
         const { rawSessionToken, expiresAt, sessionId } = await issueBrivuSession(db, ctx, user, claims.sub, request);
 
+        if (db && user?.email) {
+          dispatchBackgroundTask(
+            ctx,
+            sendBrevoWelcomeOnFirstSignup(env, db, {
+              email: user.email,
+              name: user.name,
+              firstName: user.firstName,
+              lastName: user.lastName,
+              provider: 'google',
+            })
+          );
+        }
+
         return new Response(
           JSON.stringify({
             ok: true,
@@ -5238,6 +5586,17 @@ export default {
         );
         const { rawSessionToken, expiresAt, sessionId } = await issueBrivuSession(db, ctx, user, null, request);
 
+        dispatchBackgroundTask(
+          ctx,
+          sendBrevoWelcomeOnFirstSignup(env, db, {
+            email: cleanEmail,
+            name: fallbackName,
+            firstName,
+            lastName,
+            provider: 'email',
+          })
+        );
+
         return new Response(
           JSON.stringify({
             ok: true,
@@ -5569,6 +5928,22 @@ export default {
           .catch(() => null);
 
         const user = updatedRow ? mapDbRowToBrivuUser(updatedRow, nowIso) : undefined;
+        dispatchBackgroundTask(
+          ctx,
+          sendBrevoOperationalAlert(env, db, {
+            type: 'password_reset_security',
+            recipientEmail: targetEmail,
+            recipientName: user?.name,
+            subject: 'Brivu Account Security: Password Updated',
+            htmlContent: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+              <h2 style="color:#0E6A33;margin-top:0;">Password Updated</h2>
+              <p>Hello ${user?.name || 'Brivu User'},</p>
+              <p>Your Brivu account password was just updated on ${new Date().toUTCString()}.</p>
+              <p>If you did not make this change, please reset your password immediately.</p>
+            </div>`,
+            eventProperties: { action: 'password_updated' },
+          })
+        );
         return new Response(
           JSON.stringify({
             ok: true,
@@ -5581,6 +5956,211 @@ export default {
       } catch (err: any) {
         return new Response(
           JSON.stringify({ ok: false, success: false, error: String(err?.message || err) }),
+          { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
+    // 2c-forgot-password. Request 6-digit password reset code via Brevo (/api/auth/forgot-password)
+    if (url.pathname === '/api/auth/forgot-password' && request.method === 'POST') {
+      try {
+        const db = getD1Database(env);
+        if (!db) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Database not bound on server.' }),
+            { status: 503, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        await ensureD1Tables(db);
+        const body: any = await request.json().catch(() => ({}));
+        const cleanEmail = normalizeValidEmail(body?.email);
+        if (!cleanEmail) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Please enter a valid email address.' }),
+            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        const userRow: any = await db
+          .prepare('SELECT id, email, name FROM users WHERE LOWER(email) = ? OR id = ? LIMIT 1')
+          .bind(cleanEmail, cleanEmail)
+          .first()
+          .catch(() => null);
+
+        if (userRow) {
+          const randBytes = new Uint32Array(1);
+          crypto.getRandomValues(randBytes);
+          const code = String(100000 + (randBytes[0] % 900000));
+          const codeHash = await sha256Hex(`${cleanEmail}:${code}`);
+          const expiresAt = Date.now() + 15 * 60 * 1000;
+          const nowIso = new Date().toISOString();
+
+          await db.prepare(`
+            INSERT INTO password_reset_codes (email, code_hash, expires_at, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, created_at = excluded.created_at
+          `).bind(cleanEmail, codeHash, expiresAt, nowIso).run();
+
+          await sendBrevoOperationalAlert(env, db, {
+            type: 'password_reset_security',
+            recipientEmail: cleanEmail,
+            recipientName: String(userRow.name || ''),
+            subject: `Brivu Password Reset Code: ${code}`,
+            htmlContent: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+              <h2 style="color:#0E6A33;margin-top:0;">Password Reset Code</h2>
+              <p>Hello ${String(userRow.name || 'Brivu User')},</p>
+              <p>Use the verification code below to reset your Brivu password (valid for 15 minutes):</p>
+              <div style="font-size:28px;font-weight:800;letter-spacing:6px;background:#f1f5f9;padding:16px;text-align:center;border-radius:10px;margin:16px 0;color:#0f172a;">${code}</div>
+              <p style="color:#64748b;font-size:12px;">If you did not request a password reset, you can safely ignore this email.</p>
+            </div>`,
+            eventProperties: { action: 'password_reset_requested', resetCode: code },
+          });
+        }
+
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            success: true,
+            message: 'If this email is registered with Brivu, a 6-digit reset code has been sent.',
+          }),
+          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ ok: false, error: String(err?.message || err) }),
+          { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
+    // 2c-reset-password. Verify reset code & set new password (/api/auth/reset-password)
+    if (url.pathname === '/api/auth/reset-password' && request.method === 'POST') {
+      try {
+        const db = getD1Database(env);
+        if (!db) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Database not bound on server.' }),
+            { status: 503, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        await ensureD1Tables(db);
+        const body: any = await request.json().catch(() => ({}));
+        const cleanEmail = normalizeValidEmail(body?.email);
+        const code = String(body?.code || '').trim();
+        const pwCheck = validatePasswordStrength(body?.newPassword || body?.password);
+        if (!cleanEmail || !code) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Email and 6-digit verification code are required.' }),
+            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        if (pwCheck.ok === false) {
+          return new Response(
+            JSON.stringify({ ok: false, error: pwCheck.error }),
+            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        const resetRow: any = await db
+          .prepare('SELECT email, code_hash, expires_at FROM password_reset_codes WHERE LOWER(email) = ? LIMIT 1')
+          .bind(cleanEmail)
+          .first()
+          .catch(() => null);
+
+        const expectedHash = await sha256Hex(`${cleanEmail}:${code}`);
+        if (!resetRow || resetRow.code_hash !== expectedHash || Number(resetRow.expires_at) < Date.now()) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Invalid or expired reset code.' }),
+            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        const { hashHex, saltHex } = await hashPasswordPBKDF2(pwCheck.password);
+        const nowIso = new Date().toISOString();
+        await db
+          .prepare('UPDATE users SET password_hash = ?, password_salt = ?, updated_at = ? WHERE LOWER(email) = ? OR id = ?')
+          .bind(hashHex, saltHex, nowIso, cleanEmail, cleanEmail)
+          .run();
+        await db.prepare('DELETE FROM password_reset_codes WHERE LOWER(email) = ?').bind(cleanEmail).run().catch(() => {});
+
+        dispatchBackgroundTask(
+          ctx,
+          sendBrevoOperationalAlert(env, db, {
+            type: 'password_reset_security',
+            recipientEmail: cleanEmail,
+            subject: 'Brivu Account Security: Password Reset Successful',
+            htmlContent: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+              <h2 style="color:#0E6A33;margin-top:0;">Password Reset Complete</h2>
+              <p>Your Brivu account password has been reset successfully.</p>
+              <p>If you did not perform this reset, please contact support immediately.</p>
+            </div>`,
+            eventProperties: { action: 'password_reset_completed' },
+          })
+        );
+
+        return new Response(
+          JSON.stringify({ ok: true, success: true, message: 'Password reset successfully! You can now sign in.' }),
+          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ ok: false, error: String(err?.message || err) }),
+          { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
+    // 2c-brevo-alert. Operational Brevo email alerts (low stock & expiry warnings only)
+    if (url.pathname === '/api/notifications/brevo-alert' && request.method === 'POST') {
+      try {
+        const db = getD1Database(env);
+        if (!db) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Database not bound.' }),
+            { status: 503, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        const session = await resolveAuthenticatedSession(request, db, ctx);
+        if (!session) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Authentication required.' }),
+            { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        const ownerEmail = session.businessOwnerEmail || session.userEmail;
+        const body: any = await request.json().catch(() => ({}));
+        const alertType = String(body?.type || '').trim();
+        if (alertType !== 'low_stock_alert' && alertType !== 'expiry_warning') {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Unsupported notification type.' }),
+            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        const title = String(body?.title || 'Brivu Inventory Alert').slice(0, 140);
+        const message = String(body?.message || '').slice(0, 1000);
+        const itemKey = String(body?.itemKey || 'general').slice(0, 80);
+        const dayStamp = new Date().toISOString().slice(0, 10);
+        const dedupeKey = `${alertType}:${ownerEmail}:${itemKey}:${dayStamp}`;
+
+        const res = await sendBrevoOperationalAlert(env, db, {
+          type: alertType,
+          recipientEmail: ownerEmail,
+          dedupeKey,
+          subject: title,
+          htmlContent: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+            <h2 style="color:${alertType === 'expiry_warning' ? '#b91c1c' : '#d97706'};margin-top:0;">${title}</h2>
+            <p>${message}</p>
+            <p style="color:#64748b;font-size:12px;">Sent by Brivu Inventory &amp; Pharmacy Monitor</p>
+          </div>`,
+          eventProperties: body?.meta && typeof body.meta === 'object' ? body.meta : {},
+        });
+
+        return new Response(
+          JSON.stringify({ ok: true, ...res }),
+          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ ok: false, error: String(err?.message || err) }),
           { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
         );
       }

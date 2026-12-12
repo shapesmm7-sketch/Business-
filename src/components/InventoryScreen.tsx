@@ -77,6 +77,7 @@ import {
   ShieldCheck,
   KeyRound,
   Crown,
+  LogOut,
 } from 'lucide-react';
 import {
   BusinessProfile,
@@ -97,6 +98,7 @@ import {
   AgentLedgerRecord,
   ProductUnitConfig,
   Supplier,
+  StockBatch,
   StockPurchase,
   StockMovement,
   StockDisplayMode,
@@ -137,6 +139,7 @@ import {
   resolveWorkerQrPermissions,
 } from '../utils/orderHelpers';
 import { StorageService } from '../services/storage';
+import { BrivuAuthService } from '../services/brivuAuthService';
 import { syncHotelOrdersToGuests } from '../utils/hotelGuestSync';
 import { CloudflareService } from '../services/cloudflareService';
 import { GoogleDriveService } from '../services/googleDriveService';
@@ -163,22 +166,31 @@ import { SchoolClassesSection } from './SchoolClassesSection';
 import { YearFilterBar, YearFilterButton, getYearFilterOptions, matchesYearFilter } from './YearFilterButton';
 import {
   MULTI_UNIT_PRESETS,
+  allocateStockFEFO,
+  calculateBatchExpiryStatus,
   findProductAndUnitByBarcode,
   formatBaseStock,
   formatInventoryStockLabel,
   formatQtyNumber,
   formatStockBreakdown,
   getCostPerBaseUnit,
+  getDaysUntilExpiry,
   getDefaultSellingUnit,
+  getExpiredStockBase,
   getProductBaseUnit,
+  getProductBatchSummary,
   getProductStockValuation,
   getSellableUnits,
+  getUnexpiredAvailableStockBase,
   getUnitCost,
   getUnitSellingPrice,
   isMultiUnitProduct,
   normalizeProductUnits,
+  pluralizeUnitName,
+  recalculateUnitHierarchy,
   roundCurrency,
   roundStockQty,
+  roundUnitCost,
   toBaseUnits,
   validateUnitConfigs,
 } from '../utils/unitConversion';
@@ -257,6 +269,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
   const actorCtx = StorageService.getActiveActorContext();
   const isWorkerMode = !actorCtx.isOwner;
+  const [isLoggingOutWorker, setIsLoggingOutWorker] = useState<boolean>(false);
+  const handleWorkerLogout = async () => {
+    if (isLoggingOutWorker) return;
+    setIsLoggingOutWorker(true);
+    try {
+      await BrivuAuthService.signOut();
+    } finally {
+      setIsLoggingOutWorker(false);
+    }
+  };
   const isTabAllowedForActor = (tab: InventoryTab): boolean => {
     if (!isWorkerMode) return true;
     if (actorCtx.worker && actorCtx.worker.isActive === false) return false;
@@ -470,6 +492,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       window.removeEventListener('brivu_guests_changed', handleSync);
       window.removeEventListener('storage', handleSync);
     };
+  }, []);
+
+  useEffect(() => {
+    try {
+      const mig = StorageService.migrateLegacyPharmacyExpiryRecords();
+      if (mig.migratedCount > 0) {
+        setProducts(StorageService.getInventoryProducts());
+      }
+      StorageService.checkAndNotifyBatchExpiries();
+    } catch {}
   }, []);
 
   // Shopping List States
@@ -1759,74 +1791,207 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [brokenImageKeys, setBrokenImageKeys] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Multi-Unit Inventory & Unit Conversion states (Add/Edit Product Form)
-  const [baseUnit, setBaseUnit] = useState<string>('pcs');
+  // Top-Down Multi-Unit Inventory & Packaging Sections (Add/Edit Product Form)
+  interface SmallerUnitSectionDraft {
+    id: string;
+    unitName: string;
+    qtyPerParent: string;
+    sellingPrice: string;
+    barcode: string;
+    isSellable: boolean;
+  }
+
+  const [mainUnitName, setMainUnitName] = useState<string>('Box');
   const [multiUnitEnabled, setMultiUnitEnabled] = useState<boolean>(false);
   const [showUnitsSection, setShowUnitsSection] = useState<boolean>(false);
-  const [purchaseUnit, setPurchaseUnit] = useState<string>('');
-  const [purchaseConversion, setPurchaseConversion] = useState<string>('1');
-  const [purchaseUnitCost, setPurchaseUnitCost] = useState<string>('');
-  const [initialPurchaseQty, setInitialPurchaseQty] = useState<string>('');
-  const [unitConfigs, setUnitConfigs] = useState<ProductUnitConfig[]>([]);
+  const [smallerSections, setSmallerSections] = useState<SmallerUnitSectionDraft[]>([]);
+  const [editInitialBaseQty, setEditInitialBaseQty] = useState<number | null>(null);
+  const [editInitialTopQty, setEditInitialTopQty] = useState<number | null>(null);
   const [allowProductNegativeStock, setAllowProductNegativeStock] = useState<boolean>(false);
   const [unitBarcodeScanTargetId, setUnitBarcodeScanTargetId] = useState<string | null>(null);
+  // Optional Opening Batch & Expiry fields for new product registration
+  const [showOpeningBatchFields, setShowOpeningBatchFields] = useState<boolean>(false);
+  const [initialBatchNumber, setInitialBatchNumber] = useState<string>('');
+  const [initialMfgDate, setInitialMfgDate] = useState<string>('');
+  const [initialExpiryDate, setInitialExpiryDate] = useState<string>('');
+  const [initialNoExpiry, setInitialNoExpiry] = useState<boolean>(false);
+
+  const computeTopDownBreakdown = (
+    topName: string,
+    mainCost: number,
+    mainSell: number,
+    sections: SmallerUnitSectionDraft[]
+  ) => {
+    const cleanMain = topName.trim() || 'Box';
+    const validSections = sections.filter((s) => s.unitName.trim() || (parseFloat(s.sellingPrice) || 0) > 0);
+    if (validSections.length === 0) {
+      return {
+        isMulti: false,
+        mainUnitName: cleanMain,
+        topConversionToBase: 1,
+        baseUnitName: 'pcs',
+        costPerBaseUnit: mainCost,
+        baseSellingPrice: mainSell,
+        levels: [] as Array<{
+          id: string;
+          unitName: string;
+          parentName: string;
+          qtyPerParent: number;
+          cumFactorFromTop: number;
+          conversionToBase: number;
+          autoCost: number;
+          autoCostRounded: number;
+          sellingPrice: number;
+          profit: number;
+          barcode?: string;
+          isSellable: boolean;
+          isMain: boolean;
+          isSmallest: boolean;
+        }>,
+      };
+    }
+
+    let cum = 1;
+    const cumFactors: number[] = [];
+    for (let i = 0; i < validSections.length; i++) {
+      const q = Math.max(0.0001, parseFloat(validSections[i].qtyPerParent) || 1);
+      cum = roundStockQty(cum * q);
+      cumFactors.push(cum);
+    }
+    const topConv = cumFactors[cumFactors.length - 1] || 1;
+    const leafUnitName = validSections[validSections.length - 1].unitName.trim() || 'pcs';
+    const costPerBase = topConv > 0 ? roundUnitCost(mainCost / topConv) : mainCost;
+    const leafSell = Math.max(0, parseFloat(validSections[validSections.length - 1].sellingPrice) || 0);
+
+    const levels = [
+      {
+        id: 'unit-main',
+        unitName: cleanMain,
+        parentName: '',
+        qtyPerParent: 1,
+        cumFactorFromTop: 1,
+        conversionToBase: topConv,
+        autoCost: mainCost,
+        autoCostRounded: roundCurrency(mainCost),
+        sellingPrice: mainSell,
+        profit: roundCurrency(mainSell - mainCost),
+        barcode: undefined as string | undefined,
+        isSellable: true,
+        isMain: true,
+        isSmallest: false,
+      },
+      ...validSections.map((sec, idx) => {
+        const cumFromTop = cumFactors[idx];
+        const convToBase = roundStockQty(topConv / cumFromTop);
+        const autoCostExact = cumFromTop > 0 ? roundUnitCost(mainCost / cumFromTop) : 0;
+        const autoCostDisplay = roundCurrency(autoCostExact);
+        const sellVal = Math.max(0, parseFloat(sec.sellingPrice) || 0);
+        const parentName =
+          idx === 0 ? cleanMain : validSections[idx - 1].unitName.trim() || `Section #${idx + 1}`;
+        return {
+          id: sec.id,
+          unitName: sec.unitName.trim(),
+          parentName,
+          qtyPerParent: Math.max(0.0001, parseFloat(sec.qtyPerParent) || 1),
+          cumFactorFromTop: cumFromTop,
+          conversionToBase: convToBase,
+          autoCost: autoCostExact,
+          autoCostRounded: autoCostDisplay,
+          sellingPrice: sellVal,
+          profit: roundCurrency(sellVal - autoCostExact),
+          barcode: sec.barcode.trim() || undefined,
+          isSellable: sec.isSellable !== false,
+          isMain: false,
+          isSmallest: idx === validSections.length - 1,
+        };
+      }),
+    ];
+
+    return {
+      isMulti: true,
+      mainUnitName: cleanMain,
+      topConversionToBase: topConv,
+      baseUnitName: leafUnitName,
+      costPerBaseUnit: costPerBase,
+      baseSellingPrice: leafSell,
+      levels,
+    };
+  };
 
   const resetUnitFormState = () => {
-    setBaseUnit('pcs');
+    setMainUnitName('Box');
     setMultiUnitEnabled(false);
     setShowUnitsSection(false);
-    setPurchaseUnit('');
-    setPurchaseConversion('1');
-    setPurchaseUnitCost('');
-    setInitialPurchaseQty('');
-    setUnitConfigs([]);
+    setSmallerSections([]);
+    setEditInitialBaseQty(null);
+    setEditInitialTopQty(null);
     setAllowProductNegativeStock(false);
     setUnitBarcodeScanTargetId(null);
+    setShowOpeningBatchFields(false);
+    setInitialBatchNumber('');
+    setInitialMfgDate('');
+    setInitialExpiryDate('');
+    setInitialNoExpiry(false);
   };
 
   const applyMultiUnitPreset = (presetId: string) => {
     const preset = MULTI_UNIT_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
-    const baseSelling = parseFloat(sellingPrice) || 0;
-    const baseCost = parseFloat(costPrice) || 0;
-    setBaseUnit(preset.baseUnit);
+    const topSell = parseFloat(sellingPrice) || 0;
+    const sortedDesc = [
+      ...preset.extraUnits.map((u) => ({ unitName: u.unitName, conversionToBase: u.conversionToBase, isSellable: u.isSellable !== false })),
+      { unitName: preset.baseUnit, conversionToBase: 1, isSellable: true },
+    ]
+      .filter((item, index, arr) => arr.findIndex((x) => x.unitName.toLowerCase() === item.unitName.toLowerCase()) === index)
+      .sort((a, b) => b.conversionToBase - a.conversionToBase);
+
+    const topUnit = sortedDesc[0];
+    const restUnits = sortedDesc.slice(1);
+    const nextMain = topUnit?.unitName || preset.purchaseUnit || 'Box';
+    const topConv = Math.max(1, topUnit?.conversionToBase || preset.purchaseConversion || 1);
+
+    setMainUnitName(nextMain);
     setMultiUnitEnabled(true);
     setShowUnitsSection(true);
-    setPurchaseUnit(preset.purchaseUnit);
-    setPurchaseConversion(String(preset.purchaseConversion));
-    if (baseCost > 0) {
-      setPurchaseUnitCost(String(roundCurrency(baseCost * preset.purchaseConversion)));
-    }
-    setUnitConfigs(
-      preset.extraUnits.map((u, idx) => ({
-        id: `unit-${Date.now()}-${idx}-${u.unitName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+
+    const nextSections: SmallerUnitSectionDraft[] = restUnits.map((u, idx) => {
+      const parentConv = idx === 0 ? topConv : Math.max(1, restUnits[idx - 1].conversionToBase);
+      const qtyInParent = roundStockQty(parentConv / Math.max(0.0001, u.conversionToBase));
+      const suggestedSell = topSell > 0 ? roundCurrency((topSell * u.conversionToBase) / topConv) : 0;
+      return {
+        id: `sec-${Date.now()}-${idx}-${u.unitName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
         unitName: u.unitName,
-        conversionToBase: u.conversionToBase,
-        sellingPrice: baseSelling > 0 ? roundCurrency(baseSelling * u.conversionToBase) : 0,
-        purchasePrice:
-          u.unitName.toLowerCase() === preset.purchaseUnit.toLowerCase() && baseCost > 0
-            ? roundCurrency(baseCost * u.conversionToBase)
-            : undefined,
-        isBase: false,
-        isPurchaseDefault: u.unitName.toLowerCase() === preset.purchaseUnit.toLowerCase(),
+        qtyPerParent: String(qtyInParent),
+        sellingPrice: suggestedSell > 0 ? String(suggestedSell) : '',
+        barcode: '',
         isSellable: u.isSellable !== false,
-      }))
-    );
+      };
+    });
+
+    setSmallerSections(nextSections);
     showToast(`Applied "${preset.label}" template`);
   };
 
   const handleAddCustomSellingUnit = () => {
-    const baseSelling = parseFloat(sellingPrice) || 0;
-    const newRow: ProductUnitConfig = {
-      id: `unit-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+    const mainSell = parseFloat(sellingPrice) || 0;
+    let parentCum = 1;
+    for (const s of smallerSections) {
+      parentCum = roundStockQty(parentCum * Math.max(1, parseFloat(s.qtyPerParent) || 1));
+    }
+    const defaultStep = 12;
+    const nextCum = roundStockQty(parentCum * defaultStep);
+    const suggestedSell = mainSell > 0 ? roundCurrency(mainSell / nextCum) : 0;
+    const newSec: SmallerUnitSectionDraft = {
+      id: `sec-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       unitName: '',
-      conversionToBase: 10,
-      sellingPrice: baseSelling > 0 ? roundCurrency(baseSelling * 10) : 0,
-      isBase: false,
+      qtyPerParent: String(defaultStep),
+      sellingPrice: suggestedSell > 0 ? String(suggestedSell) : '',
+      barcode: '',
       isSellable: true,
     };
-    setUnitConfigs((prev) => [...prev, newRow]);
+    setSmallerSections((prev) => [...prev, newSec]);
     setMultiUnitEnabled(true);
+    setShowUnitsSection(true);
   };
 
   const autoGenerateItemId = () => {
@@ -1926,68 +2091,82 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       return;
     }
 
-    const trimmedBaseUnit = baseUnit.trim() || 'pcs';
     const cost = Math.max(0, parseFloat(costPrice) || 0);
     const selling = Math.max(0, parseFloat(sellingPrice) || 0);
     const tax = Math.max(0, parseFloat(taxPercent) || 0);
-    const purchConvNum = parseFloat(purchaseConversion) || 1;
-    const purchCostNum = parseFloat(purchaseUnitCost) || 0;
-    const trimmedPurchaseUnit = purchaseUnit.trim() || trimmedBaseUnit;
 
-    let finalUnitConfigs: ProductUnitConfig[] | undefined = undefined;
+    const nonEmptySections = multiUnitEnabled
+      ? smallerSections.filter(
+          (s) => s.unitName.trim() || (parseFloat(s.sellingPrice) || 0) > 0 || s.barcode.trim()
+        )
+      : [];
+
+    let trimmedBaseUnit = 'pcs';
+    let trimmedPurchaseUnit = 'pcs';
+    let purchConvNum = 1;
+    let purchCostNum = cost;
     let derivedCostPerBase = cost;
+    let resolvedBaseSelling = selling;
+    let finalUnitConfigs: ProductUnitConfig[] | undefined = undefined;
 
-    if (multiUnitEnabled || unitConfigs.length > 0 || trimmedPurchaseUnit.toLowerCase() !== trimmedBaseUnit.toLowerCase() || purchConvNum > 1) {
-      if (purchConvNum <= 0 || !Number.isFinite(purchConvNum)) {
-        showToast('Purchase unit conversion quantity must be greater than 0.');
+    if (nonEmptySections.length > 0) {
+      const cleanMainName = mainUnitName.trim();
+      if (!cleanMainName) {
+        showToast('Please enter the Main Unit name (e.g. Box, Carton, Crate).');
         return;
       }
-      if (purchCostNum > 0 && purchConvNum > 0) {
-        derivedCostPerBase = roundCurrency(purchCostNum / purchConvNum);
+
+      for (let i = 0; i < nonEmptySections.length; i++) {
+        const sec = nonEmptySections[i];
+        if (!sec.unitName.trim()) {
+          showToast(`Please enter a name for selling section #${i + 2} (e.g. Packet or 1 Matchbox).`);
+          return;
+        }
+        const qVal = parseFloat(sec.qtyPerParent);
+        if (!Number.isFinite(qVal) || qVal <= 0) {
+          showToast(`Quantity inside parent unit for "${sec.unitName.trim()}" must be greater than 0.`);
+          return;
+        }
       }
 
-      const assembled: ProductUnitConfig[] = [
-        {
-          id: 'unit-base',
-          unitName: trimmedBaseUnit,
-          conversionToBase: 1,
-          purchasePrice: derivedCostPerBase,
-          sellingPrice: selling,
-          barcode: targetItemId,
-          isBase: true,
-          isSellable: true,
-        },
-      ];
+      const breakdown = computeTopDownBreakdown(cleanMainName, cost, selling, nonEmptySections);
+      trimmedBaseUnit = breakdown.baseUnitName;
+      trimmedPurchaseUnit = breakdown.mainUnitName;
+      purchConvNum = breakdown.topConversionToBase;
+      purchCostNum = roundCurrency(cost);
+      derivedCostPerBase = breakdown.costPerBaseUnit;
+      resolvedBaseSelling = breakdown.baseSellingPrice;
 
-      for (const uc of unitConfigs) {
-        if (!uc.unitName.trim() && unitConfigs.length === 1 && !multiUnitEnabled) continue;
-        assembled.push({
-          ...uc,
-          unitName: uc.unitName.trim(),
-          conversionToBase: Number(uc.conversionToBase),
-          sellingPrice: Math.max(0, Number(uc.sellingPrice) || 0),
-          purchasePrice: uc.purchasePrice !== undefined ? Math.max(0, Number(uc.purchasePrice) || 0) : undefined,
-          barcode: uc.barcode?.trim() || undefined,
-          isBase: false,
-          isSellable: uc.isSellable !== false,
-        });
-      }
+      // Build ProductUnitConfig[] bottom-up (ascending conversionToBase so base unit is always conv=1)
+      const descLevels = breakdown.levels; // Main -> ... -> Smallest
+      const ascLevels = [...descLevels].reverse(); // Smallest (conv=1) -> ... -> Main (conv=topConv)
+      const unitIdsByLevelIndex = new Map<number, string>();
+      ascLevels.forEach((lvl, idx) => {
+        unitIdsByLevelIndex.set(idx, idx === 0 ? 'unit-base' : lvl.id);
+      });
 
-      if (
-        trimmedPurchaseUnit.toLowerCase() !== trimmedBaseUnit.toLowerCase() &&
-        !assembled.some((u) => u.unitName.toLowerCase() === trimmedPurchaseUnit.toLowerCase())
-      ) {
-        assembled.push({
-          id: `unit-purch-${Date.now()}`,
-          unitName: trimmedPurchaseUnit,
-          conversionToBase: roundStockQty(purchConvNum),
-          purchasePrice: purchCostNum > 0 ? purchCostNum : roundCurrency(derivedCostPerBase * purchConvNum),
-          sellingPrice: selling > 0 ? roundCurrency(selling * purchConvNum) : 0,
-          isBase: false,
-          isPurchaseDefault: true,
-          isSellable: true,
-        });
-      }
+      const assembled: ProductUnitConfig[] = ascLevels.map((lvl, idx) => {
+        const prevChildId = idx > 0 ? unitIdsByLevelIndex.get(idx - 1) : undefined;
+        const stepQty =
+          idx > 0
+            ? roundStockQty(lvl.conversionToBase / Math.max(0.0001, ascLevels[idx - 1].conversionToBase))
+            : 1;
+        return {
+          id: idx === 0 ? 'unit-base' : lvl.id,
+          unitName: lvl.unitName,
+          conversionToBase: lvl.conversionToBase,
+          parentUnitId: idx === 0 ? undefined : prevChildId,
+          parentUnitQty: stepQty,
+          purchasePrice: lvl.isSmallest ? lvl.autoCostRounded : lvl.autoCostRounded,
+          sellingPrice: roundCurrency(lvl.sellingPrice),
+          suggestedSellingPrice: roundCurrency(lvl.sellingPrice),
+          isSellingPriceManual: true,
+          barcode: idx === 0 ? (lvl.barcode || targetItemId) : lvl.barcode,
+          isBase: idx === 0,
+          isPurchaseDefault: lvl.isMain,
+          isSellable: lvl.isSellable !== false,
+        };
+      });
 
       const validation = validateUnitConfigs(trimmedBaseUnit, assembled);
       if (!validation.valid) {
@@ -1995,7 +2174,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         return;
       }
 
-      // Check barcode collisions against other products
       for (const u of assembled) {
         if (!u.barcode) continue;
         const matched = findProductAndUnitByBarcode(
@@ -2011,7 +2189,46 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       finalUnitConfigs = assembled;
     }
 
-    const canonicalQty = roundStockQty(allowProductNegativeStock || allowNegativeInventory ? quantity : Math.max(0, quantity));
+    const allowNeg = allowProductNegativeStock || allowNegativeInventory;
+    const enteredQty = allowNeg ? quantity : Math.max(0, quantity);
+    let canonicalQty = roundStockQty(enteredQty);
+    if (finalUnitConfigs && purchConvNum > 1) {
+      if (
+        editingProductId &&
+        editInitialBaseQty !== null &&
+        editInitialTopQty !== null &&
+        Math.abs(enteredQty - editInitialTopQty) < 1e-6
+      ) {
+        canonicalQty = editInitialBaseQty;
+      } else {
+        canonicalQty = toBaseUnits(enteredQty, purchConvNum);
+      }
+    }
+
+    const existingProduct = editingProductId ? products.find((p) => p.id === editingProductId) : undefined;
+    const nowIso = new Date().toISOString();
+
+    let productBatches = existingProduct?.batches;
+    if (!editingProductId && canonicalQty > 0) {
+      const resolvedExpiry = initialNoExpiry ? undefined : (initialExpiryDate.trim() || undefined);
+      productBatches = [
+        {
+          id: `batch-open-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          batchNumber: initialBatchNumber.trim() || `B-${Date.now().toString().slice(-6)}`,
+          manufacturingDate: initialMfgDate.trim() || undefined,
+          expiryDate: resolvedExpiry,
+          originalQuantityBase: canonicalQty,
+          remainingQuantityBase: canonicalQty,
+          purchaseUnitName: trimmedPurchaseUnit,
+          purchaseUnitCost: purchCostNum > 0 ? purchCostNum : roundCurrency(derivedCostPerBase * (purchConvNum > 0 ? purchConvNum : 1)),
+          unitCost: derivedCostPerBase,
+          purchaseDate: nowIso.slice(0, 10),
+          notes: 'Opening stock',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      ];
+    }
 
     const product: InventoryProduct = {
       id: editingProductId || `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -2030,13 +2247,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       purchaseUnitCost: purchCostNum > 0 ? purchCostNum : roundCurrency(derivedCostPerBase * (purchConvNum > 0 ? purchConvNum : 1)),
       unitConfigs: finalUnitConfigs,
       multiUnitEnabled: Boolean(finalUnitConfigs && finalUnitConfigs.length > 1),
+      batches: productBatches,
       allowNegativeStock: allowProductNegativeStock || undefined,
       costPrice: derivedCostPerBase,
-      sellingPrice: selling,
+      sellingPrice: resolvedBaseSelling,
       taxPercent: tax,
       categoryId: productCategoryId || undefined,
-      createdAt: editingProductId ? (products.find((p) => p.id === editingProductId)?.createdAt || new Date().toISOString()) : new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: existingProduct?.createdAt || nowIso,
+      updatedAt: nowIso,
     };
 
     const saved = StorageService.saveInventoryProduct(product);
@@ -2120,20 +2338,62 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSelectedSizes(prod.sizes || []);
     setShowSizes((prod.sizes && prod.sizes.length > 0) || false);
     setProductColor(prod.color || '');
-    setQuantity(roundStockQty(prod.quantity));
-    setCostPrice(String(norm.costPerBaseUnit));
-    setSellingPrice(String(norm.baseSellingPrice));
     setTaxPercent(String(prod.taxPercent || 0));
 
-    setBaseUnit(norm.baseUnit);
-    setMultiUnitEnabled(norm.multiUnitEnabled);
-    setShowUnitsSection(norm.multiUnitEnabled);
-    setPurchaseUnit(norm.purchaseUnit !== norm.baseUnit ? norm.purchaseUnit : '');
-    setPurchaseConversion(String(norm.purchaseConversion));
-    setPurchaseUnitCost(norm.purchaseUnitCost > 0 && norm.purchaseConversion > 1 ? String(norm.purchaseUnitCost) : '');
-    setInitialPurchaseQty('');
-    setUnitConfigs(norm.unitConfigs.filter((u) => !u.isBase));
+    if (norm.multiUnitEnabled && norm.unitConfigs.length > 1) {
+      const desc = [...norm.unitConfigs].sort((a, b) => b.conversionToBase - a.conversionToBase);
+      const topUnit = desc[0];
+      const restUnits = desc.slice(1);
+      const topConv = Math.max(1, topUnit.conversionToBase);
+      const topCost =
+        norm.purchaseUnitCost > 0 && norm.purchaseUnit.toLowerCase() === topUnit.unitName.toLowerCase()
+          ? norm.purchaseUnitCost
+          : topUnit.purchasePrice && topUnit.purchasePrice > 0
+          ? topUnit.purchasePrice
+          : roundCurrency(norm.costPerBaseUnit * topConv);
+      const topSell =
+        topUnit.sellingPrice > 0
+          ? topUnit.sellingPrice
+          : roundCurrency(norm.baseSellingPrice * topConv);
+      const topQty = roundStockQty(prod.quantity / topConv);
+
+      setQuantity(topQty);
+      setEditInitialBaseQty(roundStockQty(prod.quantity));
+      setEditInitialTopQty(topQty);
+      setCostPrice(String(topCost));
+      setSellingPrice(String(topSell));
+      setMainUnitName(topUnit.unitName);
+      setMultiUnitEnabled(true);
+      setShowUnitsSection(true);
+      setSmallerSections(
+        restUnits.map((u, idx) => {
+          const parentConv = idx === 0 ? topConv : Math.max(0.0001, restUnits[idx - 1].conversionToBase);
+          const qtyInParent = roundStockQty(parentConv / Math.max(0.0001, u.conversionToBase));
+          const uBarcode = u.isBase && u.barcode === prod.itemId ? '' : u.barcode || '';
+          return {
+            id: u.id || `sec-${Date.now()}-${idx}`,
+            unitName: u.unitName,
+            qtyPerParent: String(qtyInParent),
+            sellingPrice: String(u.sellingPrice || 0),
+            barcode: uBarcode,
+            isSellable: u.isSellable !== false,
+          };
+        })
+      );
+    } else {
+      setQuantity(roundStockQty(prod.quantity));
+      setEditInitialBaseQty(null);
+      setEditInitialTopQty(null);
+      setCostPrice(String(norm.costPerBaseUnit));
+      setSellingPrice(String(norm.baseSellingPrice));
+      setMainUnitName('Box');
+      setMultiUnitEnabled(false);
+      setShowUnitsSection(false);
+      setSmallerSections([]);
+    }
+
     setAllowProductNegativeStock(Boolean(prod.allowNegativeStock));
+    setShowOpeningBatchFields(false);
 
     setShowAddProductInline(true);
     setCurrentCategory('products');
@@ -2160,6 +2420,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [saleBaseSellingPrice, setSaleBaseSellingPrice] = useState<string>('');
   const [saleUnitConfigs, setSaleUnitConfigs] = useState<ProductUnitConfig[]>([]);
   const [saleUnitBarcodeScanTargetId, setSaleUnitBarcodeScanTargetId] = useState<string | null>(null);
+  const [saleSelectedBatchId, setSaleSelectedBatchId] = useState<string>('');
   const [saleItemId, setSaleItemId] = useState<string>('');
   const [saleSearchQuery, setSaleSearchQuery] = useState<string>('');
   const [saleSelectedSize, setSaleSelectedSize] = useState<string>('');
@@ -2346,6 +2607,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSaleBaseSellingPrice('');
     setSaleUnitConfigs([]);
     setSaleUnitBarcodeScanTargetId(null);
+    setSaleSelectedBatchId('');
   };
 
   const saleSellableUnits = useMemo<ProductUnitConfig[]>(() => {
@@ -2453,6 +2715,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSaleBaseSellingPrice(String(norm.baseSellingPrice || prod.sellingPrice || 0));
     setSaleUnitConfigs(norm.unitConfigs.filter((u) => !u.isBase));
     setSaleUnitId(unit.id);
+    setSaleSelectedBatchId('');
     setSaleItemId(unit.barcode || prod.itemId);
     setSaleSearchQuery(prod.name);
     setSaleSelectedSize('');
@@ -2465,27 +2728,69 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setShowSaleForm(true);
   };
 
+  const recomputeSaleUnitConfigs = (
+    nextUnits: ProductUnitConfig[],
+    overrides?: { baseName?: string; baseSell?: number; costPerBase?: number }
+  ) => {
+    const bName = (overrides?.baseName ?? saleBaseUnit).trim() || (selectedProductForSale ? getProductBaseUnit(selectedProductForSale) : 'pcs');
+    const bSell = overrides?.baseSell ?? (saleBaseSellingPrice !== '' ? Math.max(0, parseFloat(saleBaseSellingPrice) || 0) : (selectedProductForSale?.sellingPrice || 0));
+    const purchConvNum = parseFloat(salePurchaseConversion) || 1;
+    const purchCostNum = parseFloat(salePurchaseUnitCost) || 0;
+    const bCost = overrides?.costPerBase ?? (purchCostNum > 0 && purchConvNum > 0 ? roundCurrency(purchCostNum / purchConvNum) : (selectedProductForSale ? getCostPerBaseUnit(selectedProductForSale) : 0));
+    const result = recalculateUnitHierarchy({
+      baseUnitName: bName,
+      baseSellingPrice: bSell,
+      costPerBaseUnit: bCost,
+      units: [
+        {
+          id: 'unit-base',
+          unitName: bName,
+          conversionToBase: 1,
+          sellingPrice: bSell,
+          purchasePrice: bCost,
+          isBase: true,
+          isSellable: true,
+        },
+        ...nextUnits.filter((u) => !u.isBase && u.id !== 'unit-base'),
+      ],
+    });
+    return result.filter((u) => !u.isBase && u.id !== 'unit-base');
+  };
+
   const handleAddSaleSellingUnit = () => {
     const baseSell = parseFloat(saleBaseSellingPrice) || selectedProductForSale?.sellingPrice || 0;
+    const lastUnit = saleUnitConfigs[saleUnitConfigs.length - 1];
+    const parentId = lastUnit ? lastUnit.id : 'unit-base';
+    const stepQty = 10;
+    const parentConv = lastUnit ? Math.max(1, Number(lastUnit.conversionToBase) || 1) : 1;
+    const newConv = roundStockQty(stepQty * parentConv);
     const newRow: ProductUnitConfig = {
       id: `unit-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       unitName: '',
-      conversionToBase: 1,
-      sellingPrice: baseSell,
+      conversionToBase: newConv,
+      parentUnitId: parentId,
+      parentUnitQty: stepQty,
+      sellingPrice: baseSell > 0 ? roundCurrency(baseSell * newConv) : 0,
+      suggestedSellingPrice: baseSell > 0 ? roundCurrency(baseSell * newConv) : 0,
       isBase: false,
       isSellable: true,
     };
     setSaleMultiUnitEnabled(true);
     setShowSaleUnitsSection(true);
-    setSaleUnitConfigs((prev) => [...prev, newRow]);
+    setSaleUnitConfigs((prev) => recomputeSaleUnitConfigs([...prev, newRow]));
   };
 
   const handleSaveSaleUnitsToProduct = () => {
     if (!selectedProductForSale) return;
     const trimmedBase = saleBaseUnit.trim() || 'pcs';
-    const purchConvNum = parseFloat(salePurchaseConversion) || 1;
+    const activePurchaseConfig = saleUnitConfigs.find((u) => u.isPurchaseDefault && u.unitName.trim());
+    const purchConvNum = activePurchaseConfig
+      ? Math.max(0.0001, Number(activePurchaseConfig.conversionToBase) || 1)
+      : (parseFloat(salePurchaseConversion) || 1);
     const purchCostNum = parseFloat(salePurchaseUnitCost) || 0;
-    const trimmedPurchaseUnit = salePurchaseUnit.trim() || trimmedBase;
+    const trimmedPurchaseUnit = activePurchaseConfig
+      ? activePurchaseConfig.unitName.trim()
+      : (salePurchaseUnit.trim() || trimmedBase);
     const baseSellingNum = Math.max(0, parseFloat(saleBaseSellingPrice) || selectedProductForSale.sellingPrice || 0);
     const costPerBase =
       purchCostNum > 0 && purchConvNum > 0
@@ -2497,27 +2802,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       return;
     }
 
-    const assembled: ProductUnitConfig[] = [
-      {
-        id: 'unit-base',
-        unitName: trimmedBase,
-        conversionToBase: 1,
-        purchasePrice: costPerBase,
-        sellingPrice: baseSellingNum,
-        barcode: selectedProductForSale.barcode || selectedProductForSale.itemId,
-        isBase: true,
-        isSellable: true,
-      },
-    ];
-
+    const extraUnits: ProductUnitConfig[] = [];
     for (const uc of saleUnitConfigs) {
       if (!uc.unitName.trim() && saleUnitConfigs.length === 1 && !saleMultiUnitEnabled) continue;
-      assembled.push({
+      extraUnits.push({
         ...uc,
         unitName: uc.unitName.trim(),
-        conversionToBase: Number(uc.conversionToBase),
+        conversionToBase: Number(uc.conversionToBase) || 1,
         sellingPrice: Math.max(0, Number(uc.sellingPrice) || 0),
-        purchasePrice: uc.purchasePrice !== undefined ? Math.max(0, Number(uc.purchasePrice) || 0) : undefined,
         barcode: uc.barcode?.trim() || undefined,
         isBase: false,
         isSellable: uc.isSellable !== false,
@@ -2526,12 +2818,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
     if (
       trimmedPurchaseUnit.toLowerCase() !== trimmedBase.toLowerCase() &&
-      !assembled.some((u) => u.unitName.toLowerCase() === trimmedPurchaseUnit.toLowerCase())
+      !extraUnits.some((u) => u.unitName.toLowerCase() === trimmedPurchaseUnit.toLowerCase())
     ) {
-      assembled.push({
+      extraUnits.push({
         id: `unit-purch-${Date.now()}`,
         unitName: trimmedPurchaseUnit,
         conversionToBase: roundStockQty(purchConvNum),
+        parentUnitId: 'unit-base',
+        parentUnitQty: roundStockQty(purchConvNum),
         purchasePrice: purchCostNum > 0 ? purchCostNum : roundCurrency(costPerBase * purchConvNum),
         sellingPrice: baseSellingNum > 0 ? roundCurrency(baseSellingNum * purchConvNum) : 0,
         isBase: false,
@@ -2539,6 +2833,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         isSellable: true,
       });
     }
+
+    const assembled = recalculateUnitHierarchy({
+      baseUnitName: trimmedBase,
+      baseSellingPrice: baseSellingNum,
+      costPerBaseUnit: costPerBase,
+      units: [
+        {
+          id: 'unit-base',
+          unitName: trimmedBase,
+          conversionToBase: 1,
+          purchasePrice: costPerBase,
+          sellingPrice: baseSellingNum,
+          barcode: selectedProductForSale.barcode || selectedProductForSale.itemId,
+          isBase: true,
+          isSellable: true,
+        },
+        ...extraUnits,
+      ],
+    });
 
     const validation = validateUnitConfigs(trimmedBase, assembled);
     if (!validation.valid) {
@@ -2686,9 +2999,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     const baseUnitsDeducted = toBaseUnits(saleQuantity, conv);
 
     if (selectedProductForSale) {
-      const avail = StorageService.validateSaleStockAvailability(selectedProductForSale.id, saleQuantity, conv);
+      const avail = StorageService.validateSaleStockAvailability(
+        selectedProductForSale.id,
+        saleQuantity,
+        conv,
+        0,
+        saleSelectedBatchId || undefined
+      );
       if (!avail.ok) {
-        showToast(avail.error || 'Insufficient stock!');
+        showToast(avail.error || 'Insufficient unexpired stock!');
         return;
       }
     }
@@ -2697,7 +3016,24 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     const baseProdName = selectedProductForSale?.name || saleSearchQuery.trim() || 'General Sale';
     const prodName = `${baseProdName}${sizeNote}`;
     const costPerBaseUnit = selectedProductForSale ? getCostPerBaseUnit(selectedProductForSale) : 0;
-    const totalCost = roundCurrency(costPerBaseUnit * baseUnitsDeducted);
+    const hasBatches = Boolean(selectedProductForSale && Array.isArray(selectedProductForSale.batches) && selectedProductForSale.batches.length > 0);
+    const fefoPreview =
+      selectedProductForSale && hasBatches
+        ? allocateStockFEFO(
+            selectedProductForSale,
+            baseUnitsDeducted,
+            baseUnitsDeducted > 0 ? roundCurrency(totalSold / baseUnitsDeducted) : 0,
+            saleSelectedBatchId || undefined
+          )
+        : null;
+    const fefoAllocatedBase = fefoPreview ? fefoPreview.allocations.reduce((s, a) => s + a.quantityBase, 0) : 0;
+    const fefoBatchCost = fefoPreview ? roundCurrency(fefoPreview.allocations.reduce((s, a) => s + a.totalCost, 0)) : 0;
+    const fallbackUnbatchedBase = Math.max(0, roundStockQty(baseUnitsDeducted - fefoAllocatedBase));
+    const totalCost =
+      hasBatches && fefoPreview && fefoPreview.allocations.length > 0
+        ? roundCurrency(fefoBatchCost + fallbackUnbatchedBase * costPerBaseUnit)
+        : roundCurrency(costPerBaseUnit * baseUnitsDeducted);
+    const effectiveCostPerBase = baseUnitsDeducted > 0 ? roundCurrency(totalCost / baseUnitsDeducted) : costPerBaseUnit;
     const profit = roundCurrency(totalSold - totalCost);
 
     const remainingStockAfterSale = selectedProductForSale
@@ -2717,10 +3053,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       unitName,
       conversionToBase: conv,
       baseUnitsDeducted,
-      costPerBaseUnit,
+      costPerBaseUnit: effectiveCostPerBase,
       size: saleSelectedSize.trim() || undefined,
       color: saleSelectedColor.trim() || undefined,
-      costPrice: roundCurrency(costPerBaseUnit * conv),
+      costPrice: roundCurrency(effectiveCostPerBase * conv),
       sellingPrice: roundCurrency(totalSold / saleQuantity),
       totalPrice: roundCurrency(totalSold),
       profit,
@@ -2730,6 +3066,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       categoryId: saleCategoryId || selectedProductForSale?.categoryId || undefined,
       date: saleDate,
       remainingStock: remainingStockAfterSale,
+      preferredBatchId: saleSelectedBatchId || undefined,
     });
 
     refreshData();
@@ -2746,6 +3083,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     // Reset sale form
     setSelectedProductForSale(null);
     resetSaleUnitState();
+    setSaleSelectedBatchId('');
     setSaleItemId('');
     setSaleSearchQuery('');
     setSaleSelectedSize('');
@@ -3496,19 +3834,35 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [restockUnitId, setRestockUnitId] = useState<string>('');
   const [restockSupplierId, setRestockSupplierId] = useState<string>('');
   const [restockUnitCost, setRestockUnitCost] = useState<string>('');
+  const [restockPurchaseDate, setRestockPurchaseDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [restockBatchNumber, setRestockBatchNumber] = useState<string>('');
   const [restockMfgDate, setRestockMfgDate] = useState<string>('');
   const [restockExpiryDate, setRestockExpiryDate] = useState<string>('');
+  const [restockNoExpiry, setRestockNoExpiry] = useState<boolean>(false);
   const [restockNotes, setRestockNotes] = useState<string>('');
   const [showQuickSupplierAdd, setShowQuickSupplierAdd] = useState<boolean>(false);
   const [quickSupName, setQuickSupName] = useState<string>('');
   const [quickSupPhone, setQuickSupPhone] = useState<string>('');
+  const [showReceivePickerModal, setShowReceivePickerModal] = useState<boolean>(false);
+  const [receivePickerSearch, setReceivePickerSearch] = useState<string>('');
+
+  // Product Batches & Expiry Modal + Inline Edit states
+  const [batchesModalProductId, setBatchesModalProductId] = useState<string | null>(null);
+  const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
+  const [editBatchNumber, setEditBatchNumber] = useState<string>('');
+  const [editBatchMfgDate, setEditBatchMfgDate] = useState<string>('');
+  const [editBatchExpiryDate, setEditBatchExpiryDate] = useState<string>('');
+  const [editBatchNoExpiry, setEditBatchNoExpiry] = useState<boolean>(false);
+  const [editBatchUnitCost, setEditBatchUnitCost] = useState<string>('');
+  const [editBatchSupplierName, setEditBatchSupplierName] = useState<string>('');
+  const [editBatchNotes, setEditBatchNotes] = useState<string>('');
 
   const [sellModalProduct, setSellModalProduct] = useState<InventoryProduct | null>(null);
   const [sellQtyInput, setSellQtyInput] = useState<number>(1);
   const [sellUnitId, setSellUnitId] = useState<string>('');
   const [sellTotalPriceInput, setSellTotalPriceInput] = useState<string>('');
   const [sellModalServedByWorkerId, setSellModalServedByWorkerId] = useState<string>('');
+  const [sellModalSelectedBatchId, setSellModalSelectedBatchId] = useState<string>('');
 
   // Adjust / Return / Damaged / Loss Modal
   const [adjustModalProduct, setAdjustModalProduct] = useState<InventoryProduct | null>(null);
@@ -3540,9 +3894,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setRestockQtyInput(1);
     setRestockUnitCost(String(getUnitCost(prod, defaultPurchUnit)));
     setRestockSupplierId('');
+    setRestockPurchaseDate(new Date().toISOString().slice(0, 10));
     setRestockBatchNumber(`B-${Date.now().toString().slice(-6)}`);
     setRestockMfgDate('');
-    setRestockExpiryDate(new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().slice(0, 10));
+    setRestockExpiryDate('');
+    setRestockNoExpiry(false);
     setRestockNotes('');
     setShowQuickSupplierAdd(false);
   };
@@ -3554,6 +3910,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSellQtyInput(1);
     setSellTotalPriceInput(String(getUnitSellingPrice(prod, unit)));
     setSellModalServedByWorkerId('');
+    setSellModalSelectedBatchId('');
   };
 
   const openAdjustModal = (prod: InventoryProduct) => {
@@ -3578,6 +3935,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       !restockModalProduct &&
       !sellModalProduct &&
       !adjustModalProduct &&
+      !batchesModalProductId &&
+      !showReceivePickerModal &&
       !editingSale &&
       !showHistoryHubModal,
     onScan: (code) => {
@@ -3596,7 +3955,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       } else if (activeTab === 'stock') {
         if (showAddProductInline) {
           if (unitBarcodeScanTargetId) {
-            setUnitConfigs((prev) =>
+            setSmallerSections((prev) =>
               prev.map((u) => (u.id === unitBarcodeScanTargetId ? { ...u, barcode: code } : u))
             );
             setUnitBarcodeScanTargetId(null);
@@ -3716,9 +4075,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       quantityInUnit: roundStockQty(restockQtyInput),
       conversionToBase: chosenUnit.conversionToBase,
       unitCost: unitCostVal,
+      date: restockPurchaseDate || new Date().toISOString().slice(0, 10),
       batchNumber: restockBatchNumber.trim() || undefined,
       manufacturingDate: restockMfgDate || undefined,
-      expiryDate: restockExpiryDate || undefined,
+      expiryDate: restockNoExpiry ? undefined : (restockExpiryDate.trim() || undefined),
       notes: restockNotes.trim() || undefined,
       updateProductPurchaseCost: unitCostVal > 0,
     });
@@ -3743,10 +4103,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     const avail = StorageService.validateSaleStockAvailability(
       sellModalProduct.id,
       sellQtyInput,
-      chosenUnit.conversionToBase
+      chosenUnit.conversionToBase,
+      0,
+      sellModalSelectedBatchId || undefined
     );
     if (!avail.ok) {
-      showToast(avail.error || 'Not enough items in stock!');
+      showToast(avail.error || 'Not enough unexpired items in stock!');
       return;
     }
 
@@ -3757,7 +4119,24 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         : roundCurrency(getUnitSellingPrice(sellModalProduct, chosenUnit) * sellQtyInput);
     const costPerBaseUnit = getCostPerBaseUnit(sellModalProduct);
     const baseUnitsDeducted = toBaseUnits(sellQtyInput, chosenUnit.conversionToBase);
-    const profit = roundCurrency(effectiveTotal - baseUnitsDeducted * costPerBaseUnit);
+    const hasBatches = Array.isArray(sellModalProduct.batches) && sellModalProduct.batches.length > 0;
+    const fefoPreview = hasBatches
+      ? allocateStockFEFO(
+          sellModalProduct,
+          baseUnitsDeducted,
+          baseUnitsDeducted > 0 ? roundCurrency(effectiveTotal / baseUnitsDeducted) : 0,
+          sellModalSelectedBatchId || undefined
+        )
+      : null;
+    const fefoAllocBase = fefoPreview ? fefoPreview.allocations.reduce((s, a) => s + a.quantityBase, 0) : 0;
+    const fefoCost = fefoPreview ? roundCurrency(fefoPreview.allocations.reduce((s, a) => s + a.totalCost, 0)) : 0;
+    const unbatchedBase = Math.max(0, roundStockQty(baseUnitsDeducted - fefoAllocBase));
+    const totalCost =
+      hasBatches && fefoPreview && fefoPreview.allocations.length > 0
+        ? roundCurrency(fefoCost + unbatchedBase * costPerBaseUnit)
+        : roundCurrency(baseUnitsDeducted * costPerBaseUnit);
+    const effectiveCostPerBase = baseUnitsDeducted > 0 ? roundCurrency(totalCost / baseUnitsDeducted) : costPerBaseUnit;
+    const profit = roundCurrency(effectiveTotal - totalCost);
 
     const servedWorker = sellModalServedByWorkerId
       ? workers.find((w) => w.id === sellModalServedByWorkerId)
@@ -3772,19 +4151,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       unitName: chosenUnit.unitName,
       conversionToBase: chosenUnit.conversionToBase,
       baseUnitsDeducted,
-      costPerBaseUnit,
-      costPrice: roundCurrency(costPerBaseUnit * chosenUnit.conversionToBase),
+      costPerBaseUnit: effectiveCostPerBase,
+      costPrice: roundCurrency(effectiveCostPerBase * chosenUnit.conversionToBase),
       sellingPrice: roundCurrency(effectiveTotal / sellQtyInput),
       totalPrice: effectiveTotal,
       profit,
       servedByWorkerId: servedWorker?.id || undefined,
       servedByName: servedWorker?.name || undefined,
       date: new Date().toISOString().split('T')[0],
+      preferredBatchId: sellModalSelectedBatchId || undefined,
     });
     refreshData();
     showToast(`${formatQtyNumber(sellQtyInput)} ${chosenUnit.unitName} of ${sellModalProduct.name} sold!`);
     setSellModalProduct(null);
     setSellModalServedByWorkerId('');
+    setSellModalSelectedBatchId('');
   };
 
   const handleConfirmAdjustStock = () => {
@@ -4135,6 +4516,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [reportSelectedYear, setReportSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
   const [reportCustomFilterDate, setReportCustomFilterDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [reportMetricView, setReportMetricView] = useState<'sales' | 'profit'>('sales');
+  const [reportInventorySubView, setReportInventorySubView] = useState<'products' | 'units' | 'batches' | 'purchases' | 'expiry'>('products');
 
   const availableInventoryYears = useMemo(
     () =>
@@ -4356,6 +4738,92 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       totalShoppingCost
     };
   }, [sales, expenses, debts, shoppingList, reportTimeFilter, reportSelectedYear, reportCustomFilterDate, isSchoolMode, activeSchoolTerm, schoolTerms]);
+
+  const inventoryReportData = useMemo(() => {
+    const warnDays = appSettings.expiryWarningDays ?? 90;
+    const critDays = appSettings.expiryCriticalDays ?? 30;
+    let expiredStockValue = 0;
+    let criticalStockValue = 0;
+    let expiringSoonStockValue = 0;
+    let totalUnexpiredCostValue = 0;
+    let totalUnexpiredRetailValue = 0;
+
+    const expiringBatches: {
+      productId: string;
+      productName: string;
+      baseUnit: string;
+      batch: StockBatch;
+      status: ReturnType<typeof calculateBatchExpiryStatus>;
+      daysLeft: number | null;
+      valueAtCost: number;
+    }[] = [];
+
+    yearFilteredProducts.forEach((p) => {
+      const baseUnit = getProductBaseUnit(p);
+      const val = getProductStockValuation(p);
+      const batches = Array.isArray(p.batches) ? p.batches : [];
+      if (batches.length === 0) {
+        totalUnexpiredCostValue = roundCurrency(totalUnexpiredCostValue + val.totalCostValue);
+        totalUnexpiredRetailValue = roundCurrency(totalUnexpiredRetailValue + val.totalRetailValue);
+        return;
+      }
+
+      batches.forEach((b) => {
+        const rem = roundStockQty(Number(b.remainingQuantityBase || 0));
+        if (rem <= 0) return;
+        const unitCost = Number(b.unitCost ?? val.costPerBaseUnit ?? 0);
+        const batchCostVal = roundCurrency(rem * unitCost);
+        const batchRetailVal = roundCurrency(rem * val.baseSellingPrice);
+        const status = calculateBatchExpiryStatus(b.expiryDate, warnDays, critDays);
+        const daysLeft = getDaysUntilExpiry(b.expiryDate);
+
+        if (status === 'Expired') {
+          expiredStockValue = roundCurrency(expiredStockValue + batchCostVal);
+        } else {
+          totalUnexpiredCostValue = roundCurrency(totalUnexpiredCostValue + batchCostVal);
+          totalUnexpiredRetailValue = roundCurrency(totalUnexpiredRetailValue + batchRetailVal);
+          if (status === 'Critical') {
+            criticalStockValue = roundCurrency(criticalStockValue + batchCostVal);
+          } else if (status === 'Expiring Soon') {
+            expiringSoonStockValue = roundCurrency(expiringSoonStockValue + batchCostVal);
+          }
+        }
+
+        if (status === 'Expired' || status === 'Critical' || status === 'Expiring Soon') {
+          expiringBatches.push({
+            productId: p.id,
+            productName: p.name,
+            baseUnit,
+            batch: b,
+            status,
+            daysLeft,
+            valueAtCost: batchCostVal,
+          });
+        }
+      });
+    });
+
+    expiringBatches.sort((a, b) => (a.daysLeft ?? 99999) - (b.daysLeft ?? 99999));
+
+    const batchTrackedSalesCount = periodSales.filter((s) => Array.isArray(s.batchAllocations) && s.batchAllocations.length > 0).length;
+    const totalSalesRevenue = roundCurrency(periodSales.reduce((sum, s) => sum + Number(s.totalPrice || 0), 0));
+    const totalSalesProfit = roundCurrency(periodSales.reduce((sum, s) => sum + Number(s.profit || 0), 0));
+    const totalSalesCogs = roundCurrency(Math.max(0, totalSalesRevenue - totalSalesProfit));
+
+    return {
+      expiredStockValue,
+      criticalStockValue,
+      expiringSoonStockValue,
+      expiryValueAtRisk: roundCurrency(expiredStockValue + criticalStockValue),
+      totalUnexpiredCostValue,
+      totalUnexpiredRetailValue,
+      expiringBatches,
+      batchTrackedSalesCount,
+      totalSalesRevenue,
+      totalSalesCogs,
+      totalSalesProfit,
+    };
+  }, [yearFilteredProducts, periodSales, appSettings.expiryWarningDays, appSettings.expiryCriticalDays]);
 
   const facilityReportAnalytics = useMemo(() => {
     return computeFacilityAnalytics({
@@ -5175,7 +5643,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           ['Gross Sales Profit', 'Calculated across product margin', `${currency} ${periodTotalProfit.toLocaleString()}`],
           ['Total Period Expenses', `${filteredExpenses.length} expense transactions`, `${currency} ${reportMetrics.totalExpenses.toLocaleString()}`],
           ['Net Estimated Profit', 'Gross Sales Profit - Expenses', `${currency} ${netProfit.toLocaleString()}`],
-          ['Current Stock Value', `${stockAnalytics.totalItems} available units`, `${currency} ${stockAnalytics.totalCostValue.toLocaleString()}`],
+          ['Current Stock Cost Value', `${formatQtyNumber(stockAnalytics.totalItems)} base units`, `${currency} ${stockAnalytics.totalCostValue.toLocaleString()}`],
+          ['Current Retail Value', `Est. profit ${currency} ${stockAnalytics.potentialProfit.toLocaleString()}`, `${currency} ${stockAnalytics.totalRetailValue.toLocaleString()}`],
+          ['Expiry Risk Value (Expired + Critical)', `${inventoryReportData.expiringBatches.length} at-risk batches`, `${currency} ${inventoryReportData.expiryValueAtRisk.toLocaleString()}`],
           ['Agent Consignment Owed', `${agentPeriodAnalytics.totalRemainingBalance.toLocaleString()} pending`, `${currency} ${agentPeriodAnalytics.totalRemainingBalance.toLocaleString()}`],
           ['Customer Debt Balance', `${unpaidDebtsCount} unpaid balances`, `${currency} ${totalOutstandingDebts.toLocaleString()}`],
           ...(isHotelMode && (hotelFacilities.length > 0 || facilityUsages.length > 0)
@@ -6445,7 +6915,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       const netProfit = periodTotalProfit - reportMetrics.totalExpenses;
       doc.text(`Net Estimated Income: ${currency} ${netProfit.toLocaleString()}`, margin, y);
       y += 5;
-      doc.text(`Stock Asset Value: ${currency} ${stockAnalytics.totalCostValue.toLocaleString()} (${stockAnalytics.totalItems} units available)`, margin, y);
+      doc.text(`Stock Cost Value: ${currency} ${stockAnalytics.totalCostValue.toLocaleString()}  |  Retail Value: ${currency} ${stockAnalytics.totalRetailValue.toLocaleString()} (${formatQtyNumber(stockAnalytics.totalItems)} units)`, margin, y);
+      y += 5;
+      doc.text(`Expiry Value at Risk (Expired + Critical): ${currency} ${inventoryReportData.expiryValueAtRisk.toLocaleString()} (${inventoryReportData.expiringBatches.length} batches)`, margin, y);
       y += 5;
       if (!isSchoolMode && !isTransportMode && !isServicesMode && !isHotelMode) {
         doc.text(`Agent Owed Balance: ${currency} ${agentPeriodAnalytics.totalRemainingBalance.toLocaleString()} (${agentPeriodAnalytics.totalConsignmentTaken.toLocaleString()} taken)`, margin, y);
@@ -7139,475 +7611,594 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             />
           </div>
 
-          {/* QUANTITY & BASE UNIT */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-2 space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                  TOTAL STOCK ({(baseUnit || 'pcs').toUpperCase()})
-                </label>
-                {selectedSizes.length > 0 && (
-                  <span className="text-[10px] text-sky-600 dark:text-sky-400 font-bold">
-                    Across {selectedSizes.length} {selectedSizes.length === 1 ? 'size' : 'sizes'}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => Math.max(allowProductNegativeStock || allowNegativeInventory ? -999999 : 0, roundStockQty(q - 1)))}
-                  className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 flex items-center justify-center font-bold text-lg active:scale-95 transition"
-                >
-                  <Minus className="w-4 h-4" />
-                </button>
-                <input
-                  id="input-product-quantity"
-                  type="number"
-                  step="any"
-                  min={allowProductNegativeStock || allowNegativeInventory ? undefined : '0'}
-                  value={quantity}
-                  onChange={(e) => {
-                    const parsed = parseFloat(e.target.value);
-                    const safeVal = Number.isFinite(parsed) ? roundStockQty(parsed) : 0;
-                    setQuantity(allowProductNegativeStock || allowNegativeInventory ? safeVal : Math.max(0, safeVal));
-                  }}
-                  className="flex-1 text-center px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-base focus:ring-2 focus:ring-sky-500 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => roundStockQty(q + 1))}
-                  className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 flex items-center justify-center font-bold text-lg active:scale-95 transition"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                BASE UNIT
-              </label>
-              <input
-                id="input-product-base-unit"
-                type="text"
-                value={baseUnit}
-                onChange={(e) => setBaseUnit(e.target.value)}
-                placeholder="pcs, tablet, kg"
-                className="w-full px-3.5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* COST PRICE & SELLING PRICE (2 Columns) */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                COST / {baseUnit.trim() || 'UNIT'}
-              </label>
-              <div className="relative flex items-center">
-                <input
-                  id="input-product-cost-price"
-                  type="number"
-                  step="any"
-                  min="0"
-                  value={costPrice}
-                  onChange={(e) => setCostPrice(e.target.value)}
-                  className="w-full px-3 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none pr-12"
-                />
-                <span className="absolute right-3 text-xs font-bold text-slate-400 pointer-events-none">
-                  {currency}
-                </span>
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                SELL / {baseUnit.trim() || 'UNIT'}
-              </label>
-              <div className="relative flex items-center">
-                <input
-                  id="input-product-selling-price"
-                  type="number"
-                  step="any"
-                  min="0"
-                  value={sellingPrice}
-                  onChange={(e) => setSellingPrice(e.target.value)}
-                  className="w-full px-3 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none pr-12"
-                />
-                <span className="absolute right-3 text-xs font-bold text-slate-400 pointer-events-none">
-                  {currency}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* UNITS & CONVERSION (Multi-Unit Inventory Setup) */}
-          <div className="pt-1">
-            {!showUnitsSection ? (
-              <button
-                type="button"
-                id="btn-toggle-units-conversion"
-                onClick={() => {
-                  setShowUnitsSection(true);
-                  setMultiUnitEnabled(true);
-                }}
-                className="w-full p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 border border-emerald-200/80 dark:border-emerald-800/70 flex items-center justify-between text-left transition"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                    <ArrowRightLeft className="w-4 h-4" />
+          {/* QUANTITY */}
+          {(() => {
+            const topDownPreview = multiUnitEnabled && smallerSections.length > 0
+              ? computeTopDownBreakdown(
+                  mainUnitName,
+                  Math.max(0, parseFloat(costPrice) || 0),
+                  Math.max(0, parseFloat(sellingPrice) || 0),
+                  smallerSections
+                )
+              : null;
+            const hasMultiLevels = Boolean(topDownPreview && topDownPreview.isMulti);
+            return (
+              <>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                      {hasMultiLevels
+                        ? `QUANTITY (${(mainUnitName.trim() || 'BOX').toUpperCase()})`
+                        : 'QUANTITY'}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {hasMultiLevels && topDownPreview && topDownPreview.levels.length > 1 && quantity > 0 && (
+                        <span className="text-[10px] font-extrabold text-emerald-700 dark:text-emerald-400">
+                          = {topDownPreview.levels
+                            .slice(1)
+                            .map((lvl) => {
+                              const qtyInLevel = roundStockQty(quantity * lvl.cumFactorFromTop);
+                              return `${formatQtyNumber(qtyInLevel)} ${pluralizeUnitName(lvl.unitName || 'unit', qtyInLevel)}`;
+                            })
+                            .join(' • ')}
+                        </span>
+                      )}
+                      {selectedSizes.length > 0 && (
+                        <span className="text-[10px] text-sky-600 dark:text-sky-400 font-bold">
+                          Across {selectedSizes.length} {selectedSizes.length === 1 ? 'size' : 'sizes'}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200 block">
-                      Units & Conversion
-                    </span>
-                    <span className="text-[11px] text-emerald-700/80 dark:text-emerald-400/80 block truncate">
-                      {multiUnitEnabled && (unitConfigs.length > 0 || purchaseUnit)
-                        ? `Base: ${baseUnit || 'pcs'} • ${purchaseUnit ? `Purchase: ${purchaseUnit} (${purchaseConversion} ${baseUnit || 'pcs'})` : `${unitConfigs.length} selling units`}`
-                        : 'Optional: Buy in Boxes/Crates/Sacks & sell in smaller units'}
-                    </span>
-                  </div>
-                </div>
-                <span className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 shrink-0 ml-2">
-                  Configure →
-                </span>
-              </button>
-            ) : (
-              <div className="space-y-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-emerald-200 dark:border-emerald-800/60 animate-fadeIn">
-                <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <ArrowRightLeft className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                      Units & Conversion
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {multiUnitEnabled && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMultiUnitEnabled(false);
-                          setPurchaseUnit('');
-                          setPurchaseConversion('1');
-                          setPurchaseUnitCost('');
-                          setInitialPurchaseQty('');
-                          setUnitConfigs([]);
-                          setShowUnitsSection(false);
-                        }}
-                        className="px-2 py-1 rounded-lg text-[10px] font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                      >
-                        Single Unit Only
-                      </button>
-                    )}
                     <button
                       type="button"
-                      onClick={() => setShowUnitsSection(false)}
-                      className="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                      onClick={() => setQuantity((q) => Math.max(allowProductNegativeStock || allowNegativeInventory ? -999999 : 0, roundStockQty(q - 1)))}
+                      className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 flex items-center justify-center font-bold text-lg active:scale-95 transition"
                     >
-                      Done
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <input
+                      id="input-product-quantity"
+                      type="number"
+                      step="any"
+                      min={allowProductNegativeStock || allowNegativeInventory ? undefined : '0'}
+                      value={quantity}
+                      onChange={(e) => {
+                        const parsed = parseFloat(e.target.value);
+                        const safeVal = Number.isFinite(parsed) ? roundStockQty(parsed) : 0;
+                        setQuantity(allowProductNegativeStock || allowNegativeInventory ? safeVal : Math.max(0, safeVal));
+                      }}
+                      className="flex-1 text-center px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-base focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setQuantity((q) => roundStockQty(q + 1))}
+                      className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 flex items-center justify-center font-bold text-lg active:scale-95 transition"
+                    >
+                      <Plus className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
 
-
-
-                {/* Purchase Unit Configuration */}
-                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 block">
-                    Purchase Unit & Conversion
-                  </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
-                        Purchase Unit
+                {/* COST PRICE & SELLING PRICE (Clean 2-Column Row) */}
+                <div className="space-y-1">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                        COST PRICE
                       </label>
-                      <input
-                        type="text"
-                        value={purchaseUnit}
-                        onChange={(e) => setPurchaseUnit(e.target.value)}
-                        placeholder="e.g. Box, Crate, Sack"
-                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
-                        1 {purchaseUnit.trim() || 'Unit'} = ? {baseUnit.trim() || 'pcs'}
-                      </label>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0.0001"
-                        value={purchaseConversion}
-                        onChange={(e) => {
-                          const valStr = e.target.value;
-                          setPurchaseConversion(valStr);
-                          const conv = parseFloat(valStr);
-                          const pCost = parseFloat(purchaseUnitCost);
-                          const pQty = parseFloat(initialPurchaseQty);
-                          if (Number.isFinite(conv) && conv > 0) {
-                            if (Number.isFinite(pCost) && pCost > 0) {
-                              setCostPrice(String(roundCurrency(pCost / conv)));
-                            }
-                            if (!editingProductId && Number.isFinite(pQty) && pQty >= 0) {
-                              setQuantity(toBaseUnits(pQty, conv));
-                            }
-                          }
-                        }}
-                        placeholder="e.g. 50"
-                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
-                        Cost per {purchaseUnit.trim() || 'Purchase Unit'} ({currency})
-                      </label>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
-                        value={purchaseUnitCost}
-                        onChange={(e) => {
-                          const valStr = e.target.value;
-                          setPurchaseUnitCost(valStr);
-                          const pCost = parseFloat(valStr);
-                          const conv = parseFloat(purchaseConversion) || 1;
-                          if (Number.isFinite(pCost) && pCost >= 0 && conv > 0) {
-                            setCostPrice(String(roundCurrency(pCost / conv)));
-                          }
-                        }}
-                        placeholder="e.g. 4000"
-                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
-                      />
-                    </div>
-                    {!editingProductId && (
-                      <div>
-                        <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
-                          Purchase Qty ({purchaseUnit.trim() || 'Units'})
-                        </label>
+                      <div className="relative flex items-center">
                         <input
+                          id="input-product-cost-price"
                           type="number"
                           step="any"
                           min="0"
-                          value={initialPurchaseQty}
-                          onChange={(e) => {
-                            const valStr = e.target.value;
-                            setInitialPurchaseQty(valStr);
-                            const pQty = parseFloat(valStr);
-                            const conv = parseFloat(purchaseConversion) || 1;
-                            if (Number.isFinite(pQty) && pQty >= 0 && conv > 0) {
-                              setQuantity(toBaseUnits(pQty, conv));
-                            }
-                          }}
-                          placeholder="e.g. 2"
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                          value={costPrice}
+                          onChange={(e) => setCostPrice(e.target.value)}
+                          className="w-full px-3 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none pr-12"
                         />
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Additional Selling Units */}
-                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400">
-                      Selling Units & Barcodes
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleAddCustomSellingUnit}
-                      className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-[11px] font-extrabold flex items-center gap-1"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Add Unit</span>
-                    </button>
-                  </div>
-
-                  {/* Base unit summary row */}
-                  <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 text-[11px]">
-                    <span className="font-bold text-slate-700 dark:text-slate-200">
-                      1. Base: <span className="text-emerald-600 dark:text-emerald-400">{baseUnit.trim() || 'pcs'}</span> (= 1)
-                    </span>
-                    <span className="font-mono font-bold text-slate-600 dark:text-slate-300">
-                      Sell: {currency} {(parseFloat(sellingPrice) || 0).toLocaleString()}
-                    </span>
-                  </div>
-
-                  {unitConfigs.map((uc, idx) => (
-                    <div
-                      key={uc.id}
-                      className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase">
-                          Unit #{idx + 2}
+                        <span className="absolute right-3 text-xs font-bold text-slate-400 pointer-events-none">
+                          {currency}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => setUnitConfigs((prev) => prev.filter((item) => item.id !== uc.id))}
-                          className="text-rose-500 hover:text-rose-600 p-0.5"
-                          title="Remove unit"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
                       </div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        <div>
-                          <label className="text-[9.5px] font-bold text-slate-400 block">Unit Name</label>
-                          <input
-                            type="text"
-                            value={uc.unitName}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setUnitConfigs((prev) =>
-                                prev.map((item) => (item.id === uc.id ? { ...item, unitName: val } : item))
-                              );
-                            }}
-                            placeholder="Box / Strip"
-                            className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[9.5px] font-bold text-slate-400 block">
-                            = {baseUnit.trim() || 'base'}
-                          </label>
-                          <input
-                            type="number"
-                            step="any"
-                            min="0.0001"
-                            value={uc.conversionToBase}
-                            onChange={(e) => {
-                              const conv = parseFloat(e.target.value) || 0;
-                              setUnitConfigs((prev) =>
-                                prev.map((item) => (item.id === uc.id ? { ...item, conversionToBase: conv } : item))
-                              );
-                            }}
-                            className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[9.5px] font-bold text-slate-400 block">
-                            Sell ({currency})
-                          </label>
-                          <input
-                            type="number"
-                            step="any"
-                            min="0"
-                            value={uc.sellingPrice}
-                            onChange={(e) => {
-                              const sp = parseFloat(e.target.value) || 0;
-                              setUnitConfigs((prev) =>
-                                prev.map((item) => (item.id === uc.id ? { ...item, sellingPrice: sp } : item))
-                              );
-                            }}
-                            className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
-                          />
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5">
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                        SELLING PRICE
+                      </label>
+                      <div className="relative flex items-center">
                         <input
-                          type="text"
-                          value={uc.barcode || ''}
-                          onChange={(e) => {
-                            const bc = e.target.value;
-                            setUnitConfigs((prev) =>
-                              prev.map((item) => (item.id === uc.id ? { ...item, barcode: bc } : item))
-                            );
-                          }}
-                          placeholder={`Optional barcode for ${uc.unitName || 'unit'}`}
-                          className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-mono"
+                          id="input-product-selling-price"
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={sellingPrice}
+                          onChange={(e) => setSellingPrice(e.target.value)}
+                          className="w-full px-3 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none pr-12"
                         />
+                        <span className="absolute right-3 text-xs font-bold text-slate-400 pointer-events-none">
+                          {currency}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  {hasMultiLevels && (
+                    <p className="text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-400 px-0.5">
+                      For 1 {mainUnitName.trim() || 'Box'} — smaller section costs below auto-calculate from this Cost Price.
+                    </p>
+                  )}
+                </div>
+              </>
+            );
+          })()}
+
+          {/* UNITS & CONVERSION (Optional Top-Down Packaging Sections) */}
+          <div className="pt-1">
+            {(() => {
+              const mainCostVal = Math.max(0, parseFloat(costPrice) || 0);
+              const mainSellVal = Math.max(0, parseFloat(sellingPrice) || 0);
+              const mainProfitVal = roundCurrency(mainSellVal - mainCostVal);
+              const previewData = computeTopDownBreakdown(mainUnitName, mainCostVal, mainSellVal, smallerSections);
+
+              return !showUnitsSection ? (
+                <button
+                  type="button"
+                  id="btn-toggle-units-conversion"
+                  onClick={() => {
+                    setShowUnitsSection(true);
+                    setMultiUnitEnabled(true);
+                  }}
+                  className="w-full p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 border border-emerald-200/80 dark:border-emerald-800/70 flex items-center justify-between text-left transition"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                      <ArrowRightLeft className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200 block">
+                        Units &amp; Conversion (Optional)
+                      </span>
+                      <span className="text-[11px] text-emerald-700/80 dark:text-emerald-400/80 block truncate">
+                        {multiUnitEnabled && previewData.isMulti
+                          ? previewData.levels
+                              .map((l) => `${l.unitName}: ${currency} ${l.sellingPrice.toLocaleString()}`)
+                              .join(' • ')
+                          : 'Optional: Add smaller selling sections (e.g. Packet, 1 Matchbox) with their prices'}
+                      </span>
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 shrink-0 ml-2">
+                    Configure →
+                  </span>
+                </button>
+              ) : (
+                <div className="space-y-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-emerald-200 dark:border-emerald-800/60 animate-fadeIn">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ArrowRightLeft className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                      <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                        Units &amp; Conversion
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {(multiUnitEnabled || smallerSections.length > 0) && (
                         <button
                           type="button"
                           onClick={() => {
-                            setUnitBarcodeScanTargetId(uc.id);
-                            setIsAddProductBarcodeScannerOpen(true);
+                            setMultiUnitEnabled(false);
+                            setSmallerSections([]);
+                            setMainUnitName('Box');
+                            setShowUnitsSection(false);
                           }}
-                          className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                          className="px-2 py-1 rounded-lg text-[10px] font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                         >
-                          <Scan className="w-3.5 h-3.5" />
-                          <span>Scan</span>
+                          Single Unit Only
                         </button>
-                      </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowUnitsSection(false)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                      >
+                        Done
+                      </button>
                     </div>
-                  ))}
-                </div>
+                  </div>
 
-                {/* Live Multi-Unit Summary & Allow Negative Stock */}
-                {(() => {
-                  const baseName = baseUnit.trim() || 'pcs';
-                  const costBase = parseFloat(costPrice) || 0;
-                  const sellBase = parseFloat(sellingPrice) || 0;
-                  const draftProd: InventoryProduct = {
-                    id: 'draft',
-                    itemId: itemId || '0',
-                    name: name || 'Product',
-                    quantity,
-                    unit: baseName,
-                    baseUnit: baseName,
-                    purchaseUnit: purchaseUnit.trim() || baseName,
-                    purchaseConversion: parseFloat(purchaseConversion) || 1,
-                    unitConfigs: [
-                      {
-                        id: 'unit-base',
-                        unitName: baseName,
-                        conversionToBase: 1,
-                        sellingPrice: sellBase,
-                        purchasePrice: costBase,
-                        isBase: true,
-                        isSellable: true,
-                      },
-                      ...unitConfigs.filter((u) => u.unitName.trim() && u.conversionToBase > 0),
-                    ],
-                    multiUnitEnabled: true,
-                    costPrice: costBase,
-                    sellingPrice: sellBase,
-                    taxPercent: 0,
-                    createdAt: '',
-                    updatedAt: '',
-                  };
-                  const totalCostPreview = roundCurrency(quantity * costBase);
-                  const totalRetailPreview = roundCurrency(quantity * sellBase);
-                  return (
-                    <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 text-[11px] space-y-1">
-                      <div className="flex justify-between">
-                        <span className="text-slate-600 dark:text-slate-300 font-semibold">Live Stock View:</span>
-                        <span className="font-extrabold text-emerald-700 dark:text-emerald-300">
-                          {formatInventoryStockLabel(draftProd, 'both')}
-                        </span>
+                  {/* Quick Multi-Level Templates */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase mr-1">Quick Preset:</span>
+                    {MULTI_UNIT_PRESETS.slice(0, 4).map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyMultiUnitPreset(preset.id)}
+                        className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-400 text-[10px] font-bold text-slate-700 dark:text-slate-300 transition"
+                      >
+                        {preset.label.split(':')[0]} ({preset.purchaseUnit}→{preset.baseUnit})
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Section 1: Main Unit (Linked to Cost Price & Selling Price above) */}
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-800/60 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                        Section #1 • Main Unit (From Cost &amp; Selling Price Above)
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
+                          Main Unit Name
+                        </label>
+                        <input
+                          id="input-main-unit-name"
+                          type="text"
+                          value={mainUnitName}
+                          onChange={(e) => setMainUnitName(e.target.value)}
+                          placeholder="e.g. Box, Carton, Crate, Sack"
+                          className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+                        />
                       </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Cost / {baseName}:</span>
-                        <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
-                          {currency} {costBase.toLocaleString()} (Stock Cost: {currency} {totalCostPreview.toLocaleString()})
-                        </span>
-                      </div>
-                      {sellBase > 0 && (
+                      <div className="p-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 text-[10.5px] space-y-0.5">
                         <div className="flex justify-between">
-                          <span className="text-slate-500">Potential Sales Value:</span>
-                          <span className="font-mono font-bold text-sky-600 dark:text-sky-400">
-                            {currency} {totalRetailPreview.toLocaleString()}
+                          <span className="text-slate-500">Cost / {mainUnitName.trim() || 'Box'}:</span>
+                          <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                            {currency} {mainCostVal.toLocaleString()}
                           </span>
                         </div>
-                      )}
+                        <div className="flex justify-between">
+                          <span className="text-slate-500">Sell / {mainUnitName.trim() || 'Box'}:</span>
+                          <span className="font-mono font-extrabold text-sky-600 dark:text-sky-400">
+                            {currency} {mainSellVal.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-500">Profit / {mainUnitName.trim() || 'Box'}:</span>
+                          <span className={`font-mono font-extrabold ${mainProfitVal >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>
+                            {mainProfitVal >= 0 ? '+' : ''}{currency} {mainProfitVal.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                  );
-                })()}
+                  </div>
 
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer pt-0.5">
-                  <input
-                    type="checkbox"
-                    checked={allowProductNegativeStock}
-                    onChange={(e) => setAllowProductNegativeStock(e.target.checked)}
-                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                  />
-                  <span>Allow negative stock sales for this item</span>
-                </label>
-              </div>
-            )}
+                  {/* Smaller Selling Sections (Section #2: Packet, Section #3: 1 Matchbox, etc.) */}
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400 block">
+                          Smaller Selling Sections
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          Add smaller packs (e.g. Packet, 1 Matchbox) &amp; set each selling price
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        id="btn-add-smaller-section"
+                        onClick={handleAddCustomSellingUnit}
+                        className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-extrabold flex items-center gap-1 shrink-0 shadow-2xs"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add Section</span>
+                      </button>
+                    </div>
+
+                    {smallerSections.length === 0 ? (
+                      <button
+                        type="button"
+                        onClick={handleAddCustomSellingUnit}
+                        className="w-full py-3 px-3 rounded-xl border border-dashed border-sky-300 dark:border-sky-800 bg-sky-50/50 dark:bg-sky-950/20 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-xs font-bold text-sky-700 dark:text-sky-300 flex items-center justify-center gap-1.5 transition"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Add Smaller Section (e.g. Packet, then 1 Matchbox)</span>
+                      </button>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {smallerSections.map((sec, idx) => {
+                          const parentLabel =
+                            idx === 0
+                              ? mainUnitName.trim() || 'Box'
+                              : smallerSections[idx - 1].unitName.trim() || `Section #${idx + 1}`;
+                          let cumFromTop = 1;
+                          for (let k = 0; k <= idx; k++) {
+                            cumFromTop = roundStockQty(
+                              cumFromTop * Math.max(0.0001, parseFloat(smallerSections[k].qtyPerParent) || 1)
+                            );
+                          }
+                          const autoCostExact = cumFromTop > 0 ? mainCostVal / cumFromTop : 0;
+                          const autoCostDisplay = roundCurrency(autoCostExact);
+                          const secSell = Math.max(0, parseFloat(sec.sellingPrice) || 0);
+                          const secProfit = roundCurrency(secSell - autoCostExact);
+                          const suggestedSell = mainSellVal > 0 && cumFromTop > 0 ? roundCurrency(mainSellVal / cumFromTop) : 0;
+
+                          return (
+                            <div
+                              key={sec.id}
+                              className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <span className="text-[10px] font-extrabold text-slate-600 dark:text-slate-300 uppercase">
+                                    Section #{idx + 2}
+                                  </span>
+                                  <span className="text-[10px] font-mono font-bold text-slate-500 dark:text-slate-400">
+                                    • Auto Cost: {currency} {autoCostDisplay.toLocaleString()}
+                                  </span>
+                                  {secSell > 0 && (
+                                    <span className={`text-[10px] font-mono font-extrabold ${secProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>
+                                      • Profit: {secProfit >= 0 ? '+' : ''}{currency} {secProfit.toLocaleString()}
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setSmallerSections((prev) => prev.filter((item) => item.id !== sec.id))}
+                                  className="text-rose-500 hover:text-rose-600 p-0.5 shrink-0"
+                                  title="Remove section"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <div>
+                                  <label className="text-[9.5px] font-bold text-slate-400 block mb-0.5">
+                                    Section Name
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={sec.unitName}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setSmallerSections((prev) =>
+                                        prev.map((item) => (item.id === sec.id ? { ...item, unitName: val } : item))
+                                      );
+                                    }}
+                                    placeholder={idx === 0 ? 'e.g. Packet' : 'e.g. 1 Matchbox'}
+                                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[9.5px] font-bold text-slate-400 block mb-0.5">
+                                    1 {parentLabel} = ? {sec.unitName.trim() || 'units'}
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0.0001"
+                                    value={sec.qtyPerParent}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setSmallerSections((prev) =>
+                                        prev.map((item) => (item.id === sec.id ? { ...item, qtyPerParent: val } : item))
+                                      );
+                                    }}
+                                    placeholder="e.g. 12"
+                                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                                  />
+                                </div>
+                                <div>
+                                  <div className="flex items-center justify-between mb-0.5">
+                                    <label className="text-[9.5px] font-bold text-slate-400 block">
+                                      Selling Price ({currency})
+                                    </label>
+                                    {suggestedSell > 0 && secSell !== suggestedSell && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setSmallerSections((prev) =>
+                                            prev.map((item) =>
+                                              item.id === sec.id ? { ...item, sellingPrice: String(suggestedSell) } : item
+                                            )
+                                          )
+                                        }
+                                        className="text-[9px] font-bold text-sky-600 hover:underline"
+                                      >
+                                        ↺ {suggestedSell.toLocaleString()}
+                                      </button>
+                                    )}
+                                  </div>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    value={sec.sellingPrice}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setSmallerSections((prev) =>
+                                        prev.map((item) => (item.id === sec.id ? { ...item, sellingPrice: val } : item))
+                                      );
+                                    }}
+                                    placeholder={suggestedSell > 0 ? String(suggestedSell) : 'e.g. 3500'}
+                                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                                <label className="flex items-center gap-1.5 font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={sec.isSellable !== false}
+                                    onChange={(e) => {
+                                      const checked = e.target.checked;
+                                      setSmallerSections((prev) =>
+                                        prev.map((item) => (item.id === sec.id ? { ...item, isSellable: checked } : item))
+                                      );
+                                    }}
+                                    className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                                  />
+                                  <span>Enable selling</span>
+                                </label>
+                                <span className="text-[10px] font-semibold text-slate-400">
+                                  1 {mainUnitName.trim() || 'Box'} = {formatQtyNumber(cumFromTop)} {pluralizeUnitName(sec.unitName.trim() || 'unit', cumFromTop)}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={sec.barcode}
+                                  onChange={(e) => {
+                                    const bc = e.target.value;
+                                    setSmallerSections((prev) =>
+                                      prev.map((item) => (item.id === sec.id ? { ...item, barcode: bc } : item))
+                                    );
+                                  }}
+                                  placeholder={`Optional barcode for ${sec.unitName || 'this section'}`}
+                                  className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-mono"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setUnitBarcodeScanTargetId(sec.id);
+                                    setIsAddProductBarcodeScannerOpen(true);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                                >
+                                  <Scan className="w-3.5 h-3.5" />
+                                  <span>Scan</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        <button
+                          type="button"
+                          onClick={handleAddCustomSellingUnit}
+                          className="w-full py-2 rounded-xl border border-dashed border-sky-300 dark:border-sky-800 text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/30 text-[11px] font-extrabold flex items-center justify-center gap-1 transition"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add Another Smaller Section</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Live Multi-Section Pricing & Profit Summary */}
+                  {previewData.isMulti && (
+                    <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 text-[11px] space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-extrabold text-emerald-800 dark:text-emerald-300 uppercase tracking-wider text-[10px]">
+                          All Selling Sections &amp; Profit
+                        </span>
+                        <span className="font-bold text-slate-600 dark:text-slate-300 text-[10px]">
+                          Stock: {formatQtyNumber(quantity)} {pluralizeUnitName(previewData.mainUnitName, quantity)}
+                        </span>
+                      </div>
+                      <div className="space-y-1">
+                        {previewData.levels.map((lvl, i) => (
+                          <div key={lvl.id} className="flex items-center justify-between gap-2 text-[10.5px]">
+                            <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
+                              {i + 1}. {lvl.unitName || `Section #${i + 1}`}
+                            </span>
+                            <span className="font-mono shrink-0 text-slate-600 dark:text-slate-300">
+                              Sell <strong className="text-sky-700 dark:text-sky-300">{currency} {lvl.sellingPrice.toLocaleString()}</strong>
+                              {' • '}Cost {currency} {lvl.autoCostRounded.toLocaleString()}
+                              {' • '}
+                              <strong className={lvl.profit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}>
+                                {lvl.profit >= 0 ? '+' : ''}{currency} {lvl.profit.toLocaleString()}
+                              </strong>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={allowProductNegativeStock}
+                      onChange={(e) => setAllowProductNegativeStock(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Allow negative stock sales for this item</span>
+                  </label>
+                </div>
+              );
+            })()}
           </div>
+
+          {/* OPTIONAL OPENING BATCH & EXPIRY (Only shown when adding initial stock) */}
+          {!editingProductId && quantity > 0 && (
+            <div className="pt-0.5">
+              {!showOpeningBatchFields ? (
+                <button
+                  type="button"
+                  onClick={() => setShowOpeningBatchFields(true)}
+                  className="w-full px-3 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-sky-400 text-left flex items-center justify-between text-xs font-bold text-slate-600 dark:text-slate-300 transition"
+                >
+                  <span>+ Add Opening Batch &amp; Expiry (Optional)</span>
+                  <span className="text-[11px] text-sky-600 dark:text-sky-400">Batch / Lot / Expiry →</span>
+                </button>
+              ) : (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2.5 animate-fadeIn">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      Opening Batch &amp; Expiry Details
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowOpeningBatchFields(false)}
+                      className="text-[11px] font-bold text-slate-500 hover:text-slate-700 dark:text-slate-400"
+                    >
+                      Hide
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-400 block mb-0.5">Batch / Lot #</label>
+                      <input
+                        type="text"
+                        value={initialBatchNumber}
+                        onChange={(e) => setInitialBatchNumber(e.target.value)}
+                        placeholder="Auto if empty"
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-400 block mb-0.5">Mfg Date (Optional)</label>
+                      <input
+                        type="date"
+                        value={initialMfgDate}
+                        onChange={(e) => setInitialMfgDate(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-400 block mb-0.5">Expiry Date</label>
+                      <input
+                        type="date"
+                        disabled={initialNoExpiry}
+                        value={initialNoExpiry ? '' : initialExpiryDate}
+                        onChange={(e) => setInitialExpiryDate(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold disabled:opacity-50"
+                      />
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={initialNoExpiry}
+                      onChange={(e) => {
+                        setInitialNoExpiry(e.target.checked);
+                        if (e.target.checked) setInitialExpiryDate('');
+                      }}
+                      className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                    />
+                    <span>Does not expire</span>
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* TAX PERCENT */}
           <div className="space-y-1">
@@ -7711,6 +8302,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </div>
 
 
+            <div className="flex items-center gap-1.5 shrink-0">
               {countEnabledWorkerPages(actorCtx.allowedPages) > 1 && (
                 <button
                   id="btn-worker-topbar-home"
@@ -7721,6 +8313,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   {t('home', business?.language)}
                 </button>
               )}
+              <button
+                id="btn-worker-topbar-logout"
+                type="button"
+                onClick={handleWorkerLogout}
+                disabled={isLoggingOutWorker}
+                title="Log Out"
+                aria-label="Log Out"
+                className="h-9 px-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-xs font-extrabold flex items-center gap-1.5 transition active:scale-95 cursor-pointer disabled:opacity-60"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>{isLoggingOutWorker ? 'Signing out...' : 'Log Out'}</span>
+              </button>
+            </div>
           </div>
         </div>
       ) : currentCategory === null ? (
@@ -8611,8 +9216,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     Stock: {formatInventoryStockLabel(prod, stockDisplayMode)}
                                   </span>
                                 </div>
-                                <span className="font-bold text-sky-600 dark:text-sky-400 font-mono">
-                                  {currency} {prod.sellingPrice.toLocaleString()} / {getProductBaseUnit(prod)}
+                                <span className="font-bold text-sky-600 dark:text-sky-400 font-mono text-right text-[11px] leading-tight">
+                                  {isMultiUnitProduct(prod)
+                                    ? [...getSellableUnits(prod)]
+                                        .sort((a, b) => b.conversionToBase - a.conversionToBase)
+                                        .map((u) => `${u.unitName}: ${currency} ${getUnitSellingPrice(prod, u).toLocaleString()}`)
+                                        .join(' • ')
+                                    : `${currency} ${prod.sellingPrice.toLocaleString()} / ${getProductBaseUnit(prod)}`}
                                 </span>
                               </button>
                             ))}
@@ -8965,7 +9575,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               id="input-sale-base-unit"
                               type="text"
                               value={saleBaseUnit}
-                              onChange={(e) => setSaleBaseUnit(e.target.value)}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSaleBaseUnit(val);
+                                setSaleUnitConfigs((prev) => recomputeSaleUnitConfigs(prev, { baseName: val }));
+                              }}
                               placeholder="pcs, bottle, kg"
                               className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white"
                             />
@@ -8984,6 +9598,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 const valStr = e.target.value;
                                 setSaleBaseSellingPrice(valStr);
                                 const sp = parseFloat(valStr) || 0;
+                                setSaleUnitConfigs((prev) => recomputeSaleUnitConfigs(prev, { baseSell: sp }));
                                 if ((!activeSaleUnit || activeSaleUnit.isBase) && saleQuantity > 0 && sp >= 0) {
                                   setSaleSoldPrice(String(roundCurrency(sp * saleQuantity)));
                                 }
@@ -8996,9 +9611,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                         {/* Purchase Unit & Conversion */}
                         <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 space-y-2">
-                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 block">
-                            Purchase Unit & Conversion
-                          </span>
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                              Main Purchase Unit &amp; Cost
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-semibold">
+                              Smaller unit costs auto-calculate
+                            </span>
+                          </div>
                           <div className="grid grid-cols-2 gap-2">
                             <div>
                               <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
@@ -9021,7 +9641,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 step="any"
                                 min="0.0001"
                                 value={salePurchaseConversion}
-                                onChange={(e) => setSalePurchaseConversion(e.target.value)}
+                                onChange={(e) => {
+                                  const valStr = e.target.value;
+                                  setSalePurchaseConversion(valStr);
+                                  const conv = parseFloat(valStr) || 1;
+                                  const pCost = parseFloat(salePurchaseUnitCost) || 0;
+                                  if (conv > 0 && pCost > 0) {
+                                    setSaleUnitConfigs((prev) =>
+                                      recomputeSaleUnitConfigs(prev, { costPerBase: roundCurrency(pCost / conv) })
+                                    );
+                                  }
+                                }}
                                 placeholder="e.g. 24"
                                 className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                               />
@@ -9036,23 +9666,33 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               step="any"
                               min="0"
                               value={salePurchaseUnitCost}
-                              onChange={(e) => setSalePurchaseUnitCost(e.target.value)}
+                              onChange={(e) => {
+                                const valStr = e.target.value;
+                                setSalePurchaseUnitCost(valStr);
+                                const pCost = parseFloat(valStr) || 0;
+                                const conv = parseFloat(salePurchaseConversion) || 1;
+                                if (conv > 0 && pCost >= 0) {
+                                  setSaleUnitConfigs((prev) =>
+                                    recomputeSaleUnitConfigs(prev, { costPerBase: roundCurrency(pCost / conv) })
+                                  );
+                                }
+                              }}
                               placeholder="Optional bulk cost"
                               className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                             />
                           </div>
                         </div>
 
-                        {/* Selling Units & Barcodes */}
+                        {/* Multi-Level Selling Units & Barcodes */}
                         <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
                           <div className="flex items-center justify-between">
                             <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400">
-                              Selling Units & Barcodes
+                              Multi-Level Units &amp; Barcodes
                             </span>
                             <button
                               type="button"
                               onClick={handleAddSaleSellingUnit}
-                              className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-[11px] font-extrabold flex items-center gap-1"
+                              className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 text-sky-700 dark:text-sky-300 text-[11px] font-extrabold flex items-center gap-1"
                             >
                               <Plus className="w-3 h-3" />
                               <span>Add Unit</span>
@@ -9068,107 +9708,204 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             </span>
                           </div>
 
-                          {saleUnitConfigs.map((uc, idx) => (
-                            <div
-                              key={uc.id}
-                              className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[10px] font-bold text-slate-400 uppercase">
-                                  Unit #{idx + 2}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => setSaleUnitConfigs((prev) => prev.filter((item) => item.id !== uc.id))}
-                                  className="text-rose-500 hover:text-rose-600 p-0.5"
-                                  title="Remove unit"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                              <div className="grid grid-cols-3 gap-1.5">
-                                <div>
-                                  <label className="text-[9.5px] font-bold text-slate-400 block">Unit Name</label>
+                          {saleUnitConfigs.map((uc, idx) => {
+                            const parentChoices = [
+                              { id: 'unit-base', label: saleBaseUnit.trim() || 'pcs' },
+                              ...saleUnitConfigs
+                                .filter((other) => other.id !== uc.id && (other.conversionToBase || 1) < (uc.conversionToBase || Infinity))
+                                .map((other) => ({ id: other.id, label: other.unitName.trim() || `Unit #${saleUnitConfigs.indexOf(other) + 2}` })),
+                            ];
+                            const selectedParentId = parentChoices.some((c) => c.id === uc.parentUnitId) ? uc.parentUnitId! : 'unit-base';
+                            const stepQtyVal = uc.parentUnitQty && uc.parentUnitQty > 0 ? uc.parentUnitQty : uc.conversionToBase;
+                            const baseCostEst = selectedProductForSale ? getCostPerBaseUnit(selectedProductForSale) : 0;
+                            const autoCost = uc.purchasePrice !== undefined ? uc.purchasePrice : roundCurrency(baseCostEst * (uc.conversionToBase || 1));
+
+                            return (
+                              <div
+                                key={uc.id}
+                                className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                      Unit #{idx + 2}
+                                    </span>
+                                    <span className="text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-400 truncate">
+                                      Auto Cost: {currency} {autoCost.toLocaleString()} (={formatQtyNumber(uc.conversionToBase)} {saleBaseUnit.trim() || 'pcs'})
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSaleUnitConfigs((prev) => recomputeSaleUnitConfigs(prev.filter((item) => item.id !== uc.id)))}
+                                    className="text-rose-500 hover:text-rose-600 p-0.5 shrink-0"
+                                    title="Remove unit"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-1.5">
+                                  <div>
+                                    <label className="text-[9.5px] font-bold text-slate-400 block">Unit Name</label>
+                                    <input
+                                      type="text"
+                                      value={uc.unitName}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setSaleUnitConfigs((prev) =>
+                                          prev.map((item) => (item.id === uc.id ? { ...item, unitName: val } : item))
+                                        );
+                                        if (uc.isPurchaseDefault) setSalePurchaseUnit(val);
+                                      }}
+                                      placeholder="Box / Blister"
+                                      className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="text-[9.5px] font-bold text-slate-400 block">Contains Qty</label>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0.0001"
+                                      value={stepQtyVal}
+                                      onChange={(e) => {
+                                        const qtyVal = parseFloat(e.target.value) || 0;
+                                        setSaleUnitConfigs((prev) =>
+                                          recomputeSaleUnitConfigs(
+                                            prev.map((item) =>
+                                              item.id === uc.id
+                                                ? {
+                                                    ...item,
+                                                    parentUnitId: selectedParentId,
+                                                    parentUnitQty: qtyVal,
+                                                    conversionToBase: selectedParentId === 'unit-base' ? qtyVal : item.conversionToBase,
+                                                  }
+                                                : item
+                                            )
+                                          )
+                                        );
+                                      }}
+                                      className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="text-[9.5px] font-bold text-slate-400 block">Next Smaller</label>
+                                    <select
+                                      value={selectedParentId}
+                                      onChange={(e) => {
+                                        const nextParent = e.target.value;
+                                        setSaleUnitConfigs((prev) =>
+                                          recomputeSaleUnitConfigs(
+                                            prev.map((item) =>
+                                              item.id === uc.id
+                                                ? { ...item, parentUnitId: nextParent, parentUnitQty: stepQtyVal > 0 ? stepQtyVal : 1 }
+                                                : item
+                                            )
+                                          )
+                                        );
+                                      }}
+                                      className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                                    >
+                                      {parentChoices.map((ch) => (
+                                        <option key={ch.id} value={ch.id}>
+                                          {ch.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="text-[9.5px] font-bold text-slate-400 block">
+                                      Sell ({currency})
+                                    </label>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0"
+                                      value={uc.sellingPrice}
+                                      onChange={(e) => {
+                                        const sp = parseFloat(e.target.value) || 0;
+                                        setSaleUnitConfigs((prev) =>
+                                          recomputeSaleUnitConfigs(
+                                            prev.map((item) =>
+                                              item.id === uc.id ? { ...item, sellingPrice: sp, isSellingPriceManual: true } : item
+                                            )
+                                          )
+                                        );
+                                        if (activeSaleUnit?.id === uc.id && saleQuantity > 0) {
+                                          setSaleSoldPrice(String(roundCurrency(sp * saleQuantity)));
+                                        }
+                                      }}
+                                      className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                                    />
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-3 text-[10.5px]">
+                                  <label className="flex items-center gap-1.5 font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={uc.isSellable !== false}
+                                      onChange={(e) => {
+                                        const checked = e.target.checked;
+                                        setSaleUnitConfigs((prev) =>
+                                          prev.map((item) => (item.id === uc.id ? { ...item, isSellable: checked } : item))
+                                        );
+                                      }}
+                                      className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                                    />
+                                    <span>Enable selling</span>
+                                  </label>
+                                  <label className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(uc.isPurchaseDefault)}
+                                      onChange={(e) => {
+                                        const checked = e.target.checked;
+                                        setSaleUnitConfigs((prev) =>
+                                          prev.map((item) =>
+                                            item.id === uc.id
+                                              ? { ...item, isPurchaseDefault: checked }
+                                              : checked
+                                              ? { ...item, isPurchaseDefault: false }
+                                              : item
+                                          )
+                                        );
+                                        if (checked && uc.unitName.trim()) {
+                                          setSalePurchaseUnit(uc.unitName.trim());
+                                          setSalePurchaseConversion(String(uc.conversionToBase));
+                                        }
+                                      }}
+                                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                                    />
+                                    <span>Main Purchase Unit</span>
+                                  </label>
+                                </div>
+                                <div className="flex items-center gap-1.5">
                                   <input
                                     type="text"
-                                    value={uc.unitName}
+                                    value={uc.barcode || ''}
                                     onChange={(e) => {
-                                      const val = e.target.value;
+                                      const bc = e.target.value;
                                       setSaleUnitConfigs((prev) =>
-                                        prev.map((item) => (item.id === uc.id ? { ...item, unitName: val } : item))
+                                        prev.map((item) => (item.id === uc.id ? { ...item, barcode: bc } : item))
                                       );
                                     }}
-                                    placeholder="Box / Crate"
-                                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                                    placeholder={`Optional barcode for ${uc.unitName || 'unit'}`}
+                                    className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-mono"
                                   />
-                                </div>
-                                <div>
-                                  <label className="text-[9.5px] font-bold text-slate-400 block">
-                                    = {saleBaseUnit.trim() || 'base'}
-                                  </label>
-                                  <input
-                                    type="number"
-                                    step="any"
-                                    min="0.0001"
-                                    value={uc.conversionToBase}
-                                    onChange={(e) => {
-                                      const conv = parseFloat(e.target.value) || 0;
-                                      setSaleUnitConfigs((prev) =>
-                                        prev.map((item) => (item.id === uc.id ? { ...item, conversionToBase: conv } : item))
-                                      );
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSaleUnitBarcodeScanTargetId(uc.id);
+                                      setIsSaleBarcodeScannerOpen(true);
                                     }}
-                                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
-                                  />
-                                </div>
-                                <div>
-                                  <label className="text-[9.5px] font-bold text-slate-400 block">
-                                    Sell ({currency})
-                                  </label>
-                                  <input
-                                    type="number"
-                                    step="any"
-                                    min="0"
-                                    value={uc.sellingPrice}
-                                    onChange={(e) => {
-                                      const sp = parseFloat(e.target.value) || 0;
-                                      setSaleUnitConfigs((prev) =>
-                                        prev.map((item) => (item.id === uc.id ? { ...item, sellingPrice: sp } : item))
-                                      );
-                                      if (activeSaleUnit?.id === uc.id && saleQuantity > 0) {
-                                        setSaleSoldPrice(String(roundCurrency(sp * saleQuantity)));
-                                      }
-                                    }}
-                                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
-                                  />
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                                  >
+                                    <Scan className="w-3.5 h-3.5" />
+                                    <span>Scan</span>
+                                  </button>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="text"
-                                  value={uc.barcode || ''}
-                                  onChange={(e) => {
-                                    const bc = e.target.value;
-                                    setSaleUnitConfigs((prev) =>
-                                      prev.map((item) => (item.id === uc.id ? { ...item, barcode: bc } : item))
-                                    );
-                                  }}
-                                  placeholder={`Optional barcode for ${uc.unitName || 'unit'}`}
-                                  className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-mono"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSaleUnitBarcodeScanTargetId(uc.id);
-                                    setIsSaleBarcodeScannerOpen(true);
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold flex items-center gap-1 shrink-0"
-                                >
-                                  <Scan className="w-3.5 h-3.5" />
-                                  <span>Scan</span>
-                                </button>
-                              </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
 
                         {selectedProductForSale && (
@@ -9188,29 +9925,63 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                   {/* Quantity Sold, Selling Unit Selector & Stock Balance Tracker */}
                   {(() => {
-                    const sellableUnits = saleSellableUnits;
+                    const warnDays = appSettings.expiryWarningDays ?? 90;
+                    const critDays = appSettings.expiryCriticalDays ?? 30;
+                    const sellableUnits = saleSellableUnits.filter((u) => u.isSellable !== false);
+                    const displayedSellUnits = [...(sellableUnits.length > 0 ? sellableUnits : saleSellableUnits)].sort(
+                      (a, b) => b.conversionToBase - a.conversionToBase
+                    );
                     const saleConv = activeSaleUnit?.conversionToBase && activeSaleUnit.conversionToBase > 0 ? activeSaleUnit.conversionToBase : 1;
                     const saleUnitName = activeSaleUnit?.unitName || (selectedProductForSale ? getProductBaseUnit(selectedProductForSale) : saleBaseUnit.trim() || 'unit');
                     const deductedBase = toBaseUnits(saleQuantity, saleConv);
                     const unitSellingPrice = getActiveSaleUnitPrice(activeSaleUnit);
                     const costPerBase = selectedProductForSale ? getCostPerBaseUnit(selectedProductForSale) : 0;
                     const expectedTotal = roundCurrency(unitSellingPrice * saleQuantity);
-                    const projectedBalance = selectedProductForSale
-                      ? roundStockQty(selectedProductForSale.quantity - deductedBase)
+                    const saleBatches = selectedProductForSale && Array.isArray(selectedProductForSale.batches)
+                      ? selectedProductForSale.batches.filter((b) => roundStockQty(b.remainingQuantityBase || 0) > 0)
+                      : [];
+                    const hasBatches = Boolean(selectedProductForSale && Array.isArray(selectedProductForSale.batches) && selectedProductForSale.batches.length > 0);
+                    const unexpiredAvail = selectedProductForSale
+                      ? (hasBatches ? getUnexpiredAvailableStockBase(selectedProductForSale, warnDays, critDays) : roundStockQty(selectedProductForSale.quantity || 0))
                       : 0;
-                    const estimatedProfit = roundCurrency((parseFloat(saleSoldPrice) || expectedTotal) - costPerBase * deductedBase);
+                    const expiredBase = selectedProductForSale && hasBatches
+                      ? getExpiredStockBase(selectedProductForSale, warnDays, critDays)
+                      : 0;
+                    const projectedBalance = selectedProductForSale
+                      ? roundStockQty(unexpiredAvail - deductedBase)
+                      : 0;
+                    const effectiveTotalEntered = parseFloat(saleSoldPrice);
+                    const actualRevenue = Number.isFinite(effectiveTotalEntered) && effectiveTotalEntered >= 0 ? effectiveTotalEntered : expectedTotal;
+                    const fefoPreview =
+                      selectedProductForSale && hasBatches && deductedBase > 0
+                        ? allocateStockFEFO(
+                            selectedProductForSale,
+                            deductedBase,
+                            roundCurrency(actualRevenue / deductedBase),
+                            saleSelectedBatchId || undefined
+                          )
+                        : null;
+                    const fefoAllocBase = fefoPreview ? fefoPreview.allocations.reduce((s, a) => s + a.quantityBase, 0) : 0;
+                    const fefoCostTotal = fefoPreview ? roundCurrency(fefoPreview.allocations.reduce((s, a) => s + a.totalCost, 0)) : 0;
+                    const effectiveTotalCost =
+                      hasBatches && fefoPreview && fefoPreview.allocations.length > 0
+                        ? roundCurrency(fefoCostTotal + Math.max(0, deductedBase - fefoAllocBase) * costPerBase)
+                        : roundCurrency(costPerBase * deductedBase);
+                    const estimatedProfit = roundCurrency(actualRevenue - effectiveTotalCost);
 
                     return (
                       <>
-                        {sellableUnits.length > 1 && (
+                        {displayedSellUnits.length > 1 && (
                           <div className="space-y-1.5">
                             <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
                               Selling Unit
                             </label>
                             <div className="flex flex-wrap gap-1.5">
-                              {sellableUnits.map((u) => {
+                              {displayedSellUnits.map((u) => {
                                 const isActive = activeSaleUnit?.id === u.id;
                                 const uPrice = getActiveSaleUnitPrice(u);
+                                const uCost = roundCurrency(costPerBase * u.conversionToBase);
+                                const uProfit = roundCurrency(uPrice - uCost);
                                 return (
                                   <button
                                     key={u.id}
@@ -9231,10 +10002,68 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     <span className={`font-mono text-[10px] ${isActive ? 'text-white' : 'text-sky-600 dark:text-sky-400'}`}>
                                       • {currency} {uPrice.toLocaleString()}
                                     </span>
+                                    {uCost > 0 && (
+                                      <span className={`text-[9.5px] font-bold ${isActive ? 'text-emerald-100' : uProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                                        ({uProfit >= 0 ? '+' : ''}{uProfit.toLocaleString()})
+                                      </span>
+                                    )}
                                   </button>
                                 );
                               })}
                             </div>
+                          </div>
+                        )}
+
+                        {selectedProductForSale && saleBatches.length > 0 && (
+                          <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-[10px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                                Batch Selection (FEFO Auto)
+                              </label>
+                              {expiredBase > 0 && (
+                                <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                                  {formatQtyNumber(expiredBase)} {getProductBaseUnit(selectedProductForSale)} expired &amp; blocked
+                                </span>
+                              )}
+                            </div>
+                            <select
+                              aria-label="Select Stock Batch"
+                              value={saleSelectedBatchId}
+                              onChange={(e) => setSaleSelectedBatchId(e.target.value)}
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                            >
+                              <option value="">Automatic FEFO (Earliest Expiry First)</option>
+                              {[...saleBatches]
+                                .sort((a, b) => {
+                                  if (!a.expiryDate) return 1;
+                                  if (!b.expiryDate) return -1;
+                                  return a.expiryDate.localeCompare(b.expiryDate);
+                                })
+                                .map((b) => {
+                                  const st = calculateBatchExpiryStatus(b.expiryDate, warnDays, critDays);
+                                  const isExp = st === 'Expired';
+                                  return (
+                                    <option key={b.id} value={b.id} disabled={isExp}>
+                                      Batch #{b.batchNumber} • {formatQtyNumber(b.remainingQuantityBase)} {getProductBaseUnit(selectedProductForSale)} • Exp: {b.expiryDate || 'No Expiry'} {isExp ? '(EXPIRED - BLOCKED)' : `(${st})`}
+                                    </option>
+                                  );
+                                })}
+                            </select>
+                            {fefoPreview && fefoPreview.allocations.length > 0 && (
+                              <div className="text-[10px] text-slate-600 dark:text-slate-300 flex flex-wrap gap-1.5">
+                                <span className="font-bold text-emerald-700 dark:text-emerald-400">Allocating:</span>
+                                {fefoPreview.allocations.map((a) => (
+                                  <span key={a.batchId} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono">
+                                    #{a.batchNumber}: {formatQtyNumber(a.quantityBase)} ({currency} {a.unitCost.toLocaleString()}/u)
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {fefoPreview?.error && (
+                              <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                                {fefoPreview.error}
+                              </div>
+                            )}
                           </div>
                         )}
 
@@ -9303,38 +10132,48 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             <div className="p-3 rounded-2xl bg-gradient-to-br from-sky-50/70 to-slate-50 dark:from-slate-800/80 dark:to-slate-800/40 border border-sky-100 dark:border-slate-700 space-y-2 mt-2">
                               <div className="flex items-center justify-between text-xs">
                                 <span className="font-extrabold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px]">
-                                  Stock Balance & Conversion
+                                  Stock Balance &amp; Conversion
                                 </span>
                                 {projectedBalance >= 0 ? (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
                                     <CheckCircle2 className="w-3 h-3" />
-                                    {projectedBalance === 0 ? 'All Stock Sold' : 'Stock Available'}
+                                    {projectedBalance === 0 ? 'All Unexpired Sold' : 'Usable Stock Ready'}
                                   </span>
                                 ) : (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
                                     <AlertTriangle className="w-3 h-3" />
-                                    Exceeds Stock
+                                    Exceeds Unexpired Stock
                                   </span>
                                 )}
                               </div>
 
-                              {/* 3 Step Visual: In Stock -> Selling -> Remaining Balance */}
+                              {/* 3 Step Visual: Unexpired Stock -> Selling -> Remaining Balance */}
                               <div className="grid grid-cols-3 gap-2 text-center">
                                 <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xs">
                                   <span className="text-[10px] uppercase font-bold text-slate-400 block">
-                                    In Stock
+                                    {expiredBase > 0 ? 'Usable Stock' : 'In Stock'}
                                   </span>
                                   <span className="text-xs font-extrabold text-slate-800 dark:text-white leading-tight block mt-0.5">
-                                    {formatQtyNumber(selectedProductForSale.quantity)} {getProductBaseUnit(selectedProductForSale)}
+                                    {formatInventoryStockLabel(selectedProductForSale, 'breakdown', unexpiredAvail)}
                                   </span>
+                                  {isMultiUnitProduct(selectedProductForSale) && unexpiredAvail > 0 && (
+                                    <span className="text-[9.5px] font-semibold text-slate-400 block mt-0.5">
+                                      ({formatQtyNumber(unexpiredAvail)} {pluralizeUnitName(getProductBaseUnit(selectedProductForSale), unexpiredAvail)})
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="p-2 rounded-xl bg-sky-500/10 border border-sky-200 dark:border-sky-800 shadow-2xs">
                                   <span className="text-[10px] uppercase font-bold text-sky-700 dark:text-sky-300 block">
                                     Selling Now
                                   </span>
                                   <span className="text-xs font-extrabold text-sky-600 dark:text-sky-400 leading-tight block mt-0.5">
-                                    -{formatQtyNumber(deductedBase)} {getProductBaseUnit(selectedProductForSale)}
+                                    -{formatQtyNumber(saleQuantity)} {pluralizeUnitName(saleUnitName, saleQuantity)}
                                   </span>
+                                  {saleConv > 1 && (
+                                    <span className="text-[9.5px] font-semibold text-sky-600/80 dark:text-sky-300/80 block mt-0.5">
+                                      (-{formatQtyNumber(deductedBase)} {pluralizeUnitName(getProductBaseUnit(selectedProductForSale), deductedBase)})
+                                    </span>
+                                  )}
                                 </div>
                                 <div
                                   className={`p-2 rounded-xl border shadow-2xs ${
@@ -9359,6 +10198,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   >
                                     {formatInventoryStockLabel(selectedProductForSale, 'breakdown', projectedBalance)}
                                   </span>
+                                  {isMultiUnitProduct(selectedProductForSale) && projectedBalance > 0 && (
+                                    <span className="text-[9.5px] font-semibold text-emerald-700/75 dark:text-emerald-300/80 block mt-0.5">
+                                      ({formatQtyNumber(projectedBalance)} {pluralizeUnitName(getProductBaseUnit(selectedProductForSale), projectedBalance)})
+                                    </span>
+                                  )}
                                 </div>
                               </div>
 
@@ -9377,10 +10221,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     {expectedTotal.toLocaleString()}
                                   </span>
                                 </div>
-                                {costPerBase > 0 && (
+                                {effectiveTotalCost > 0 && (
                                   <div className="flex justify-between items-center">
-                                    <span className="text-slate-500">Estimated Profit:</span>
+                                    <span className="text-slate-500">
+                                      {hasBatches ? 'Batch COGS / Profit:' : 'Cost / Profit:'}
+                                    </span>
                                     <span className={`font-bold ${estimatedProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>
+                                      {currency} {effectiveTotalCost.toLocaleString()} cost •{' '}
                                       {estimatedProfit >= 0 ? '+' : ''}{currency} {estimatedProfit.toLocaleString()}
                                     </span>
                                   </div>
@@ -10072,6 +10919,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        setReceivePickerSearch('');
+                        setShowReceivePickerModal(true);
+                      }}
+                      className="px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition bg-indigo-600 hover:bg-indigo-700 text-white"
+                      title="Receive stock / purchase batch into existing product"
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                      <span>Receive Stock</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
                         setShowProductCategoryForm(!showProductCategoryForm);
                         setShowAddProductInline(false);
                       }}
@@ -10431,7 +11291,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 {/* Bottom-Left: Stock Status Indicator */}
                                 <div className="absolute bottom-2 left-2 right-2 z-10">
                                   <span
-                                    className={`text-[9.5px] font-extrabold px-2 py-0.5 rounded-full shadow-xs backdrop-blur-xs inline-flex items-center gap-1 max-w-full ${
+                                    className={`text-[9.5px] font-extrabold px-2 py-0.5 rounded-xl shadow-xs backdrop-blur-xs inline-flex items-start gap-1 max-w-full leading-tight ${
                                       prod.quantity <= 0
                                         ? 'bg-rose-500/90 text-white'
                                         : isLowStock
@@ -10439,10 +11299,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                         : 'bg-emerald-600/90 text-white'
                                     }`}
                                   >
-                                    <span className="text-[8px] shrink-0">
+                                    <span className="text-[8px] shrink-0 mt-0.5">
                                       {prod.quantity <= 0 ? '🔴' : isLowStock ? '🟠' : '🟢'}
                                     </span>
-                                    <span className="truncate">
+                                    <span className="break-words">
                                       {prod.quantity === 0
                                         ? 'Out of Stock'
                                         : formatInventoryStockLabel(prod, stockDisplayMode)}
@@ -10466,7 +11326,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     {prod.name}
                                   </h4>
 
-                                  {/* Size & Color tags */}
+                                  {/* Size & Color tags + Batch Status */}
                                   <div className="flex items-center gap-1 flex-wrap mt-1">
                                     {prod.sizes && prod.sizes.length > 0 && (
                                       <span className="text-[9px] px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 truncate max-w-[80px]">
@@ -10478,29 +11338,103 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                         {prod.color}
                                       </span>
                                     )}
+                                    {(() => {
+                                      const bSum = getProductBatchSummary(
+                                        prod,
+                                        appSettings.expiryWarningDays ?? 90,
+                                        appSettings.expiryCriticalDays ?? 30
+                                      );
+                                      if (bSum.totalBatches === 0) return null;
+                                      const badgeCls =
+                                        bSum.worstStatus === 'Expired'
+                                          ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300'
+                                          : bSum.worstStatus === 'Critical'
+                                          ? 'bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300'
+                                          : bSum.worstStatus === 'Expiring Soon'
+                                          ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300'
+                                          : 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300';
+                                      return (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingBatchId(null);
+                                            setBatchesModalProductId(prod.id);
+                                          }}
+                                          className={`text-[9px] px-1.5 py-0.2 rounded font-extrabold inline-flex items-center gap-1 ${badgeCls}`}
+                                        >
+                                          <Layers className="w-2.5 h-2.5" />
+                                          <span>
+                                            {bSum.activeBatches || bSum.totalBatches} {bSum.activeBatches === 1 ? 'Batch' : 'Batches'}
+                                            {bSum.worstStatus && bSum.worstStatus !== 'No Expiry' ? ` • ${bSum.worstStatus}` : ''}
+                                          </span>
+                                        </button>
+                                      );
+                                    })()}
                                   </div>
                                 </div>
 
                                 {/* Price Section */}
-                                <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80">
-                                  <div className="font-mono font-black text-xs sm:text-sm text-sky-600 dark:text-sky-400 truncate">
-                                    {currency} {prod.sellingPrice.toLocaleString()} <span className="text-[9px] font-sans text-slate-400">/ {getProductBaseUnit(prod)}</span>
-                                  </div>
-                                  {isMultiUnitProduct(prod) && (
-                                    <div className="text-[9px] text-emerald-700 dark:text-emerald-400 font-semibold truncate">
-                                      {getSellableUnits(prod)
-                                        .filter((u) => !u.isBase)
-                                        .slice(0, 2)
-                                        .map((u) => `${u.unitName}: ${u.sellingPrice.toLocaleString()}`)
-                                        .join(' • ')}
-                                    </div>
+                                <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80 space-y-1">
+                                  {isMultiUnitProduct(prod) ? (
+                                    (() => {
+                                      const descUnits = [...getSellableUnits(prod)].sort(
+                                        (a, b) => b.conversionToBase - a.conversionToBase
+                                      );
+                                      const topUnit = descUnits[0];
+                                      const topCost = topUnit ? getUnitCost(prod, topUnit) : getCostPerBaseUnit(prod);
+                                      return (
+                                        <>
+                                          <div className="space-y-0.5">
+                                            {descUnits.map((u, idx) => {
+                                              const uSell = getUnitSellingPrice(prod, u);
+                                              const uCost = getUnitCost(prod, u);
+                                              const uProfit = roundCurrency(uSell - uCost);
+                                              return (
+                                                <div
+                                                  key={u.id}
+                                                  className={`flex items-center justify-between gap-1 text-[10px] leading-tight ${
+                                                    idx === 0
+                                                      ? 'font-black text-sky-600 dark:text-sky-400'
+                                                      : 'font-bold text-slate-700 dark:text-slate-200'
+                                                  }`}
+                                                >
+                                                  <span className="truncate">{u.unitName}</span>
+                                                  <span className="font-mono shrink-0">
+                                                    {currency} {uSell.toLocaleString()}
+                                                    {uCost > 0 && (
+                                                      <span
+                                                        className={`ml-1 font-sans text-[8.5px] ${
+                                                          uProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
+                                                        }`}
+                                                      >
+                                                        ({uProfit >= 0 ? '+' : ''}{uProfit.toLocaleString()})
+                                                      </span>
+                                                    )}
+                                                  </span>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                          <div className="flex items-center justify-between text-[9px] text-slate-400 pt-0.5">
+                                            <span>Cost / {topUnit?.unitName || normalizeProductUnits(prod).purchaseUnit}:</span>
+                                            <span className="font-mono font-semibold">{currency} {topCost.toLocaleString()}</span>
+                                          </div>
+                                        </>
+                                      );
+                                    })()
+                                  ) : (
+                                    <>
+                                      <div className="font-mono font-black text-xs sm:text-sm text-sky-600 dark:text-sky-400 truncate">
+                                        {currency} {prod.sellingPrice.toLocaleString()} <span className="text-[9px] font-sans text-slate-400">/ {getProductBaseUnit(prod)}</span>
+                                      </div>
+                                      <div className="flex items-center justify-between text-[9px] text-slate-400">
+                                        <span>Cost: {getCostPerBaseUnit(prod).toLocaleString()}</span>
+                                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                                          +{roundCurrency(prod.sellingPrice - getCostPerBaseUnit(prod)).toLocaleString()}
+                                        </span>
+                                      </div>
+                                    </>
                                   )}
-                                  <div className="flex items-center justify-between text-[9px] text-slate-400">
-                                    <span>Cost: {getCostPerBaseUnit(prod).toLocaleString()}</span>
-                                    <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                                      +{(prod.sellingPrice - getCostPerBaseUnit(prod)).toLocaleString()}
-                                    </span>
-                                  </div>
                                 </div>
 
                                 {/* Action Row */}
@@ -10528,6 +11462,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   </div>
 
                                   <div className="flex items-center gap-0.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingBatchId(null);
+                                        setBatchesModalProductId(prod.id);
+                                      }}
+                                      className="p-1 text-slate-400 hover:text-indigo-600 transition rounded"
+                                      title="View & Manage Batches / Expiry"
+                                    >
+                                      <Layers className="w-3 h-3" />
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => openAdjustModal(prod)}
@@ -10623,6 +11568,28 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                         Multi-Unit
                                       </span>
                                     )}
+                                    {(() => {
+                                      const bSum = getProductBatchSummary(
+                                        prod,
+                                        appSettings.expiryWarningDays ?? 90,
+                                        appSettings.expiryCriticalDays ?? 30
+                                      );
+                                      if (bSum.totalBatches === 0) return null;
+                                      const badgeCls =
+                                        bSum.worstStatus === 'Expired'
+                                          ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300'
+                                          : bSum.worstStatus === 'Critical'
+                                          ? 'bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300'
+                                          : bSum.worstStatus === 'Expiring Soon'
+                                          ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300'
+                                          : 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300';
+                                      return (
+                                        <span className={`text-[9px] px-1.5 py-0.2 rounded font-extrabold shrink-0 ${badgeCls}`}>
+                                          {bSum.activeBatches || bSum.totalBatches} {bSum.activeBatches === 1 ? 'Batch' : 'Batches'}
+                                          {bSum.worstStatus && bSum.worstStatus !== 'No Expiry' ? ` • ${bSum.worstStatus}` : ''}
+                                        </span>
+                                      );
+                                    })()}
                                     {prod.sizes && prod.sizes.length > 0 && (
                                       <span className="text-[9px] text-slate-400 font-medium shrink-0 truncate max-w-[65px]">
                                         ({prod.sizes.join(',')})
@@ -10635,34 +11602,64 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     )}
                                   </div>
 
-                                  {/* Row 2: Price details in one compact line */}
-                                  <div className="flex items-center gap-2 text-[10.5px] mt-0.5 flex-wrap">
-                                    <span className="font-extrabold text-sky-600 dark:text-sky-400 font-mono">
-                                      {currency} {prod.sellingPrice.toLocaleString()} / {getProductBaseUnit(prod)}
-                                    </span>
-                                    <span className="text-slate-400 text-[9.5px]">
-                                      Cost: {getCostPerBaseUnit(prod).toLocaleString()}
-                                    </span>
-                                    <span className="font-semibold text-emerald-600 dark:text-emerald-400 text-[9.5px]">
-                                      +{(prod.sellingPrice - getCostPerBaseUnit(prod)).toLocaleString()}
-                                    </span>
-                                    {isMultiUnitProduct(prod) && (
-                                      <span className="text-[9.5px] text-emerald-700 dark:text-emerald-400 font-semibold">
-                                        ({getSellableUnits(prod)
-                                          .filter((u) => !u.isBase)
-                                          .slice(0, 2)
-                                          .map((u) => `${u.unitName}: ${u.sellingPrice.toLocaleString()}`)
-                                          .join(' • ')})
+                                  {/* Row 2: Price details across all configured sections */}
+                                  {isMultiUnitProduct(prod) ? (
+                                    (() => {
+                                      const descUnits = [...getSellableUnits(prod)].sort(
+                                        (a, b) => b.conversionToBase - a.conversionToBase
+                                      );
+                                      const topUnit = descUnits[0];
+                                      const topCost = topUnit ? getUnitCost(prod, topUnit) : getCostPerBaseUnit(prod);
+                                      return (
+                                        <div className="flex items-center gap-1.5 text-[10px] mt-1 flex-wrap">
+                                          {descUnits.map((u, idx) => {
+                                            const uSell = getUnitSellingPrice(prod, u);
+                                            const uCost = getUnitCost(prod, u);
+                                            const uProfit = roundCurrency(uSell - uCost);
+                                            return (
+                                              <span
+                                                key={u.id}
+                                                className={`px-1.5 py-0.5 rounded-md font-mono font-bold border ${
+                                                  idx === 0
+                                                    ? 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300'
+                                                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                                                }`}
+                                              >
+                                                <span className="font-sans">{u.unitName}:</span> {currency} {uSell.toLocaleString()}
+                                                {uCost > 0 && (
+                                                  <span className={`ml-1 font-sans text-[9px] ${uProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                                                    ({uProfit >= 0 ? '+' : ''}{uProfit.toLocaleString()})
+                                                  </span>
+                                                )}
+                                              </span>
+                                            );
+                                          })}
+                                          <span className="text-slate-400 text-[9.5px]">
+                                            Cost/{topUnit?.unitName || normalizeProductUnits(prod).purchaseUnit}: {currency} {topCost.toLocaleString()}
+                                          </span>
+                                        </div>
+                                      );
+                                    })()
+                                  ) : (
+                                    <div className="flex items-center gap-2 text-[10.5px] mt-0.5 flex-wrap">
+                                      <span className="font-extrabold text-sky-600 dark:text-sky-400 font-mono">
+                                        {currency} {prod.sellingPrice.toLocaleString()} / {getProductBaseUnit(prod)}
                                       </span>
-                                    )}
-                                  </div>
+                                      <span className="text-slate-400 text-[9.5px]">
+                                        Cost: {getCostPerBaseUnit(prod).toLocaleString()}
+                                      </span>
+                                      <span className="font-semibold text-emerald-600 dark:text-emerald-400 text-[9.5px]">
+                                        +{roundCurrency(prod.sellingPrice - getCostPerBaseUnit(prod)).toLocaleString()}
+                                      </span>
+                                    </div>
+                                  )}
                                 </div>
                               </div>
 
                               {/* Stock Status Badge */}
-                              <div className="shrink-0 flex flex-col items-end gap-1 max-w-[44%]">
+                              <div className="shrink-0 flex flex-col items-end gap-1 max-w-[46%]">
                                 <span
-                                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full inline-flex items-center gap-1 text-right ${
+                                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-xl inline-flex items-start gap-1 text-right leading-tight ${
                                     prod.quantity <= 0
                                       ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
                                       : isLowStock
@@ -10670,17 +11667,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                       : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                                   }`}
                                 >
-                                  <span className="text-[8px] shrink-0">
+                                  <span className="text-[8px] shrink-0 mt-0.5">
                                     {prod.quantity <= 0 ? '🔴' : isLowStock ? '🟠' : '🟢'}
                                   </span>
-                                  <span>{prod.quantity === 0 ? 'Out' : formatInventoryStockLabel(prod, stockDisplayMode)}</span>
+                                  <span className="break-words">{prod.quantity === 0 ? 'Out' : formatInventoryStockLabel(prod, stockDisplayMode)}</span>
                                 </span>
                               </div>
                             </div>
 
                             {/* Bottom Row: Quick Actions Bar */}
                             <div className="flex items-center justify-between pt-1.5 mt-1.5 border-t border-slate-100 dark:border-slate-800/80">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 <button
                                   type="button"
                                   onClick={() => openRestockModal(prod)}
@@ -10698,6 +11695,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 >
                                   <Tag className="w-2.5 h-2.5" />
                                   <span>Sell</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingBatchId(null);
+                                    setBatchesModalProductId(prod.id);
+                                  }}
+                                  className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 font-bold transition flex items-center gap-1 text-[10px]"
+                                  title="View & Manage Batches"
+                                >
+                                  <Layers className="w-2.5 h-2.5" />
+                                  <span>Batches</span>
                                 </button>
 
                                 <button
@@ -12747,6 +13757,98 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               </div>
             )}
 
+            {/* Low Stock & Reorder Suggestions (Counts only Unexpired Usable Stock) */}
+            {(() => {
+              const warnDays = appSettings.expiryWarningDays ?? 90;
+              const critDays = appSettings.expiryCriticalDays ?? 30;
+              const activeNames = new Set(
+                shoppingList.filter((i) => !i.checked).map((i) => i.name.trim().toLowerCase())
+              );
+              const suggestions = products
+                .map((p) => {
+                  const hasBatches = Array.isArray(p.batches) && p.batches.length > 0;
+                  const unexpiredBase = hasBatches
+                    ? getUnexpiredAvailableStockBase(p, warnDays, critDays)
+                    : roundStockQty(p.quantity || 0);
+                  const expiredBase = hasBatches ? getExpiredStockBase(p, warnDays, critDays) : 0;
+                  return { product: p, unexpiredBase, expiredBase };
+                })
+                .filter((row) => row.unexpiredBase <= 5 && !activeNames.has(row.product.name.trim().toLowerCase()))
+                .sort((a, b) => a.unexpiredBase - b.unexpiredBase)
+                .slice(0, 12);
+
+              if (suggestions.length === 0) return null;
+
+              return (
+                <div className="bg-amber-50/70 dark:bg-amber-950/20 rounded-2xl p-3.5 border border-amber-200 dark:border-amber-800/60 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <div>
+                        <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-900 dark:text-amber-200">
+                          Low Unexpired Stock Suggestions ({suggestions.length})
+                        </h4>
+                        <p className="text-[10px] text-amber-700 dark:text-amber-300">
+                          Expired stock is excluded so urgent reorders are never hidden.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-0.5">
+                    {suggestions.map(({ product: prod, unexpiredBase, expiredBase }) => {
+                      const norm = normalizeProductUnits(prod);
+                      const purchUnit =
+                        norm.unitConfigs.find((u) => u.isPurchaseDefault) || norm.unitConfigs[0];
+                      const purchCost = getUnitCost(prod, purchUnit);
+                      return (
+                        <div
+                          key={prod.id}
+                          className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-900/50 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                              {prod.name}
+                            </div>
+                            <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                              Usable:{' '}
+                              <span className={unexpiredBase <= 0 ? 'text-rose-600 font-bold' : 'text-amber-600 font-bold'}>
+                                {formatInventoryStockLabel(prod, 'both', unexpiredBase)}
+                              </span>
+                            </div>
+                            {expiredBase > 0 && (
+                              <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                                Excl. {formatQtyNumber(expiredBase)} {norm.baseUnit} expired
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              StorageService.addShoppingListItem({
+                                name: prod.name,
+                                quantity: `1 ${purchUnit.unitName}`,
+                                estimatedPrice: purchCost > 0 ? purchCost : undefined,
+                                estimatedCost: purchCost > 0 ? purchCost : undefined,
+                                notes:
+                                  expiredBase > 0
+                                    ? `Reorder (${formatQtyNumber(unexpiredBase)} usable, ${formatQtyNumber(expiredBase)} expired)`
+                                    : `Reorder (${formatQtyNumber(unexpiredBase)} ${norm.baseUnit} left)`,
+                              });
+                              refreshData();
+                              showToast(`Added "${prod.name}" (${purchUnit.unitName}) to reorder list!`);
+                            }}
+                            className="shrink-0 px-2.5 py-1.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-[10px] font-extrabold transition flex items-center gap-1"
+                          >
+                            <Plus className="w-3 h-3" /> Reorder
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Collapsible Create Category Form */}
             {showCategoryForm && (
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-lg border border-sky-100 dark:border-slate-800 animate-fadeIn space-y-3">
@@ -14082,6 +15184,332 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </table>
               </div>
             </div>
+
+            {/* INVENTORY VALUATION, BATCH PROFIT & EXPIRY RISK REPORT */}
+            {!isSchoolMode && !isTransportMode && !isServicesMode && (
+              <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-lg border border-sky-100 dark:border-slate-800 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
+                      <Boxes className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="font-extrabold text-xs uppercase tracking-wider text-slate-800 dark:text-white">
+                        Inventory Valuation, Batch Profit &amp; Expiry Risk
+                      </h4>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                        Stock asset valuation, unit margins, batch COGS &amp; expiry risk exposure
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-[10px] font-bold">
+                    {[
+                      { id: 'products', label: 'By Product' },
+                      { id: 'units', label: 'By Unit' },
+                      { id: 'batches', label: 'Batch Profit' },
+                      { id: 'purchases', label: `Purchases (${stockPurchases.length})` },
+                      { id: 'expiry', label: `Expiry (${inventoryReportData.expiringBatches.length})` },
+                    ].map((tabItem) => (
+                      <button
+                        key={tabItem.id}
+                        type="button"
+                        onClick={() => setReportInventorySubView(tabItem.id as typeof reportInventorySubView)}
+                        className={`px-2.5 py-1 rounded-lg transition ${
+                          reportInventorySubView === tabItem.id
+                            ? 'bg-white dark:bg-slate-700 text-sky-600 dark:text-sky-300 shadow-xs'
+                            : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {tabItem.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Top 4 Inventory KPI Cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Stock Cost Value</span>
+                    <span className="text-sm font-black font-mono text-slate-900 dark:text-white mt-0.5 block">
+                      {currency} {stockAnalytics.totalCostValue.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-2xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-100 dark:border-sky-900/50">
+                    <span className="text-[10px] font-bold uppercase text-sky-600 dark:text-sky-400 block">Retail Value</span>
+                    <span className="text-sm font-black font-mono text-sky-700 dark:text-sky-300 mt-0.5 block">
+                      {currency} {stockAnalytics.totalRetailValue.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900/50">
+                    <span className="text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-400 block">Potential Profit</span>
+                    <span className="text-sm font-black font-mono text-emerald-700 dark:text-emerald-300 mt-0.5 block">
+                      {currency} {stockAnalytics.potentialProfit.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-2xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/50">
+                    <span className="text-[10px] font-bold uppercase text-rose-600 dark:text-rose-400 block">Expiry Risk Value</span>
+                    <span className="text-sm font-black font-mono text-rose-700 dark:text-rose-300 mt-0.5 block">
+                      {currency} {inventoryReportData.expiryValueAtRisk.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Sub-view 1: Stock Valuation by Product */}
+                {reportInventorySubView === 'products' && (
+                  <div className="overflow-x-auto max-h-72 overflow-y-auto no-scrollbar">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-100 dark:border-slate-800 text-[10px] font-bold uppercase text-slate-400">
+                          <th className="pb-2 pr-2">Product</th>
+                          <th className="pb-2 px-2 text-right">Stock</th>
+                          <th className="pb-2 px-2 text-right">Cost Value</th>
+                          <th className="pb-2 px-2 text-right">Retail Value</th>
+                          <th className="pb-2 pl-2 text-right">Est. Profit</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                        {yearFilteredProducts.slice(0, 60).map((prod) => {
+                          const val = getProductStockValuation(prod);
+                          return (
+                            <tr key={prod.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                              <td className="py-2 pr-2 font-bold text-slate-800 dark:text-slate-200">{prod.name}</td>
+                              <td className="py-2 px-2 text-right text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                {formatInventoryStockLabel(prod, 'breakdown')}
+                              </td>
+                              <td className="py-2 px-2 text-right font-mono text-slate-700 dark:text-slate-300">
+                                {currency} {val.totalCostValue.toLocaleString()}
+                              </td>
+                              <td className="py-2 px-2 text-right font-mono text-sky-600 dark:text-sky-400 font-bold">
+                                {currency} {val.totalRetailValue.toLocaleString()}
+                              </td>
+                              <td className="py-2 pl-2 text-right font-mono text-emerald-600 dark:text-emerald-400 font-extrabold">
+                                {currency} {val.potentialProfit.toLocaleString()}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {yearFilteredProducts.length === 0 && (
+                          <tr>
+                            <td colSpan={5} className="py-4 text-center text-slate-400 italic">No inventory products recorded.</td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Sub-view 2: Multi-Unit Pricing & Margins */}
+                {reportInventorySubView === 'units' && (
+                  <div className="overflow-x-auto max-h-72 overflow-y-auto no-scrollbar">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-100 dark:border-slate-800 text-[10px] font-bold uppercase text-slate-400">
+                          <th className="pb-2 pr-2">Product / Unit</th>
+                          <th className="pb-2 px-2 text-right">Conv.</th>
+                          <th className="pb-2 px-2 text-right">Auto Cost</th>
+                          <th className="pb-2 px-2 text-right">Sell Price</th>
+                          <th className="pb-2 pl-2 text-right">Unit Profit</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                        {yearFilteredProducts.flatMap((prod) => {
+                          const norm = normalizeProductUnits(prod);
+                          return norm.unitConfigs.map((u) => {
+                            const uCost = getUnitCost(prod, u);
+                            const uSell = getUnitSellingPrice(prod, u);
+                            const uProfit = roundCurrency(uSell - uCost);
+                            return (
+                              <tr key={`${prod.id}-${u.id}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                <td className="py-2 pr-2 font-bold text-slate-800 dark:text-slate-200">
+                                  {prod.name}{' '}
+                                  <span className="text-[10px] font-extrabold text-sky-600 dark:text-sky-400">({u.unitName})</span>
+                                </td>
+                                <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-300">
+                                  {formatQtyNumber(u.conversionToBase)} {norm.baseUnit}
+                                </td>
+                                <td className="py-2 px-2 text-right font-mono text-slate-700 dark:text-slate-300">
+                                  {currency} {uCost.toLocaleString()}
+                                </td>
+                                <td className="py-2 px-2 text-right font-mono font-bold text-sky-600 dark:text-sky-400">
+                                  {currency} {uSell.toLocaleString()}
+                                </td>
+                                <td className={`py-2 pl-2 text-right font-mono font-extrabold ${uProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>
+                                  {uProfit >= 0 ? '+' : ''}{currency} {uProfit.toLocaleString()}
+                                </td>
+                              </tr>
+                            );
+                          });
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Sub-view 3: Batch-Accurate Sales & Profit */}
+                {reportInventorySubView === 'batches' && (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Period Revenue</span>
+                        <span className="text-xs font-black font-mono text-slate-800 dark:text-white">
+                          {currency} {inventoryReportData.totalSalesRevenue.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Batch COGS</span>
+                        <span className="text-xs font-black font-mono text-amber-600 dark:text-amber-400">
+                          {currency} {inventoryReportData.totalSalesCogs.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30">
+                        <span className="text-[10px] uppercase font-bold text-emerald-600 dark:text-emerald-400 block">Net Gross Profit</span>
+                        <span className="text-xs font-black font-mono text-emerald-700 dark:text-emerald-300">
+                          {currency} {inventoryReportData.totalSalesProfit.toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto max-h-60 overflow-y-auto no-scrollbar">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-100 dark:border-slate-800 text-[10px] font-bold uppercase text-slate-400">
+                            <th className="pb-2 pr-2">Sale / Batches</th>
+                            <th className="pb-2 px-2 text-right">Qty</th>
+                            <th className="pb-2 px-2 text-right">Revenue</th>
+                            <th className="pb-2 pl-2 text-right">Profit</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                          {periodSales.slice(0, 40).map((s) => (
+                            <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                              <td className="py-2 pr-2">
+                                <span className="font-bold text-slate-800 dark:text-slate-200 block">{s.productName}</span>
+                                {Array.isArray(s.batchAllocations) && s.batchAllocations.length > 0 && (
+                                  <span className="text-[10px] font-mono text-sky-600 dark:text-sky-400">
+                                    FEFO: {s.batchAllocations.map((a) => `#${a.batchNumber} (${formatQtyNumber(a.quantityBase)})`).join(', ')}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-300">
+                                {formatQtyNumber(s.quantity)} {s.unitName || ''}
+                              </td>
+                              <td className="py-2 px-2 text-right font-mono font-bold text-slate-800 dark:text-white">
+                                {currency} {s.totalPrice.toLocaleString()}
+                              </td>
+                              <td className={`py-2 pl-2 text-right font-mono font-extrabold ${s.profit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>
+                                {s.profit >= 0 ? '+' : ''}{currency} {s.profit.toLocaleString()}
+                              </td>
+                            </tr>
+                          ))}
+                          {periodSales.length === 0 && (
+                            <tr>
+                              <td colSpan={4} className="py-4 text-center text-slate-400 italic">No sales in selected period.</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* Sub-view 4: Recent Stock Purchases */}
+                {reportInventorySubView === 'purchases' && (
+                  <div className="overflow-x-auto max-h-72 overflow-y-auto no-scrollbar">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-100 dark:border-slate-800 text-[10px] font-bold uppercase text-slate-400">
+                          <th className="pb-2 pr-2">Date / Product</th>
+                          <th className="pb-2 px-2 text-right">Qty</th>
+                          <th className="pb-2 px-2 text-right">Unit Cost</th>
+                          <th className="pb-2 px-2">Batch / Exp</th>
+                          <th className="pb-2 pl-2 text-right">Total Cost</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                        {stockPurchases.slice(0, 50).map((pur) => (
+                          <tr key={pur.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="py-2 pr-2">
+                              <span className="font-bold text-slate-800 dark:text-slate-200 block">{pur.productName}</span>
+                              <span className="text-[10px] text-slate-400">
+                                {pur.date} {pur.supplierName ? `• ${pur.supplierName}` : ''}
+                              </span>
+                            </td>
+                            <td className="py-2 px-2 text-right font-mono text-slate-700 dark:text-slate-300">
+                              {formatQtyNumber(pur.quantityInUnit)} {pur.unitName}
+                            </td>
+                            <td className="py-2 px-2 text-right font-mono text-slate-700 dark:text-slate-300">
+                              {currency} {pur.unitCost.toLocaleString()}
+                            </td>
+                            <td className="py-2 px-2 text-[10px] font-mono text-slate-600 dark:text-slate-300">
+                              {pur.batchNumber || '-'} {pur.expiryDate ? `• ${pur.expiryDate}` : ''}
+                            </td>
+                            <td className="py-2 pl-2 text-right font-mono font-extrabold text-sky-600 dark:text-sky-400">
+                              {currency} {pur.totalCost.toLocaleString()}
+                            </td>
+                          </tr>
+                        ))}
+                        {stockPurchases.length === 0 && (
+                          <tr>
+                            <td colSpan={5} className="py-4 text-center text-slate-400 italic">No stock purchases logged yet.</td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Sub-view 5: Expired & Expiring Batches */}
+                {reportInventorySubView === 'expiry' && (
+                  <div className="overflow-x-auto max-h-72 overflow-y-auto no-scrollbar">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-100 dark:border-slate-800 text-[10px] font-bold uppercase text-slate-400">
+                          <th className="pb-2 pr-2">Medicine / Batch</th>
+                          <th className="pb-2 px-2 text-right">Remaining</th>
+                          <th className="pb-2 px-2">Expiry</th>
+                          <th className="pb-2 pl-2 text-right">Cost at Risk</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                        {inventoryReportData.expiringBatches.map(({ productId, productName, baseUnit, batch, status, daysLeft, valueAtCost }) => (
+                          <tr key={`${productId}-${batch.id}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="py-2 pr-2">
+                              <span className="font-bold text-slate-800 dark:text-slate-200 block">{productName}</span>
+                              <span className="text-[10px] font-mono text-slate-400">Batch #{batch.batchNumber}</span>
+                            </td>
+                            <td className="py-2 px-2 text-right font-mono text-slate-700 dark:text-slate-300">
+                              {formatQtyNumber(batch.remainingQuantityBase)} {baseUnit}
+                            </td>
+                            <td className="py-2 px-2">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                                  status === 'Expired'
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                    : status === 'Critical'
+                                    ? 'bg-orange-100 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300'
+                                    : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                }`}
+                              >
+                                {batch.expiryDate} ({daysLeft !== null ? (daysLeft < 0 ? `${Math.abs(daysLeft)}d ago` : `${daysLeft}d left`) : status})
+                              </span>
+                            </td>
+                            <td className="py-2 pl-2 text-right font-mono font-extrabold text-rose-600 dark:text-rose-400">
+                              {currency} {valueAtCost.toLocaleString()}
+                            </td>
+                          </tr>
+                        ))}
+                        {inventoryReportData.expiringBatches.length === 0 && (
+                          <tr>
+                            <td colSpan={4} className="py-4 text-center text-emerald-600 font-semibold">
+                              All stocked batches have safe expiry dates!
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
 
               </>
             )}
@@ -17233,6 +18661,72 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
               </div>
 
+              {/* Purchase Date, Batch / Lot #, Manufacturing & Expiry Dates */}
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
+                      Purchase Date
+                    </label>
+                    <input
+                      type="date"
+                      value={restockPurchaseDate}
+                      onChange={(e) => setRestockPurchaseDate(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
+                      Batch / Lot #
+                    </label>
+                    <input
+                      type="text"
+                      value={restockBatchNumber}
+                      onChange={(e) => setRestockBatchNumber(e.target.value)}
+                      placeholder="Auto-generated if empty"
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
+                      Mfg Date (Optional)
+                    </label>
+                    <input
+                      type="date"
+                      value={restockMfgDate}
+                      onChange={(e) => setRestockMfgDate(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
+                      Expiry Date
+                    </label>
+                    <input
+                      type="date"
+                      disabled={restockNoExpiry}
+                      value={restockNoExpiry ? '' : restockExpiryDate}
+                      onChange={(e) => setRestockExpiryDate(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={restockNoExpiry}
+                    onChange={(e) => {
+                      setRestockNoExpiry(e.target.checked);
+                      if (e.target.checked) setRestockExpiryDate('');
+                    }}
+                    className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                  />
+                  <span>Does not expire</span>
+                </label>
+              </div>
+
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
                   <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
@@ -17327,12 +18821,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </span>
                 </div>
                 {unitCostNum > 0 && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Total Purchase Cost:</span>
-                    <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
-                      {currency} {roundCurrency(unitCostNum * restockQtyInput).toLocaleString()}
-                    </span>
-                  </div>
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Calculated Cost / {norm.baseUnit}:</span>
+                      <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                        {currency} {roundCurrency(unitCostNum / (chosenUnit.conversionToBase || 1)).toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Total Purchase Cost:</span>
+                      <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                        {currency} {roundCurrency(unitCostNum * restockQtyInput).toLocaleString()}
+                      </span>
+                    </div>
+                  </>
                 )}
               </div>
 
@@ -17351,6 +18853,365 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 >
                   Confirm Purchase
                 </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* RECEIVE STOCK PRODUCT PICKER MODAL */}
+      {showReceivePickerModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full max-h-[85vh] flex flex-col shadow-2xl border border-indigo-100 dark:border-slate-800 overflow-hidden">
+            <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-indigo-50/50 dark:bg-slate-800/50">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center">
+                  <Truck className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-sm text-slate-900 dark:text-white">
+                    Receive Stock / Purchase Batch
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Select an existing product to add stock without creating duplicates
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReceivePickerModal(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={receivePickerSearch}
+                  onChange={(e) => setReceivePickerSearch(e.target.value)}
+                  placeholder="Search product by name, SKU or barcode..."
+                  autoFocus
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                />
+              </div>
+            </div>
+            <div className="overflow-y-auto p-3 space-y-1.5 flex-1">
+              {products
+                .filter((p) => {
+                  const q = receivePickerSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    p.name.toLowerCase().includes(q) ||
+                    p.itemId.toLowerCase().includes(q) ||
+                    (p.barcode && p.barcode.toLowerCase().includes(q))
+                  );
+                })
+                .map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setShowReceivePickerModal(false);
+                      openRestockModal(p);
+                    }}
+                    className="w-full text-left p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-indigo-50 dark:hover:bg-slate-800 border border-slate-200/70 dark:border-slate-700 flex items-center justify-between gap-2 transition"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">{p.name}</div>
+                      <div className="text-[10.5px] text-slate-500">
+                        #{p.itemId} • Current: {formatInventoryStockLabel(p, 'both')}
+                      </div>
+                    </div>
+                    <span className="px-2 py-1 rounded-lg bg-indigo-600 text-white text-[10px] font-extrabold shrink-0">
+                      Receive →
+                    </span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PRODUCT BATCHES & EXPIRY MANAGEMENT MODAL */}
+      {batchesModalProductId && (() => {
+        const modalProd = products.find((p) => p.id === batchesModalProductId);
+        if (!modalProd) return null;
+        const warnDays = appSettings.expiryWarningDays ?? 90;
+        const critDays = appSettings.expiryCriticalDays ?? 30;
+        const baseU = getProductBaseUnit(modalProd);
+        const batchesList = [...(Array.isArray(modalProd.batches) ? modalProd.batches : [])].sort((a, b) => {
+          if ((a.remainingQuantityBase > 0) !== (b.remainingQuantityBase > 0)) {
+            return a.remainingQuantityBase > 0 ? -1 : 1;
+          }
+          if (!a.expiryDate) return 1;
+          if (!b.expiryDate) return -1;
+          return a.expiryDate.localeCompare(b.expiryDate);
+        });
+
+        const startEditBatchRow = (b: StockBatch) => {
+          setEditingBatchId(b.id);
+          setEditBatchNumber(b.batchNumber || '');
+          setEditBatchMfgDate(b.manufacturingDate || '');
+          setEditBatchExpiryDate(b.expiryDate || '');
+          setEditBatchNoExpiry(!b.expiryDate);
+          setEditBatchUnitCost(String(b.unitCost ?? modalProd.costPrice ?? 0));
+          setEditBatchSupplierName(b.supplierName || '');
+          setEditBatchNotes(b.notes || '');
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/60">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                    <Layers className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
+                      {modalProd.name} — Batches &amp; Expiry
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Total: {formatInventoryStockLabel(modalProd, 'both')} • Unexpired: {formatQtyNumber(getUnexpiredAvailableStockBase(modalProd, warnDays, critDays))} {baseU}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBatchesModalProductId(null);
+                      openRestockModal(modalProd);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-extrabold flex items-center gap-1"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>New Batch</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingBatchId(null);
+                      setBatchesModalProductId(null);
+                    }}
+                    className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-4 overflow-y-auto space-y-2.5 flex-1">
+                {batchesList.length === 0 ? (
+                  <div className="py-10 text-center space-y-2">
+                    <Layers className="w-8 h-8 text-slate-300 mx-auto" />
+                    <p className="text-xs font-bold text-slate-600 dark:text-slate-300">No tracked batches yet</p>
+                    <p className="text-[11px] text-slate-400">Receive stock to create a tracked batch with expiry and cost history.</p>
+                  </div>
+                ) : (
+                  batchesList.map((b) => {
+                    const st = calculateBatchExpiryStatus(b.expiryDate, warnDays, critDays);
+                    const daysLeft = getDaysUntilExpiry(b.expiryDate);
+                    const isExpired = st === 'Expired';
+                    const isEditing = editingBatchId === b.id;
+                    const statusStyle =
+                      st === 'Expired'
+                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
+                        : st === 'Critical'
+                        ? 'bg-orange-100 text-orange-700 dark:bg-orange-950/70 dark:text-orange-300'
+                        : st === 'Expiring Soon'
+                        ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300'
+                        : st === 'No Expiry'
+                        ? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300';
+
+                    return (
+                      <div
+                        key={b.id}
+                        className={`p-3 rounded-2xl border space-y-2 ${
+                          b.remainingQuantityBase <= 0
+                            ? 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/70 dark:border-slate-800 opacity-75'
+                            : isExpired
+                            ? 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-200 dark:border-rose-900/60'
+                            : 'bg-white dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                                Batch #{b.batchNumber}
+                              </span>
+                              <span className={`text-[9.5px] font-extrabold px-2 py-0.5 rounded-full ${statusStyle}`}>
+                                {st}
+                                {daysLeft !== null && (daysLeft < 0 ? ` (${Math.abs(daysLeft)}d ago)` : ` (${daysLeft}d)`)}
+                              </span>
+                              {b.needsReview && (
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                  Needs Review
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              Remaining: <strong className="text-slate-800 dark:text-slate-200">{formatQtyNumber(b.remainingQuantityBase)}</strong> / {formatQtyNumber(b.originalQuantityBase)} {baseU}
+                              {' • '}Cost: {currency} {Number(b.unitCost ?? 0).toLocaleString()}/{baseU}
+                            </div>
+                            <div className="text-[10.5px] text-slate-400">
+                              {b.purchaseDate ? `Purchased: ${b.purchaseDate}` : ''}
+                              {b.expiryDate ? ` • Exp: ${b.expiryDate}` : ' • No Expiry'}
+                              {b.supplierName ? ` • ${b.supplierName}` : ''}
+                            </div>
+                          </div>
+                          {!isEditing && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => startEditBatchRow(b)}
+                                className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200"
+                              >
+                                Edit
+                              </button>
+                              {isExpired && b.remainingQuantityBase > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    showConfirm(
+                                      'Write Off Expired Stock',
+                                      `Write off ${formatQtyNumber(b.remainingQuantityBase)} expired ${baseU} from Batch #${b.batchNumber}?`,
+                                      () => {
+                                        const res = StorageService.writeOffExpiredBatch(modalProd.id, b.id, 'Expired batch write-off');
+                                        if (res.success) {
+                                          refreshData();
+                                          showToast(`Batch #${b.batchNumber} written off.`);
+                                        } else {
+                                          showToast('Could not write off batch');
+                                        }
+                                      }
+                                    );
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-extrabold"
+                                >
+                                  Write Off
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {isEditing && (
+                          <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="text-[9.5px] font-bold text-slate-400 block">Batch #</label>
+                                <input
+                                  type="text"
+                                  value={editBatchNumber}
+                                  onChange={(e) => setEditBatchNumber(e.target.value)}
+                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[9.5px] font-bold text-slate-400 block">Cost / {baseU}</label>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  value={editBatchUnitCost}
+                                  onChange={(e) => setEditBatchUnitCost(e.target.value)}
+                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                                />
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="text-[9.5px] font-bold text-slate-400 block">Mfg Date</label>
+                                <input
+                                  type="date"
+                                  value={editBatchMfgDate}
+                                  onChange={(e) => setEditBatchMfgDate(e.target.value)}
+                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[9.5px] font-bold text-slate-400 block">Expiry Date</label>
+                                <input
+                                  type="date"
+                                  disabled={editBatchNoExpiry}
+                                  value={editBatchNoExpiry ? '' : editBatchExpiryDate}
+                                  onChange={(e) => setEditBatchExpiryDate(e.target.value)}
+                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs disabled:opacity-50"
+                                />
+                              </div>
+                            </div>
+                            <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editBatchNoExpiry}
+                                onChange={(e) => {
+                                  setEditBatchNoExpiry(e.target.checked);
+                                  if (e.target.checked) setEditBatchExpiryDate('');
+                                }}
+                                className="rounded border-slate-300 text-sky-600"
+                              />
+                              <span>Does not expire</span>
+                            </label>
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={editBatchSupplierName}
+                                onChange={(e) => setEditBatchSupplierName(e.target.value)}
+                                placeholder="Supplier (optional)"
+                                className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                              />
+                              <input
+                                type="text"
+                                value={editBatchNotes}
+                                onChange={(e) => setEditBatchNotes(e.target.value)}
+                                placeholder="Notes"
+                                className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                              />
+                            </div>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingBatchId(null)}
+                                className="flex-1 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const ok = StorageService.updateProductBatch(modalProd.id, b.id, {
+                                    batchNumber: editBatchNumber.trim() || b.batchNumber,
+                                    manufacturingDate: editBatchMfgDate.trim() || undefined,
+                                    expiryDate: editBatchNoExpiry ? undefined : (editBatchExpiryDate.trim() || undefined),
+                                    unitCost: Math.max(0, parseFloat(editBatchUnitCost) || 0),
+                                    supplierName: editBatchSupplierName.trim() || undefined,
+                                    notes: editBatchNotes.trim() || undefined,
+                                  });
+                                  if (ok) {
+                                    setEditingBatchId(null);
+                                    refreshData();
+                                    showToast('Batch updated!');
+                                  } else {
+                                    showToast('Could not update batch');
+                                  }
+                                }}
+                                className="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold"
+                              >
+                                Save Batch
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
           </div>
@@ -17443,7 +19304,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                     <div className="text-right shrink-0">
                       <span className="font-extrabold text-xs text-sky-600 dark:text-sky-400 block font-mono">
-                        {currency} {product.sellingPrice?.toLocaleString() || 0} / {getProductBaseUnit(product)}
+                        {isMultiUnitProduct(product)
+                          ? [...getSellableUnits(product)]
+                              .sort((a, b) => b.conversionToBase - a.conversionToBase)
+                              .map((u) => `${u.unitName}: ${currency} ${getUnitSellingPrice(product, u).toLocaleString()}`)
+                              .join(' • ')
+                          : `${currency} ${product.sellingPrice?.toLocaleString() || 0} / ${getProductBaseUnit(product)}`}
                       </span>
                       <span className="text-[10px] text-slate-400 font-semibold">Select →</span>
                     </div>
@@ -17504,21 +19370,47 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
       {/* QUICK SELL MODAL */}
       {sellModalProduct && (() => {
-        const units = getSellableUnits(sellModalProduct);
+        const warnDays = appSettings.expiryWarningDays ?? 90;
+        const critDays = appSettings.expiryCriticalDays ?? 30;
+        const units = [...getSellableUnits(sellModalProduct)].sort(
+          (a, b) => b.conversionToBase - a.conversionToBase
+        );
         const chosenUnit = units.find((u) => u.id === sellUnitId) || getDefaultSellingUnit(sellModalProduct);
         const baseUnitName = getProductBaseUnit(sellModalProduct);
         const deductedBase = toBaseUnits(sellQtyInput > 0 ? sellQtyInput : 0, chosenUnit.conversionToBase);
-        const remBase = roundStockQty(sellModalProduct.quantity - deductedBase);
+        const hasBatches = Array.isArray(sellModalProduct.batches) && sellModalProduct.batches.length > 0;
+        const activeBatches = hasBatches
+          ? sellModalProduct.batches!.filter((b) => roundStockQty(b.remainingQuantityBase || 0) > 0)
+          : [];
+        const unexpiredAvail = hasBatches
+          ? getUnexpiredAvailableStockBase(sellModalProduct, warnDays, critDays)
+          : roundStockQty(sellModalProduct.quantity || 0);
+        const remBase = roundStockQty(unexpiredAvail - deductedBase);
         const unitSellPrice = getUnitSellingPrice(sellModalProduct, chosenUnit);
         const totalNum = parseFloat(sellTotalPriceInput);
         const effectiveTotal = Number.isFinite(totalNum) && totalNum >= 0 ? totalNum : roundCurrency(unitSellPrice * sellQtyInput);
         const costBase = getCostPerBaseUnit(sellModalProduct);
-        const estProfit = roundCurrency(effectiveTotal - deductedBase * costBase);
+        const fefoPreview =
+          hasBatches && deductedBase > 0
+            ? allocateStockFEFO(
+                sellModalProduct,
+                deductedBase,
+                roundCurrency(effectiveTotal / deductedBase),
+                sellModalSelectedBatchId || undefined
+              )
+            : null;
+        const fefoAllocBase = fefoPreview ? fefoPreview.allocations.reduce((s, a) => s + a.quantityBase, 0) : 0;
+        const fefoCost = fefoPreview ? roundCurrency(fefoPreview.allocations.reduce((s, a) => s + a.totalCost, 0)) : 0;
+        const effectiveCost =
+          hasBatches && fefoPreview && fefoPreview.allocations.length > 0
+            ? roundCurrency(fefoCost + Math.max(0, deductedBase - fefoAllocBase) * costBase)
+            : roundCurrency(deductedBase * costBase);
+        const estProfit = roundCurrency(effectiveTotal - effectiveCost);
         const allowNeg = Boolean(allowNegativeInventory || sellModalProduct.allowNegativeStock);
 
         return (
           <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
-            <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-md w-full space-y-4 shadow-2xl border border-slate-200 dark:border-slate-800 animate-scaleUp">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-md w-full space-y-4 shadow-2xl border border-slate-200 dark:border-slate-800 animate-scaleUp max-h-[92vh] overflow-y-auto">
               <div className="flex items-center justify-between">
                 <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
                   Sell Product
@@ -17537,7 +19429,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   {sellModalProduct.name}
                 </div>
                 <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  In Stock: {formatInventoryStockLabel(sellModalProduct, 'both')}
+                  Usable Stock: {formatInventoryStockLabel(sellModalProduct, 'both', unexpiredAvail)}
                 </div>
               </div>
 
@@ -17549,25 +19441,71 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <div className="flex flex-wrap gap-1.5">
                     {units.map((u) => {
                       const active = chosenUnit.id === u.id;
+                      const uSell = getUnitSellingPrice(sellModalProduct, u);
+                      const uCost = roundCurrency(costBase * u.conversionToBase);
+                      const uProfit = roundCurrency(uSell - uCost);
                       return (
                         <button
                           key={u.id}
                           type="button"
                           onClick={() => {
                             setSellUnitId(u.id);
-                            setSellTotalPriceInput(String(roundCurrency(getUnitSellingPrice(sellModalProduct, u) * sellQtyInput)));
+                            setSellTotalPriceInput(String(roundCurrency(uSell * sellQtyInput)));
                           }}
-                          className={`px-2.5 py-1.5 rounded-xl text-xs font-extrabold border transition ${
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-extrabold border transition flex items-center gap-1 ${
                             active
                               ? 'bg-emerald-600 text-white border-emerald-600'
-                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
                           }`}
                         >
-                          {u.unitName} • {currency} {u.sellingPrice.toLocaleString()}
+                          <span>{u.unitName}</span>
+                          <span>• {currency} {uSell.toLocaleString()}</span>
+                          {uCost > 0 && (
+                            <span className={`text-[10px] ${active ? 'text-emerald-100' : uProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                              ({uProfit >= 0 ? '+' : ''}{uProfit.toLocaleString()})
+                            </span>
+                          )}
                         </button>
                       );
                     })}
                   </div>
+                </div>
+              )}
+
+              {activeBatches.length > 0 && (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    Batch Selection (FEFO Auto)
+                  </label>
+                  <select
+                    aria-label="Quick Sell Batch"
+                    value={sellModalSelectedBatchId}
+                    onChange={(e) => setSellModalSelectedBatchId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-xs text-slate-800 dark:text-white"
+                  >
+                    <option value="">Automatic FEFO (Earliest Expiry First)</option>
+                    {[...activeBatches]
+                      .sort((a, b) => (!a.expiryDate ? 1 : !b.expiryDate ? -1 : a.expiryDate.localeCompare(b.expiryDate)))
+                      .map((b) => {
+                        const st = calculateBatchExpiryStatus(b.expiryDate, warnDays, critDays);
+                        const isExp = st === 'Expired';
+                        return (
+                          <option key={b.id} value={b.id} disabled={isExp}>
+                            #{b.batchNumber} • {formatQtyNumber(b.remainingQuantityBase)} {baseUnitName} • Exp: {b.expiryDate || 'No Expiry'} {isExp ? '(EXPIRED - BLOCKED)' : `(${st})`}
+                          </option>
+                        );
+                      })}
+                  </select>
+                  {fefoPreview && fefoPreview.allocations.length > 0 && (
+                    <div className="text-[10px] text-emerald-700 dark:text-emerald-400 font-mono">
+                      Auto Batch: {fefoPreview.allocations.map((a) => `#${a.batchNumber} (${formatQtyNumber(a.quantityBase)})`).join(', ')}
+                    </div>
+                  )}
+                  {fefoPreview?.error && (
+                    <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                      {fefoPreview.error}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -17633,20 +19571,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 <div className="flex justify-between">
                   <span className="text-slate-500">Deducting:</span>
                   <span className="font-bold text-sky-600 dark:text-sky-400">
-                    -{formatQtyNumber(deductedBase)} {baseUnitName}
+                    -{formatQtyNumber(sellQtyInput)} {pluralizeUnitName(chosenUnit.unitName, sellQtyInput)}
+                    {chosenUnit.conversionToBase > 1 ? ` (-${formatQtyNumber(deductedBase)} ${pluralizeUnitName(baseUnitName, deductedBase)})` : ''}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Remaining Stock:</span>
+                  <span className="text-slate-500">Remaining Usable Stock:</span>
                   <span className={`font-extrabold ${remBase < 0 && !allowNeg ? 'text-rose-600' : 'text-emerald-600 dark:text-emerald-400'}`}>
                     {formatInventoryStockLabel(sellModalProduct, 'both', remBase)}
                   </span>
                 </div>
-                {costBase > 0 && (
+                {effectiveCost > 0 && (
                   <div className="flex justify-between">
-                    <span className="text-slate-500">Estimated Profit:</span>
+                    <span className="text-slate-500">{hasBatches ? 'Batch COGS / Profit:' : 'Cost / Profit:'}</span>
                     <span className={`font-bold ${estProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                      {estProfit >= 0 ? '+' : ''}{currency} {estProfit.toLocaleString()}
+                      {currency} {effectiveCost.toLocaleString()} cost • {estProfit >= 0 ? '+' : ''}{currency} {estProfit.toLocaleString()}
                     </span>
                   </div>
                 )}
@@ -18128,11 +20067,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         }}
         onScanResult={(result) => {
           if (unitBarcodeScanTargetId) {
-            setUnitConfigs((prev) =>
+            setSmallerSections((prev) =>
               prev.map((u) => (u.id === unitBarcodeScanTargetId ? { ...u, barcode: result.scannedCode } : u))
             );
             setUnitBarcodeScanTargetId(null);
-            showToast(`Barcode ${result.scannedCode} assigned to unit.`);
+            showToast(`Barcode ${result.scannedCode} assigned to section.`);
             setIsAddProductBarcodeScannerOpen(false);
             return;
           }

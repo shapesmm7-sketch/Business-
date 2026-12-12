@@ -91,9 +91,22 @@ export const Header: React.FC<HeaderProps> = ({
     StorageService.getAppLockConfig()
   );
 
+  const [isLoggingOutWorker, setIsLoggingOutWorker] = useState(false);
+
   const handleOpenAuthModal = () => {
     setAuthModalNotice(null);
     setIsAuthModalOpen(true);
+  };
+
+  const handleWorkerDirectSignOut = async () => {
+    if (isLoggingOutWorker) return;
+    setIsLoggingOutWorker(true);
+    setIsMenuOpen(false);
+    try {
+      await BrivuAuthService.signOut();
+    } finally {
+      setIsLoggingOutWorker(false);
+    }
   };
 
   useEffect(() => {
@@ -374,6 +387,21 @@ export const Header: React.FC<HeaderProps> = ({
                 {authUser ? 'Account' : 'Sign In'}
               </span>
             </button>
+
+            {isWorkerSession && (
+              <button
+                id="btn-header-worker-logout"
+                type="button"
+                onClick={handleWorkerDirectSignOut}
+                disabled={isLoggingOutWorker}
+                aria-label="Log Out"
+                title="Log Out"
+                className="h-10 px-2.5 sm:px-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 flex items-center justify-center gap-1.5 text-xs font-extrabold transition active:scale-95 cursor-pointer disabled:opacity-60"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+                <span>{isLoggingOutWorker ? '...' : 'Log Out'}</span>
+              </button>
+            )}
 
             {/* Quick Upgrade Button in Header Bar (Owner only) */}
             {!isWorkerSession && (
@@ -951,7 +979,20 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
 
             {/* Menu Footer */}
-            {!isWorkerSession && (
+            {isWorkerSession ? (
+              <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200/80 dark:border-slate-800">
+                <button
+                  id="btn-menu-worker-logout"
+                  type="button"
+                  onClick={handleWorkerDirectSignOut}
+                  disabled={isLoggingOutWorker}
+                  className="w-full py-2.5 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 flex items-center justify-center gap-2 text-xs font-extrabold transition cursor-pointer disabled:opacity-60"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>{isLoggingOutWorker ? 'Signing Out...' : 'Log Out'}</span>
+                </button>
+              </div>
+            ) : (
               <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                 <button
                   id="btn-menu-home"

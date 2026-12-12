@@ -1398,10 +1398,13 @@ export function App() {
       stopSessionMonitor = BrivuAuthService.startSessionMonitor();
     }
 
+    const wasWorkerSessionRef = { current: Boolean(BrivuAuthService.getCurrentUser()?.isWorkerSession) };
+
     const handleUserUpdatedSync = (e?: Event) => {
       refreshData();
       const detail = (e as CustomEvent<any>)?.detail;
       if (detail?.isWorkerSession) {
+        wasWorkerSessionRef.current = true;
         const ctx = StorageService.getActiveActorContext();
         if (countEnabledWorkerPages(ctx.allowedPages) > 1) {
           setActiveScreen('home');
@@ -1417,6 +1420,21 @@ export function App() {
             setActiveScreen(first.screen);
           }
         }
+      } else if ((e?.type === 'brivu_auth_changed' && !detail) || e?.type === 'brivu_auth_expired') {
+        const wasWorker = wasWorkerSessionRef.current;
+        wasWorkerSessionRef.current = false;
+        if (wasWorker) {
+          setInventoryInitialTab('stock');
+          setInventoryInitialCategory(null);
+          setInventoryCategory(null);
+          setActiveScreen('home');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('brivu_open_auth_modal'));
+          }, 80);
+        }
+      } else if (detail) {
+        wasWorkerSessionRef.current = false;
       }
     };
     window.addEventListener('brivu_auth_changed', handleUserUpdatedSync);

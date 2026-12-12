@@ -296,6 +296,8 @@ export interface AppSettings {
   defaultPrinter?: ThermalPrinterDevice;
   allowNegativeInventory?: boolean;
   stockDisplayMode?: StockDisplayMode;
+  expiryWarningDays?: number;
+  expiryCriticalDays?: number;
 }
 
 export type StockDisplayMode = 'breakdown' | 'base' | 'both';
@@ -304,10 +306,12 @@ export interface ProductUnitConfig {
   id: string;
   unitName: string;
   conversionToBase: number; // Must be > 0. Base unit = 1
-  parentUnitId?: string; // Optional hierarchy parent (e.g. Carton -> Packet)
-  parentUnitQty?: number; // Optional qty of parent unit per 1 of this unit
-  purchasePrice?: number; // Purchase cost per 1 of this unit
+  parentUnitId?: string; // Optional hierarchy parent (e.g. Box -> Blister -> Tablet)
+  parentUnitQty?: number; // Optional qty of smaller parent unit per 1 of this unit
+  purchasePrice?: number; // Auto-calculated cost per 1 of this unit (or entered if purchase unit)
   sellingPrice: number; // Selling price per 1 of this unit
+  suggestedSellingPrice?: number; // Auto-calculated sum of child selling prices
+  isSellingPriceManual?: boolean; // True when user overrides suggested larger-unit selling price
   barcode?: string; // Distinct barcode for this packaging unit
   isBase?: boolean;
   isPurchaseDefault?: boolean;
@@ -319,15 +323,18 @@ export interface StockBatch {
   id: string;
   batchNumber: string;
   manufacturingDate?: string; // YYYY-MM-DD
-  expiryDate: string; // YYYY-MM-DD
+  expiryDate?: string; // YYYY-MM-DD (optional if item does not expire)
   originalQuantityBase: number;
   remainingQuantityBase: number;
+  purchaseUnitName?: string;
   purchaseUnitCost: number; // Cost per 1 purchase unit
   unitCost: number; // Cost per base unit for this batch
   supplierId?: string;
   supplierName?: string;
   purchaseDate?: string; // YYYY-MM-DD
   notes?: string;
+  needsReview?: boolean;
+  writtenOffAt?: string;
   createdAt: string;
   updatedAt: string;
 }

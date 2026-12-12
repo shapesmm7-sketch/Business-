@@ -28,6 +28,7 @@ import { SchoolTermBar, useSchoolTerms, isDateInSchoolTerm } from './SchoolTermB
 import { YearFilterBar, getYearFilterOptions, matchesYearFilter } from './YearFilterButton';
 import { BodaBodaSection } from './BodaBodaSection';
 import { SchoolClassesSection } from './SchoolClassesSection';
+import { PharmacyBatchExpirySection } from './PharmacyBatchExpirySection';
 
 interface BusinessSectorWorkspaceScreenProps {
   business: BusinessProfile;
@@ -196,6 +197,7 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
 
   const isBodaBodaSection = typeConfig.id === 'transport-logistics' && activeSpec.key === 'bodaboda';
   const isSchoolClassesSection = isSchoolSector && activeSpec.key === 'notices';
+  const isPharmacyBatchesSection = typeConfig.id === 'pharmacy-drug-shop' && activeSpec.key === 'batches';
 
   const availableYears = useMemo(
     () =>
@@ -536,6 +538,14 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
             onResetYearFilter={() => handleYearChange('all')}
             activeSchoolTerm={activeSchoolTerm}
             schoolTerms={schoolTerms}
+            onRecordsChanged={() => setRecords(StorageService.getSectorRecords(typeConfig.id))}
+            showToast={showToast}
+          />
+        ) : isPharmacyBatchesSection ? (
+          <PharmacyBatchExpirySection
+            records={allTabRecords}
+            currency={currency}
+            yearFilter={yearFilter}
             onRecordsChanged={() => setRecords(StorageService.getSectorRecords(typeConfig.id))}
             showToast={showToast}
           />
