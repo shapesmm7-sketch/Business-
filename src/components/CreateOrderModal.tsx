@@ -39,6 +39,7 @@ import {
   OrderType,
   RoomBookingDetails,
   RoomStayType,
+  SalePriceTier,
 } from '../types';
 import { StorageService } from '../services/storage';
 import { OrderActor, OrderService } from '../services/orderService';
@@ -57,10 +58,14 @@ import {
   getCostPerBaseUnit,
   getDefaultSellingUnit,
   getProductBaseUnit,
+  getProductSellingPriceBounds,
   getSellableUnits,
   getUnitSellingPrice,
+  hasProductRetailPriceLimits,
+  hasProductWholesalePriceLimits,
   roundCurrency,
   roundStockQty,
+  validateProductSellingPrice,
 } from '../utils/unitConversion';
 import { useUsbBarcodeScanner } from '../hooks/useUsbBarcodeScanner';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
@@ -87,6 +92,8 @@ interface DraftOrderLine {
   recipeIngredients?: MenuRecipeIngredient[];
   isCustom?: boolean;
   isRoomCharge?: boolean;
+  priceTier?: SalePriceTier;
+  overrideReason?: string;
 }
 
 interface CreateOrderModalProps {
@@ -152,6 +159,10 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   );
   const canApplyDiscounts = Boolean(
     actorCtx?.isOwner || StorageService.hasCurrentActorPermission('applyDiscounts')
+  );
+  const defaultPriceTier: SalePriceTier = useMemo(
+    () => (StorageService.getProfile()?.businessType === 'wholesale' ? 'wholesale' : 'retail'),
+    [isOpen]
   );
 
   const branches: BusinessBranch[] = useMemo(
@@ -372,6 +383,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           recipeIngredients: it.recipeIngredients,
           isCustom: it.isCustom,
           isRoomCharge: it.isRoomCharge,
+          priceTier: it.priceTier || defaultPriceTier,
+          overrideReason: it.priceOverride?.reason,
         }))
       );
       setSourceTab(catalogMenuItems.length > 0 ? 'menu' : products.length > 0 ? 'stock' : 'custom');
@@ -566,6 +579,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           costPerBase,
           variant: defaultVariant,
           isCustom: false,
+          priceTier: defaultPriceTier,
         },
       ];
     });
@@ -805,6 +819,16 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           recipeIngredients: l.recipeIngredients,
           isCustom: l.isCustom,
           isRoomCharge: l.isRoomCharge,
+          priceTier: l.priceTier,
+          ...(l.overrideReason?.trim()
+            ? {
+                priceOverride: {
+                  overridden: true,
+                  priceTier: l.priceTier || defaultPriceTier,
+                  reason: l.overrideReason.trim(),
+                },
+              }
+            : {}),
         })),
         discountAmount: canApplyDiscounts ? parseFloat(discountAmount) || 0 : editingOrder?.discountAmount || 0,
         additionalCharges: parseFloat(additionalCharges) || 0,
@@ -1780,30 +1804,128 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                         </div>
 
                         <div className="col-span-3 sm:col-span-2">
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            readOnly={!canOverridePrices || line.isRoomCharge}
-                            title={canOverridePrices ? 'Editable unit price' : 'Official catalog price locked'}
-                            aria-label={`Unit price for ${line.itemName}`}
-                            value={line.unitPrice}
-                            onChange={(e) => {
-                              const val = parseFloat(e.target.value);
-                              setLines((prev) =>
-                                prev.map((l) =>
-                                  l.key === line.key ? { ...l, unitPrice: isNaN(val) ? 0 : Math.max(0, val) } : l
-                                )
-                              );
-                            }}
-                            className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-right text-slate-900 dark:text-white tabular-nums read-only:bg-slate-100 dark:read-only:bg-slate-800/70"
-                          />
+                          {(() => {
+                            const hasTierLimits = Boolean(
+                              linkedProd &&
+                                !line.isRoomCharge &&
+                                (hasProductRetailPriceLimits(linkedProd) || hasProductWholesalePriceLimits(linkedProd))
+                            );
+                            const canEditLinePrice = Boolean(canOverridePrices || line.isRoomCharge || hasTierLimits);
+                            return (
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                readOnly={!canEditLinePrice}
+                                title={
+                                  canOverridePrices
+                                    ? 'Editable unit price'
+                                    : hasTierLimits
+                                    ? 'Editable within permitted price limits'
+                                    : 'Official catalog price locked'
+                                }
+                                aria-label={`Unit price for ${line.itemName}`}
+                                value={line.unitPrice}
+                                onChange={(e) => {
+                                  const val = parseFloat(e.target.value);
+                                  setLines((prev) =>
+                                    prev.map((l) =>
+                                      l.key === line.key ? { ...l, unitPrice: isNaN(val) ? 0 : Math.max(0, val) } : l
+                                    )
+                                  );
+                                }}
+                                className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-right text-slate-900 dark:text-white tabular-nums read-only:bg-slate-100 dark:read-only:bg-slate-800/70"
+                              />
+                            );
+                          })()}
                         </div>
 
                         <div className="col-span-12 sm:col-span-3 text-right text-xs font-extrabold text-slate-900 dark:text-white tabular-nums">
                           {formatCurrency(lineTotal, currency)}
                         </div>
                       </div>
+
+                      {linkedProd && !line.isRoomCharge && (() => {
+                        const activeTier: SalePriceTier = line.priceTier || defaultPriceTier;
+                        const convFactor = line.conversionToBase > 0 ? line.conversionToBase : 1;
+                        const showTierToggle = hasProductWholesalePriceLimits(linkedProd);
+                        const bounds = getProductSellingPriceBounds(linkedProd, activeTier, convFactor);
+                        const check = validateProductSellingPrice({
+                          product: linkedProd,
+                          enteredUnitPrice: line.unitPrice,
+                          priceTier: activeTier,
+                          conversionToBase: convFactor,
+                          canOverride: canOverridePrices,
+                          currency,
+                          unitName: line.unitName || getProductBaseUnit(linkedProd),
+                        });
+                        if (!showTierToggle && !bounds.hasTierRestrictions) return null;
+                        return (
+                          <div className="space-y-1 pt-0.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              {showTierToggle && (
+                                <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-900 p-0.5 border border-slate-200 dark:border-slate-700">
+                                  {(['retail', 'wholesale'] as SalePriceTier[]).map((tier) => (
+                                    <button
+                                      key={tier}
+                                      type="button"
+                                      onClick={() =>
+                                        setLines((prev) =>
+                                          prev.map((l) => (l.key === line.key ? { ...l, priceTier: tier } : l))
+                                        )
+                                      }
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold capitalize transition ${
+                                        activeTier === tier
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+                                      }`}
+                                    >
+                                      {tier}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                              {bounds.hasTierRestrictions && (
+                                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                  {activeTier === 'wholesale' ? 'Wholesale' : 'Retail'} limit:{' '}
+                                  <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                                    {bounds.min !== undefined && bounds.max !== undefined
+                                      ? `${formatCurrency(bounds.min, currency)} – ${formatCurrency(bounds.max, currency)}`
+                                      : bounds.min !== undefined
+                                      ? `Min ${formatCurrency(bounds.min, currency)}`
+                                      : `Max ${formatCurrency(bounds.max || 0, currency)}`}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                            {!check.ok && (
+                              <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg px-2 py-1">
+                                {check.error}
+                              </div>
+                            )}
+                            {check.isOverride && (
+                              <div className="space-y-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-2 py-1.5">
+                                <div className="text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                                  Authorized price override active — recorded on save.
+                                </div>
+                                <input
+                                  type="text"
+                                  value={line.overrideReason || ''}
+                                  onChange={(e) =>
+                                    setLines((prev) =>
+                                      prev.map((l) =>
+                                        l.key === line.key ? { ...l, overrideReason: e.target.value } : l
+                                      )
+                                    )
+                                  }
+                                  placeholder="Override reason (optional)"
+                                  className="w-full px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-[11px] text-slate-800 dark:text-white"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {!line.isRoomCharge && (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

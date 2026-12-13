@@ -109,22 +109,41 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
+  const prevAuthSignatureRef = useRef<string | null>(
+    (() => {
+      const initial = BrivuAuthService.getCurrentUser();
+      if (!initial) return null;
+      return `${initial.id || initial.email || ''}::${initial.isWorkerSession ? `worker:${initial.workerId || ''}` : 'owner'}`;
+    })()
+  );
+
   useEffect(() => {
     const handleUserUpdate = (e: any) => {
-      if (e.detail) {
-        setAuthUser(e.detail);
+      const detail = e?.detail;
+      if (detail) {
+        const nextSig = `${detail.id || detail.email || ''}::${detail.isWorkerSession ? `worker:${detail.workerId || ''}` : 'owner'}`;
+        const isNewSignIn = prevAuthSignatureRef.current !== nextSig;
+        prevAuthSignatureRef.current = nextSig;
+        setAuthUser(detail);
         setIsAuthModalOpen(false);
         setAuthModalNotice(null);
-        setToastMsg(`Welcome, ${e.detail.name || e.detail.email}! Signed in successfully.`);
-        setTimeout(() => setToastMsg(null), 3500);
+        if (isNewSignIn) {
+          setToastMsg(`Welcome, ${detail.name || detail.email}! Signed in successfully.`);
+          setTimeout(() => setToastMsg(null), 3500);
+        }
       } else {
+        const wasSignedIn = prevAuthSignatureRef.current !== null;
+        prevAuthSignatureRef.current = null;
         setAuthUser(null);
         setIsAuthModalOpen(false);
-        setToastMsg('Signed out successfully.');
-        setTimeout(() => setToastMsg(null), 3000);
+        if (wasSignedIn) {
+          setToastMsg('Signed out successfully.');
+          setTimeout(() => setToastMsg(null), 3000);
+        }
       }
     };
     const handleAuthExpired = (e: any) => {
+      prevAuthSignatureRef.current = null;
       setAuthUser(null);
       setAuthModalNotice(e?.detail?.message || 'Your Brivu session expired. Please sign in again.');
       setToastMsg('Your session expired. Please sign in again.');
@@ -387,21 +406,6 @@ export const Header: React.FC<HeaderProps> = ({
                 {authUser ? 'Account' : 'Sign In'}
               </span>
             </button>
-
-            {isWorkerSession && (
-              <button
-                id="btn-header-worker-logout"
-                type="button"
-                onClick={handleWorkerDirectSignOut}
-                disabled={isLoggingOutWorker}
-                aria-label="Log Out"
-                title="Log Out"
-                className="h-10 px-2.5 sm:px-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 flex items-center justify-center gap-1.5 text-xs font-extrabold transition active:scale-95 cursor-pointer disabled:opacity-60"
-              >
-                <LogOut className="w-4 h-4 shrink-0" />
-                <span>{isLoggingOutWorker ? '...' : 'Log Out'}</span>
-              </button>
-            )}
 
             {/* Quick Upgrade Button in Header Bar (Owner only) */}
             {!isWorkerSession && (

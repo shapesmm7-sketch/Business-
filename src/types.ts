@@ -69,6 +69,8 @@ export interface ReceiptItem {
   unitName?: string;
   conversionToBase?: number;
   baseUnitsDeducted?: number;
+  priceTier?: SalePriceTier;
+  priceOverride?: PriceOverrideInfo;
 }
 
 export type TemplateFontFamily = 'helvetica' | 'times' | 'courier' | 'playfair' | 'geist';
@@ -255,6 +257,7 @@ export interface Receipt {
     unitName?: string;
     unitQuantity?: number;
     baseUnitsDeducted: number;
+    batchAllocations?: BatchAllocation[];
   }[];
 }
 
@@ -369,6 +372,11 @@ export interface InventoryProduct {
   unitConfigs?: ProductUnitConfig[];
   batches?: StockBatch[];
   allowNegativeStock?: boolean;
+  lowStockLevel?: number; // Optional custom low-stock threshold in base units
+  minRetailPrice?: number; // Optional min retail selling price per base unit
+  maxRetailPrice?: number; // Optional max retail selling price per base unit
+  minWholesalePrice?: number; // Optional min wholesale selling price per base unit
+  maxWholesalePrice?: number; // Optional max wholesale selling price per base unit
   costPrice: number; // Canonical cost per base unit
   sellingPrice: number; // Canonical selling price per base unit
   taxPercent: number;
@@ -376,6 +384,44 @@ export interface InventoryProduct {
   category?: string; // Legacy or direct category name alias
   createdAt: string;
   updatedAt: string;
+}
+
+export type SalePriceTier = 'retail' | 'wholesale';
+
+export interface PriceOverrideInfo {
+  overridden: boolean;
+  priceTier: SalePriceTier;
+  minAllowed?: number;
+  maxAllowed?: number;
+  officialPrice?: number;
+  overriddenById?: string;
+  overriddenByName?: string;
+  isOwner?: boolean;
+  reason?: string;
+  overriddenAt?: string;
+}
+
+export interface PriceOverrideRecord {
+  id: string;
+  source: 'sale' | 'quick_sell' | 'sale_edit' | 'receipt' | 'invoice' | 'quotation' | 'order';
+  referenceId?: string;
+  referenceNumber?: string;
+  productId: string;
+  productName: string;
+  unitName?: string;
+  conversionToBase?: number;
+  quantity?: number;
+  priceTier: SalePriceTier;
+  enteredUnitPrice: number;
+  minAllowed?: number;
+  maxAllowed?: number;
+  officialPrice?: number;
+  actorId?: string;
+  actorName: string;
+  actorRole?: string;
+  isOwner?: boolean;
+  reason?: string;
+  createdAt: string;
 }
 
 export interface InventorySale {
@@ -408,6 +454,8 @@ export interface InventorySale {
   sourceFacilityUsageId?: string;
   sourceFacilityId?: string;
   sourceFacilityName?: string;
+  priceTier?: SalePriceTier;
+  priceOverride?: PriceOverrideInfo;
 }
 
 export interface Supplier {
@@ -995,6 +1043,8 @@ export interface OrderItem {
   stockDeducted?: boolean;
   baseUnitsDeducted?: number;
   recipeIngredients?: MenuRecipeIngredient[];
+  priceTier?: SalePriceTier;
+  priceOverride?: PriceOverrideInfo;
 }
 
 export interface OrderDepartmentTask {
@@ -1136,6 +1186,7 @@ export interface OrderAppliedStockDeduction {
   unitQuantity: number;
   conversionToBase: number;
   baseUnitsDeducted: number;
+  batchAllocations?: BatchAllocation[];
 }
 
 export interface BusinessOrder {
@@ -1513,6 +1564,7 @@ export interface AppBackupData {
   deletedFacilityIds?: string[];
   facilityUsages?: FacilityUsageRecord[];
   deletedFacilityUsageIds?: string[];
+  priceOverrides?: PriceOverrideRecord[];
 }
 
 export type SocialPlatform =

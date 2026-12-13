@@ -36,6 +36,7 @@ import {
 import { detectTorchAvailability, setScannerTorch } from '../utils/torchService';
 import { Receipt, InventoryProduct, QRCodeHostedPage } from '../types';
 import { formatCurrency } from '../utils/currencies';
+import { shouldTriggerLowStockAlert } from '../utils/unitConversion';
 
 interface QrCodeScannerModalProps {
   isOpen: boolean;
@@ -474,7 +475,7 @@ export const QrCodeScannerModal: React.FC<QrCodeScannerModalProps> = ({
                     <span>Available Stock:</span>
                     <span
                       className={`font-bold ${
-                        scanResult.product.quantity <= 5
+                        shouldTriggerLowStockAlert(scanResult.product)
                           ? 'text-amber-600 dark:text-amber-400'
                           : 'text-emerald-600 dark:text-emerald-400'
                       }`}

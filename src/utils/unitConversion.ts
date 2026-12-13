@@ -1,4 +1,4 @@
-import { BatchAllocation, InventoryProduct, ProductUnitConfig, StockDisplayMode } from '../types';
+import { BatchAllocation, InventoryProduct, ProductUnitConfig, SalePriceTier, StockDisplayMode } from '../types';
 
 export interface MultiUnitPreset {
   id: string;
@@ -360,12 +360,32 @@ export function getProductStockValuation(product: Partial<InventoryProduct>): {
 } {
   const baseQty = roundStockQty(Number(product.quantity ?? product.stockQuantity ?? 0));
   const { costPerBaseUnit, baseSellingPrice } = normalizeProductUnits(product);
-  const totalCostValue = roundCurrency(baseQty * costPerBaseUnit);
+  const batches = Array.isArray(product.batches) ? product.batches : [];
+  let totalCostValue = 0;
+
+  if (batches.length > 0 && baseQty > 0) {
+    let batchedRemaining = 0;
+    let batchedCost = 0;
+    for (const b of batches) {
+      const rem = roundStockQty(Math.max(0, Number(b.remainingQuantityBase || 0)));
+      if (rem <= 0) continue;
+      const bCost = Number(b.unitCost ?? costPerBaseUnit);
+      batchedRemaining = roundStockQty(batchedRemaining + rem);
+      batchedCost += rem * (Number.isFinite(bCost) && bCost >= 0 ? bCost : costPerBaseUnit);
+    }
+    const unbatchedDiff = roundStockQty(Math.max(0, baseQty - batchedRemaining));
+    totalCostValue = roundCurrency(batchedCost + unbatchedDiff * costPerBaseUnit);
+  } else {
+    totalCostValue = roundCurrency(baseQty * costPerBaseUnit);
+  }
+
+  const effectiveCostPerBase =
+    baseQty > 0 ? roundUnitCost(totalCostValue / baseQty) : costPerBaseUnit;
   const totalRetailValue = roundCurrency(baseQty * baseSellingPrice);
   const potentialProfit = roundCurrency(totalRetailValue - totalCostValue);
   return {
     baseQty,
-    costPerBaseUnit,
+    costPerBaseUnit: effectiveCostPerBase,
     baseSellingPrice,
     totalCostValue,
     totalRetailValue,
@@ -748,32 +768,76 @@ export function getProductBatchSummary(
   };
 }
 
+export function extractManufacturerBatchCode(rawInput: string): string {
+  const trimmed = (rawInput || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') {
+        const candidate = parsed.batchNumber || parsed.lotNumber || parsed.batch || parsed.lot;
+        if (typeof candidate === 'string' && candidate.trim()) {
+          return candidate.trim();
+        }
+      }
+    } catch {}
+  }
+  // Support GS1 AI (10) Batch/Lot code inside human-readable GS1 strings e.g. (01)...(10)LOT123(17)...
+  const gs1Paren = trimmed.match(/\(10\)([^\(\)]+)/);
+  if (gs1Paren && gs1Paren[1]?.trim()) {
+    return gs1Paren[1].trim();
+  }
+  return trimmed;
+}
+
 export function allocateStockFEFO(
   product: InventoryProduct,
   neededBaseUnits: number,
   sellingPricePerBase: number,
-  preferredBatchId?: string
+  preferredBatchId?: string,
+  warningDays: number = 90,
+  criticalDays: number = 30
 ): { allocations: BatchAllocation[]; remainingUnsatisfiedBase: number; error?: string } {
   const batches = Array.isArray(product.batches) ? [...product.batches] : [];
   if (preferredBatchId) {
     const chosen = batches.find((b) => b.id === preferredBatchId);
-    if (chosen && calculateBatchExpiryStatus(chosen.expiryDate) === 'Expired') {
+    if (chosen && calculateBatchExpiryStatus(chosen.expiryDate, warningDays, criticalDays) === 'Expired') {
       return {
         allocations: [],
         remainingUnsatisfiedBase: roundStockQty(neededBaseUnits),
-        error: `Batch "${chosen.batchNumber}" for "${product.name}" is expired (${chosen.expiryDate}) and cannot be sold.`,
+        error: `Batch "${chosen.batchNumber || 'Selected'}" for "${product.name}" is expired (${chosen.expiryDate}) and cannot be sold.`,
       };
     }
   }
+
+  const getFifoTimestamp = (b: { purchaseDate?: string; createdAt?: string }): number => {
+    const raw = b.createdAt || b.purchaseDate || '';
+    const ts = raw ? new Date(raw).getTime() : NaN;
+    return Number.isFinite(ts) ? ts : 0;
+  };
 
   batches.sort((a, b) => {
     if (preferredBatchId) {
       if (a.id === preferredBatchId && b.id !== preferredBatchId) return -1;
       if (b.id === preferredBatchId && a.id !== preferredBatchId) return 1;
     }
-    if (!a.expiryDate) return 1;
-    if (!b.expiryDate) return -1;
-    return new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime();
+    const aHasExp = Boolean(a.expiryDate && String(a.expiryDate).trim());
+    const bHasExp = Boolean(b.expiryDate && String(b.expiryDate).trim());
+    // FEFO: batches with expiry dates come before batches without expiry dates
+    if (aHasExp && !bHasExp) return -1;
+    if (!aHasExp && bHasExp) return 1;
+    if (aHasExp && bHasExp) {
+      const aExp = new Date(a.expiryDate!).getTime();
+      const bExp = new Date(b.expiryDate!).getTime();
+      if (Number.isFinite(aExp) && Number.isFinite(bExp) && aExp !== bExp) {
+        return aExp - bExp;
+      }
+      if (a.expiryDate !== b.expiryDate) {
+        return String(a.expiryDate).localeCompare(String(b.expiryDate));
+      }
+    }
+    // FIFO tie-breaker / non-expiring items: earliest received/created batch first
+    return getFifoTimestamp(a) - getFifoTimestamp(b);
   });
 
   const allocations: BatchAllocation[] = [];
@@ -784,7 +848,7 @@ export function allocateStockFEFO(
     const avail = roundStockQty(batch.remainingQuantityBase || 0);
     if (avail <= 0) continue;
 
-    const status = calculateBatchExpiryStatus(batch.expiryDate);
+    const status = calculateBatchExpiryStatus(batch.expiryDate, warningDays, criticalDays);
     if (status === 'Expired') continue;
 
     const takeBase = Math.min(remainingNeeded, avail);
@@ -809,7 +873,7 @@ export function allocateStockFEFO(
   }
 
   const hasExpiredRemaining = batches.some(
-    (b) => (b.remainingQuantityBase || 0) > 0 && calculateBatchExpiryStatus(b.expiryDate) === 'Expired'
+    (b) => (b.remainingQuantityBase || 0) > 0 && calculateBatchExpiryStatus(b.expiryDate, warningDays, criticalDays) === 'Expired'
   );
 
   return {
@@ -824,4 +888,189 @@ export function allocateStockFEFO(
       : {}),
   };
 }
+
+export const DEFAULT_LOW_STOCK_THRESHOLD = 5;
+
+export function getProductLowStockThreshold(product: Partial<InventoryProduct>): number {
+  const raw = Number(product.lowStockLevel);
+  if (
+    product.lowStockLevel !== undefined &&
+    product.lowStockLevel !== null &&
+    Number.isFinite(raw) &&
+    raw >= 0
+  ) {
+    return roundStockQty(raw);
+  }
+  return DEFAULT_LOW_STOCK_THRESHOLD;
+}
+
+export function isProductLowStock(
+  product: Partial<InventoryProduct>,
+  availableBase?: number
+): boolean {
+  const qty = roundStockQty(
+    availableBase !== undefined
+      ? availableBase
+      : Number(product.quantity ?? product.stockQuantity ?? 0)
+  );
+  if (qty <= 0) return false;
+  const raw = Number(product.lowStockLevel);
+  if (
+    product.lowStockLevel !== undefined &&
+    product.lowStockLevel !== null &&
+    Number.isFinite(raw) &&
+    raw >= 0
+  ) {
+    return qty <= roundStockQty(raw);
+  }
+  return qty < DEFAULT_LOW_STOCK_THRESHOLD;
+}
+
+export function shouldTriggerLowStockAlert(
+  product: Partial<InventoryProduct>,
+  availableBase?: number
+): boolean {
+  const qty = roundStockQty(
+    availableBase !== undefined
+      ? availableBase
+      : Number(product.quantity ?? product.stockQuantity ?? 0)
+  );
+  return qty <= getProductLowStockThreshold(product);
+}
+
+export function hasProductWholesalePriceLimits(product: Partial<InventoryProduct>): boolean {
+  return (
+    (product.minWholesalePrice !== undefined && product.minWholesalePrice !== null && Number.isFinite(Number(product.minWholesalePrice))) ||
+    (product.maxWholesalePrice !== undefined && product.maxWholesalePrice !== null && Number.isFinite(Number(product.maxWholesalePrice)))
+  );
+}
+
+export function hasProductRetailPriceLimits(product: Partial<InventoryProduct>): boolean {
+  return (
+    (product.minRetailPrice !== undefined && product.minRetailPrice !== null && Number.isFinite(Number(product.minRetailPrice))) ||
+    (product.maxRetailPrice !== undefined && product.maxRetailPrice !== null && Number.isFinite(Number(product.maxRetailPrice)))
+  );
+}
+
+export function getProductSellingPriceBounds(
+  product: Partial<InventoryProduct>,
+  priceTier: SalePriceTier = 'retail',
+  conversionToBase: number = 1
+): {
+  min?: number;
+  max?: number;
+  hasTierRestrictions: boolean;
+  hasRetailRestrictions: boolean;
+  hasWholesaleRestrictions: boolean;
+} {
+  const conv = conversionToBase > 0 ? conversionToBase : 1;
+  const hasRetailRestrictions = hasProductRetailPriceLimits(product);
+  const hasWholesaleRestrictions = hasProductWholesalePriceLimits(product);
+  const rawMin = priceTier === 'wholesale' ? product.minWholesalePrice : product.minRetailPrice;
+  const rawMax = priceTier === 'wholesale' ? product.maxWholesalePrice : product.maxRetailPrice;
+
+  const min =
+    rawMin !== undefined && rawMin !== null && Number.isFinite(Number(rawMin)) && Number(rawMin) >= 0
+      ? roundCurrency(Number(rawMin) * conv)
+      : undefined;
+  const max =
+    rawMax !== undefined && rawMax !== null && Number.isFinite(Number(rawMax)) && Number(rawMax) >= 0
+      ? roundCurrency(Number(rawMax) * conv)
+      : undefined;
+
+  return {
+    min,
+    max,
+    hasTierRestrictions: min !== undefined || max !== undefined,
+    hasRetailRestrictions,
+    hasWholesaleRestrictions,
+  };
+}
+
+export function validateProductSellingPrice(params: {
+  product: Partial<InventoryProduct>;
+  enteredUnitPrice: number;
+  priceTier: SalePriceTier;
+  conversionToBase?: number;
+  canOverride?: boolean;
+  currency?: string;
+  unitName?: string;
+}): {
+  ok: boolean;
+  isOverride: boolean;
+  overrideDirection?: 'below_min' | 'above_max';
+  min?: number;
+  max?: number;
+  error?: string;
+} {
+  const {
+    product,
+    enteredUnitPrice,
+    priceTier,
+    conversionToBase = 1,
+    canOverride = false,
+    currency = '',
+    unitName = '',
+  } = params;
+
+  const bounds = getProductSellingPriceBounds(product, priceTier, conversionToBase);
+  if (!bounds.hasTierRestrictions) {
+    return { ok: true, isOverride: false };
+  }
+
+  const price = roundCurrency(Math.max(0, Number(enteredUnitPrice) || 0));
+  const tierLabel = priceTier === 'wholesale' ? 'wholesale' : 'retail';
+  const currPrefix = currency ? `${currency} ` : '';
+  const unitSuffix = unitName ? ` per ${unitName}` : '';
+  const eps = 1e-2;
+
+  if (bounds.min !== undefined && price + eps < bounds.min) {
+    if (canOverride) {
+      return {
+        ok: true,
+        isOverride: true,
+        overrideDirection: 'below_min',
+        min: bounds.min,
+        max: bounds.max,
+      };
+    }
+    const rangeHint =
+      bounds.max !== undefined
+        ? `${currPrefix}${bounds.min.toLocaleString()} – ${currPrefix}${bounds.max.toLocaleString()}`
+        : `at least ${currPrefix}${bounds.min.toLocaleString()}`;
+    return {
+      ok: false,
+      isOverride: false,
+      min: bounds.min,
+      max: bounds.max,
+      error: `Price below minimum ${tierLabel} limit for "${product.name || 'item'}" (${rangeHint}${unitSuffix}). Override permission required.`,
+    };
+  }
+
+  if (bounds.max !== undefined && price - eps > bounds.max) {
+    if (canOverride) {
+      return {
+        ok: true,
+        isOverride: true,
+        overrideDirection: 'above_max',
+        min: bounds.min,
+        max: bounds.max,
+      };
+    }
+    const rangeHint =
+      bounds.min !== undefined
+        ? `${currPrefix}${bounds.min.toLocaleString()} – ${currPrefix}${bounds.max.toLocaleString()}`
+        : `at most ${currPrefix}${bounds.max.toLocaleString()}`;
+    return {
+      ok: false,
+      isOverride: false,
+      min: bounds.min,
+      max: bounds.max,
+      error: `Price exceeds maximum ${tierLabel} limit for "${product.name || 'item'}" (${rangeHint}${unitSuffix}). Override permission required.`,
+    };
+  }
+
+  return { ok: true, isOverride: false, min: bounds.min, max: bounds.max };
+}
+
 

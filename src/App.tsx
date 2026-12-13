@@ -263,6 +263,10 @@ export function App() {
   });
   const [inventoryEntryOrigin, setInventoryEntryOrigin] = useState<'home' | 'inventory'>('home');
   const [inventoryNavKey, setInventoryNavKey] = useState<number>(0);
+  const activeScreenRef = React.useRef<ActiveScreen>(activeScreen);
+  activeScreenRef.current = activeScreen;
+  const inventoryTabRef = React.useRef<InventoryTab>(inventoryInitialTab);
+  inventoryTabRef.current = inventoryInitialTab;
   const [qrInitialCategory, setQrInitialCategory] = useState<QrCategoryId | null>(() =>
     startupDefaultPage?.screen === 'qr-hosting'
       ? (startupDefaultPage.qrCategory ?? null)
@@ -1398,31 +1402,69 @@ export function App() {
       stopSessionMonitor = BrivuAuthService.startSessionMonitor();
     }
 
-    const wasWorkerSessionRef = { current: Boolean(BrivuAuthService.getCurrentUser()?.isWorkerSession) };
+    const initialAuthUser = BrivuAuthService.getCurrentUser();
+    const wasWorkerSessionRef = { current: Boolean(initialAuthUser?.isWorkerSession) };
+    const prevWorkerIdentityRef = {
+      current: initialAuthUser?.isWorkerSession
+        ? `${initialAuthUser.id || initialAuthUser.email || ''}::${initialAuthUser.workerId || ''}`
+        : null,
+    };
 
     const handleUserUpdatedSync = (e?: Event) => {
       refreshData();
       const detail = (e as CustomEvent<any>)?.detail;
       if (detail?.isWorkerSession) {
         wasWorkerSessionRef.current = true;
+        const nextWorkerIdentity = `${detail.id || detail.email || ''}::${detail.workerId || ''}`;
+        const isFreshWorkerLogin =
+          e?.type === 'brivu_auth_changed' &&
+          prevWorkerIdentityRef.current !== nextWorkerIdentity;
+        prevWorkerIdentityRef.current = nextWorkerIdentity;
+
         const ctx = StorageService.getActiveActorContext();
-        if (countEnabledWorkerPages(ctx.allowedPages) > 1) {
-          setActiveScreen('home');
-        } else {
-          const first = getFirstAllowedWorkerTarget(ctx.allowedPages);
-          if (first.screen === 'inventory') {
-            setInventoryInitialTab((first.tab as InventoryTab) || 'orders');
-            setInventoryInitialCategory(first.category || 'products');
-            setInventoryCategory(first.category || 'products');
-            setInventoryNavKey((prev) => prev + 1);
-            setActiveScreen('inventory');
+        const enabledCount = countEnabledWorkerPages(ctx.allowedPages);
+        const curScreen = activeScreenRef.current;
+        const curInvTab = inventoryTabRef.current;
+        const tabToPageMap: Partial<Record<InventoryTab, WorkerPageKey>> = {
+          orders: 'orders',
+          services: 'services',
+          sales: 'sales',
+          stock: 'stock',
+          shoppingList: 'shoppingList',
+          expense: 'expense',
+          debts: 'debts',
+          report: 'report',
+          customers: 'customers',
+          workers: 'workers',
+        };
+        const currentPageStillAllowed =
+          curScreen === 'qr-customer-view' ||
+          (curScreen === 'home' && enabledCount > 1) ||
+          (curScreen === 'qr-hosting' && ctx.allowedPages.qrHosting) ||
+          (['receipts-invoices', 'create-receipt', 'receipts', 'create-invoice', 'invoices', 'create-quotation', 'quotations', 'preview-receipt'].includes(curScreen) &&
+            ctx.allowedPages.receipts) ||
+          (curScreen === 'inventory' && Boolean(tabToPageMap[curInvTab] && ctx.allowedPages[tabToPageMap[curInvTab]!]));
+
+        if (isFreshWorkerLogin || !currentPageStillAllowed) {
+          if (enabledCount > 1) {
+            setActiveScreen('home');
           } else {
-            setActiveScreen(first.screen);
+            const first = getFirstAllowedWorkerTarget(ctx.allowedPages);
+            if (first.screen === 'inventory') {
+              setInventoryInitialTab((first.tab as InventoryTab) || 'orders');
+              setInventoryInitialCategory(first.category || 'products');
+              setInventoryCategory(first.category || 'products');
+              setInventoryNavKey((prev) => prev + 1);
+              setActiveScreen('inventory');
+            } else {
+              setActiveScreen(first.screen);
+            }
           }
         }
       } else if ((e?.type === 'brivu_auth_changed' && !detail) || e?.type === 'brivu_auth_expired') {
         const wasWorker = wasWorkerSessionRef.current;
         wasWorkerSessionRef.current = false;
+        prevWorkerIdentityRef.current = null;
         if (wasWorker) {
           setInventoryInitialTab('stock');
           setInventoryInitialCategory(null);
@@ -1435,6 +1477,7 @@ export function App() {
         }
       } else if (detail) {
         wasWorkerSessionRef.current = false;
+        prevWorkerIdentityRef.current = null;
       }
     };
     window.addEventListener('brivu_auth_changed', handleUserUpdatedSync);
@@ -1676,6 +1719,7 @@ export function App() {
       const ctx = StorageService.getActiveActorContext();
       const tabToPageMap: Partial<Record<InventoryTab, WorkerPageKey>> = {
         orders: 'orders',
+        services: 'services',
         sales: 'sales',
         stock: 'stock',
         shoppingList: 'shoppingList',
@@ -1711,7 +1755,7 @@ export function App() {
     } else if (targetTab === 'customers' || targetTab === 'agents' || targetTab === 'workers' || targetTab === 'classes') {
       setInventoryInitialCategory('people');
       setInventoryCategory('people');
-    } else if (targetTab === 'stock' || targetTab === 'sales' || targetTab === 'shoppingList' || targetTab === 'orders') {
+    } else if (targetTab === 'stock' || targetTab === 'sales' || targetTab === 'shoppingList' || targetTab === 'orders' || targetTab === 'services') {
       setInventoryInitialCategory('products');
       setInventoryCategory('products');
     } else {

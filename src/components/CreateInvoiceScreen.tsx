@@ -42,6 +42,7 @@ import {
   Receipt,
   ReceiptItem,
   ReceiptTemplateId,
+  SalePriceTier,
 } from '../types';
 import { formatCurrency, roundMoney } from '../utils/currencies';
 import { StorageService } from '../services/storage';
@@ -59,11 +60,14 @@ import {
   formatQtyNumber,
   getDefaultSellingUnit,
   getProductBaseUnit,
+  getProductSellingPriceBounds,
   getSellableUnits,
   getUnitSellingPrice,
+  hasProductWholesalePriceLimits,
   isMultiUnitProduct,
   roundStockQty,
   toBaseUnits,
+  validateProductSellingPrice,
 } from '../utils/unitConversion';
 
 interface CreateInvoiceScreenProps {
@@ -116,6 +120,9 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
     editingInvoice?.documentType === 'quotation' ||
     duplicateFromInvoice?.documentType === 'quotation';
   const currency = business.currency || 'UGX';
+  const defaultPriceTier: SalePriceTier = business?.businessType === 'wholesale' ? 'wholesale' : 'retail';
+  const actorCtx = StorageService.getActiveActorContext();
+  const canOverridePrices = actorCtx.isOwner || Boolean(actorCtx.permissions.overridePrices);
   const settings = StorageService.getSettings();
 
   const [isProcessing, setIsProcessing] = useState(false);
@@ -389,6 +396,30 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
     );
   };
 
+  const handleItemTierChange = (itemId: string, nextTier: SalePriceTier) => {
+    setItems((prev) =>
+      prev.map((item) => (item.id === itemId ? { ...item, priceTier: nextTier } : item))
+    );
+  };
+
+  const handleItemOverrideReasonChange = (itemId: string, reason: string) => {
+    setItems((prev) =>
+      prev.map((item) =>
+        item.id === itemId
+          ? {
+              ...item,
+              priceOverride: {
+                overridden: true,
+                priceTier: item.priceTier || defaultPriceTier,
+                ...item.priceOverride,
+                reason,
+              },
+            }
+          : item
+      )
+    );
+  };
+
   const handleAddItem = () => {
     const newItem: ReceiptItem = {
       id: Math.random().toString(36).substring(2, 9),
@@ -422,6 +453,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
             unitName: selected.unitName,
             conversionToBase: conv,
             baseUnitsDeducted,
+            priceTier: defaultPriceTier,
           },
         ];
       }
@@ -439,6 +471,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
           unitName: selected.unitName,
           conversionToBase: conv,
           baseUnitsDeducted,
+          priceTier: defaultPriceTier,
         },
       ];
     });
@@ -469,6 +502,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
           unitName: sel.unitName,
           conversionToBase: conv,
           baseUnitsDeducted: sel.baseUnitsDeducted ?? toBaseUnits(qty, conv),
+          priceTier: defaultPriceTier,
         };
       });
 
@@ -528,11 +562,11 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
     enabled: !isStockPickerOpen && !isBarcodeScannerOpen && !isClientPickerOpen,
     onScan: (code) => {
       const products = StorageService.getInventoryProducts();
-      const { product, matchedUnit } = findProductAndUnitByBarcode(products, code);
+      const found = findProductAndUnitByBarcode(products, code);
       handleScanBarcodeResult({
         scannedCode: code,
-        matchedProduct: product,
-        matchedUnit,
+        matchedProduct: found?.product,
+        matchedUnit: found?.matchedUnit,
       });
     },
   });
@@ -576,6 +610,8 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
                 unitName: item.unitName,
                 conversionToBase: conv,
                 baseUnitsDeducted: toBaseUnits(effectiveQty, conv),
+                priceTier: item.priceTier || defaultPriceTier,
+                ...(item.priceOverride ? { priceOverride: item.priceOverride } : {}),
               }
             : {}),
         };
@@ -652,7 +688,17 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
       showToast(msg);
       return null;
     }
-    return invoice;
+    const priceCheck = StorageService.validateReceiptPrices(invoice);
+    if (!priceCheck.ok) {
+      const msg = priceCheck.errors[0] || 'Selling price is outside configured limits.';
+      setErrorMessage(msg);
+      showToast(msg);
+      return null;
+    }
+    return {
+      ...invoice,
+      items: priceCheck.validatedItems,
+    };
   };
 
   const handleSaveOnly = async () => {
@@ -1073,6 +1119,23 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
               : undefined;
             const sellableUnits = linkedProduct ? getSellableUnits(linkedProduct) : [];
             const showUnitSelector = Boolean(linkedProduct && isMultiUnitProduct(linkedProduct) && sellableUnits.length > 1);
+            const activeTier: SalePriceTier = item.priceTier || defaultPriceTier;
+            const convFactor = item.conversionToBase && item.conversionToBase > 0 ? item.conversionToBase : 1;
+            const showTierSelector = Boolean(linkedProduct && hasProductWholesalePriceLimits(linkedProduct));
+            const tierBounds = linkedProduct
+              ? getProductSellingPriceBounds(linkedProduct, activeTier, convFactor)
+              : undefined;
+            const priceValidation = linkedProduct
+              ? validateProductSellingPrice({
+                  product: linkedProduct,
+                  enteredUnitPrice: Number(item.unitPrice) || 0,
+                  priceTier: activeTier,
+                  conversionToBase: convFactor,
+                  canOverride: canOverridePrices,
+                  currency,
+                  unitName: item.unitName || getProductBaseUnit(linkedProduct),
+                })
+              : undefined;
 
             return (
             <div
@@ -1117,22 +1180,44 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
                   placeholder="Enter item name..."
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden placeholder:font-normal placeholder:text-slate-400"
                 />
-                {showUnitSelector && linkedProduct && (
-                  <div className="pt-1.5 flex items-center gap-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Unit:
-                    </span>
-                    <select
-                      value={item.unitId || sellableUnits[0]?.id || ''}
-                      onChange={(e) => handleItemUnitChange(item.id, e.target.value)}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
-                    >
-                      {sellableUnits.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.unitName} ({formatCurrency(getUnitSellingPrice(linkedProduct, u), currency)})
-                        </option>
-                      ))}
-                    </select>
+                {(showUnitSelector || showTierSelector) && linkedProduct && (
+                  <div className="pt-1.5 flex flex-wrap items-center gap-2">
+                    {showUnitSelector && (
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Unit:
+                        </span>
+                        <select
+                          value={item.unitId || sellableUnits[0]?.id || ''}
+                          onChange={(e) => handleItemUnitChange(item.id, e.target.value)}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
+                        >
+                          {sellableUnits.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.unitName} ({formatCurrency(getUnitSellingPrice(linkedProduct, u), currency)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {showTierSelector && (
+                      <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-900 p-0.5 border border-slate-200 dark:border-slate-700">
+                        {(['retail', 'wholesale'] as SalePriceTier[]).map((tier) => (
+                          <button
+                            key={tier}
+                            type="button"
+                            onClick={() => handleItemTierChange(item.id, tier)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold capitalize transition ${
+                              activeTier === tier
+                                ? 'bg-indigo-600 text-white shadow-2xs'
+                                : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            {tier}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1210,6 +1295,41 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
                   </div>
                 </div>
               </div>
+
+              {linkedProduct && tierBounds?.hasTierRestrictions && (
+                <div className="pt-1 space-y-1">
+                  <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                    Permitted {activeTier} price:{' '}
+                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                      {tierBounds.min !== undefined && tierBounds.max !== undefined
+                        ? `${formatCurrency(tierBounds.min, currency)} – ${formatCurrency(tierBounds.max, currency)}`
+                        : tierBounds.min !== undefined
+                        ? `Min ${formatCurrency(tierBounds.min, currency)}`
+                        : `Max ${formatCurrency(tierBounds.max || 0, currency)}`}
+                    </span>
+                    {item.unitName ? ` / ${item.unitName}` : ''}
+                  </div>
+                  {priceValidation && !priceValidation.ok && (
+                    <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg px-2 py-1">
+                      {priceValidation.error}
+                    </div>
+                  )}
+                  {priceValidation?.isOverride && (
+                    <div className="space-y-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-2 py-1.5">
+                      <div className="text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                        Authorized price override active — this override will be recorded.
+                      </div>
+                      <input
+                        type="text"
+                        value={item.priceOverride?.reason || ''}
+                        onChange={(e) => handleItemOverrideReasonChange(item.id, e.target.value)}
+                        placeholder="Override reason (optional)"
+                        className="w-full px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-[11px] text-slate-800 dark:text-white"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             );
           })}

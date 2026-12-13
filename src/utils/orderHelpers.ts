@@ -652,6 +652,7 @@ export const GENERAL_PERMISSION_GROUPS: GeneralPermissionGroup[] = [
     permissions: [
       { key: 'createSales', label: 'Record New Sales', description: 'Log new sales and deduct stock' },
       { key: 'editSales', label: 'Edit Recorded Sales', description: 'Modify existing sales records and amounts' },
+      { key: 'overridePrices', label: 'Override Price Limits', description: 'Allow selling outside configured retail/wholesale price limits (logged)' },
       { key: 'deleteSales', label: 'Delete Sales Records', description: 'Delete saved sales entries', isDanger: true },
     ],
   },

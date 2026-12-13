@@ -46,6 +46,7 @@ interface BarcodeScannerModalProps {
   }) => void;
   instantScan?: boolean;
   stockMode?: boolean;
+  codeOnlyMode?: boolean;
   onAddToStock?: (product: InventoryProduct, qtyToAdd: number, unit?: ProductUnitConfig) => void;
 }
 
@@ -56,6 +57,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   onScanResult,
   instantScan = false,
   stockMode = false,
+  codeOnlyMode = false,
   onAddToStock,
 }) => {
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -114,9 +116,18 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     setScannedCode(cleanCode);
     playBeep();
 
-    // Look up in inventory across product barcodes, unit-specific barcodes, itemId, id, or name
+    if (codeOnlyMode) {
+      onScanResult({ scannedCode: cleanCode, matchedProduct: undefined, matchedUnit: undefined });
+      stopScanner();
+      onClose();
+      return;
+    }
+
+    // Look up in inventory across product barcodes, unit-specific barcodes, or SKU/itemId
     const products = StorageService.getInventoryProducts();
-    const { product: match, matchedUnit } = findProductAndUnitByBarcode(products, cleanCode);
+    const found = findProductAndUnitByBarcode(products, cleanCode);
+    const match = found?.product || null;
+    const matchedUnit = found?.matchedUnit;
 
     const resolvedUnit = match
       ? matchedUnit ||
@@ -127,11 +138,13 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
     if (stockMode && !match && instantScan) {
       onScanResult({ scannedCode: cleanCode, matchedProduct: undefined, matchedUnit: undefined });
+      stopScanner();
       return;
     }
 
     if (instantScan && !stockMode) {
       onScanResult({ scannedCode: cleanCode, matchedProduct: match || undefined, matchedUnit: resolvedUnit });
+      stopScanner();
       return;
     }
 

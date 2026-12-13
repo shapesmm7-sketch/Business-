@@ -70,6 +70,8 @@ import {
   HotelFacility,
   FacilityUsageRecord,
   FacilityActivityEntry,
+  PriceOverrideRecord,
+  SalePriceTier,
 } from '../types';
 import { PushNotificationService } from './pushNotificationService';
 import { CloudflareService } from './cloudflareService';
@@ -91,13 +93,17 @@ import {
   getCostPerBaseUnit,
   getDaysUntilExpiry,
   getProductBaseUnit,
+  getProductLowStockThreshold,
   getProductStockValuation,
   getUnexpiredAvailableStockBase,
+  isProductLowStock,
   normalizeProductUnits,
   roundCurrency,
   roundStockQty,
   roundUnitCost,
+  shouldTriggerLowStockAlert,
   toBaseUnits,
+  validateProductSellingPrice,
 } from '../utils/unitConversion';
 import {
   getPlanEntitlements,
@@ -178,6 +184,7 @@ const STORAGE_KEYS = {
   DELETED_FACILITIES: 'brivu_deleted_facilities_v1',
   FACILITY_USAGES: 'brivu_facility_usages_v1',
   DELETED_FACILITY_USAGES: 'brivu_deleted_facility_usages_v1',
+  PRICE_OVERRIDES: 'brivu_price_overrides_v1',
 };
 
 export const ADMIN_LIFETIME_EMAILS = [
@@ -367,6 +374,7 @@ const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.DELETED_FACILITIES,
   STORAGE_KEYS.FACILITY_USAGES,
   STORAGE_KEYS.DELETED_FACILITY_USAGES,
+  STORAGE_KEYS.PRICE_OVERRIDES,
 ]);
 
 const AUTO_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
@@ -971,6 +979,8 @@ export const StorageService = {
     }
     const settings = this.getSettings();
     const allowGlobalNeg = Boolean(settings.allowNegativeInventory);
+    const warnDays = settings.expiryWarningDays ?? 90;
+    const critDays = settings.expiryCriticalDays ?? 30;
     const products = this.getInventoryProducts();
     const existingReceipt = this.getReceiptById(receipt.id);
 
@@ -1002,10 +1012,27 @@ export const StorageService = {
       const netAdditional = roundStockQty(neededTotal - alreadyDeducted);
       if (netAdditional <= 0) continue;
       const allowNeg = allowGlobalNeg || Boolean(product.allowNegativeStock);
-      if (!allowNeg && roundStockQty((product.quantity || 0) - netAdditional) < -1e-6) {
-        const availableLabel = formatInventoryStockLabel(product, 'both');
+      const hasBatches = Array.isArray(product.batches) && product.batches.length > 0;
+      const usableAvail = hasBatches
+        ? getUnexpiredAvailableStockBase(product, warnDays, critDays)
+        : roundStockQty(product.quantity || 0);
+      if (!allowNeg && roundStockQty(usableAvail - netAdditional) < -1e-6) {
+        const expiredOnlyBase = hasBatches
+          ? roundStockQty(
+              product.batches!.reduce((sum, b) => {
+                const rem = roundStockQty(b.remainingQuantityBase || 0);
+                return rem > 0 && calculateBatchExpiryStatus(b.expiryDate, warnDays, critDays) === 'Expired'
+                  ? sum + rem
+                  : sum;
+              }, 0)
+            )
+          : 0;
         const baseUnit = getProductBaseUnit(product);
-        errors.push(`"${product.name}": only ${availableLabel} left (cannot deduct ${netAdditional} ${baseUnit}).`);
+        if (expiredOnlyBase > 0 && usableAvail <= 0) {
+          errors.push(`"${product.name}": remaining stock is EXPIRED and blocked from sale.`);
+        } else {
+          errors.push(`"${product.name}": only ${formatInventoryStockLabel(product, 'both', usableAvail)} unexpired left (cannot deduct ${netAdditional} ${baseUnit}).`);
+        }
       }
     }
 
@@ -1024,12 +1051,19 @@ export const StorageService = {
     // Idempotent stock sync for receipts and invoices (quotations never deduct stock; orders already deduct once)
     let receiptToSave: Receipt = receipt;
     if (receipt.documentType !== 'quotation' && !options?.skipStockDeduction) {
-      const prevMap = new Map<string, { productName: string; baseUnitsDeducted: number }>();
+      const prevMap = new Map<string, { productName: string; baseUnitsDeducted: number; batchAllocations: BatchAllocation[] }>();
       if (existingReceipt && Array.isArray(existingReceipt.appliedStockDeductions)) {
         for (const prev of existingReceipt.appliedStockDeductions) {
           if (!prev?.productId) continue;
-          const cur = prevMap.get(prev.productId) || { productName: prev.productName, baseUnitsDeducted: 0 };
+          const cur = prevMap.get(prev.productId) || {
+            productName: prev.productName,
+            baseUnitsDeducted: 0,
+            batchAllocations: [],
+          };
           cur.baseUnitsDeducted = roundStockQty(cur.baseUnitsDeducted + (prev.baseUnitsDeducted || 0));
+          if (Array.isArray(prev.batchAllocations)) {
+            cur.batchAllocations.push(...prev.batchAllocations);
+          }
           prevMap.set(prev.productId, cur);
         }
       }
@@ -1063,25 +1097,94 @@ export const StorageService = {
       }
 
       const allAffectedIds = new Set<string>([...prevMap.keys(), ...nextMap.keys()]);
+      const productAllocMap = new Map<string, BatchAllocation[]>();
+      const lowStockMonitorCandidates: InventoryProduct[] = [];
       if (allAffectedIds.size > 0) {
         const products = this.getInventoryProducts();
         const settings = this.getSettings();
+        const warnDays = settings.expiryWarningDays ?? 90;
+        const critDays = settings.expiryCriticalDays ?? 30;
         const dateStr = (receipt.createdAt || new Date().toISOString()).slice(0, 10);
+        const nowIso = new Date().toISOString();
+
         for (const productId of allAffectedIds) {
-          const prevAmt = prevMap.get(productId)?.baseUnitsDeducted || 0;
+          const prevEntry = prevMap.get(productId);
+          const prevAmt = prevEntry?.baseUnitsDeducted || 0;
+          const prevAllocs = prevEntry?.batchAllocations || [];
           const nextEntry = nextMap.get(productId);
           const nextAmt = nextEntry?.baseUnits || 0;
           const netDeduction = roundStockQty(nextAmt - prevAmt);
-          if (Math.abs(netDeduction) < 1e-6) continue;
+          if (Math.abs(netDeduction) < 1e-6) {
+            if (prevAllocs.length > 0) productAllocMap.set(productId, prevAllocs);
+            continue;
+          }
           const prod = products.find((p) => p.id === productId);
           if (!prod) continue;
           const stockBefore = roundStockQty(prod.quantity || 0);
           const allowNeg = Boolean(settings.allowNegativeInventory || prod.allowNegativeStock);
-          const rawAfter = roundStockQty(stockBefore - netDeduction);
-          const stockAfter = allowNeg ? rawAfter : Math.max(0, rawAfter);
+          const hasBatches = Array.isArray(prod.batches) && prod.batches.length > 0;
+          let stockAfter = stockBefore;
+          let actualCostPerBase = getCostPerBaseUnit(prod);
+
+          if (hasBatches) {
+            const batchMap = new Map<string, StockBatch>(prod.batches!.map((b) => [b.id, b]));
+            if (netDeduction > 0) {
+              const fefo = allocateStockFEFO(prod, netDeduction, 0, undefined, warnDays, critDays);
+              for (const alloc of fefo.allocations) {
+                const b = batchMap.get(alloc.batchId);
+                if (b) {
+                  b.remainingQuantityBase = roundStockQty(Math.max(0, (b.remainingQuantityBase || 0) - alloc.quantityBase));
+                  b.updatedAt = nowIso;
+                }
+              }
+              const allocatedBase = roundStockQty(fefo.allocations.reduce((s, a) => s + a.quantityBase, 0));
+              const totalAllocCost = roundCurrency(fefo.allocations.reduce((s, a) => s + a.totalCost, 0));
+              if (allocatedBase > 0) {
+                actualCostPerBase = roundUnitCost(totalAllocCost / allocatedBase);
+              }
+              const batchSum = roundStockQty(prod.batches!.reduce((s, b) => s + Number(b.remainingQuantityBase || 0), 0));
+              const unallocatedNet = roundStockQty(netDeduction - allocatedBase);
+              stockAfter = unallocatedNet > 1e-6 && allowNeg
+                ? roundStockQty(stockBefore - netDeduction)
+                : batchSum;
+              productAllocMap.set(productId, [...prevAllocs, ...fefo.allocations]);
+            } else {
+              // Restore net reduction to previously allocated batches (or latest batch)
+              let toRestore = Math.abs(netDeduction);
+              const updatedAllocs = prevAllocs.map((a) => ({ ...a }));
+              for (let i = updatedAllocs.length - 1; i >= 0 && toRestore > 1e-6; i--) {
+                const alloc = updatedAllocs[i];
+                const b = batchMap.get(alloc.batchId);
+                const giveBack = Math.min(toRestore, alloc.quantityBase || toRestore);
+                if (b && giveBack > 0) {
+                  b.remainingQuantityBase = roundStockQty((b.remainingQuantityBase || 0) + giveBack);
+                  b.updatedAt = nowIso;
+                  alloc.quantityBase = roundStockQty(Math.max(0, alloc.quantityBase - giveBack));
+                  toRestore = roundStockQty(toRestore - giveBack);
+                }
+              }
+              if (toRestore > 1e-6 && prod.batches!.length > 0) {
+                const fallbackB = prod.batches![prod.batches!.length - 1];
+                fallbackB.remainingQuantityBase = roundStockQty((fallbackB.remainingQuantityBase || 0) + toRestore);
+                fallbackB.updatedAt = nowIso;
+              }
+              stockAfter = roundStockQty(prod.batches!.reduce((s, b) => s + Number(b.remainingQuantityBase || 0), 0));
+              productAllocMap.set(
+                productId,
+                updatedAllocs.filter((a) => (a.quantityBase || 0) > 1e-6)
+              );
+            }
+          } else {
+            const rawAfter = roundStockQty(stockBefore - netDeduction);
+            stockAfter = allowNeg ? rawAfter : Math.max(0, rawAfter);
+          }
+
           const actualDelta = roundStockQty(stockAfter - stockBefore);
           prod.quantity = stockAfter;
-          prod.updatedAt = new Date().toISOString();
+          prod.updatedAt = nowIso;
+          if (actualDelta < 0) {
+            lowStockMonitorCandidates.push(prod);
+          }
           this.addStockMovement({
             productId: prod.id,
             productName: prod.name,
@@ -1092,7 +1195,7 @@ export const StorageService = {
             baseDelta: actualDelta,
             stockBeforeBase: stockBefore,
             stockAfterBase: stockAfter,
-            unitCostPerBase: getCostPerBaseUnit(prod),
+            unitCostPerBase: actualCostPerBase,
             partyName: receipt.customerName,
             referenceId: receipt.id,
             reason: `${receipt.documentType === 'invoice' ? 'Invoice' : 'Receipt'} ${receipt.receiptNumber}`,
@@ -1100,14 +1203,30 @@ export const StorageService = {
           });
         }
         writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
+        for (const candidate of lowStockMonitorCandidates) {
+          this.triggerLowStockMonitor(candidate);
+        }
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
         }
       }
 
+      // Attach resolved batchAllocations to the first matching product entry so edits/deletes restore exact batches
+      const attachedProductSet = new Set<string>();
+      const finalDeductions = nextDeductions.map((d) => {
+        if (!attachedProductSet.has(d.productId)) {
+          attachedProductSet.add(d.productId);
+          const allocs = productAllocMap.get(d.productId);
+          if (allocs && allocs.length > 0) {
+            return { ...d, batchAllocations: allocs };
+          }
+        }
+        return d;
+      });
+
       receiptToSave = {
         ...receipt,
-        appliedStockDeductions: nextDeductions.length > 0 ? nextDeductions : undefined,
+        appliedStockDeductions: finalDeductions.length > 0 ? finalDeductions : undefined,
       };
     }
 
@@ -1122,6 +1241,44 @@ export const StorageService = {
 
     if (success && receiptToSave.documentType !== 'quotation') {
       this.syncStaffSaleForReceipt(receiptToSave);
+      // Record any price limit overrides on receipt/invoice items
+      const prevItemsByKey = new Map<string, ReceiptItem>();
+      if (existingReceipt) {
+        for (const pit of existingReceipt.items || []) {
+          prevItemsByKey.set(pit.id, pit);
+        }
+      }
+      for (const item of receiptToSave.items || []) {
+        if (!item.inventoryProductId || !item.priceOverride?.overridden) continue;
+        const prevItem = prevItemsByKey.get(item.id);
+        const changedPriceOrNew =
+          isNew ||
+          !prevItem ||
+          !prevItem.priceOverride?.overridden ||
+          Math.abs((prevItem.unitPrice || 0) - (item.unitPrice || 0)) > 1e-4 ||
+          prevItem.priceOverride.priceTier !== item.priceOverride.priceTier;
+        if (changedPriceOrNew) {
+          this.recordPriceOverride({
+            productId: item.inventoryProductId,
+            productName: item.name,
+            source: receiptToSave.documentType === 'invoice' ? 'invoice' : 'receipt',
+            referenceId: receiptToSave.id,
+            referenceNumber: receiptToSave.receiptNumber,
+            priceTier: item.priceOverride.priceTier,
+            enteredUnitPrice: roundCurrency(Number(item.unitPrice) || 0),
+            minAllowed: item.priceOverride.minAllowed,
+            maxAllowed: item.priceOverride.maxAllowed,
+            officialPrice: item.priceOverride.officialPrice,
+            unitName: item.unitName,
+            conversionToBase: item.conversionToBase,
+            quantity: Number(item.quantity) || 0,
+            actorId: item.priceOverride.overriddenById,
+            actorName: item.priceOverride.overriddenByName,
+            isOwner: item.priceOverride.isOwner,
+            reason: item.priceOverride.reason,
+          });
+        }
+      }
     }
 
     if (success && isNew) {
@@ -1195,18 +1352,43 @@ export const StorageService = {
     if (target && target.documentType !== 'quotation' && Array.isArray(target.appliedStockDeductions) && target.appliedStockDeductions.length > 0) {
       const products = this.getInventoryProducts();
       let restoredAny = false;
-      const grouped = new Map<string, number>();
+      const nowIso = new Date().toISOString();
+      const grouped = new Map<string, { baseToRestore: number; batchAllocations: BatchAllocation[] }>();
       for (const ded of target.appliedStockDeductions) {
         if (!ded?.productId || !(ded.baseUnitsDeducted > 0)) continue;
-        grouped.set(ded.productId, roundStockQty((grouped.get(ded.productId) || 0) + ded.baseUnitsDeducted));
+        const cur = grouped.get(ded.productId) || { baseToRestore: 0, batchAllocations: [] };
+        cur.baseToRestore = roundStockQty(cur.baseToRestore + ded.baseUnitsDeducted);
+        if (Array.isArray(ded.batchAllocations)) {
+          cur.batchAllocations.push(...ded.batchAllocations);
+        }
+        grouped.set(ded.productId, cur);
       }
-      for (const [productId, baseToRestore] of grouped.entries()) {
+      for (const [productId, { baseToRestore, batchAllocations }] of grouped.entries()) {
         const prod = products.find((p) => p.id === productId);
         if (!prod) continue;
         const stockBefore = roundStockQty(prod.quantity || 0);
-        const stockAfter = roundStockQty(stockBefore + baseToRestore);
+        let stockAfter = roundStockQty(stockBefore + baseToRestore);
+        if (Array.isArray(prod.batches) && prod.batches.length > 0) {
+          const batchMap = new Map<string, StockBatch>(prod.batches.map((b) => [b.id, b]));
+          let restoredToBatches = 0;
+          for (const alloc of batchAllocations) {
+            const b = batchMap.get(alloc.batchId);
+            if (b && alloc.quantityBase > 0) {
+              b.remainingQuantityBase = roundStockQty((b.remainingQuantityBase || 0) + alloc.quantityBase);
+              b.updatedAt = nowIso;
+              restoredToBatches = roundStockQty(restoredToBatches + alloc.quantityBase);
+            }
+          }
+          const remainder = roundStockQty(baseToRestore - restoredToBatches);
+          if (remainder > 1e-6) {
+            const targetBatch = prod.batches[0];
+            targetBatch.remainingQuantityBase = roundStockQty((targetBatch.remainingQuantityBase || 0) + remainder);
+            targetBatch.updatedAt = nowIso;
+          }
+          stockAfter = roundStockQty(prod.batches.reduce((s, b) => s + Number(b.remainingQuantityBase || 0), 0));
+        }
         prod.quantity = stockAfter;
-        prod.updatedAt = new Date().toISOString();
+        prod.updatedAt = nowIso;
         restoredAny = true;
         this.addStockMovement({
           productId: prod.id,
@@ -1222,7 +1404,7 @@ export const StorageService = {
           partyName: target.customerName,
           referenceId: target.id,
           reason: `Deleted ${target.documentType === 'invoice' ? 'Invoice' : 'Receipt'} ${target.receiptNumber}`,
-          date: new Date().toISOString().slice(0, 10),
+          date: nowIso.slice(0, 10),
         });
       }
       if (restoredAny) {
@@ -2898,6 +3080,17 @@ export const StorageService = {
         ? roundStockQty(batches.reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0))
         : requestedQty;
 
+    const parseOptQty = (val: unknown): number | undefined => {
+      if (val === undefined || val === null || val === '') return undefined;
+      const n = Number(val);
+      return Number.isFinite(n) && n >= 0 ? roundStockQty(n) : undefined;
+    };
+    const parseOptPrice = (val: unknown): number | undefined => {
+      if (val === undefined || val === null || val === '') return undefined;
+      const n = Number(val);
+      return Number.isFinite(n) && n >= 0 ? roundUnitCost(n) : undefined;
+    };
+
     const normalizedProduct: InventoryProduct = {
       ...product,
       quantity: totalQty,
@@ -2910,6 +3103,11 @@ export const StorageService = {
       sellingPrice: norm.baseSellingPrice,
       unitConfigs: norm.unitConfigs,
       multiUnitEnabled: norm.multiUnitEnabled,
+      lowStockLevel: parseOptQty(product.lowStockLevel),
+      minRetailPrice: parseOptPrice(product.minRetailPrice),
+      maxRetailPrice: parseOptPrice(product.maxRetailPrice),
+      minWholesalePrice: parseOptPrice(product.minWholesalePrice),
+      maxWholesalePrice: parseOptPrice(product.maxWholesalePrice),
       batches,
       updatedAt: nowIso,
     };
@@ -2960,18 +3158,8 @@ export const StorageService = {
       }
     }
 
-    // Check if low stock
-    const threshold = 5;
-    if (success && normalizedProduct.quantity <= threshold) {
-      PushNotificationService.triggerBusinessAlert({
-        title: `⚠️ Low Stock Warning: ${normalizedProduct.name}`,
-        body: `Only ${formatInventoryStockLabel(normalizedProduct, 'both')} left in stock!`,
-        type: 'low_stock',
-      }).catch(() => {});
-      this.notifyLowStockEmail(normalizedProduct);
-    }
-
     if (success) {
+      this.triggerLowStockMonitor(normalizedProduct);
       this.checkAndNotifyBatchExpiries([normalizedProduct]);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
@@ -3037,22 +3225,14 @@ export const StorageService = {
         window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       }
 
-      const threshold = 5;
-      if (product.quantity <= threshold) {
-        PushNotificationService.triggerBusinessAlert({
-          title: `⚠️ Low Stock Warning: ${product.name}`,
-          body: `Only ${formatInventoryStockLabel(product, 'both')} left in stock!`,
-          type: 'low_stock',
-        }).catch(() => {});
-        this.notifyLowStockEmail(product);
-      }
+      this.triggerLowStockMonitor(product);
     }
   },
 
   tryAdjustInventoryProductStock(
     productId: string,
     delta: number
-  ): { success: boolean; stockBefore: number; stockAfter: number; error?: string } {
+  ): { success: boolean; stockBefore: number; stockAfter: number; batchAllocations?: BatchAllocation[]; error?: string } {
     const products = this.getInventoryProducts();
     const product = products.find((p) => p.id === productId);
     if (!product) {
@@ -3060,55 +3240,64 @@ export const StorageService = {
     }
     const stockBefore = roundStockQty(product.quantity || 0);
     const settings = this.getSettings();
+    const warnDays = settings.expiryWarningDays ?? 90;
+    const critDays = settings.expiryCriticalDays ?? 30;
     const allowNeg = Boolean(settings.allowNegativeInventory || product.allowNegativeStock);
-    const candidateAfter = roundStockQty(stockBefore + delta);
-    if (!allowNeg && candidateAfter < -1e-6) {
+    const hasBatches = Array.isArray(product.batches) && product.batches.length > 0;
+    const usableAvail = hasBatches
+      ? getUnexpiredAvailableStockBase(product, warnDays, critDays)
+      : stockBefore;
+
+    if (delta < 0 && !allowNeg && roundStockQty(usableAvail + delta) < -1e-6) {
       return {
         success: false,
         stockBefore,
         stockAfter: stockBefore,
-        error: `Insufficient stock for "${product.name}". Available: ${formatInventoryStockLabel(product, 'both')}.`,
+        error: `Insufficient unexpired stock for "${product.name}". Available: ${formatInventoryStockLabel(product, 'both', usableAvail)}.`,
       };
     }
-    const stockAfter = allowNeg ? candidateAfter : Math.max(0, candidateAfter);
-    const actualDelta = roundStockQty(stockAfter - stockBefore);
-    if (Math.abs(actualDelta) > 1e-6 && Array.isArray(product.batches) && product.batches.length > 0) {
+
+    const candidateAfter = roundStockQty(stockBefore + delta);
+    const stockAfterTarget = allowNeg ? candidateAfter : Math.max(0, candidateAfter);
+    const actualDelta = roundStockQty(stockAfterTarget - stockBefore);
+    let batchAllocations: BatchAllocation[] | undefined;
+
+    if (Math.abs(actualDelta) > 1e-6 && hasBatches) {
       const nowIso = new Date().toISOString();
       if (actualDelta < 0) {
-        let rem = Math.abs(actualDelta);
-        for (const b of product.batches) {
-          if (rem <= 1e-6) break;
-          const avail = roundStockQty(b.remainingQuantityBase || 0);
-          if (avail <= 0) continue;
-          const take = Math.min(avail, rem);
-          b.remainingQuantityBase = roundStockQty(avail - take);
-          b.updatedAt = nowIso;
-          rem = roundStockQty(rem - take);
+        const fefo = allocateStockFEFO(product, Math.abs(actualDelta), 0, undefined, warnDays, critDays);
+        if (fefo.allocations.length > 0) {
+          batchAllocations = fefo.allocations;
+          const batchMap = new Map<string, StockBatch>(product.batches!.map((b) => [b.id, b]));
+          for (const alloc of fefo.allocations) {
+            const b = batchMap.get(alloc.batchId);
+            if (b) {
+              b.remainingQuantityBase = roundStockQty(Math.max(0, (b.remainingQuantityBase || 0) - alloc.quantityBase));
+              b.updatedAt = nowIso;
+            }
+          }
         }
       } else {
-        const targetBatch = product.batches[product.batches.length - 1];
+        const targetBatch = product.batches![product.batches!.length - 1];
         targetBatch.remainingQuantityBase = roundStockQty((targetBatch.remainingQuantityBase || 0) + actualDelta);
         targetBatch.updatedAt = nowIso;
       }
+      const batchSum = roundStockQty(product.batches!.reduce((s, b) => s + Number(b.remainingQuantityBase || 0), 0));
+      product.quantity = actualDelta < 0 && allowNeg && batchSum === 0 && stockAfterTarget < 0 ? stockAfterTarget : batchSum;
+    } else {
+      product.quantity = stockAfterTarget;
     }
-    product.quantity = stockAfter;
+
+    const stockAfter = roundStockQty(product.quantity || 0);
     product.updatedAt = new Date().toISOString();
     writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
     }
 
-    const threshold = 5;
-    if (product.quantity <= threshold) {
-      PushNotificationService.triggerBusinessAlert({
-        title: `⚠️ Low Stock Warning: ${product.name}`,
-        body: `Only ${formatInventoryStockLabel(product, 'both')} left in stock!`,
-        type: 'low_stock',
-      }).catch(() => {});
-      this.notifyLowStockEmail(product);
-    }
+    this.triggerLowStockMonitor(product);
 
-    return { success: true, stockBefore, stockAfter };
+    return { success: true, stockBefore, stockAfter, batchAllocations };
   },
 
   adjustInventoryProductStock(productId: string, delta: number): void {
@@ -3116,6 +3305,8 @@ export const StorageService = {
     const product = products.find((p) => p.id === productId);
     if (product) {
       const settings = this.getSettings();
+      const warnDays = settings.expiryWarningDays ?? 90;
+      const critDays = settings.expiryCriticalDays ?? 30;
       const allowNeg = Boolean(settings.allowNegativeInventory || product.allowNegativeStock);
       const stockBefore = roundStockQty(product.quantity || 0);
       const rawNext = roundStockQty(stockBefore + delta);
@@ -3124,38 +3315,32 @@ export const StorageService = {
       if (Math.abs(actualDelta) > 1e-6 && Array.isArray(product.batches) && product.batches.length > 0) {
         const nowIso = new Date().toISOString();
         if (actualDelta < 0) {
-          let rem = Math.abs(actualDelta);
-          for (const b of product.batches) {
-            if (rem <= 1e-6) break;
-            const avail = roundStockQty(b.remainingQuantityBase || 0);
-            if (avail <= 0) continue;
-            const take = Math.min(avail, rem);
-            b.remainingQuantityBase = roundStockQty(avail - take);
-            b.updatedAt = nowIso;
-            rem = roundStockQty(rem - take);
+          const fefo = allocateStockFEFO(product, Math.abs(actualDelta), 0, undefined, warnDays, critDays);
+          const batchMap = new Map<string, StockBatch>(product.batches.map((b) => [b.id, b]));
+          for (const alloc of fefo.allocations) {
+            const b = batchMap.get(alloc.batchId);
+            if (b) {
+              b.remainingQuantityBase = roundStockQty(Math.max(0, (b.remainingQuantityBase || 0) - alloc.quantityBase));
+              b.updatedAt = nowIso;
+            }
           }
         } else {
           const targetBatch = product.batches[product.batches.length - 1];
           targetBatch.remainingQuantityBase = roundStockQty((targetBatch.remainingQuantityBase || 0) + actualDelta);
           targetBatch.updatedAt = nowIso;
         }
+        const batchSum = roundStockQty(product.batches.reduce((s, b) => s + Number(b.remainingQuantityBase || 0), 0));
+        product.quantity = actualDelta < 0 && allowNeg && batchSum === 0 && stockAfter < 0 ? stockAfter : batchSum;
+      } else {
+        product.quantity = stockAfter;
       }
-      product.quantity = stockAfter;
       product.updatedAt = new Date().toISOString();
       writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       }
 
-      const threshold = 5;
-      if (product.quantity <= threshold) {
-        PushNotificationService.triggerBusinessAlert({
-          title: `⚠️ Low Stock Warning: ${product.name}`,
-          body: `Only ${formatInventoryStockLabel(product, 'both')} left in stock!`,
-          type: 'low_stock',
-        }).catch(() => {});
-        this.notifyLowStockEmail(product);
-      }
+      this.triggerLowStockMonitor(product);
     }
   },
 
@@ -3244,7 +3429,7 @@ export const StorageService = {
     date?: string;
     notes?: string;
     updateProductPurchaseCost?: boolean;
-  }): { success: boolean; purchase?: StockPurchase; stockAfterBase?: number; error?: string } {
+  }): { success: boolean; purchase?: StockPurchase; stockAfterBase?: number; matchedExistingBatch?: boolean; error?: string } {
     const qty = Number(input.quantityInUnit);
     const conv = Number(input.conversionToBase);
     const unitCost = Math.max(0, Number(input.unitCost) || 0);
@@ -3267,36 +3452,80 @@ export const StorageService = {
     const totalCost = roundCurrency(qty * unitCost);
     const dateStr = input.date || new Date().toISOString().slice(0, 10);
 
-    const batchNumber = input.batchNumber?.trim() || `B-${Date.now().toString().slice(-6)}`;
+    // Use the exact manufacturer batch/lot number if supplied; never fabricate a Brivu replacement code.
+    const batchNumber = (input.batchNumber || '').trim();
     const expiryDate = input.expiryDate?.trim() || undefined;
     const manufacturingDate = input.manufacturingDate?.trim() || undefined;
     const nowIso = new Date().toISOString();
 
-    const newBatch: StockBatch = {
-      id: `batch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      batchNumber,
-      manufacturingDate,
-      expiryDate,
-      originalQuantityBase: baseUnitsAdded,
-      remainingQuantityBase: baseUnitsAdded,
-      purchaseUnitName: input.unitName,
-      purchaseUnitCost: unitCost,
-      unitCost: costPerBase,
-      supplierId: input.supplierId,
-      supplierName: input.supplierName,
-      purchaseDate: dateStr,
-      notes: input.notes,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
+    const currentBatches = Array.isArray(prod.batches) ? [...prod.batches] : [];
+    const existingBatchIdx = batchNumber
+      ? currentBatches.findIndex(
+          (b) => (b.batchNumber || '').trim().toLowerCase() === batchNumber.toLowerCase()
+        )
+      : -1;
 
-    prod.batches = [...(Array.isArray(prod.batches) ? prod.batches : []), newBatch];
+    let matchedExistingBatch = false;
+    if (existingBatchIdx >= 0) {
+      matchedExistingBatch = true;
+      const prevBatch = currentBatches[existingBatchIdx];
+      const prevRem = roundStockQty(Math.max(0, Number(prevBatch.remainingQuantityBase || 0)));
+      const nextRem = roundStockQty(prevRem + baseUnitsAdded);
+      const prevUnitCost = Number(prevBatch.unitCost ?? costPerBase);
+      const nextUnitCost =
+        unitCost > 0
+          ? prevRem > 0
+            ? roundUnitCost(((prevRem * prevUnitCost) + (baseUnitsAdded * costPerBase)) / nextRem)
+            : costPerBase
+          : prevUnitCost;
+
+      currentBatches[existingBatchIdx] = {
+        ...prevBatch,
+        batchNumber: batchNumber || prevBatch.batchNumber,
+        // Never overwrite existing manufacturing/expiry dates of an existing batch; fill only if previously missing
+        manufacturingDate: prevBatch.manufacturingDate || manufacturingDate,
+        expiryDate: prevBatch.expiryDate || expiryDate,
+        originalQuantityBase: roundStockQty((prevBatch.originalQuantityBase || 0) + baseUnitsAdded),
+        remainingQuantityBase: nextRem,
+        purchaseUnitName: input.unitName || prevBatch.purchaseUnitName,
+        purchaseUnitCost: unitCost > 0 ? unitCost : prevBatch.purchaseUnitCost,
+        unitCost: nextUnitCost,
+        supplierId: input.supplierId || prevBatch.supplierId,
+        supplierName: input.supplierName || prevBatch.supplierName,
+        purchaseDate: dateStr,
+        notes: input.notes || prevBatch.notes,
+        writtenOffAt: undefined,
+        updatedAt: nowIso,
+      };
+      prod.batches = currentBatches;
+    } else {
+      const newBatch: StockBatch = {
+        id: `batch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        batchNumber,
+        manufacturingDate,
+        expiryDate,
+        originalQuantityBase: baseUnitsAdded,
+        remainingQuantityBase: baseUnitsAdded,
+        purchaseUnitName: input.unitName,
+        purchaseUnitCost: unitCost,
+        unitCost: costPerBase,
+        supplierId: input.supplierId,
+        supplierName: input.supplierName,
+        purchaseDate: dateStr,
+        notes: input.notes,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      prod.batches = [...currentBatches, newBatch];
+    }
+
     const totalQty = (prod.batches || []).reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0);
     const stockAfter = roundStockQty(totalQty);
 
     prod.quantity = stockAfter;
     prod.updatedAt = nowIso;
 
+    // Update product-level default purchase cost hint without altering any historical batch costs
     if (input.updateProductPurchaseCost !== false && unitCost > 0) {
       prod.costPrice = costPerBase;
       if (prod.purchaseUnit && prod.purchaseUnit.toLowerCase() === input.unitName.trim().toLowerCase()) {
@@ -3325,7 +3554,7 @@ export const StorageService = {
       baseUnitsAdded,
       unitCost,
       totalCost,
-      batchNumber,
+      batchNumber: batchNumber || undefined,
       manufacturingDate,
       expiryDate,
       date: dateStr,
@@ -3350,7 +3579,9 @@ export const StorageService = {
       totalValue: totalCost,
       partyName: input.supplierName,
       referenceId: purchase.id,
-      reason: input.notes || `Purchased ${qty} ${input.unitName} (Batch ${batchNumber})`,
+      reason:
+        input.notes ||
+        `Purchased ${qty} ${input.unitName}${batchNumber ? ` (Batch ${batchNumber})` : ''}`,
       date: dateStr,
     });
 
@@ -3360,7 +3591,7 @@ export const StorageService = {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
     }
 
-    return { success: true, purchase, stockAfterBase: stockAfter };
+    return { success: true, purchase, stockAfterBase: stockAfter, matchedExistingBatch };
   },
 
   recordStockAdjustment(input: {
@@ -3475,9 +3706,7 @@ export const StorageService = {
       date: input.date || nowIso.slice(0, 10),
     });
 
-    if (prod.quantity <= 5) {
-      this.notifyLowStockEmail(prod);
-    }
+    this.triggerLowStockMonitor(prod);
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
@@ -3584,8 +3813,18 @@ export const StorageService = {
       const sellingPricePerBase = baseUnitsDeducted > 0
         ? totalPrice / baseUnitsDeducted
         : roundCurrency(cleanInputSaleData.sellingPrice / conv);
+      const saleSettings = this.getSettings();
+      const saleWarnDays = saleSettings.expiryWarningDays ?? 90;
+      const saleCritDays = saleSettings.expiryCriticalDays ?? 30;
       const stockBeforeBase = roundStockQty(linkedProduct.quantity || 0);
-      const fefoResult = allocateStockFEFO(linkedProduct, baseUnitsDeducted, sellingPricePerBase, preferredBatchId);
+      const fefoResult = allocateStockFEFO(
+        linkedProduct,
+        baseUnitsDeducted,
+        sellingPricePerBase,
+        preferredBatchId,
+        saleWarnDays,
+        saleCritDays
+      );
       if (fefoResult.allocations.length > 0) {
         batchAllocations = fefoResult.allocations;
         const batchMap = new Map<string, StockBatch>((linkedProduct.batches || []).map((b) => [b.id, b]));
@@ -3621,9 +3860,7 @@ export const StorageService = {
         }
       }
 
-      if (linkedProduct.quantity <= 5) {
-        this.notifyLowStockEmail(linkedProduct);
-      }
+      this.triggerLowStockMonitor(linkedProduct);
 
       this.addStockMovement({
         productId: linkedProduct.id,
@@ -3841,7 +4078,7 @@ export const StorageService = {
       ? roundStockQty(updates.baseUnitsDeducted)
       : toBaseUnits(newQty, newConv);
 
-    const costPerBase = updates.costPerBaseUnit !== undefined
+    let costPerBase = updates.costPerBaseUnit !== undefined
       ? updates.costPerBaseUnit
       : oldSale.costPerBaseUnit !== undefined
         ? oldSale.costPerBaseUnit
@@ -3849,19 +4086,80 @@ export const StorageService = {
 
     const newPrice = updates.sellingPrice !== undefined ? updates.sellingPrice : oldSale.sellingPrice;
     const totalPrice = roundCurrency(newQty * newPrice);
-    const totalCost = roundCurrency(newBase * costPerBase);
-    const profit = roundCurrency(totalPrice - totalCost);
+    let totalCost = roundCurrency(newBase * costPerBase);
+    let profit = roundCurrency(totalPrice - totalCost);
 
     const baseDiff = roundStockQty(newBase - oldBase);
     let remainingStock = oldSale.remainingStock;
+    let updatedAllocations = oldSale.batchAllocations ? oldSale.batchAllocations.map((a) => ({ ...a })) : undefined;
+
     if (Math.abs(baseDiff) >= 1e-6 && oldSale.productId) {
-      const adj = this.tryAdjustInventoryProductStock(oldSale.productId, -baseDiff);
-      if (!adj.success) {
-        return false;
-      }
-      remainingStock = adj.stockAfter;
-      const prod = this.getInventoryProducts().find((p) => p.id === oldSale.productId);
-      if (prod) {
+      const allProducts = this.getInventoryProducts();
+      const prod = allProducts.find((p) => p.id === oldSale.productId);
+      const settings = this.getSettings();
+      const warnDays = settings.expiryWarningDays ?? 90;
+      const critDays = settings.expiryCriticalDays ?? 30;
+      const allowNeg = Boolean(settings.allowNegativeInventory || prod?.allowNegativeStock);
+
+      if (prod && Array.isArray(prod.batches) && prod.batches.length > 0) {
+        const stockBefore = roundStockQty(prod.quantity || 0);
+        const nowIso = new Date().toISOString();
+        const batchMap = new Map<string, StockBatch>(prod.batches.map((b) => [b.id, b]));
+        if (baseDiff > 0) {
+          const usableAvail = getUnexpiredAvailableStockBase(prod, warnDays, critDays);
+          if (!allowNeg && roundStockQty(usableAvail - baseDiff) < -1e-6) {
+            return false;
+          }
+          const sellingPerBase = newBase > 0 ? totalPrice / newBase : 0;
+          const fefo = allocateStockFEFO(prod, baseDiff, sellingPerBase, undefined, warnDays, critDays);
+          for (const alloc of fefo.allocations) {
+            const b = batchMap.get(alloc.batchId);
+            if (b) {
+              b.remainingQuantityBase = roundStockQty(Math.max(0, (b.remainingQuantityBase || 0) - alloc.quantityBase));
+              b.updatedAt = nowIso;
+            }
+          }
+          updatedAllocations = [...(updatedAllocations || []), ...fefo.allocations];
+        } else {
+          let toRestore = Math.abs(baseDiff);
+          if (updatedAllocations && updatedAllocations.length > 0) {
+            for (let i = updatedAllocations.length - 1; i >= 0 && toRestore > 1e-6; i--) {
+              const alloc = updatedAllocations[i];
+              const giveBack = Math.min(toRestore, alloc.quantityBase || toRestore);
+              const b = batchMap.get(alloc.batchId);
+              if (b && giveBack > 0) {
+                b.remainingQuantityBase = roundStockQty((b.remainingQuantityBase || 0) + giveBack);
+                b.updatedAt = nowIso;
+                alloc.quantityBase = roundStockQty(Math.max(0, alloc.quantityBase - giveBack));
+                alloc.totalCost = roundCurrency(alloc.quantityBase * alloc.unitCost);
+                toRestore = roundStockQty(toRestore - giveBack);
+              }
+            }
+            updatedAllocations = updatedAllocations.filter((a) => (a.quantityBase || 0) > 1e-6);
+          }
+          if (toRestore > 1e-6 && prod.batches.length > 0) {
+            const fb = prod.batches[0];
+            fb.remainingQuantityBase = roundStockQty((fb.remainingQuantityBase || 0) + toRestore);
+            fb.updatedAt = nowIso;
+          }
+        }
+        prod.quantity = roundStockQty(prod.batches.reduce((s, b) => s + Number(b.remainingQuantityBase || 0), 0));
+        prod.updatedAt = nowIso;
+        writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
+        remainingStock = prod.quantity;
+        if (baseDiff > 0) {
+          this.triggerLowStockMonitor(prod);
+        }
+
+        if (updatedAllocations && updatedAllocations.length > 0) {
+          const allocCost = roundCurrency(updatedAllocations.reduce((s, a) => s + a.totalCost, 0));
+          const allocQty = roundStockQty(updatedAllocations.reduce((s, a) => s + a.quantityBase, 0));
+          const unbatched = Math.max(0, roundStockQty(newBase - allocQty));
+          totalCost = roundCurrency(allocCost + unbatched * getCostPerBaseUnit(prod));
+          costPerBase = newBase > 0 ? roundUnitCost(totalCost / newBase) : costPerBase;
+          profit = roundCurrency(totalPrice - totalCost);
+        }
+
         this.addStockMovement({
           productId: prod.id,
           productName: prod.name,
@@ -3869,15 +4167,39 @@ export const StorageService = {
           unitName: updates.unitName || oldSale.unitName || getProductBaseUnit(prod),
           unitQuantity: newQty,
           conversionToBase: newConv,
-          baseDelta: roundStockQty(adj.stockAfter - adj.stockBefore),
-          stockBeforeBase: adj.stockBefore,
-          stockAfterBase: adj.stockAfter,
+          baseDelta: roundStockQty(remainingStock - stockBefore),
+          stockBeforeBase: stockBefore,
+          stockAfterBase: remainingStock,
           unitCostPerBase: costPerBase,
           totalValue: totalPrice,
           referenceId: oldSale.id,
           reason: `Updated sale (${newQty} ${updates.unitName || oldSale.unitName || getProductBaseUnit(prod)})`,
           date: updates.date || oldSale.date,
         });
+      } else {
+        const adj = this.tryAdjustInventoryProductStock(oldSale.productId, -baseDiff);
+        if (!adj.success) {
+          return false;
+        }
+        remainingStock = adj.stockAfter;
+        if (prod) {
+          this.addStockMovement({
+            productId: prod.id,
+            productName: prod.name,
+            type: 'sale_edit',
+            unitName: updates.unitName || oldSale.unitName || getProductBaseUnit(prod),
+            unitQuantity: newQty,
+            conversionToBase: newConv,
+            baseDelta: roundStockQty(adj.stockAfter - adj.stockBefore),
+            stockBeforeBase: adj.stockBefore,
+            stockAfterBase: adj.stockAfter,
+            unitCostPerBase: costPerBase,
+            totalValue: totalPrice,
+            referenceId: oldSale.id,
+            reason: `Updated sale (${newQty} ${updates.unitName || oldSale.unitName || getProductBaseUnit(prod)})`,
+            date: updates.date || oldSale.date,
+          });
+        }
       }
     }
 
@@ -3906,6 +4228,7 @@ export const StorageService = {
       costPrice: roundCurrency(costPerBase * newConv),
       totalPrice,
       profit,
+      batchAllocations: updatedAllocations,
       remainingStock,
     };
 
@@ -4213,7 +4536,7 @@ export const StorageService = {
       totalCostValue = roundCurrency(totalCostValue + val.totalCostValue);
       if (val.baseQty <= 0) {
         outOfStockCount++;
-      } else if (val.baseQty < 5) {
+      } else if (isProductLowStock(p, val.baseQty)) {
         lowStockCount++;
       }
     }
@@ -6434,6 +6757,10 @@ export const StorageService = {
       );
       updated = true;
     }
+    if (Array.isArray(pagesData.priceOverrides)) {
+      writeRawToStorage(STORAGE_KEYS.PRICE_OVERRIDES, pagesData.priceOverrides);
+      updated = true;
+    }
     if (updated && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
@@ -6452,6 +6779,7 @@ export const StorageService = {
       payload.deletedProductIds = readFromStorage(STORAGE_KEYS.DELETED_PRODUCTS, []);
       payload.productCategories = readFromStorage(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
       payload.stockMovements = readFromStorage(STORAGE_KEYS.STOCK_MOVEMENTS, []);
+      payload.priceOverrides = readFromStorage(STORAGE_KEYS.PRICE_OVERRIDES, []);
     }
     if (allowedPages.stock) {
       payload.suppliers = readFromStorage(STORAGE_KEYS.SUPPLIERS, []);
@@ -8346,6 +8674,7 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.SUPPLIERS, []);
     writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, []);
     writeToStorage(STORAGE_KEYS.STOCK_MOVEMENTS, []);
+    writeToStorage(STORAGE_KEYS.PRICE_OVERRIDES, []);
     writeToStorage(STORAGE_KEYS.SHOPPING_LIST, []);
     writeToStorage(STORAGE_KEYS.SHOPPING_CATEGORIES, []);
     writeToStorage(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
@@ -8959,7 +9288,7 @@ export const StorageService = {
       unitCostPerBase: unitCost,
       totalValue: roundCurrency(removedBase * unitCost),
       referenceId: batch.id,
-      reason: reason?.trim() || `Write-off expired batch ${batch.batchNumber}${batch.expiryDate ? ` (Exp ${batch.expiryDate})` : ''}`,
+      reason: reason?.trim() || `Write-off expired ${batch.batchNumber ? `batch ${batch.batchNumber}` : 'unnumbered batch'}${batch.expiryDate ? ` (Exp ${batch.expiryDate})` : ''}`,
       date: nowIso.slice(0, 10),
     });
 
@@ -9043,6 +9372,111 @@ export const StorageService = {
     return { migratedCount, needsReviewCount };
   },
 
+  getPriceOverrides(): PriceOverrideRecord[] {
+    return readFromStorage<PriceOverrideRecord[]>(STORAGE_KEYS.PRICE_OVERRIDES, []);
+  },
+
+  recordPriceOverride(entry: Omit<PriceOverrideRecord, 'id' | 'createdAt' | 'actorName'> & { actorName?: string }): PriceOverrideRecord {
+    const all = this.getPriceOverrides();
+    const actorCtx = this.getActiveActorContext();
+    const created: PriceOverrideRecord = {
+      ...entry,
+      id: `povr-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      actorId: entry.actorId || actorCtx.actorId,
+      actorName: entry.actorName || actorCtx.actorName,
+      actorRole: entry.actorRole || actorCtx.actorRole,
+      isOwner: entry.isOwner ?? actorCtx.isOwner,
+      createdAt: new Date().toISOString(),
+    };
+    const next = [created, ...all].slice(0, 1500);
+    writeToStorage(STORAGE_KEYS.PRICE_OVERRIDES, next);
+    return created;
+  },
+
+  validateReceiptPrices(receipt: Partial<Receipt>): {
+    ok: boolean;
+    errors: string[];
+    validatedItems: ReceiptItem[];
+  } {
+    const actorCtx = this.getActiveActorContext();
+    const canOverride = actorCtx.isOwner || this.hasCurrentActorPermission('overridePrices');
+    const products = this.getInventoryProducts();
+    const profile = this.getProfile();
+    const currency = receipt.businessSnapshot?.currency || profile?.currency || 'UGX';
+    const defaultTier: SalePriceTier = profile?.businessType === 'wholesale' ? 'wholesale' : 'retail';
+    const errors: string[] = [];
+    const nowIso = new Date().toISOString();
+
+    const validatedItems = (receipt.items || []).map((item) => {
+      if (!item.inventoryProductId) return item;
+      const prod = products.find((p) => p.id === item.inventoryProductId);
+      if (!prod) return item;
+      const priceTier: SalePriceTier = item.priceTier || defaultTier;
+      const conv = item.conversionToBase && item.conversionToBase > 0 ? item.conversionToBase : 1;
+      const unitName = item.unitName || getProductBaseUnit(prod);
+      const check = validateProductSellingPrice({
+        product: prod,
+        enteredUnitPrice: Number(item.unitPrice) || 0,
+        priceTier,
+        conversionToBase: conv,
+        canOverride,
+        currency,
+        unitName,
+      });
+      if (!check.ok && check.error) {
+        errors.push(check.error);
+        return item;
+      }
+      if (check.isOverride) {
+        return {
+          ...item,
+          priceTier,
+          priceOverride: {
+            overridden: true,
+            priceTier,
+            minAllowed: check.min,
+            maxAllowed: check.max,
+            officialPrice: item.priceOverride?.officialPrice,
+            overriddenById: item.priceOverride?.overriddenById || actorCtx.actorId,
+            overriddenByName: item.priceOverride?.overriddenByName || actorCtx.actorName,
+            isOwner: item.priceOverride?.isOwner ?? actorCtx.isOwner,
+            overriddenAt: item.priceOverride?.overriddenAt || nowIso,
+            reason: item.priceOverride?.reason,
+          },
+        };
+      }
+      if (item.priceOverride) {
+        const { priceOverride: _removed, ...rest } = item;
+        return { ...rest, priceTier };
+      }
+      return { ...item, priceTier };
+    });
+
+    return { ok: errors.length === 0, errors, validatedItems };
+  },
+
+  triggerLowStockMonitor(product: InventoryProduct): void {
+    try {
+      const settings = this.getSettings();
+      const warnDays = settings.expiryWarningDays ?? 90;
+      const critDays = settings.expiryCriticalDays ?? 30;
+      const hasBatches = Array.isArray(product.batches) && product.batches.length > 0;
+      const availableBase = hasBatches
+        ? getUnexpiredAvailableStockBase(product, warnDays, critDays)
+        : roundStockQty(product.quantity || 0);
+      if (!shouldTriggerLowStockAlert(product, availableBase)) return;
+      const threshold = getProductLowStockThreshold(product);
+      const label = formatInventoryStockLabel(product, 'both', availableBase);
+      PushNotificationService.triggerBusinessAlert({
+        title: `⚠️ Low Stock Warning: ${product.name}`,
+        body: `Only ${label} left (alert level: ${threshold} ${getProductBaseUnit(product)})!`,
+        type: 'low_stock',
+        tag: `low_stock_${product.id}`,
+      }).catch(() => {});
+      this.notifyLowStockEmail(product);
+    } catch {}
+  },
+
   notifyLowStockEmail(product: InventoryProduct): void {
     try {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
@@ -9116,7 +9550,7 @@ export const StorageService = {
           CloudflareService.triggerBrevoAlert({
             type: 'expiry_warning',
             title: `${status === 'Expired' ? 'Expired Drug Batch' : 'Critical Expiry Warning'}: ${prod.name}`,
-            message: `${prod.name} (Batch ${batch.batchNumber}) ${timingText}. Remaining stock: ${stockLabel}.`,
+            message: `${prod.name} (${batch.batchNumber ? `Batch ${batch.batchNumber}` : 'Unnumbered Batch'}) ${timingText}. Remaining stock: ${stockLabel}.`,
             itemKey,
             meta: {
               productId: prod.id,

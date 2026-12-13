@@ -28,6 +28,7 @@ import {
   getSellableUnits,
   getUnitSellingPrice,
   isMultiUnitProduct,
+  isProductLowStock,
   roundStockQty,
   toBaseUnits,
 } from '../utils/unitConversion';
@@ -95,7 +96,7 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
     return products.filter((p) => {
       // Stock status filter
       if (stockFilter === 'inStock' && p.quantity <= 0) return false;
-      if (stockFilter === 'lowStock' && (p.quantity <= 0 || p.quantity >= 5)) return false;
+      if (stockFilter === 'lowStock' && !isProductLowStock(p)) return false;
 
       // Category filter
       if (selectedCategory !== 'all' && p.categoryId !== selectedCategory) {
@@ -156,9 +157,9 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
   useUsbBarcodeScanner({
     enabled: isOpen && !isScannerOpen,
     onScan: (code) => {
-      const { product, matchedUnit } = findProductAndUnitByBarcode(products, code);
-      if (product) {
-        handleSingleSelect(product, matchedUnit);
+      const found = findProductAndUnitByBarcode(products, code);
+      if (found?.product) {
+        handleSingleSelect(found.product, found.matchedUnit);
       } else {
         setSearchQuery(code);
       }
@@ -367,7 +368,7 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
               const baseUnit = getProductBaseUnit(product);
               const baseDeducted = toBaseUnits(qty, activeUnit.conversionToBase);
               const isOutOfStock = product.quantity <= 0;
-              const isLowStock = product.quantity > 0 && product.quantity < 5;
+              const isLowStock = isProductLowStock(product);
               const category = product.categoryId ? categoryMap.get(product.categoryId) : undefined;
               const multiUnit = isMultiUnitProduct(product) && sellableUnits.length > 1;
 

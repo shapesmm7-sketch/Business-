@@ -16,9 +16,12 @@ import {
   OrderStatusHistoryEntry,
   OrderType,
   PaymentMethod,
+  PriceOverrideInfo,
+  PriceOverrideRecord,
   Receipt,
   ReceiptItem,
   RoomBookingDetails,
+  SalePriceTier,
 } from '../types';
 import {
   calculateOrderTotals,
@@ -35,9 +38,13 @@ import {
   formatInventoryStockLabel,
   getCostPerBaseUnit,
   getProductBaseUnit,
+  getProductSellingPriceBounds,
+  getUnexpiredAvailableStockBase,
   roundCurrency,
   roundStockQty,
+  roundUnitCost,
   toBaseUnits,
+  validateProductSellingPrice,
 } from '../utils/unitConversion';
 import { CloudflareService } from './cloudflareService';
 import { PushNotificationService } from './pushNotificationService';
@@ -217,13 +224,25 @@ function buildOrderItemsWithOfficialPricing(
   orderId: string,
   rawItems: CreateOrderInput['items'],
   products: InventoryProduct[],
-  canOverridePrices: boolean
-): { items: OrderItem[]; unresolvedRouting: boolean } {
+  canOverridePrices: boolean,
+  actorCtx?: { actorId: string; actorName: string; actorRole: string; isOwner?: boolean }
+): {
+  items: OrderItem[];
+  unresolvedRouting: boolean;
+  priceErrors: string[];
+  priceOverrides: Omit<PriceOverrideRecord, 'id' | 'createdAt' | 'referenceId' | 'referenceNumber'>[];
+} {
   const menuItems = StorageService.getMenuItems();
   const menuCategories = StorageService.getMenuCategories();
   const departments = StorageService.getDepartments();
+  const profile = StorageService.getProfile();
+  const currency = profile?.currency || 'UGX';
+  const defaultTier: SalePriceTier = profile?.businessType === 'wholesale' ? 'wholesale' : 'retail';
   const menuMap = new Map(menuItems.map((m) => [m.id, m]));
   let unresolvedRouting = false;
+  const priceErrors: string[] = [];
+  const priceOverrides: Omit<PriceOverrideRecord, 'id' | 'createdAt' | 'referenceId' | 'referenceNumber'>[] = [];
+  const nowIso = new Date().toISOString();
 
   const built = (rawItems || [])
     .filter((item) => item && String(item.itemName || '').trim() && Number(item.quantity) > 0)
@@ -239,6 +258,15 @@ function buildOrderItemsWithOfficialPricing(
           ? products.find((p) => p.id === (item.productId || menuMatch?.linkedProductId))
           : undefined;
 
+      const conv =
+        item.conversionToBase && item.conversionToBase > 0
+          ? roundStockQty(item.conversionToBase)
+          : menuMatch?.conversionToBase && menuMatch.conversionToBase > 0
+          ? roundStockQty(menuMatch.conversionToBase)
+          : 1;
+
+      const unitName = item.unitName || menuMatch?.linkedUnitName || (prod ? getProductBaseUnit(prod) : undefined);
+
       let officialUnitPrice =
         menuMatch
           ? Number(variantMatch ? variantMatch.price : menuMatch.price)
@@ -246,17 +274,78 @@ function buildOrderItemsWithOfficialPricing(
           ? Number(prod.sellingPrice || item.unitPrice || 0)
           : roundCurrency(Math.max(0, Number(item.officialUnitPrice ?? item.unitPrice) || 0));
 
+      const priceTier: SalePriceTier = item.priceTier || defaultTier;
+      const requestedPrice = roundCurrency(Math.max(0, Number(item.unitPrice) || 0));
       let unitPrice =
         canOverridePrices || item.isRoomCharge
-          ? roundCurrency(Math.max(0, Number(item.unitPrice) || 0))
+          ? requestedPrice
           : roundCurrency(officialUnitPrice);
 
-      const conv =
-        item.conversionToBase && item.conversionToBase > 0
-          ? roundStockQty(item.conversionToBase)
-          : menuMatch?.conversionToBase && menuMatch.conversionToBase > 0
-          ? roundStockQty(menuMatch.conversionToBase)
-          : 1;
+      let priceOverride: PriceOverrideInfo | undefined = undefined;
+
+      if (prod && !item.isRoomCharge) {
+        const bounds = getProductSellingPriceBounds(prod, priceTier, conv);
+        if (!canOverridePrices && item.unitPrice !== undefined && !item.menuItemId && bounds.hasTierRestrictions) {
+          const requestedCheck = validateProductSellingPrice({
+            product: prod,
+            enteredUnitPrice: requestedPrice,
+            priceTier,
+            conversionToBase: conv,
+            canOverride: false,
+            currency,
+            unitName: unitName || getProductBaseUnit(prod),
+          });
+          if (!requestedCheck.ok) {
+            if (requestedCheck.error) priceErrors.push(requestedCheck.error);
+          } else {
+            unitPrice = requestedPrice;
+          }
+        } else {
+          const check = validateProductSellingPrice({
+            product: prod,
+            enteredUnitPrice: unitPrice,
+            priceTier,
+            conversionToBase: conv,
+            canOverride: canOverridePrices,
+            currency,
+            unitName: unitName || getProductBaseUnit(prod),
+          });
+          if (!check.ok && check.error) {
+            priceErrors.push(check.error);
+          } else if (check.isOverride) {
+            priceOverride = {
+              overridden: true,
+              priceTier,
+              minAllowed: check.min,
+              maxAllowed: check.max,
+              officialPrice: roundCurrency(officialUnitPrice),
+              overriddenById: item.priceOverride?.overriddenById || actorCtx?.actorId,
+              overriddenByName: item.priceOverride?.overriddenByName || actorCtx?.actorName,
+              isOwner: item.priceOverride?.isOwner ?? actorCtx?.isOwner,
+              overriddenAt: item.priceOverride?.overriddenAt || nowIso,
+              reason: item.priceOverride?.reason,
+            };
+            priceOverrides.push({
+              productId: prod.id,
+              productName: prod.name,
+              source: 'order',
+              priceTier,
+              enteredUnitPrice: unitPrice,
+              minAllowed: check.min,
+              maxAllowed: check.max,
+              officialPrice: roundCurrency(officialUnitPrice),
+              unitName: unitName || getProductBaseUnit(prod),
+              conversionToBase: conv,
+              quantity: qty,
+              actorId: priceOverride.overriddenById,
+              actorName: priceOverride.overriddenByName || actorCtx?.actorName || 'Staff',
+              actorRole: actorCtx?.actorRole,
+              isOwner: priceOverride.isOwner,
+              reason: priceOverride.reason,
+            });
+          }
+        }
+      }
 
       const costPerBase =
         item.costPerBase !== undefined
@@ -302,10 +391,12 @@ function buildOrderItemsWithOfficialPricing(
         itemName: String(item.itemName || menuMatch?.name || '').trim(),
         quantity: qty,
         unitId: item.unitId || menuMatch?.linkedUnitId || undefined,
-        unitName: item.unitName || menuMatch?.linkedUnitName || (prod ? getProductBaseUnit(prod) : undefined),
+        unitName,
         conversionToBase: conv,
         unitPrice,
         officialUnitPrice: roundCurrency(officialUnitPrice),
+        priceTier,
+        priceOverride,
         costPerBase,
         variant: item.variant ? String(item.variant).trim() : undefined,
         specialInstructions: item.specialInstructions ? String(item.specialInstructions).trim() : undefined,
@@ -318,7 +409,7 @@ function buildOrderItemsWithOfficialPricing(
       } as OrderItem;
     });
 
-  return { items: built, unresolvedRouting };
+  return { items: built, unresolvedRouting, priceErrors, priceOverrides };
 }
 
 function collectGroupedStockRequirements(items: OrderItem[]): Map<string, {
@@ -390,6 +481,8 @@ function collectGroupedStockRequirements(items: OrderItem[]): Map<string, {
 function validateOrderItemsStock(items: OrderItem[]): { ok: boolean; error?: string } {
   const products = StorageService.getInventoryProducts();
   const settings = StorageService.getSettings();
+  const warnDays = settings.expiryWarningDays ?? 90;
+  const critDays = settings.expiryCriticalDays ?? 30;
   const allowGlobalNeg = Boolean(settings.allowNegativeInventory);
   const grouped = collectGroupedStockRequirements(items);
 
@@ -397,12 +490,15 @@ function validateOrderItemsStock(items: OrderItem[]): { ok: boolean; error?: str
     const prod = products.find((p) => p.id === productId);
     if (!prod) continue;
     const allowNeg = allowGlobalNeg || Boolean(prod.allowNegativeStock);
-    const available = roundStockQty(prod.quantity || 0);
+    const hasBatches = Array.isArray(prod.batches) && prod.batches.length > 0;
+    const available = hasBatches
+      ? getUnexpiredAvailableStockBase(prod, warnDays, critDays)
+      : roundStockQty(prod.quantity || 0);
     if (!allowNeg && roundStockQty(available - req.neededBase) < -1e-6) {
       const baseUnit = getProductBaseUnit(prod);
       return {
         ok: false,
-        error: `Insufficient stock for "${prod.name}". Available: ${formatInventoryStockLabel(prod, 'both')} (requires ${req.neededBase} ${baseUnit}).`,
+        error: `Insufficient unexpired stock for "${prod.name}". Available: ${formatInventoryStockLabel(prod, 'both', available)} (requires ${req.neededBase} ${baseUnit}).`,
       };
     }
   }
@@ -515,6 +611,7 @@ export const OrderService = {
 
     let items: OrderItem[] = [];
     let unresolvedRouting = false;
+    let pendingPriceOverrides: Omit<PriceOverrideRecord, 'id' | 'createdAt' | 'referenceId' | 'referenceNumber'>[] = [];
     let roomBooking = input.roomBooking ? { ...input.roomBooking } : undefined;
     let initialStatus: OrderStatus = input.initialStatus || 'New';
 
@@ -579,7 +676,11 @@ export const OrderService = {
               },
             ];
 
-      const built = buildOrderItemsWithOfficialPricing(orderId, rawRoomItems, products, canOverridePrices);
+      const built = buildOrderItemsWithOfficialPricing(orderId, rawRoomItems, products, canOverridePrices, actorCtx);
+      if (built.priceErrors.length > 0) {
+        return { success: false, error: built.priceErrors[0] };
+      }
+      pendingPriceOverrides = built.priceOverrides;
       items = built.items.map((it) =>
         it.isRoomCharge && !canOverridePrices
           ? {
@@ -596,9 +697,13 @@ export const OrderService = {
         roomBooking.actualCheckInAt = now;
       }
     } else {
-      const built = buildOrderItemsWithOfficialPricing(orderId, input.items, products, canOverridePrices);
+      const built = buildOrderItemsWithOfficialPricing(orderId, input.items, products, canOverridePrices, actorCtx);
+      if (built.priceErrors.length > 0) {
+        return { success: false, error: built.priceErrors[0] };
+      }
       items = built.items;
       unresolvedRouting = built.unresolvedRouting;
+      pendingPriceOverrides = built.priceOverrides;
       if (items.length === 0) {
         return { success: false, error: 'Add at least one valid item to create an order.' };
       }
@@ -668,6 +773,20 @@ export const OrderService = {
       note: `${typeDisplayLabel} created${assignedAttendantName ? ` → Assigned to ${assignedAttendantName}` : ''}`,
     };
 
+    const activityEntries: OrderActivityEntry[] = [activityEntry];
+    for (const ovr of pendingPriceOverrides) {
+      activityEntries.push({
+        id: `act-ovr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        at: now,
+        action: 'price_override',
+        summary: `${creatorName} overrode ${ovr.priceTier} price for ${ovr.productName} to ${ovr.enteredUnitPrice.toLocaleString()}`,
+        actorId: creatorId,
+        actorName: creatorName,
+        actorRole: actorCtx.actorRole,
+        branchId: resolvedBranchId,
+      });
+    }
+
     const order: BusinessOrder = {
       id: orderId,
       orderNumber,
@@ -721,7 +840,7 @@ export const OrderService = {
       syncState: 'synced',
       version: 1,
       statusHistory: [historyEntry],
-      activityHistory: [activityEntry],
+      activityHistory: activityEntries,
       createdAt: now,
       updatedAt: now,
     };
@@ -772,6 +891,13 @@ export const OrderService = {
     }
 
     StorageService.saveOrder(finalOrder);
+    for (const ovr of pendingPriceOverrides) {
+      StorageService.recordPriceOverride({
+        ...ovr,
+        referenceId: finalOrder.id,
+        referenceNumber: finalOrder.orderNumber,
+      });
+    }
     if (syncHotelOrderToGuests(finalOrder).changed) {
       CloudflareService.syncAllToCloudflare().catch(() => {});
     }
@@ -817,7 +943,10 @@ export const OrderService = {
     const products = StorageService.getInventoryProducts();
     const orderType = input.orderType || existing.orderType;
     const rawItems = input.items || existing.items;
-    const built = buildOrderItemsWithOfficialPricing(existing.id, rawItems, products, canOverridePrices);
+    const built = buildOrderItemsWithOfficialPricing(existing.id, rawItems, products, canOverridePrices, actorCtx);
+    if (built.priceErrors.length > 0) {
+      return { success: false, error: built.priceErrors[0] };
+    }
 
     if (built.items.length === 0) {
       return { success: false, error: 'Add at least one valid item.' };
@@ -892,6 +1021,16 @@ export const OrderService = {
           newStatus: existing.status,
           branchId: branchId || existing.branchId,
         },
+        ...built.priceOverrides.map((ovr) => ({
+          id: `act-ovr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          at: now,
+          action: 'price_override',
+          summary: `${actorCtx.actorName} overrode ${ovr.priceTier} price for ${ovr.productName} to ${ovr.enteredUnitPrice.toLocaleString()}`,
+          actorId: actorCtx.actorId,
+          actorName: actorCtx.actorName,
+          actorRole: actorCtx.actorRole,
+          branchId: branchId || existing.branchId,
+        })),
       ],
       updatedAt: now,
     };
@@ -905,6 +1044,13 @@ export const OrderService = {
       if (remoteRes.success && remoteRes.order) {
         const finalSynced = { ...remoteRes.order, syncState: 'synced' as const };
         StorageService.saveOrder(finalSynced);
+        for (const ovr of built.priceOverrides) {
+          StorageService.recordPriceOverride({
+            ...ovr,
+            referenceId: finalSynced.id,
+            referenceNumber: finalSynced.orderNumber,
+          });
+        }
         if (syncHotelOrderToGuests(finalSynced).changed) {
           CloudflareService.syncAllToCloudflare().catch(() => {});
         }
@@ -917,6 +1063,13 @@ export const OrderService = {
     }
 
     StorageService.saveOrder(updated);
+    for (const ovr of built.priceOverrides) {
+      StorageService.recordPriceOverride({
+        ...ovr,
+        referenceId: updated.id,
+        referenceNumber: updated.orderNumber,
+      });
+    }
     if (syncHotelOrderToGuests(updated).changed) {
       CloudflareService.syncAllToCloudflare().catch(() => {});
     }
@@ -1306,6 +1459,21 @@ export const OrderService = {
       }
 
       const prodAfter = StorageService.getInventoryProducts().find((p) => p.id === productId);
+      const batchTotalCost =
+        adj.batchAllocations && adj.batchAllocations.length > 0
+          ? roundCurrency(adj.batchAllocations.reduce((s, a) => s + a.totalCost, 0))
+          : 0;
+      const batchQtySum =
+        adj.batchAllocations && adj.batchAllocations.length > 0
+          ? roundStockQty(adj.batchAllocations.reduce((s, a) => s + a.quantityBase, 0))
+          : 0;
+      const unitCostForLog =
+        batchQtySum > 0
+          ? roundUnitCost(batchTotalCost / batchQtySum)
+          : prodAfter
+            ? getCostPerBaseUnit(prodAfter)
+            : 0;
+
       StorageService.addStockMovement({
         productId,
         productName: prod.name,
@@ -1316,7 +1484,7 @@ export const OrderService = {
         baseDelta: roundStockQty(adj.stockAfter - adj.stockBefore),
         stockBeforeBase: adj.stockBefore,
         stockAfterBase: adj.stockAfter,
-        unitCostPerBase: prodAfter ? getCostPerBaseUnit(prodAfter) : 0,
+        unitCostPerBase: unitCostForLog,
         partyName: order.customerName,
         referenceId: order.id,
         reason: `Order ${order.orderNumber} (${getOrderTypeDisplayLabel(order)})${
@@ -1333,6 +1501,7 @@ export const OrderService = {
         unitQuantity: req.unitQuantity,
         conversionToBase: req.conversionToBase,
         baseUnitsDeducted: req.neededBase,
+        batchAllocations: adj.batchAllocations,
       });
     }
 
@@ -1366,7 +1535,35 @@ export const OrderService = {
       if (!ded?.productId || !(ded.baseUnitsDeducted > 0)) continue;
       const prodBefore = StorageService.getInventoryProducts().find((p) => p.id === ded.productId);
       const stockBefore = roundStockQty(prodBefore?.quantity || 0);
-      StorageService.adjustInventoryProductStock(ded.productId, ded.baseUnitsDeducted);
+      if (prodBefore && Array.isArray(prodBefore.batches) && prodBefore.batches.length > 0 && Array.isArray(ded.batchAllocations) && ded.batchAllocations.length > 0) {
+        const allProducts = StorageService.getInventoryProducts();
+        const liveProd = allProducts.find((p) => p.id === ded.productId);
+        if (liveProd && Array.isArray(liveProd.batches) && liveProd.batches.length > 0) {
+          const nowIso = new Date().toISOString();
+          const bMap = new Map(liveProd.batches.map((b) => [b.id, b]));
+          let restored = 0;
+          for (const alloc of ded.batchAllocations) {
+            const b = bMap.get(alloc.batchId);
+            if (b && alloc.quantityBase > 0) {
+              b.remainingQuantityBase = roundStockQty((b.remainingQuantityBase || 0) + alloc.quantityBase);
+              b.updatedAt = nowIso;
+              restored = roundStockQty(restored + alloc.quantityBase);
+            }
+          }
+          const rem = roundStockQty(ded.baseUnitsDeducted - restored);
+          if (rem > 1e-6) {
+            liveProd.batches[0].remainingQuantityBase = roundStockQty((liveProd.batches[0].remainingQuantityBase || 0) + rem);
+            liveProd.batches[0].updatedAt = nowIso;
+          }
+          liveProd.quantity = roundStockQty(liveProd.batches.reduce((s, b) => s + Number(b.remainingQuantityBase || 0), 0));
+          liveProd.updatedAt = nowIso;
+          StorageService.saveInventoryProduct(liveProd);
+        } else {
+          StorageService.adjustInventoryProductStock(ded.productId, ded.baseUnitsDeducted);
+        }
+      } else {
+        StorageService.adjustInventoryProductStock(ded.productId, ded.baseUnitsDeducted);
+      }
       const prodAfter = StorageService.getInventoryProducts().find((p) => p.id === ded.productId);
       const stockAfter = roundStockQty(prodAfter?.quantity ?? stockBefore + ded.baseUnitsDeducted);
 

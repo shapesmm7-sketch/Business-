@@ -298,11 +298,11 @@ export const PharmacyBatchExpirySection: React.FC<PharmacyBatchExpirySectionProp
     const res = StorageService.writeOffExpiredBatch(
       pendingWriteOff.product.id,
       pendingWriteOff.batch.id,
-      `Expired stock write-off (${pendingWriteOff.batch.batchNumber})`
+      `Expired stock write-off (${pendingWriteOff.batch.batchNumber || 'Unnumbered'})`
     );
     if (res.success) {
       showToast(
-        `Wrote off ${formatQtyNumber(res.removedBase)} ${pendingWriteOff.baseUnit} from Batch #${pendingWriteOff.batch.batchNumber}.`
+        `Wrote off ${formatQtyNumber(res.removedBase)} ${pendingWriteOff.baseUnit} from ${pendingWriteOff.batch.batchNumber ? `Batch #${pendingWriteOff.batch.batchNumber}` : 'Unnumbered Batch'}.`
       );
       setPendingWriteOff(null);
       syncAll();
@@ -329,7 +329,7 @@ export const PharmacyBatchExpirySection: React.FC<PharmacyBatchExpirySectionProp
     }
     setReceiveQty(1);
     setReceivePurchaseDate(new Date().toISOString().slice(0, 10));
-    setReceiveBatchNumber(`B-${Date.now().toString().slice(-6)}`);
+    setReceiveBatchNumber('');
     setReceiveMfgDate('');
     setReceiveExpiryDate('');
     setReceiveNoExpiry(false);
@@ -377,7 +377,14 @@ export const PharmacyBatchExpirySection: React.FC<PharmacyBatchExpirySectionProp
     }
     setShowReceiveModal(false);
     syncAll();
-    showToast(`Received Batch #${receiveBatchNumber.trim() || 'New'} for ${targetProd.name}!`);
+    const batchTxt = receiveBatchNumber.trim();
+    showToast(
+      batchTxt
+        ? res.matchedExistingBatch
+          ? `Added stock to existing Batch #${batchTxt} for ${targetProd.name}!`
+          : `Received Batch #${batchTxt} for ${targetProd.name}!`
+        : `Received stock for ${targetProd.name}!`
+    );
   };
 
   const handleLinkLegacyToProduct = () => {
@@ -679,7 +686,7 @@ export const PharmacyBatchExpirySection: React.FC<PharmacyBatchExpirySectionProp
                         {product.name}
                       </span>
                       <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
-                        Batch #{batch.batchNumber}
+                        {batch.batchNumber ? `Batch #${batch.batchNumber}` : 'Unnumbered Batch'}
                       </span>
                       <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${statusCls}`}>
                         {status}
@@ -760,7 +767,7 @@ export const PharmacyBatchExpirySection: React.FC<PharmacyBatchExpirySectionProp
             >
               <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
                 <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  Edit Batch #{editingRow.batch.batchNumber}
+                  {editingRow.batch.batchNumber ? `Edit Batch #${editingRow.batch.batchNumber}` : 'Edit Batch'}
                 </h3>
                 <button
                   type="button"
@@ -887,7 +894,7 @@ export const PharmacyBatchExpirySection: React.FC<PharmacyBatchExpirySectionProp
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                   Remove {formatQtyNumber(pendingWriteOff.batch.remainingQuantityBase)} expired {pendingWriteOff.baseUnit} of{' '}
-                  <strong>{pendingWriteOff.product.name}</strong> (Batch #{pendingWriteOff.batch.batchNumber}) from usable stock?
+                  <strong>{pendingWriteOff.product.name}</strong> ({pendingWriteOff.batch.batchNumber ? `Batch #${pendingWriteOff.batch.batchNumber}` : 'Unnumbered Batch'}) from usable stock?
                 </p>
               </div>
               <div className="flex justify-end gap-2">

@@ -115,6 +115,8 @@ import {
   GuestVisit,
   HotelFacility,
   FacilityUsageRecord,
+  PriceOverrideInfo,
+  SalePriceTier,
 } from '../types';
 import { GUEST_PERMISSION_OPTIONS, DEFAULT_STAFF_GUEST_PERMISSIONS } from '../utils/guestHelpers';
 import {
@@ -168,6 +170,7 @@ import {
   MULTI_UNIT_PRESETS,
   allocateStockFEFO,
   calculateBatchExpiryStatus,
+  extractManufacturerBatchCode,
   findProductAndUnitByBarcode,
   formatBaseStock,
   formatInventoryStockLabel,
@@ -179,19 +182,26 @@ import {
   getExpiredStockBase,
   getProductBaseUnit,
   getProductBatchSummary,
+  getProductLowStockThreshold,
+  getProductSellingPriceBounds,
   getProductStockValuation,
   getSellableUnits,
   getUnexpiredAvailableStockBase,
   getUnitCost,
   getUnitSellingPrice,
+  hasProductRetailPriceLimits,
+  hasProductWholesalePriceLimits,
   isMultiUnitProduct,
+  isProductLowStock,
   normalizeProductUnits,
   pluralizeUnitName,
   recalculateUnitHierarchy,
   roundCurrency,
   roundStockQty,
   roundUnitCost,
+  shouldTriggerLowStockAlert,
   toBaseUnits,
+  validateProductSellingPrice,
   validateUnitConfigs,
 } from '../utils/unitConversion';
 import { useUsbBarcodeScanner } from '../hooks/useUsbBarcodeScanner';
@@ -269,6 +279,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
   const actorCtx = StorageService.getActiveActorContext();
   const isWorkerMode = !actorCtx.isOwner;
+  const canSelectSpecificBatch =
+    actorCtx.isOwner || Boolean(actorCtx.permissions.manageStock || actorCtx.permissions.overridePrices);
+  const canOverrideSellingPrice = actorCtx.isOwner || Boolean(actorCtx.permissions.overridePrices);
+  const defaultPriceTier: SalePriceTier =
+    (activeBusiness?.businessType || business?.businessType) === 'wholesale' ? 'wholesale' : 'retail';
   const [isLoggingOutWorker, setIsLoggingOutWorker] = useState<boolean>(false);
   const handleWorkerLogout = async () => {
     if (isLoggingOutWorker) return;
@@ -599,6 +614,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [editSaleCustomer, setEditSaleCustomer] = useState<string>('');
   const [editSaleUnitId, setEditSaleUnitId] = useState<string>('');
   const [editSaleServedByWorkerId, setEditSaleServedByWorkerId] = useState<string>('');
+  const [editSalePriceTier, setEditSalePriceTier] = useState<SalePriceTier>(defaultPriceTier);
+  const [editSaleOverrideReason, setEditSaleOverrideReason] = useState<string>('');
 
   const convertSaleToReceipt = (sale: InventorySale): Receipt => {
     const currency = business?.currency || 'UGX';
@@ -714,6 +731,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setEditSaleCustomer(sale.customerName || '');
     setEditSaleUnitId(sale.unitId || '');
     setEditSaleServedByWorkerId(sale.servedByWorkerId || '');
+    setEditSalePriceTier(sale.priceTier || defaultPriceTier);
+    setEditSaleOverrideReason(sale.priceOverride?.reason || '');
   };
 
   const handleSaveEditSale = () => {
@@ -728,9 +747,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ? products.find((p) => p.id === editingSale.productId)
       : undefined;
     let unitUpdate: Partial<InventorySale> = {};
+    let chosenUnitForCheck: ProductUnitConfig | undefined;
     if (linkedProd) {
       const units = getSellableUnits(linkedProd);
       const chosen = units.find((u) => u.id === editSaleUnitId) || units.find((u) => u.unitName === editingSale.unitName) || getDefaultSellingUnit(linkedProd);
+      chosenUnitForCheck = chosen;
       if (chosen) {
         const costPerBase = getCostPerBaseUnit(linkedProd);
         unitUpdate = {
@@ -739,6 +760,41 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           conversionToBase: chosen.conversionToBase,
           baseUnitsDeducted: toBaseUnits(validQty, chosen.conversionToBase),
           costPerBaseUnit: costPerBase,
+        };
+      }
+    }
+
+    let priceOverrideInfo: PriceOverrideInfo | undefined = undefined;
+    if (linkedProd && !isTransportMode && !isServicesMode) {
+      const convFactor = chosenUnitForCheck?.conversionToBase || editingSale.conversionToBase || 1;
+      const unitLabel = chosenUnitForCheck?.unitName || editingSale.unitName || getProductBaseUnit(linkedProd);
+      const priceCheck = validateProductSellingPrice({
+        product: linkedProd,
+        enteredUnitPrice: editSalePrice,
+        priceTier: editSalePriceTier,
+        conversionToBase: convFactor,
+        canOverride: canOverrideSellingPrice,
+        currency,
+        unitName: unitLabel,
+      });
+      if (!priceCheck.ok) {
+        showToast(priceCheck.error || 'Selling price is outside configured limits.');
+        return;
+      }
+      if (priceCheck.isOverride) {
+        const officialPrice = chosenUnitForCheck
+          ? getUnitSellingPrice(linkedProd, chosenUnitForCheck)
+          : roundCurrency((linkedProd.sellingPrice || 0) * convFactor);
+        priceOverrideInfo = {
+          overridden: true,
+          priceTier: editSalePriceTier,
+          minAllowed: priceCheck.min,
+          maxAllowed: priceCheck.max,
+          officialPrice,
+          overriddenById: actorCtx.actorId,
+          overriddenByName: actorCtx.actorName,
+          overriddenAt: new Date().toISOString(),
+          reason: editSaleOverrideReason.trim() || undefined,
         };
       }
     }
@@ -753,11 +809,34 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       customerName: editSaleCustomer,
       servedByWorkerId: editSaleServedByWorkerId,
       servedByName: assignedWorker ? assignedWorker.name : '',
+      priceTier: linkedProd ? editSalePriceTier : editingSale.priceTier,
+      priceOverride: priceOverrideInfo,
       ...unitUpdate,
     });
     if (!ok) {
       showToast('Insufficient stock for the updated quantity/unit!');
       return;
+    }
+    if (priceOverrideInfo && linkedProd) {
+      StorageService.recordPriceOverride({
+        source: 'sale_edit',
+        referenceId: editingSale.id,
+        productId: linkedProd.id,
+        productName: linkedProd.name,
+        unitName: chosenUnitForCheck?.unitName || editingSale.unitName,
+        conversionToBase: chosenUnitForCheck?.conversionToBase || editingSale.conversionToBase || 1,
+        quantity: validQty,
+        priceTier: editSalePriceTier,
+        enteredUnitPrice: editSalePrice,
+        minAllowed: priceOverrideInfo.minAllowed,
+        maxAllowed: priceOverrideInfo.maxAllowed,
+        officialPrice: priceOverrideInfo.officialPrice,
+        actorId: actorCtx.actorId,
+        actorName: actorCtx.actorName,
+        actorRole: actorCtx.actorRole,
+        isOwner: actorCtx.isOwner,
+        reason: priceOverrideInfo.reason,
+      });
     }
     refreshData();
     setEditingSale(null);
@@ -1815,6 +1894,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [initialMfgDate, setInitialMfgDate] = useState<string>('');
   const [initialExpiryDate, setInitialExpiryDate] = useState<string>('');
   const [initialNoExpiry, setInitialNoExpiry] = useState<boolean>(false);
+  // Collapsible Advanced Settings (collapsed by default)
+  const [showAdvancedSettings, setShowAdvancedSettings] = useState<boolean>(false);
+  const [lowStockLevelInput, setLowStockLevelInput] = useState<string>('');
+  const [minRetailPriceInput, setMinRetailPriceInput] = useState<string>('');
+  const [maxRetailPriceInput, setMaxRetailPriceInput] = useState<string>('');
+  const [minWholesalePriceInput, setMinWholesalePriceInput] = useState<string>('');
+  const [maxWholesalePriceInput, setMaxWholesalePriceInput] = useState<string>('');
+  const [batchUploadModalOpen, setBatchUploadModalOpen] = useState<boolean>(false);
+  const [batchPreviewRows, setBatchPreviewRows] = useState<any[]>([]);
+  const [batchIncludeOpeningStock, setBatchIncludeOpeningStock] = useState<boolean>(false);
+  const [isBatchImporting, setIsBatchImporting] = useState<boolean>(false);
 
   const computeTopDownBreakdown = (
     topName: string,
@@ -1932,6 +2022,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setInitialMfgDate('');
     setInitialExpiryDate('');
     setInitialNoExpiry(false);
+    setShowAdvancedSettings(false);
+    setLowStockLevelInput('');
+    setMinRetailPriceInput('');
+    setMaxRetailPriceInput('');
+    setMinWholesalePriceInput('');
+    setMaxWholesalePriceInput('');
   };
 
   const applyMultiUnitPreset = (presetId: string) => {
@@ -2205,6 +2301,82 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       }
     }
 
+    const parseOptionalNum = (raw: string, label: string): { ok: boolean; value?: number; error?: string } => {
+      const trimmed = raw.trim();
+      if (!trimmed) return { ok: true, value: undefined };
+      const parsed = parseFloat(trimmed);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        return { ok: false, error: `${label} must be 0 or greater.` };
+      }
+      return { ok: true, value: parsed };
+    };
+
+    const lowStockParsed = parseOptionalNum(lowStockLevelInput, 'Low stock level');
+    const minRetailParsed = parseOptionalNum(minRetailPriceInput, 'Minimum retail price');
+    const maxRetailParsed = parseOptionalNum(maxRetailPriceInput, 'Maximum retail price');
+    const minWholesaleParsed = parseOptionalNum(minWholesalePriceInput, 'Minimum wholesale price');
+    const maxWholesaleParsed = parseOptionalNum(maxWholesalePriceInput, 'Maximum wholesale price');
+
+    for (const check of [lowStockParsed, minRetailParsed, maxRetailParsed, minWholesaleParsed, maxWholesaleParsed]) {
+      if (!check.ok) {
+        setShowAdvancedSettings(true);
+        showToast(check.error || 'Please check Advanced Settings values.');
+        return;
+      }
+    }
+
+    if (
+      minRetailParsed.value !== undefined &&
+      maxRetailParsed.value !== undefined &&
+      maxRetailParsed.value < minRetailParsed.value
+    ) {
+      setShowAdvancedSettings(true);
+      showToast('Maximum retail price cannot be lower than minimum retail price.');
+      return;
+    }
+
+    if (
+      minWholesaleParsed.value !== undefined &&
+      maxWholesaleParsed.value !== undefined &&
+      maxWholesaleParsed.value < minWholesaleParsed.value
+    ) {
+      setShowAdvancedSettings(true);
+      showToast('Maximum wholesale price cannot be lower than minimum wholesale price.');
+      return;
+    }
+
+    const advConvScale = finalUnitConfigs && purchConvNum > 1 ? purchConvNum : 1;
+    const canonicalLowStockLevel =
+      lowStockParsed.value !== undefined
+        ? advConvScale > 1
+          ? toBaseUnits(lowStockParsed.value, advConvScale)
+          : roundStockQty(lowStockParsed.value)
+        : undefined;
+    const canonicalMinRetailPrice =
+      minRetailParsed.value !== undefined
+        ? advConvScale > 1
+          ? roundUnitCost(minRetailParsed.value / advConvScale)
+          : roundUnitCost(minRetailParsed.value)
+        : undefined;
+    const canonicalMaxRetailPrice =
+      maxRetailParsed.value !== undefined
+        ? advConvScale > 1
+          ? roundUnitCost(maxRetailParsed.value / advConvScale)
+          : roundUnitCost(maxRetailParsed.value)
+        : undefined;
+    const canonicalMinWholesalePrice =
+      minWholesaleParsed.value !== undefined
+        ? advConvScale > 1
+          ? roundUnitCost(minWholesaleParsed.value / advConvScale)
+          : roundUnitCost(minWholesaleParsed.value)
+        : undefined;
+    const canonicalMaxWholesalePrice =
+      maxWholesaleParsed.value !== undefined
+        ? advConvScale > 1
+          ? roundUnitCost(maxWholesaleParsed.value / advConvScale)
+          : roundUnitCost(maxWholesaleParsed.value)
+        : undefined;
+
     const existingProduct = editingProductId ? products.find((p) => p.id === editingProductId) : undefined;
     const nowIso = new Date().toISOString();
 
@@ -2249,6 +2421,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       multiUnitEnabled: Boolean(finalUnitConfigs && finalUnitConfigs.length > 1),
       batches: productBatches,
       allowNegativeStock: allowProductNegativeStock || undefined,
+      lowStockLevel: canonicalLowStockLevel,
+      minRetailPrice: canonicalMinRetailPrice,
+      maxRetailPrice: canonicalMaxRetailPrice,
+      minWholesalePrice: canonicalMinWholesalePrice,
+      maxWholesalePrice: canonicalMaxWholesalePrice,
       costPrice: derivedCostPerBase,
       sellingPrice: resolvedBaseSelling,
       taxPercent: tax,
@@ -2327,6 +2504,256 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     showToast(`Category "${created.name}" created and selected!`);
   };
 
+  const parseCSVLine = (text: string): string[] => {
+    const result: string[] = [];
+    let cell = '';
+    let inQuotes = false;
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i];
+      if (char === '"') {
+        if (inQuotes && text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (char === ',' && !inQuotes) {
+        result.push(cell.trim());
+        cell = '';
+      } else {
+        cell += char;
+      }
+    }
+    result.push(cell.trim());
+    return result;
+  };
+
+  const handleDownloadCsvTemplate = () => {
+    const csvContent = [
+      'Name,Category,Barcode,Base Unit,Opening Quantity,Buying Cost,Selling Price,Low Stock Level,Min Retail Price,Max Retail Price,Min Wholesale Price,Max Wholesale Price,Batch Number,Manufacturing Date,Expiry Date,Description',
+      'Paracetamol 500mg,Pharmaceuticals,616110022334,Tablet,100,50,100,20,80,120,70,110,BATCH-001,2026-01-01,2028-12-31,Pain reliever tablets',
+      'Amoxicillin 250mg,Pharmaceuticals,616110022335,Capsule,50,200,350,10,300,400,280,380,AMX-99,2026-02-01,2027-06-30,Antibiotic capsules',
+    ].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', 'brivu_product_import_template.csv');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showToast('Template downloaded successfully!');
+  };
+
+  const handleBatchFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const text = event.target?.result as string;
+        if (!text) return;
+        const lines = text.split(/\r\n|\n/);
+        if (lines.length < 2) {
+          showToast('Uploaded file is empty or missing data rows.');
+          return;
+        }
+
+        const existingProducts = StorageService.getInventoryProducts();
+        const existingNames = new Set(existingProducts.map((p) => p.name.trim().toLowerCase()));
+        const existingBarcodes = new Set(
+          existingProducts
+            .flatMap((p) => [
+              p.barcode ? p.barcode.trim().toLowerCase() : '',
+              p.itemId ? p.itemId.trim().toLowerCase() : '',
+            ])
+            .filter(Boolean)
+        );
+
+        const parsedRows: Array<any> = [];
+        const seenNamesInFile = new Set<string>();
+        const seenBarcodesInFile = new Set<string>();
+
+        for (let i = 1; i < lines.length; i++) {
+          const line = lines[i].trim();
+          if (!line) continue;
+          const cols = parseCSVLine(line);
+          const name = cols[0] || '';
+          const category = cols[1] || '';
+          const barcode = cols[2] || '';
+          const baseUnit = cols[3] || 'unit';
+          const quantity = parseFloat(cols[4]) || 0;
+          const costPrice = parseFloat(cols[5]) || 0;
+          const sellingPrice = parseFloat(cols[6]) || 0;
+          const lowStockLevel = cols[7] ? parseFloat(cols[7]) : undefined;
+          const minRetailPrice = cols[8] ? parseFloat(cols[8]) : undefined;
+          const maxRetailPrice = cols[9] ? parseFloat(cols[9]) : undefined;
+          const minWholesalePrice = cols[10] ? parseFloat(cols[10]) : undefined;
+          const maxWholesalePrice = cols[11] ? parseFloat(cols[11]) : undefined;
+          const batchNumber = cols[12] || '';
+          const manufacturingDate = cols[13] || '';
+          const expiryDate = cols[14] || '';
+          const description = cols[15] || '';
+
+          let status: 'valid' | 'duplicate_name' | 'duplicate_barcode' | 'invalid' = 'valid';
+          let errorReason = '';
+
+          if (!name) {
+            status = 'invalid';
+            errorReason = 'Missing product name';
+          } else {
+            const lowerName = name.toLowerCase();
+            const lowerBarcode = barcode ? barcode.toLowerCase() : '';
+
+            if (existingNames.has(lowerName) || seenNamesInFile.has(lowerName)) {
+              status = 'duplicate_name';
+              errorReason = 'Product name already exists';
+            } else if (lowerBarcode && (existingBarcodes.has(lowerBarcode) || seenBarcodesInFile.has(lowerBarcode))) {
+              status = 'duplicate_barcode';
+              errorReason = 'Barcode already exists';
+            } else if (costPrice < 0 || sellingPrice < 0 || quantity < 0) {
+              status = 'invalid';
+              errorReason = 'Prices or quantity cannot be negative';
+            }
+
+            seenNamesInFile.add(lowerName);
+            if (lowerBarcode) seenBarcodesInFile.add(lowerBarcode);
+          }
+
+          parsedRows.push({
+            id: `batch-item-${i}-${Math.random().toString(36).substring(2, 6)}`,
+            name,
+            category,
+            barcode,
+            baseUnit,
+            quantity,
+            costPrice,
+            sellingPrice,
+            lowStockLevel: lowStockLevel !== undefined && !isNaN(lowStockLevel) ? lowStockLevel : undefined,
+            minRetailPrice: minRetailPrice !== undefined && !isNaN(minRetailPrice) ? minRetailPrice : undefined,
+            maxRetailPrice: maxRetailPrice !== undefined && !isNaN(maxRetailPrice) ? maxRetailPrice : undefined,
+            minWholesalePrice: minWholesalePrice !== undefined && !isNaN(minWholesalePrice) ? minWholesalePrice : undefined,
+            maxWholesalePrice: maxWholesalePrice !== undefined && !isNaN(maxWholesalePrice) ? maxWholesalePrice : undefined,
+            batchNumber,
+            manufacturingDate,
+            expiryDate,
+            description,
+            status,
+            errorReason,
+            selected: status === 'valid',
+          });
+        }
+
+        setBatchPreviewRows(parsedRows);
+        setBatchIncludeOpeningStock(false);
+        setBatchUploadModalOpen(true);
+        showToast(`Parsed ${parsedRows.length} product rows from file.`);
+      } catch (err: any) {
+        console.error(err);
+        showToast('Error parsing file. Please check CSV format.');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleConfirmBatchImport = async () => {
+    const selectedRows = batchPreviewRows.filter(
+      (r) => r.selected && (r.status === 'valid' || r.status === 'duplicate_name' || r.status === 'duplicate_barcode')
+    );
+    if (selectedRows.length === 0) {
+      showToast('Please select at least one valid product row to import.');
+      return;
+    }
+
+    setIsBatchImporting(true);
+    try {
+      let importedCount = 0;
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const existingProducts = StorageService.getInventoryProducts();
+
+      for (const row of selectedRows) {
+        const productId = `prod-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
+        const itemId = row.barcode ? row.barcode.trim() : `ITEM-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+
+        const existingMatch = existingProducts.find(
+          (p) =>
+            p.name.trim().toLowerCase() === row.name.trim().toLowerCase() ||
+            (row.barcode && p.barcode?.trim().toLowerCase() === row.barcode.trim().toLowerCase())
+        );
+
+        if (existingMatch) {
+          continue;
+        }
+
+        const qtyBase = batchIncludeOpeningStock && row.quantity > 0 ? roundStockQty(row.quantity) : 0;
+        let batches: StockBatch[] = [];
+        if (qtyBase > 0) {
+          batches = [
+            {
+              id: `batch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+              batchNumber: row.batchNumber ? row.batchNumber.trim() : 'BATCH-IMPORT',
+              manufacturingDate: row.manufacturingDate ? row.manufacturingDate.trim() : undefined,
+              expiryDate: row.expiryDate ? row.expiryDate.trim() : undefined,
+              originalQuantityBase: qtyBase,
+              remainingQuantityBase: qtyBase,
+              purchaseUnitName: row.baseUnit,
+              purchaseUnitCost: row.costPrice,
+              unitCost: row.costPrice,
+              purchaseDate: todayIso,
+              notes: 'Imported via batch CSV upload',
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+          ];
+        }
+
+        const newProduct: InventoryProduct = {
+          id: productId,
+          itemId,
+          barcode: row.barcode ? row.barcode.trim() : undefined,
+          name: row.name.trim(),
+          description: row.description ? row.description.trim() : undefined,
+          quantity: qtyBase,
+          unit: row.baseUnit,
+          baseUnit: row.baseUnit,
+          purchaseUnit: row.baseUnit,
+          purchaseConversion: 1,
+          purchaseUnitCost: row.costPrice,
+          costPrice: row.costPrice,
+          sellingPrice: row.sellingPrice,
+          taxPercent: 0,
+          category: row.category ? row.category.trim() : undefined,
+          lowStockLevel: row.lowStockLevel,
+          minRetailPrice: row.minRetailPrice,
+          maxRetailPrice: row.maxRetailPrice,
+          minWholesalePrice: row.minWholesalePrice,
+          maxWholesalePrice: row.maxWholesalePrice,
+          batches,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+        const success = StorageService.saveInventoryProduct(newProduct);
+        if (success) {
+          importedCount++;
+        }
+      }
+
+      refreshData();
+      setBatchUploadModalOpen(false);
+      setBatchPreviewRows([]);
+      showToast(`Successfully imported ${importedCount} products!`);
+    } catch (err: any) {
+      console.error(err);
+      showToast('Error saving imported products.');
+    } finally {
+      setIsBatchImporting(false);
+    }
+  };
+
   const startEditProduct = (prod: InventoryProduct) => {
     const norm = normalizeProductUnits(prod);
     setEditingProductId(prod.id);
@@ -2395,6 +2822,25 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setAllowProductNegativeStock(Boolean(prod.allowNegativeStock));
     setShowOpeningBatchFields(false);
 
+    const advEditScale =
+      norm.multiUnitEnabled && norm.unitConfigs.length > 1
+        ? Math.max(1, [...norm.unitConfigs].sort((a, b) => b.conversionToBase - a.conversionToBase)[0].conversionToBase)
+        : 1;
+    const formatAdvPrice = (baseVal?: number | null): string => {
+      if (baseVal === undefined || baseVal === null || !Number.isFinite(Number(baseVal))) return '';
+      return String(advEditScale > 1 ? roundCurrency(Number(baseVal) * advEditScale) : roundCurrency(Number(baseVal)));
+    };
+    setShowAdvancedSettings(false);
+    setLowStockLevelInput(
+      prod.lowStockLevel !== undefined && prod.lowStockLevel !== null && Number.isFinite(Number(prod.lowStockLevel))
+        ? String(advEditScale > 1 ? roundStockQty(Number(prod.lowStockLevel) / advEditScale) : roundStockQty(Number(prod.lowStockLevel)))
+        : ''
+    );
+    setMinRetailPriceInput(formatAdvPrice(prod.minRetailPrice));
+    setMaxRetailPriceInput(formatAdvPrice(prod.maxRetailPrice));
+    setMinWholesalePriceInput(formatAdvPrice(prod.minWholesalePrice));
+    setMaxWholesalePriceInput(formatAdvPrice(prod.maxWholesalePrice));
+
     setShowAddProductInline(true);
     setCurrentCategory('products');
     setActiveTab('stock');
@@ -2427,6 +2873,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [saleSelectedColor, setSaleSelectedColor] = useState<string>('');
   const [saleQuantity, setSaleQuantity] = useState<number>(1);
   const [saleSoldPrice, setSaleSoldPrice] = useState<string>('0.0');
+  const [salePriceTier, setSalePriceTier] = useState<SalePriceTier>(defaultPriceTier);
+  const [saleOverrideReason, setSaleOverrideReason] = useState<string>('');
   const [saleCategoryId, setSaleCategoryId] = useState<string>('');
   const [showSaleCategoryInput, setShowSaleCategoryInput] = useState<boolean>(false);
   const [saleQuickCategoryName, setSaleQuickCategoryName] = useState<string>('');
@@ -2608,6 +3056,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSaleUnitConfigs([]);
     setSaleUnitBarcodeScanTargetId(null);
     setSaleSelectedBatchId('');
+    setSalePriceTier(defaultPriceTier);
+    setSaleOverrideReason('');
   };
 
   const saleSellableUnits = useMemo<ProductUnitConfig[]>(() => {
@@ -3017,13 +3467,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     const prodName = `${baseProdName}${sizeNote}`;
     const costPerBaseUnit = selectedProductForSale ? getCostPerBaseUnit(selectedProductForSale) : 0;
     const hasBatches = Boolean(selectedProductForSale && Array.isArray(selectedProductForSale.batches) && selectedProductForSale.batches.length > 0);
+    const warnDays = appSettings.expiryWarningDays ?? 90;
+    const critDays = appSettings.expiryCriticalDays ?? 30;
     const fefoPreview =
       selectedProductForSale && hasBatches
         ? allocateStockFEFO(
             selectedProductForSale,
             baseUnitsDeducted,
             baseUnitsDeducted > 0 ? roundCurrency(totalSold / baseUnitsDeducted) : 0,
-            saleSelectedBatchId || undefined
+            canSelectSpecificBatch ? (saleSelectedBatchId || undefined) : undefined,
+            warnDays,
+            critDays
           )
         : null;
     const fefoAllocatedBase = fefoPreview ? fefoPreview.allocations.reduce((s, a) => s + a.quantityBase, 0) : 0;
@@ -3040,11 +3494,42 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ? roundStockQty(selectedProductForSale.quantity - baseUnitsDeducted)
       : undefined;
 
+    const enteredUnitPrice = roundCurrency(totalSold / saleQuantity);
+    let salePriceOverride: PriceOverrideInfo | undefined = undefined;
+    if (selectedProductForSale) {
+      const priceCheck = validateProductSellingPrice({
+        product: selectedProductForSale,
+        enteredUnitPrice,
+        priceTier: salePriceTier,
+        conversionToBase: conv,
+        canOverride: canOverrideSellingPrice,
+        currency,
+        unitName: unitName || getProductBaseUnit(selectedProductForSale),
+      });
+      if (!priceCheck.ok) {
+        showToast(priceCheck.error || 'Selling price is outside configured limits.');
+        return;
+      }
+      if (priceCheck.isOverride) {
+        salePriceOverride = {
+          overridden: true,
+          priceTier: salePriceTier,
+          minAllowed: priceCheck.min,
+          maxAllowed: priceCheck.max,
+          officialPrice: getActiveSaleUnitPrice(activeSaleUnit),
+          overriddenById: actorCtx.actorId,
+          overriddenByName: actorCtx.actorName,
+          overriddenAt: new Date().toISOString(),
+          reason: saleOverrideReason.trim() || undefined,
+        };
+      }
+    }
+
     const servedWorker = saleServedByWorkerId
       ? workers.find((w) => w.id === saleServedByWorkerId)
       : undefined;
 
-    StorageService.recordInventorySale({
+    const savedSale = StorageService.recordInventorySale({
       productId: selectedProductForSale?.id,
       itemId: saleItemId.trim() || selectedProductForSale?.itemId,
       productName: prodName,
@@ -3057,17 +3542,41 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       size: saleSelectedSize.trim() || undefined,
       color: saleSelectedColor.trim() || undefined,
       costPrice: roundCurrency(effectiveCostPerBase * conv),
-      sellingPrice: roundCurrency(totalSold / saleQuantity),
+      sellingPrice: enteredUnitPrice,
       totalPrice: roundCurrency(totalSold),
       profit,
+      priceTier: selectedProductForSale ? salePriceTier : undefined,
+      priceOverride: salePriceOverride,
       customerName: customerName.trim() || undefined,
       servedByWorkerId: servedWorker?.id || undefined,
       servedByName: servedWorker?.name || undefined,
       categoryId: saleCategoryId || selectedProductForSale?.categoryId || undefined,
       date: saleDate,
       remainingStock: remainingStockAfterSale,
-      preferredBatchId: saleSelectedBatchId || undefined,
+      preferredBatchId: canSelectSpecificBatch ? (saleSelectedBatchId || undefined) : undefined,
     });
+
+    if (salePriceOverride && selectedProductForSale) {
+      StorageService.recordPriceOverride({
+        source: 'sale',
+        referenceId: savedSale.id,
+        productId: selectedProductForSale.id,
+        productName: selectedProductForSale.name,
+        unitName,
+        conversionToBase: conv,
+        quantity: saleQuantity,
+        priceTier: salePriceTier,
+        enteredUnitPrice,
+        minAllowed: salePriceOverride.minAllowed,
+        maxAllowed: salePriceOverride.maxAllowed,
+        officialPrice: salePriceOverride.officialPrice,
+        actorId: actorCtx.actorId,
+        actorName: actorCtx.actorName,
+        actorRole: actorCtx.actorRole,
+        isOwner: actorCtx.isOwner,
+        reason: salePriceOverride.reason,
+      });
+    }
 
     refreshData();
     if (selectedProductForSale) {
@@ -3090,6 +3599,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSaleSelectedColor('');
     setSaleQuantity(1);
     setSaleSoldPrice('0.0');
+    setSalePriceTier(defaultPriceTier);
+    setSaleOverrideReason('');
     setSaleCategoryId('');
     setShowSaleCategoryInput(false);
     setSaleQuickCategoryName('');
@@ -3195,6 +3706,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [debtDueDate, setDebtDueDate] = useState<string>('');
   const [editingDebtId, setEditingDebtId] = useState<string | null>(null);
   const [showDebtForm, setShowDebtForm] = useState<boolean>(false);
+  const [showDebtAdvancedSettings, setShowDebtAdvancedSettings] = useState<boolean>(false);
+  const [debtUploadModalOpen, setDebtUploadModalOpen] = useState<boolean>(false);
+  const [debtPreviewRows, setDebtPreviewRows] = useState<any[]>([]);
+  const [isDebtImporting, setIsDebtImporting] = useState<boolean>(false);
   const [settleDebtModalOpen, setSettleDebtModalOpen] = useState<boolean>(false);
   const [debtToSettle, setDebtToSettle] = useState<InventoryDebt | null>(null);
   const [settleType, setSettleType] = useState<'full' | 'partial'>('full');
@@ -3719,6 +4234,173 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }
   };
 
+  const handleDownloadDebtCsvTemplate = () => {
+    const csvContent = [
+      'Customer Name,Phone Number,Debt Amount,Amount Paid,Debt Date (YYYY-MM-DD),Due Date (YYYY-MM-DD),Description',
+      'John Mukasa,0700123456,150000,50000,2026-12-01,2026-12-31,2x Cement bags & Nails',
+      'Sarah Nakato,0788998877,200000,0,2026-12-05,2027-01-15,Credit sales - Clothing items',
+    ].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', 'brivu_debts_import_template.csv');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showToast('Debts template downloaded successfully!');
+  };
+
+  const handleDebtFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const text = event.target?.result as string;
+        if (!text) return;
+        const lines = text.split(/\r\n|\n/);
+        if (lines.length < 2) {
+          showToast('Uploaded file is empty or missing data rows.');
+          return;
+        }
+
+        const existingDebts = StorageService.getInventoryDebts();
+        const existingCustomers = StorageService.getCustomers();
+
+        const parsedRows: Array<any> = [];
+        const todayIso = new Date().toISOString().split('T')[0];
+
+        for (let i = 1; i < lines.length; i++) {
+          const line = lines[i].trim();
+          if (!line) continue;
+          const cols = parseCSVLine(line);
+          const customerName = cols[0] || '';
+          const phone = cols[1] || '';
+          const amount = parseFloat(cols[2]) || 0;
+          const paidAmount = cols[3] !== undefined && cols[3] !== '' ? parseFloat(cols[3]) : 0;
+          const date = cols[4] || todayIso;
+          const dueDate = cols[5] || '';
+          const description = cols[6] || 'Imported Debt';
+
+          let status: 'valid' | 'duplicate_debt' | 'invalid' = 'valid';
+          let errorReason = '';
+
+          if (!customerName || amount <= 0) {
+            status = 'invalid';
+            errorReason = 'Missing customer name or invalid debt amount';
+          } else if (paidAmount < 0 || paidAmount > amount) {
+            status = 'invalid';
+            errorReason = 'Amount paid cannot be negative or exceed debt amount';
+          } else {
+            const isDuplicate = existingDebts.some(
+              (d) =>
+                d.customerName.trim().toLowerCase() === customerName.trim().toLowerCase() &&
+                Math.abs(d.amount - amount) < 0.01 &&
+                d.date === date
+            );
+            if (isDuplicate) {
+              status = 'duplicate_debt';
+              errorReason = 'Identical debt record already exists';
+            }
+          }
+
+          parsedRows.push({
+            id: `debt-item-${i}-${Math.random().toString(36).substring(2, 6)}`,
+            customerName,
+            phone,
+            amount,
+            paidAmount,
+            date,
+            dueDate,
+            description,
+            status,
+            errorReason,
+            selected: status === 'valid',
+          });
+        }
+
+        setDebtPreviewRows(parsedRows);
+        setDebtUploadModalOpen(true);
+        showToast(`Parsed ${parsedRows.length} debt rows from file.`);
+      } catch (err: any) {
+        console.error(err);
+        showToast('Error parsing debts file. Please check CSV format.');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleConfirmDebtImport = async () => {
+    const selectedRows = debtPreviewRows.filter(
+      (r) => r.selected && (r.status === 'valid' || r.status === 'duplicate_debt')
+    );
+    if (selectedRows.length === 0) {
+      showToast('Please select at least one valid debt row to import.');
+      return;
+    }
+
+    setIsDebtImporting(true);
+    try {
+      let importedCount = 0;
+      const existingCustomers = StorageService.getCustomers();
+
+      for (const row of selectedRows) {
+        const cleanPhone = String(row.phone || '').trim();
+        const existingCustomer = existingCustomers.find(
+          (c) =>
+            (cleanPhone && String(c.contact || '').trim().toLowerCase() === cleanPhone.toLowerCase()) ||
+            c.name.trim().toLowerCase() === row.customerName.trim().toLowerCase()
+        );
+
+        if (!existingCustomer && cleanPhone) {
+          StorageService.addCustomer({
+            name: row.customerName.trim(),
+            contact: cleanPhone,
+          });
+        }
+
+        const debtStatus: 'unpaid' | 'paid' | 'partial' =
+          row.paidAmount >= row.amount ? 'paid' : row.paidAmount > 0 ? 'partial' : 'unpaid';
+
+        StorageService.recordInventoryDebt({
+          customerName: row.customerName.trim(),
+          phone: cleanPhone,
+          productTaken: row.description || 'Imported Debt',
+          amount: row.amount,
+          paidAmount: row.paidAmount,
+          status: debtStatus,
+          isPaid: debtStatus === 'paid',
+          date: row.date,
+          dueDate: row.dueDate || undefined,
+          description: row.description || undefined,
+          payments:
+            row.paidAmount > 0
+              ? [
+                  {
+                    amount: row.paidAmount,
+                    date: new Date().toISOString(),
+                  },
+                ]
+              : [],
+        });
+        importedCount++;
+      }
+
+      refreshData();
+      setDebtUploadModalOpen(false);
+      setDebtPreviewRows([]);
+      showToast(`Successfully imported ${importedCount} customer debt records!`);
+    } catch (err: any) {
+      console.error(err);
+      showToast('Error importing customer debts.');
+    } finally {
+      setIsDebtImporting(false);
+    }
+  };
+
   const submitDebtSettlement = () => {
     if (!debtToSettle) return;
     
@@ -3828,12 +4510,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   /* TAB 3: STOCK STATE & MULTI-UNIT MODALS                                     */
   /* -------------------------------------------------------------------------- */
   const [stockSearch, setStockSearch] = useState<string>('');
-  const [stockFilter, setStockFilter] = useState<'all' | 'in-stock' | 'low' | 'out'>('all');
+  const [stockFilter, setStockFilter] = useState<'all' | 'in-stock' | 'low' | 'out' | 'damaged' | 'lost' | 'returned'>('all');
   const [restockModalProduct, setRestockModalProduct] = useState<InventoryProduct | null>(null);
   const [restockQtyInput, setRestockQtyInput] = useState<number>(1);
   const [restockUnitId, setRestockUnitId] = useState<string>('');
   const [restockSupplierId, setRestockSupplierId] = useState<string>('');
   const [restockUnitCost, setRestockUnitCost] = useState<string>('');
+  const [restockUnitSellingPrice, setRestockUnitSellingPrice] = useState<string>('');
+  const [restockUnitSellPrices, setRestockUnitSellPrices] = useState<Record<string, string>>({});
+  const [restockShowUnitsSection, setRestockShowUnitsSection] = useState<boolean>(false);
   const [restockPurchaseDate, setRestockPurchaseDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [restockBatchNumber, setRestockBatchNumber] = useState<string>('');
   const [restockMfgDate, setRestockMfgDate] = useState<string>('');
@@ -3845,6 +4530,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [quickSupPhone, setQuickSupPhone] = useState<string>('');
   const [showReceivePickerModal, setShowReceivePickerModal] = useState<boolean>(false);
   const [receivePickerSearch, setReceivePickerSearch] = useState<string>('');
+  const [restockScannerTarget, setRestockScannerTarget] = useState<'product' | 'batch' | null>(null);
 
   // Product Batches & Expiry Modal + Inline Edit states
   const [batchesModalProductId, setBatchesModalProductId] = useState<string | null>(null);
@@ -3863,6 +4549,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [sellTotalPriceInput, setSellTotalPriceInput] = useState<string>('');
   const [sellModalServedByWorkerId, setSellModalServedByWorkerId] = useState<string>('');
   const [sellModalSelectedBatchId, setSellModalSelectedBatchId] = useState<string>('');
+  const [sellModalPriceTier, setSellModalPriceTier] = useState<SalePriceTier>(defaultPriceTier);
+  const [sellModalOverrideReason, setSellModalOverrideReason] = useState<string>('');
 
   // Adjust / Return / Damaged / Loss Modal
   const [adjustModalProduct, setAdjustModalProduct] = useState<InventoryProduct | null>(null);
@@ -3889,13 +4577,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       norm.unitConfigs.find((u) => u.isPurchaseDefault) ||
       norm.unitConfigs.find((u) => u.unitName.toLowerCase() === norm.purchaseUnit.toLowerCase()) ||
       norm.unitConfigs[0];
+    const initialUnitPrices: Record<string, string> = {};
+    norm.unitConfigs.forEach((u) => {
+      initialUnitPrices[u.id] = String(getUnitSellingPrice(prod, u));
+    });
     setRestockModalProduct(prod);
     setRestockUnitId(defaultPurchUnit.id);
     setRestockQtyInput(1);
     setRestockUnitCost(String(getUnitCost(prod, defaultPurchUnit)));
+    setRestockUnitSellingPrice(String(getUnitSellingPrice(prod, defaultPurchUnit)));
+    setRestockUnitSellPrices(initialUnitPrices);
+    setRestockShowUnitsSection(false);
     setRestockSupplierId('');
     setRestockPurchaseDate(new Date().toISOString().slice(0, 10));
-    setRestockBatchNumber(`B-${Date.now().toString().slice(-6)}`);
+    setRestockBatchNumber('');
     setRestockMfgDate('');
     setRestockExpiryDate('');
     setRestockNoExpiry(false);
@@ -3911,6 +4606,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSellTotalPriceInput(String(getUnitSellingPrice(prod, unit)));
     setSellModalServedByWorkerId('');
     setSellModalSelectedBatchId('');
+    setSellModalPriceTier(defaultPriceTier);
+    setSellModalOverrideReason('');
   };
 
   const openAdjustModal = (prod: InventoryProduct) => {
@@ -3924,6 +4621,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setAdjustPartyName('');
   };
 
+  // Desktop USB/Bluetooth HID Barcode Scanner integration for Receive Stock Picker Modal
+  useUsbBarcodeScanner({
+    enabled: showReceivePickerModal && !restockScannerTarget,
+    onScan: (code) => {
+      const found = findProductAndUnitByBarcode(products, code);
+      if (found) {
+        setShowReceivePickerModal(false);
+        openRestockModal(found.product, found.matchedUnit);
+        showToast(`Identified "${found.product.name}" (${found.matchedUnit.unitName}) for restock`);
+      } else {
+        setReceivePickerSearch(code);
+        showToast(`No existing product matches barcode #${code}. Select manually or add a new product first.`);
+      }
+    },
+  });
+
   // Desktop USB/Bluetooth HID Barcode Scanner integration for Stock & Sales tabs
   useUsbBarcodeScanner({
     enabled:
@@ -3932,6 +4645,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       !isAddProductBarcodeScannerOpen &&
       !isSaleBarcodeScannerOpen &&
       !isDebtBarcodeScannerOpen &&
+      !restockScannerTarget &&
       !restockModalProduct &&
       !sellModalProduct &&
       !adjustModalProduct &&
@@ -4016,14 +4730,77 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     };
   }, [yearFilteredProducts]);
 
+  const productAdjustmentMap = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        damagedQty: number;
+        lostQty: number;
+        returnedQty: number;
+        hasDamaged: boolean;
+        hasLost: boolean;
+        hasReturned: boolean;
+      }
+    >();
+    for (const m of stockMovements) {
+      if (!m || !m.productId) continue;
+      if (m.type !== 'damage' && m.type !== 'loss' && m.type !== 'return') continue;
+      if (isSchoolMode && activeSchoolTerm !== 'all') {
+        const mDate = m.date || (m.createdAt ? m.createdAt.slice(0, 10) : '');
+        if (!isDateInSchoolTerm(mDate, activeSchoolTerm, schoolTerms)) continue;
+      }
+      if (stockYearFilter !== 'all' && !matchesYearFilter(stockYearFilter, m.date, m.createdAt)) {
+        continue;
+      }
+      const prev = map.get(m.productId) || {
+        damagedQty: 0,
+        lostQty: 0,
+        returnedQty: 0,
+        hasDamaged: false,
+        hasLost: false,
+        hasReturned: false,
+      };
+      const qtyAbs = Math.abs(
+        Number(m.baseDelta) || toBaseUnits(Number(m.unitQuantity) || 0, Number(m.conversionToBase) || 1)
+      );
+      if (m.type === 'damage') {
+        prev.hasDamaged = true;
+        prev.damagedQty = roundStockQty(prev.damagedQty + qtyAbs);
+      } else if (m.type === 'loss') {
+        prev.hasLost = true;
+        prev.lostQty = roundStockQty(prev.lostQty + qtyAbs);
+      } else if (m.type === 'return') {
+        prev.hasReturned = true;
+        prev.returnedQty = roundStockQty(prev.returnedQty + qtyAbs);
+      }
+      map.set(m.productId, prev);
+    }
+    return map;
+  }, [stockMovements, stockYearFilter, isSchoolMode, activeSchoolTerm, schoolTerms]);
+
   const stockLowCount = useMemo(
-    () => yearFilteredProducts.filter((p) => p.quantity > 0 && p.quantity < 5).length,
+    () => yearFilteredProducts.filter((p) => isProductLowStock(p)).length,
     [yearFilteredProducts]
   );
 
   const stockOutCount = useMemo(
     () => yearFilteredProducts.filter((p) => p.quantity <= 0).length,
     [yearFilteredProducts]
+  );
+
+  const stockDamagedCount = useMemo(
+    () => yearFilteredProducts.filter((p) => productAdjustmentMap.get(p.id)?.hasDamaged).length,
+    [yearFilteredProducts, productAdjustmentMap]
+  );
+
+  const stockLostCount = useMemo(
+    () => yearFilteredProducts.filter((p) => productAdjustmentMap.get(p.id)?.hasLost).length,
+    [yearFilteredProducts, productAdjustmentMap]
+  );
+
+  const stockReturnedCount = useMemo(
+    () => yearFilteredProducts.filter((p) => productAdjustmentMap.get(p.id)?.hasReturned).length,
+    [yearFilteredProducts, productAdjustmentMap]
   );
 
   const filteredProducts = useMemo(() => {
@@ -4044,10 +4821,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         matchUnitBarcode;
       if (!matchSearch) return false;
 
-      // Filter by stock level status
+      // Filter by stock level status or adjustment status
       if (stockFilter === 'in-stock' && p.quantity <= 0) return false;
-      if (stockFilter === 'low' && (p.quantity <= 0 || p.quantity >= 5)) return false;
+      if (stockFilter === 'low' && !isProductLowStock(p)) return false;
       if (stockFilter === 'out' && p.quantity > 0) return false;
+      if (stockFilter === 'damaged' && !productAdjustmentMap.get(p.id)?.hasDamaged) return false;
+      if (stockFilter === 'lost' && !productAdjustmentMap.get(p.id)?.hasLost) return false;
+      if (stockFilter === 'returned' && !productAdjustmentMap.get(p.id)?.hasReturned) return false;
 
       // Filter by productCategoryFilter
       if (productCategoryFilter !== 'all') {
@@ -4057,14 +4837,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
       return true;
     });
-  }, [yearFilteredProducts, stockSearch, stockFilter, productCategoryFilter]);
+  }, [yearFilteredProducts, stockSearch, stockFilter, productCategoryFilter, productAdjustmentMap]);
 
   const handleConfirmRestock = () => {
     if (!restockModalProduct || restockQtyInput <= 0) return;
     const norm = normalizeProductUnits(restockModalProduct);
     const chosenUnit = norm.unitConfigs.find((u) => u.id === restockUnitId) || norm.unitConfigs[0];
     const supplier = suppliers.find((s) => s.id === restockSupplierId);
-    const unitCostVal = Math.max(0, parseFloat(restockUnitCost) || getUnitCost(restockModalProduct, chosenUnit));
+    const parsedCost = parseFloat(restockUnitCost);
+    const unitCostVal =
+      restockUnitCost.trim() !== '' && Number.isFinite(parsedCost)
+        ? Math.max(0, parsedCost)
+        : getUnitCost(restockModalProduct, chosenUnit);
 
     const res = StorageService.recordStockPurchase({
       productId: restockModalProduct.id,
@@ -4088,10 +4872,74 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       return;
     }
 
+    // Apply any updated selling price(s) immediately across the product & all existing/new stock
+    const latestProduct = StorageService.getInventoryProducts().find((p) => p.id === restockModalProduct.id);
+    if (latestProduct) {
+      const latestNorm = normalizeProductUnits(latestProduct);
+      const mergedSellPrices: Record<string, string> = { ...restockUnitSellPrices };
+      if (restockUnitSellingPrice.trim() !== '') {
+        mergedSellPrices[chosenUnit.id] = restockUnitSellingPrice;
+      }
+
+      let priceChanged = false;
+      const updatedUnitConfigs = latestNorm.unitConfigs.map((u) => {
+        const rawStr = mergedSellPrices[u.id];
+        const parsed = rawStr !== undefined ? parseFloat(rawStr) : NaN;
+        if (Number.isFinite(parsed) && parsed >= 0) {
+          const rounded = roundCurrency(parsed);
+          if (Math.abs(rounded - (Number(u.sellingPrice) || 0)) > 1e-4) {
+            priceChanged = true;
+            return {
+              ...u,
+              sellingPrice: rounded,
+              ...(u.isBase || u.conversionToBase === 1 ? {} : { isSellingPriceManual: true }),
+            };
+          }
+          return { ...u, sellingPrice: rounded };
+        }
+        return u;
+      });
+
+      const baseCfg =
+        updatedUnitConfigs.find((u) => u.isBase || u.conversionToBase === 1) || updatedUnitConfigs[0];
+      let nextBaseSellingPrice = baseCfg ? baseCfg.sellingPrice : latestProduct.sellingPrice;
+
+      // If single-unit product and chosenUnit updated selling price, sync base sellingPrice directly
+      if (updatedUnitConfigs.length <= 1 && mergedSellPrices[chosenUnit.id] !== undefined) {
+        const pVal = parseFloat(mergedSellPrices[chosenUnit.id]);
+        if (Number.isFinite(pVal) && pVal >= 0) {
+          nextBaseSellingPrice = roundCurrency(pVal);
+        }
+      } else if (baseCfg && baseCfg.sellingPrice <= 0 && updatedUnitConfigs.length > 1) {
+        const chosenUpdated = updatedUnitConfigs.find((u) => u.id === chosenUnit.id);
+        if (chosenUpdated && chosenUpdated.sellingPrice > 0 && chosenUpdated.conversionToBase > 0) {
+          nextBaseSellingPrice = roundCurrency(chosenUpdated.sellingPrice / chosenUpdated.conversionToBase);
+        }
+      }
+
+      if (Math.abs(nextBaseSellingPrice - (Number(latestProduct.sellingPrice) || 0)) > 1e-4) {
+        priceChanged = true;
+      }
+
+      if (priceChanged) {
+        StorageService.saveInventoryProduct({
+          ...latestProduct,
+          sellingPrice: nextBaseSellingPrice,
+          unitConfigs: updatedUnitConfigs,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+
     refreshData();
     const addedBase = toBaseUnits(restockQtyInput, chosenUnit.conversionToBase);
+    const batchNote = restockBatchNumber.trim()
+      ? res.matchedExistingBatch
+        ? ` into existing Batch #${restockBatchNumber.trim()}`
+        : ` as Batch #${restockBatchNumber.trim()}`
+      : '';
     showToast(
-      `Received +${formatQtyNumber(restockQtyInput)} ${chosenUnit.unitName} (${formatQtyNumber(addedBase)} ${norm.baseUnit}) for ${restockModalProduct.name}!`
+      `Received +${formatQtyNumber(restockQtyInput)} ${chosenUnit.unitName} (${formatQtyNumber(addedBase)} ${norm.baseUnit})${batchNote} for ${restockModalProduct.name}!`
     );
     setRestockModalProduct(null);
   };
@@ -4105,7 +4953,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       sellQtyInput,
       chosenUnit.conversionToBase,
       0,
-      sellModalSelectedBatchId || undefined
+      canSelectSpecificBatch ? (sellModalSelectedBatchId || undefined) : undefined
     );
     if (!avail.ok) {
       showToast(avail.error || 'Not enough unexpired items in stock!');
@@ -4117,15 +4965,47 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       Number.isFinite(totalPrice) && totalPrice >= 0
         ? roundCurrency(totalPrice)
         : roundCurrency(getUnitSellingPrice(sellModalProduct, chosenUnit) * sellQtyInput);
+    const enteredUnitPrice = roundCurrency(effectiveTotal / sellQtyInput);
+    const quickPriceCheck = validateProductSellingPrice({
+      product: sellModalProduct,
+      enteredUnitPrice,
+      priceTier: sellModalPriceTier,
+      conversionToBase: chosenUnit.conversionToBase,
+      canOverride: canOverrideSellingPrice,
+      currency,
+      unitName: chosenUnit.unitName,
+    });
+    if (!quickPriceCheck.ok) {
+      showToast(quickPriceCheck.error || 'Selling price is outside configured limits.');
+      return;
+    }
+    const quickPriceOverride: PriceOverrideInfo | undefined = quickPriceCheck.isOverride
+      ? {
+          overridden: true,
+          priceTier: sellModalPriceTier,
+          minAllowed: quickPriceCheck.min,
+          maxAllowed: quickPriceCheck.max,
+          officialPrice: getUnitSellingPrice(sellModalProduct, chosenUnit),
+          overriddenById: actorCtx.actorId,
+          overriddenByName: actorCtx.actorName,
+          overriddenAt: new Date().toISOString(),
+          reason: sellModalOverrideReason.trim() || undefined,
+        }
+      : undefined;
+
     const costPerBaseUnit = getCostPerBaseUnit(sellModalProduct);
     const baseUnitsDeducted = toBaseUnits(sellQtyInput, chosenUnit.conversionToBase);
     const hasBatches = Array.isArray(sellModalProduct.batches) && sellModalProduct.batches.length > 0;
+    const warnDays = appSettings.expiryWarningDays ?? 90;
+    const critDays = appSettings.expiryCriticalDays ?? 30;
     const fefoPreview = hasBatches
       ? allocateStockFEFO(
           sellModalProduct,
           baseUnitsDeducted,
           baseUnitsDeducted > 0 ? roundCurrency(effectiveTotal / baseUnitsDeducted) : 0,
-          sellModalSelectedBatchId || undefined
+          canSelectSpecificBatch ? (sellModalSelectedBatchId || undefined) : undefined,
+          warnDays,
+          critDays
         )
       : null;
     const fefoAllocBase = fefoPreview ? fefoPreview.allocations.reduce((s, a) => s + a.quantityBase, 0) : 0;
@@ -4142,7 +5022,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ? workers.find((w) => w.id === sellModalServedByWorkerId)
       : undefined;
 
-    StorageService.recordInventorySale({
+    const savedQuickSale = StorageService.recordInventorySale({
       productId: sellModalProduct.id,
       itemId: chosenUnit.barcode || sellModalProduct.itemId,
       productName: sellModalProduct.name,
@@ -4153,19 +5033,44 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       baseUnitsDeducted,
       costPerBaseUnit: effectiveCostPerBase,
       costPrice: roundCurrency(effectiveCostPerBase * chosenUnit.conversionToBase),
-      sellingPrice: roundCurrency(effectiveTotal / sellQtyInput),
+      sellingPrice: enteredUnitPrice,
       totalPrice: effectiveTotal,
       profit,
+      priceTier: sellModalPriceTier,
+      priceOverride: quickPriceOverride,
       servedByWorkerId: servedWorker?.id || undefined,
       servedByName: servedWorker?.name || undefined,
       date: new Date().toISOString().split('T')[0],
-      preferredBatchId: sellModalSelectedBatchId || undefined,
+      preferredBatchId: canSelectSpecificBatch ? (sellModalSelectedBatchId || undefined) : undefined,
     });
+    if (quickPriceOverride) {
+      StorageService.recordPriceOverride({
+        source: 'quick_sell',
+        referenceId: savedQuickSale.id,
+        productId: sellModalProduct.id,
+        productName: sellModalProduct.name,
+        unitName: chosenUnit.unitName,
+        conversionToBase: chosenUnit.conversionToBase,
+        quantity: roundStockQty(sellQtyInput),
+        priceTier: sellModalPriceTier,
+        enteredUnitPrice,
+        minAllowed: quickPriceOverride.minAllowed,
+        maxAllowed: quickPriceOverride.maxAllowed,
+        officialPrice: quickPriceOverride.officialPrice,
+        actorId: actorCtx.actorId,
+        actorName: actorCtx.actorName,
+        actorRole: actorCtx.actorRole,
+        isOwner: actorCtx.isOwner,
+        reason: quickPriceOverride.reason,
+      });
+    }
     refreshData();
     showToast(`${formatQtyNumber(sellQtyInput)} ${chosenUnit.unitName} of ${sellModalProduct.name} sold!`);
     setSellModalProduct(null);
     setSellModalServedByWorkerId('');
     setSellModalSelectedBatchId('');
+    setSellModalPriceTier(defaultPriceTier);
+    setSellModalOverrideReason('');
   };
 
   const handleConfirmAdjustStock = () => {
@@ -5009,10 +5914,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         return true;
       })
       .filter((s) => {
-        if (!saleFilterQuery) return true;
+        const q = saleFilterQuery.trim().toLowerCase();
+        if (!q) return true;
         return (
-          s.productName.toLowerCase().includes(saleFilterQuery.toLowerCase()) ||
-          (s.customerName && s.customerName.toLowerCase().includes(saleFilterQuery.toLowerCase()))
+          s.productName.toLowerCase().includes(q) ||
+          (s.customerName && s.customerName.toLowerCase().includes(q)) ||
+          (s.itemId && s.itemId.toLowerCase().includes(q)) ||
+          (s.unitName && s.unitName.toLowerCase().includes(q)) ||
+          (s.servedByName && s.servedByName.toLowerCase().includes(q))
         );
       })
       .sort((a, b) => {
@@ -6595,7 +7504,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         doc.text(`Potential Gross Profit: ${currency} ${potentialProfit.toLocaleString()}`, margin, y);
         y += 5;
         const inStockCount = yearFilteredProducts.filter((p) => p.quantity > 0).length;
-        doc.text(`Stock Status: ${inStockCount} In-Stock, ${stockLowCount} Low-Stock (<5), ${stockOutCount} Out-of-Stock`, margin, y);
+        doc.text(`Stock Status: ${inStockCount} In-Stock, ${stockLowCount} Low-Stock, ${stockOutCount} Out-of-Stock`, margin, y);
         y += 10;
 
         // Stock Table Header
@@ -7202,11 +8111,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               onClick={() => {
                 setEditingProductId(null);
                 setName('');
+                setProductDescription('');
+                setProductCategoryId('');
                 setImage(undefined);
                 setSelectedSizes([]);
+                setShowSizes(false);
+                setProductColor('');
                 setQuantity(1);
                 setCostPrice('0.0');
                 setSellingPrice('0.0');
+                setTaxPercent('0');
+                resetUnitFormState();
                 setItemId(StorageService.getNextInventoryItemId());
               }}
               className="font-bold text-amber-700 underline"
@@ -8235,6 +9150,214 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             />
           </div>
 
+          {/* COLLAPSIBLE ADVANCED SETTINGS (Collapsed by default) */}
+          {(() => {
+            const hasMultiUnitsConfigured =
+              multiUnitEnabled &&
+              smallerSections.some((s) => s.unitName.trim() || (parseFloat(s.sellingPrice) || 0) > 0);
+            const activeUnitDisplay = hasMultiUnitsConfigured ? (mainUnitName.trim() || 'Main Unit') : 'unit';
+            const minR = minRetailPriceInput.trim() ? parseFloat(minRetailPriceInput) : undefined;
+            const maxR = maxRetailPriceInput.trim() ? parseFloat(maxRetailPriceInput) : undefined;
+            const minW = minWholesalePriceInput.trim() ? parseFloat(minWholesalePriceInput) : undefined;
+            const maxW = maxWholesalePriceInput.trim() ? parseFloat(maxWholesalePriceInput) : undefined;
+            const retailRangeInvalid =
+              minR !== undefined && maxR !== undefined && Number.isFinite(minR) && Number.isFinite(maxR) && maxR < minR;
+            const wholesaleRangeInvalid =
+              minW !== undefined && maxW !== undefined && Number.isFinite(minW) && Number.isFinite(maxW) && maxW < minW;
+            const hasConfiguredAdvanced =
+              lowStockLevelInput.trim() !== '' ||
+              minRetailPriceInput.trim() !== '' ||
+              maxRetailPriceInput.trim() !== '' ||
+              minWholesalePriceInput.trim() !== '' ||
+              maxWholesalePriceInput.trim() !== '';
+
+            return (
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedSettings((prev) => !prev)}
+                  className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-100/70 dark:hover:bg-slate-800 transition"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                      <SlidersHorizontal className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                          Advanced Settings
+                        </span>
+                        {hasConfiguredAdvanced && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
+                            Configured
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        Low stock alert level & retail/wholesale selling price limits
+                      </p>
+                    </div>
+                  </div>
+                  {showAdvancedSettings ? (
+                    <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                  )}
+                </button>
+
+                {showAdvancedSettings && (
+                  <div className="px-4 pb-4 pt-2 border-t border-slate-200 dark:border-slate-700 space-y-4">
+                    {/* 1. Low Stock Level */}
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider block">
+                        Low Stock Level ({hasMultiUnitsConfigured ? activeUnitDisplay : 'base unit'})
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={lowStockLevelInput}
+                        onChange={(e) => setLowStockLevelInput(e.target.value)}
+                        placeholder="Optional (default warning below 5)"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                      />
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Alert is shown automatically when available stock reaches or falls below this level.
+                      </p>
+                    </div>
+
+                    {/* 2. Selling Price Restrictions */}
+                    <div className="space-y-3 pt-1 border-t border-slate-200/80 dark:border-slate-700/80">
+                      <div>
+                        <h4 className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
+                          Selling Price Restrictions ({currency} per {activeUnitDisplay})
+                        </h4>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Leave any limit empty if no restriction is needed.
+                        </p>
+                      </div>
+
+                      {/* Retail Limits */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+                            Minimum Retail Price ({currency})
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={minRetailPriceInput}
+                            onChange={(e) => setMinRetailPriceInput(e.target.value)}
+                            placeholder="No minimum"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+                            Maximum Retail Price ({currency})
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={maxRetailPriceInput}
+                            onChange={(e) => setMaxRetailPriceInput(e.target.value)}
+                            placeholder="No maximum"
+                            className={`w-full px-3.5 py-2.5 rounded-xl border ${
+                              retailRangeInvalid
+                                ? 'border-rose-400 dark:border-rose-600'
+                                : 'border-slate-200 dark:border-slate-700'
+                            } bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none`}
+                          />
+                        </div>
+                      </div>
+                      {retailRangeInvalid && (
+                        <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                          Maximum Retail Price cannot be lower than Minimum Retail Price.
+                        </p>
+                      )}
+
+                      {/* Wholesale Limits */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+                            Minimum Wholesale Price ({currency})
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={minWholesalePriceInput}
+                            onChange={(e) => setMinWholesalePriceInput(e.target.value)}
+                            placeholder="No minimum"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+                            Maximum Wholesale Price ({currency})
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={maxWholesalePriceInput}
+                            onChange={(e) => setMaxWholesalePriceInput(e.target.value)}
+                            placeholder="No maximum"
+                            className={`w-full px-3.5 py-2.5 rounded-xl border ${
+                              wholesaleRangeInvalid
+                                ? 'border-rose-400 dark:border-rose-600'
+                                : 'border-slate-200 dark:border-slate-700'
+                            } bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none`}
+                          />
+                        </div>
+                      </div>
+                      {wholesaleRangeInvalid && (
+                        <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                          Maximum Wholesale Price cannot be lower than Minimum Wholesale Price.
+                        </p>
+                      )}
+
+                      {/* 3. Batch Product Upload */}
+                      <div className="space-y-3 pt-3 mt-3 border-t border-slate-200 dark:border-slate-700">
+                        <div>
+                          <h4 className="text-[11px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
+                            <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                            Batch Product Upload (Bulk CSV Import)
+                          </h4>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Upload 100+ products at once using a CSV template (includes details, costs, prices, low-stock, and optional batches/expiry).
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={handleDownloadCsvTemplate}
+                            className="px-3 py-2 rounded-xl bg-slate-200/80 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 text-xs font-bold transition flex items-center gap-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Download Template
+                          </button>
+                          <label className="px-3.5 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold cursor-pointer transition flex items-center gap-1.5 shadow-sm">
+                            <Upload className="w-3.5 h-3.5" />
+                            Upload File
+                            <input
+                              type="file"
+                              accept=".csv,.txt,.xlsx,.xls"
+                              onChange={handleBatchFileSelected}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* SAVE BUTTON */}
           <div className="pt-2">
             <button
@@ -8299,7 +9422,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {countEnabledWorkerPages(actorCtx.allowedPages) > 1 && (
+              {countEnabledWorkerPages(actorCtx.allowedPages) > 1 ? (
                 <button
                   id="btn-worker-topbar-home"
                   type="button"
@@ -8308,19 +9431,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 >
                   {t('home', business?.language)}
                 </button>
+              ) : (
+                <button
+                  id="btn-worker-topbar-logout"
+                  type="button"
+                  onClick={handleWorkerLogout}
+                  disabled={isLoggingOutWorker}
+                  title="Log Out"
+                  aria-label="Log Out"
+                  className="h-9 px-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-xs font-extrabold flex items-center gap-1.5 transition active:scale-95 cursor-pointer disabled:opacity-60"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isLoggingOutWorker ? 'Signing out...' : 'Log Out'}</span>
+                </button>
               )}
-              <button
-                id="btn-worker-topbar-logout"
-                type="button"
-                onClick={handleWorkerLogout}
-                disabled={isLoggingOutWorker}
-                title="Log Out"
-                aria-label="Log Out"
-                className="h-9 px-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-xs font-extrabold flex items-center gap-1.5 transition active:scale-95 cursor-pointer disabled:opacity-60"
-              >
-                <LogOut className="w-3.5 h-3.5 shrink-0" />
-                <span>{isLoggingOutWorker ? 'Signing out...' : 'Log Out'}</span>
-              </button>
             </div>
           </div>
         </div>
@@ -9954,7 +11078,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             selectedProductForSale,
                             deductedBase,
                             roundCurrency(actualRevenue / deductedBase),
-                            saleSelectedBatchId || undefined
+                            canSelectSpecificBatch ? (saleSelectedBatchId || undefined) : undefined,
+                            warnDays,
+                            critDays
                           )
                         : null;
                     const fefoAllocBase = fefoPreview ? fefoPreview.allocations.reduce((s, a) => s + a.quantityBase, 0) : 0;
@@ -10014,7 +11140,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1.5">
                             <div className="flex items-center justify-between gap-2">
                               <label className="text-[10px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                                Batch Selection (FEFO Auto)
+                                Batch Deduction ({saleBatches.some((b) => Boolean(b.expiryDate)) ? 'FEFO Auto' : 'FIFO Auto'})
                               </label>
                               {expiredBase > 0 && (
                                 <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
@@ -10022,35 +11148,41 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 </span>
                               )}
                             </div>
-                            <select
-                              aria-label="Select Stock Batch"
-                              value={saleSelectedBatchId}
-                              onChange={(e) => setSaleSelectedBatchId(e.target.value)}
-                              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                            >
-                              <option value="">Automatic FEFO (Earliest Expiry First)</option>
-                              {[...saleBatches]
-                                .sort((a, b) => {
-                                  if (!a.expiryDate) return 1;
-                                  if (!b.expiryDate) return -1;
-                                  return a.expiryDate.localeCompare(b.expiryDate);
-                                })
-                                .map((b) => {
-                                  const st = calculateBatchExpiryStatus(b.expiryDate, warnDays, critDays);
-                                  const isExp = st === 'Expired';
-                                  return (
-                                    <option key={b.id} value={b.id} disabled={isExp}>
-                                      Batch #{b.batchNumber} • {formatQtyNumber(b.remainingQuantityBase)} {getProductBaseUnit(selectedProductForSale)} • Exp: {b.expiryDate || 'No Expiry'} {isExp ? '(EXPIRED - BLOCKED)' : `(${st})`}
-                                    </option>
-                                  );
-                                })}
-                            </select>
+                            {canSelectSpecificBatch && (
+                              <select
+                                aria-label="Select Stock Batch"
+                                value={saleSelectedBatchId}
+                                onChange={(e) => setSaleSelectedBatchId(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                              >
+                                <option value="">
+                                  {saleBatches.some((b) => Boolean(b.expiryDate))
+                                    ? 'Automatic FEFO (Earliest Expiry First)'
+                                    : 'Automatic FIFO (Oldest Stock First)'}
+                                </option>
+                                {[...saleBatches]
+                                  .sort((a, b) => {
+                                    if (!a.expiryDate) return 1;
+                                    if (!b.expiryDate) return -1;
+                                    return a.expiryDate.localeCompare(b.expiryDate);
+                                  })
+                                  .map((b) => {
+                                    const st = calculateBatchExpiryStatus(b.expiryDate, warnDays, critDays);
+                                    const isExp = st === 'Expired';
+                                    return (
+                                      <option key={b.id} value={b.id} disabled={isExp}>
+                                        {b.batchNumber ? `Batch #${b.batchNumber}` : 'Unnumbered Batch'} • {formatQtyNumber(b.remainingQuantityBase)} {getProductBaseUnit(selectedProductForSale)} • Exp: {b.expiryDate || 'No Expiry'} {isExp ? '(EXPIRED - BLOCKED)' : `(${st})`}
+                                      </option>
+                                    );
+                                  })}
+                              </select>
+                            )}
                             {fefoPreview && fefoPreview.allocations.length > 0 && (
                               <div className="text-[10px] text-slate-600 dark:text-slate-300 flex flex-wrap gap-1.5">
                                 <span className="font-bold text-emerald-700 dark:text-emerald-400">Allocating:</span>
                                 {fefoPreview.allocations.map((a) => (
                                   <span key={a.batchId} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono">
-                                    #{a.batchNumber}: {formatQtyNumber(a.quantityBase)} ({currency} {a.unitCost.toLocaleString()}/u)
+                                    {a.batchNumber ? `#${a.batchNumber}` : 'Batch'}: {formatQtyNumber(a.quantityBase)} ({currency} {a.unitCost.toLocaleString()}/u)
                                   </span>
                                 ))}
                               </div>
@@ -10274,6 +11406,81 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               per {saleUnitName}
                             </div>
                           )}
+
+                          {selectedProductForSale && (() => {
+                            const showSaleTierToggle = hasProductWholesalePriceLimits(selectedProductForSale);
+                            const saleBounds = getProductSellingPriceBounds(selectedProductForSale, salePriceTier, saleConv);
+                            const enteredUnit = saleQuantity > 0 ? roundCurrency((parseFloat(saleSoldPrice) || 0) / saleQuantity) : 0;
+                            const salePriceCheck = validateProductSellingPrice({
+                              product: selectedProductForSale,
+                              enteredUnitPrice: enteredUnit,
+                              priceTier: salePriceTier,
+                              conversionToBase: saleConv,
+                              canOverride: canOverrideSellingPrice,
+                              currency,
+                              unitName: saleUnitName,
+                            });
+                            if (!showSaleTierToggle && !saleBounds.hasTierRestrictions) return null;
+                            return (
+                              <div className="mt-2 space-y-1.5">
+                                {showSaleTierToggle && (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                      Sale Type
+                                    </span>
+                                    <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                                      {(['retail', 'wholesale'] as SalePriceTier[]).map((tier) => (
+                                        <button
+                                          key={tier}
+                                          type="button"
+                                          onClick={() => setSalePriceTier(tier)}
+                                          className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold capitalize transition ${
+                                            salePriceTier === tier
+                                              ? 'bg-sky-600 text-white shadow-2xs'
+                                              : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
+                                          }`}
+                                        >
+                                          {tier}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                                {saleBounds.hasTierRestrictions && (
+                                  <div className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 px-1">
+                                    Permitted {salePriceTier} price:{' '}
+                                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                                      {saleBounds.min !== undefined && saleBounds.max !== undefined
+                                        ? `${currency} ${saleBounds.min.toLocaleString()} – ${currency} ${saleBounds.max.toLocaleString()}`
+                                        : saleBounds.min !== undefined
+                                        ? `Min ${currency} ${saleBounds.min.toLocaleString()}`
+                                        : `Max ${currency} ${(saleBounds.max || 0).toLocaleString()}`}
+                                    </span>{' '}
+                                    / {saleUnitName}
+                                  </div>
+                                )}
+                                {!salePriceCheck.ok && (
+                                  <div className="text-[11px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl px-3 py-2">
+                                    {salePriceCheck.error}
+                                  </div>
+                                )}
+                                {salePriceCheck.isOverride && (
+                                  <div className="space-y-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3 py-2">
+                                    <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                                      Authorized price override active — this override will be recorded.
+                                    </div>
+                                    <input
+                                      type="text"
+                                      value={saleOverrideReason}
+                                      onChange={(e) => setSaleOverrideReason(e.target.value)}
+                                      placeholder="Override reason (optional)"
+                                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-xs text-slate-800 dark:text-white"
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </>
                     );
@@ -10343,6 +11550,35 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             {/* Other sections shown only after sales have been added */}
             {allSalesCombined.length > 0 && (
               <>
+                {/* Search Sales Records */}
+                <div className="bg-white dark:bg-slate-900 rounded-2xl px-3 py-2 border border-slate-200/80 dark:border-slate-800 shadow-2xs flex items-center gap-2">
+                  <Search className="w-4 h-4 text-slate-400 shrink-0" />
+                  <input
+                    id="input-sales-history-search"
+                    type="text"
+                    value={saleFilterQuery}
+                    onChange={(e) => setSaleFilterQuery(e.target.value)}
+                    placeholder={
+                      isTransportMode
+                        ? 'Search trips by route, client, ID or driver...'
+                        : isServicesMode
+                        ? 'Search services by name, client or staff...'
+                        : 'Search sales by item, client, ID or staff...'
+                    }
+                    className="flex-1 bg-transparent text-xs sm:text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none py-1"
+                  />
+                  {saleFilterQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSaleFilterQuery('')}
+                      aria-label="Clear sales search"
+                      className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
                 {/* Timeframe Filter Buttons: Today | This Week | This Month | This Year | Year | All Time */}
             <div className="bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex items-center gap-1 overflow-x-auto no-scrollbar">
               {[
@@ -10492,13 +11728,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               {filteredSalesList.length === 0 ? (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 text-center text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-800 shadow-2xs">
                   <p className="text-xs">
-                    {saleDateFilter === 'today' && (isTransportMode ? 'No trip income recorded yet today.' : isServicesMode ? 'No service income recorded yet today.' : 'No sales recorded yet today.')}
-                    {saleDateFilter === 'week' && (isTransportMode ? 'No trip income recorded this week.' : isServicesMode ? 'No service income recorded this week.' : 'No sales recorded this week.')}
-                    {saleDateFilter === 'month' && (isTransportMode ? 'No trip income recorded this month.' : isServicesMode ? 'No service income recorded this month.' : 'No sales recorded this month.')}
-                    {saleDateFilter === 'year' && (isTransportMode ? 'No trip income recorded this year.' : isServicesMode ? 'No service income recorded this year.' : 'No sales recorded this year.')}
-                    {saleDateFilter === 'custom-year' && (isTransportMode ? `No trip income recorded in ${saleSelectedYear}.` : isServicesMode ? `No service income recorded in ${saleSelectedYear}.` : `No sales recorded in ${saleSelectedYear}.`)}
-                    {saleDateFilter === 'custom' && `${isTransportMode ? 'No trip income' : isServicesMode ? 'No service income' : 'No sales'} recorded on ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}.`}
-                    {saleDateFilter === 'all' && (isTransportMode ? 'No trip income recorded yet.' : isServicesMode ? 'No service income recorded yet.' : 'No sales recorded yet.')}
+                    {saleFilterQuery.trim()
+                      ? `No ${isTransportMode ? 'trips' : isServicesMode ? 'services' : 'sales'} matching "${saleFilterQuery.trim()}".`
+                      : (
+                        <>
+                          {saleDateFilter === 'today' && (isTransportMode ? 'No trip income recorded yet today.' : isServicesMode ? 'No service income recorded yet today.' : 'No sales recorded yet today.')}
+                          {saleDateFilter === 'week' && (isTransportMode ? 'No trip income recorded this week.' : isServicesMode ? 'No service income recorded this week.' : 'No sales recorded this week.')}
+                          {saleDateFilter === 'month' && (isTransportMode ? 'No trip income recorded this month.' : isServicesMode ? 'No service income recorded this month.' : 'No sales recorded this month.')}
+                          {saleDateFilter === 'year' && (isTransportMode ? 'No trip income recorded this year.' : isServicesMode ? 'No service income recorded this year.' : 'No sales recorded this year.')}
+                          {saleDateFilter === 'custom-year' && (isTransportMode ? `No trip income recorded in ${saleSelectedYear}.` : isServicesMode ? `No service income recorded in ${saleSelectedYear}.` : `No sales recorded in ${saleSelectedYear}.`)}
+                          {saleDateFilter === 'custom' && `${isTransportMode ? 'No trip income' : isServicesMode ? 'No service income' : 'No sales'} recorded on ${new Date(saleCustomFilterDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}.`}
+                          {saleDateFilter === 'all' && (isTransportMode ? 'No trip income recorded yet.' : isServicesMode ? 'No service income recorded yet.' : 'No sales recorded yet.')}
+                        </>
+                      )}
                   </p>
                 </div>
               ) : (
@@ -10569,6 +11811,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               <span className="px-1.5 py-0.5 rounded-md bg-teal-100 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 font-extrabold text-[10px] inline-flex items-center gap-1">
                                 <UserCheck className="w-3 h-3" />
                                 Served by: {sale.servedByName}
+                              </span>
+                            )}
+                            {sale.priceOverride?.overridden && (
+                              <span
+                                title={sale.priceOverride.reason || 'Price sold outside configured limits'}
+                                className="px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 font-extrabold text-[10px]"
+                              >
+                                Price Override
                               </span>
                             )}
 
@@ -11178,9 +12428,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                   <div className="flex items-center gap-1 overflow-x-auto pb-0.5 text-[11px] scrollbar-none">
                     <button
+                      id="btn-stock-filter-all"
                       type="button"
                       onClick={() => setStockFilter('all')}
-                      className={`px-2 py-0.5 rounded-md font-bold transition shrink-0 ${
+                      className={`px-2 py-0.5 rounded-md font-bold transition shrink-0 whitespace-nowrap ${
                         stockFilter === 'all'
                           ? 'bg-sky-600 text-white'
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
@@ -11189,9 +12440,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       All ({yearFilteredProducts.length})
                     </button>
                     <button
+                      id="btn-stock-filter-in-stock"
                       type="button"
                       onClick={() => setStockFilter('in-stock')}
-                      className={`px-2 py-0.5 rounded-md font-bold transition shrink-0 ${
+                      className={`px-2 py-0.5 rounded-md font-bold transition shrink-0 whitespace-nowrap ${
                         stockFilter === 'in-stock'
                           ? 'bg-emerald-600 text-white'
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
@@ -11200,9 +12452,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       In Stock ({yearFilteredProducts.filter((p) => p.quantity > 0).length})
                     </button>
                     <button
+                      id="btn-stock-filter-low"
                       type="button"
                       onClick={() => setStockFilter('low')}
-                      className={`px-2 py-0.5 rounded-md font-bold transition shrink-0 ${
+                      className={`px-2 py-0.5 rounded-md font-bold transition shrink-0 whitespace-nowrap ${
                         stockFilter === 'low'
                           ? 'bg-amber-600 text-white'
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
@@ -11211,15 +12464,52 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       Low Stock ({stockLowCount})
                     </button>
                     <button
+                      id="btn-stock-filter-out"
                       type="button"
                       onClick={() => setStockFilter('out')}
-                      className={`px-2 py-0.5 rounded-md font-bold transition shrink-0 ${
+                      className={`px-2 py-0.5 rounded-md font-bold transition shrink-0 whitespace-nowrap ${
                         stockFilter === 'out'
                           ? 'bg-rose-600 text-white'
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                       }`}
                     >
                       Out ({stockOutCount})
+                    </button>
+                    <button
+                      id="btn-stock-filter-damaged"
+                      type="button"
+                      onClick={() => setStockFilter('damaged')}
+                      className={`px-2 py-0.5 rounded-md font-bold transition shrink-0 whitespace-nowrap ${
+                        stockFilter === 'damaged'
+                          ? 'bg-orange-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Damaged ({stockDamagedCount})
+                    </button>
+                    <button
+                      id="btn-stock-filter-lost"
+                      type="button"
+                      onClick={() => setStockFilter('lost')}
+                      className={`px-2 py-0.5 rounded-md font-bold transition shrink-0 whitespace-nowrap ${
+                        stockFilter === 'lost'
+                          ? 'bg-slate-700 dark:bg-slate-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Lost ({stockLostCount})
+                    </button>
+                    <button
+                      id="btn-stock-filter-returned"
+                      type="button"
+                      onClick={() => setStockFilter('returned')}
+                      className={`px-2 py-0.5 rounded-md font-bold transition shrink-0 whitespace-nowrap ${
+                        stockFilter === 'returned'
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Returned ({stockReturnedCount})
                     </button>
                   </div>
                 </div>
@@ -11239,7 +12529,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                     {filteredProducts.map((prod, index) => {
                       const isOutOfStock = prod.quantity === 0;
-                      const isLowStock = prod.quantity > 0 && prod.quantity < 5;
+                      const isLowStock = isProductLowStock(prod);
                       const catObj = productCategories.find((c) => c.id === prod.categoryId);
 
                       return (
@@ -11354,6 +12644,29 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                             {bSum.worstStatus && bSum.worstStatus !== 'No Expiry' ? ` • ${bSum.worstStatus}` : ''}
                                           </span>
                                         </button>
+                                      );
+                                    })()}
+                                    {(() => {
+                                      const adj = productAdjustmentMap.get(prod.id);
+                                      if (!adj) return null;
+                                      return (
+                                        <>
+                                          {adj.hasDamaged && (
+                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 font-extrabold">
+                                              Damaged: {formatQtyNumber(adj.damagedQty)}
+                                            </span>
+                                          )}
+                                          {adj.hasLost && (
+                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-extrabold">
+                                              Lost: {formatQtyNumber(adj.lostQty)}
+                                            </span>
+                                          )}
+                                          {adj.hasReturned && (
+                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-extrabold">
+                                              Returned: {formatQtyNumber(adj.returnedQty)}
+                                            </span>
+                                          )}
+                                        </>
                                       );
                                     })()}
                                   </div>
@@ -11508,7 +12821,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     <div className="space-y-1.5">
                       {filteredProducts.map((prod, index) => {
                         const isOutOfStock = prod.quantity === 0;
-                        const isLowStock = prod.quantity > 0 && prod.quantity < 5;
+                        const isLowStock = isProductLowStock(prod);
                         const catObj = productCategories.find((c) => c.id === prod.categoryId);
 
                         return (
@@ -11586,6 +12899,29 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                         Color: {prod.color}
                                       </span>
                                     )}
+                                    {(() => {
+                                      const adj = productAdjustmentMap.get(prod.id);
+                                      if (!adj) return null;
+                                      return (
+                                        <>
+                                          {adj.hasDamaged && (
+                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 font-extrabold shrink-0">
+                                              Damaged: {formatQtyNumber(adj.damagedQty)}
+                                            </span>
+                                          )}
+                                          {adj.hasLost && (
+                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-extrabold shrink-0">
+                                              Lost: {formatQtyNumber(adj.lostQty)}
+                                            </span>
+                                          )}
+                                          {adj.hasReturned && (
+                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-extrabold shrink-0">
+                                              Returned: {formatQtyNumber(adj.returnedQty)}
+                                            </span>
+                                          )}
+                                        </>
+                                      );
+                                    })()}
                                   </div>
 
                                   {/* Row 2: Price details across all configured sections */}
@@ -12100,6 +13436,68 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {currentCategory === 'money' && activeTab === 'debts' && isTabAllowedForActor('debts') && (
           <div className="space-y-3 animate-fadeIn">
+            {/* Advanced Settings Button & Section for Debts */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs">
+              <button
+                type="button"
+                onClick={() => setShowDebtAdvancedSettings((prev) => !prev)}
+                className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition"
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                    <SlidersHorizontal className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100 block">
+                      Advanced Settings (Debts)
+                    </span>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Bulk import customer debts via CSV
+                    </p>
+                  </div>
+                </div>
+                {showDebtAdvancedSettings ? (
+                  <ChevronUp className="w-4 h-4 text-slate-500" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-500" />
+                )}
+              </button>
+
+              {showDebtAdvancedSettings && (
+                <div className="px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <div>
+                    <h4 className="text-[11px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                      Import Customer Debts (CSV)
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Upload 100+ customer debt records at once. Matches existing customers by phone number automatically.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleDownloadDebtCsvTemplate}
+                      className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download Template
+                    </button>
+                    <label className="px-3.5 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold cursor-pointer transition flex items-center gap-1.5 shadow-sm">
+                      <Upload className="w-3.5 h-3.5" />
+                      Upload Debts File
+                      <input
+                        type="file"
+                        accept=".csv,.txt,.xlsx,.xls"
+                        onChange={handleDebtFileSelected}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Top of Debts Page: Add new debt Button */}
             <button
               id="btn-add-debt"
@@ -13759,7 +15157,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   const expiredBase = hasBatches ? getExpiredStockBase(p, warnDays, critDays) : 0;
                   return { product: p, unexpiredBase, expiredBase };
                 })
-                .filter((row) => row.unexpiredBase <= 5 && !activeNames.has(row.product.name.trim().toLowerCase()))
+                .filter((row) => shouldTriggerLowStockAlert(row.product, row.unexpiredBase) && !activeNames.has(row.product.name.trim().toLowerCase()))
                 .sort((a, b) => a.unexpiredBase - b.unexpiredBase)
                 .slice(0, 12);
 
@@ -15460,7 +16858,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           <tr key={`${productId}-${batch.id}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                             <td className="py-2 pr-2">
                               <span className="font-bold text-slate-800 dark:text-slate-200 block">{productName}</span>
-                              <span className="text-[10px] font-mono text-slate-400">Batch #{batch.batchNumber}</span>
+                              <span className="text-[10px] font-mono text-slate-400">
+                                {batch.batchNumber ? `Batch #${batch.batchNumber}` : 'Unnumbered Batch'}
+                              </span>
                             </td>
                             <td className="py-2 px-2 text-right font-mono text-slate-700 dark:text-slate-300">
                               {formatQtyNumber(batch.remainingQuantityBase)} {baseUnit}
@@ -18564,11 +19964,32 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </button>
               </div>
 
-              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs space-y-1">
-                <div className="font-extrabold text-slate-900 dark:text-white">{restockModalProduct.name}</div>
-                <div className="text-slate-500 dark:text-slate-400">
-                  Current Stock: <span className="font-bold text-slate-800 dark:text-slate-200">{formatInventoryStockLabel(restockModalProduct, 'both')}</span>
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs space-y-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-slate-900 dark:text-white truncate">{restockModalProduct.name}</div>
+                    <div className="text-slate-500 dark:text-slate-400">
+                      Current Stock: <span className="font-bold text-slate-800 dark:text-slate-200">{formatInventoryStockLabel(restockModalProduct, 'both')}</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    id="btn-restock-scan-product"
+                    onClick={() => setRestockScannerTarget('product')}
+                    className="px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 text-[10.5px] font-extrabold flex items-center gap-1 shrink-0 transition"
+                    title="Scan product barcode to switch product"
+                  >
+                    <Scan className="w-3.5 h-3.5" />
+                    <span>Scan Product</span>
+                  </button>
                 </div>
+                {(restockModalProduct.barcode || restockModalProduct.itemId) && (
+                  <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-slate-500 dark:text-slate-400">
+                    <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-semibold text-slate-700 dark:text-slate-300">
+                      Product Barcode / SKU: {restockModalProduct.barcode || restockModalProduct.itemId}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {norm.unitConfigs.length > 1 && (
@@ -18586,6 +20007,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           onClick={() => {
                             setRestockUnitId(u.id);
                             setRestockUnitCost(String(getUnitCost(restockModalProduct, u)));
+                            setRestockUnitSellingPrice(
+                              restockUnitSellPrices[u.id] ?? String(getUnitSellingPrice(restockModalProduct, u))
+                            );
                           }}
                           className={`px-2.5 py-1.5 rounded-xl text-xs font-extrabold border transition ${
                             active
@@ -18601,42 +20025,43 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                    Qty ({chosenUnit.unitName})
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setRestockQtyInput((q) => Math.max(0.01, roundStockQty(q - 1)))}
-                      className="w-9 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center shrink-0"
-                    >
-                      <Minus className="w-4 h-4" />
-                    </button>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0.01"
-                      value={restockQtyInput}
-                      onChange={(e) => setRestockQtyInput(Math.max(0.01, parseFloat(e.target.value) || 1))}
-                      className="w-full text-center py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setRestockQtyInput((q) => roundStockQty(q + 1))}
-                      className="w-9 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center shrink-0"
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                  Qty ({chosenUnit.unitName})
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRestockQtyInput((q) => Math.max(0.01, roundStockQty(q - 1)))}
+                    className="w-9 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center shrink-0"
+                  >
+                    <Minus className="w-4 h-4" />
+                  </button>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    value={restockQtyInput}
+                    onChange={(e) => setRestockQtyInput(Math.max(0.01, parseFloat(e.target.value) || 1))}
+                    className="w-full text-center py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setRestockQtyInput((q) => roundStockQty(q + 1))}
+                    className="w-9 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold flex items-center justify-center shrink-0"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
                 </div>
+              </div>
 
+              <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
                     Cost / {chosenUnit.unitName} ({currency})
                   </label>
                   <input
+                    id="input-restock-cost-price"
                     type="number"
                     step="any"
                     min="0"
@@ -18645,73 +20070,256 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm"
                   />
                 </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Selling Price / {chosenUnit.unitName} ({currency})
+                  </label>
+                  <input
+                    id="input-restock-selling-price"
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={restockUnitSellingPrice}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRestockUnitSellingPrice(val);
+                      setRestockUnitSellPrices((prev) => {
+                        const next: Record<string, string> = {
+                          ...prev,
+                          [chosenUnit.id]: val,
+                        };
+                        const parsed = parseFloat(val);
+                        if ((chosenUnit.isBase || chosenUnit.conversionToBase === 1) && Number.isFinite(parsed) && parsed >= 0) {
+                          norm.unitConfigs.forEach((u) => {
+                            if (!u.isBase && u.conversionToBase !== 1 && !u.isSellingPriceManual) {
+                              next[u.id] = String(roundCurrency(parsed * u.conversionToBase));
+                            }
+                          });
+                        }
+                        return next;
+                      });
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm"
+                  />
+                </div>
               </div>
 
-              {/* Purchase Date, Batch / Lot #, Manufacturing & Expiry Dates */}
-              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
-                      Purchase Date
-                    </label>
-                    <input
-                      type="date"
-                      value={restockPurchaseDate}
-                      onChange={(e) => setRestockPurchaseDate(e.target.value)}
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
-                    />
+              {/* Units & Conversion Selling Price Section (immediately updates old & new stock prices) */}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  id="btn-restock-toggle-units"
+                  onClick={() => setRestockShowUnitsSection((v) => !v)}
+                  className="w-full p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 border border-emerald-200/80 dark:border-emerald-800/70 flex items-center justify-between text-left transition"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ArrowRightLeft className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200 block">
+                        Units &amp; Conversion Prices
+                      </span>
+                      <span className="text-[10.5px] text-emerald-700/80 dark:text-emerald-400/80 block truncate">
+                        {norm.unitConfigs
+                          .map((u) => `${u.unitName}: ${currency} ${(parseFloat(restockUnitSellPrices[u.id] ?? '') || getUnitSellingPrice(restockModalProduct, u)).toLocaleString()}`)
+                          .join(' • ')}
+                      </span>
+                    </div>
                   </div>
-                  <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
-                      Batch / Lot #
-                    </label>
-                    <input
-                      type="text"
-                      value={restockBatchNumber}
-                      onChange={(e) => setRestockBatchNumber(e.target.value)}
-                      placeholder="Auto-generated if empty"
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
-                    />
+                  <span className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 shrink-0 ml-2">
+                    {restockShowUnitsSection ? 'Done' : 'Edit →'}
+                  </span>
+                </button>
+
+                {restockShowUnitsSection && (
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-emerald-200/80 dark:border-emerald-800/50 space-y-2 animate-fadeIn">
+                    <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                      Changing any unit&apos;s selling price here updates both existing and newly restocked items immediately.
+                    </div>
+                    <div className="space-y-2">
+                      {[...norm.unitConfigs]
+                        .sort((a, b) => b.conversionToBase - a.conversionToBase)
+                        .map((u) => {
+                          const unitSellStr =
+                            restockUnitSellPrices[u.id] ?? String(getUnitSellingPrice(restockModalProduct, u));
+                          const unitCostCalc =
+                            unitCostNum > 0 && chosenUnit.conversionToBase > 0
+                              ? roundCurrency((unitCostNum / chosenUnit.conversionToBase) * u.conversionToBase)
+                              : getUnitCost(restockModalProduct, u);
+                          const unitSellNum = Math.max(0, parseFloat(unitSellStr) || 0);
+                          const unitProfit = roundCurrency(unitSellNum - unitCostCalc);
+                          return (
+                            <div
+                              key={u.id}
+                              className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                                  {u.unitName}
+                                  {u.conversionToBase > 1 && (
+                                    <span className="ml-1 text-[10px] font-normal text-slate-400">
+                                      (×{formatQtyNumber(u.conversionToBase)} {norm.baseUnit})
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
+                                  <span>Cost: {currency} {unitCostCalc.toLocaleString()}</span>
+                                  {unitSellNum > 0 && (
+                                    <span className={`font-bold ${unitProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                                      • {unitProfit >= 0 ? '+' : ''}{currency} {unitProfit.toLocaleString()}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="w-28 shrink-0">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  aria-label={`Selling price for ${u.unitName}`}
+                                  value={unitSellStr}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setRestockUnitSellPrices((prev) => {
+                                      const next: Record<string, string> = {
+                                        ...prev,
+                                        [u.id]: val,
+                                      };
+                                      const parsed = parseFloat(val);
+                                      if ((u.isBase || u.conversionToBase === 1) && Number.isFinite(parsed) && parsed >= 0) {
+                                        norm.unitConfigs.forEach((other) => {
+                                          if (!other.isBase && other.conversionToBase !== 1 && !other.isSellingPriceManual) {
+                                            next[other.id] = String(roundCurrency(parsed * other.conversionToBase));
+                                          }
+                                        });
+                                      }
+                                      return next;
+                                    });
+                                    if (u.id === chosenUnit.id) {
+                                      setRestockUnitSellingPrice(val);
+                                    }
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-right"
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
                   </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
-                      Mfg Date (Optional)
-                    </label>
-                    <input
-                      type="date"
-                      value={restockMfgDate}
-                      onChange={(e) => setRestockMfgDate(e.target.value)}
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
-                      Expiry Date
-                    </label>
-                    <input
-                      type="date"
-                      disabled={restockNoExpiry}
-                      value={restockNoExpiry ? '' : restockExpiryDate}
-                      onChange={(e) => setRestockExpiryDate(e.target.value)}
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold disabled:opacity-50"
-                    />
-                  </div>
-                </div>
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={restockNoExpiry}
-                    onChange={(e) => {
-                      setRestockNoExpiry(e.target.checked);
-                      if (e.target.checked) setRestockExpiryDate('');
-                    }}
-                    className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-                  />
-                  <span>Does not expire</span>
-                </label>
+                )}
               </div>
+
+              {/* Purchase Date, Manufacturer Batch / Lot #, Manufacturing & Expiry Dates */}
+              {(() => {
+                const enteredBatchTrim = restockBatchNumber.trim();
+                const matchedExistingBatch = enteredBatchTrim
+                  ? (restockModalProduct.batches || []).find(
+                      (b) => (b.batchNumber || '').trim().toLowerCase() === enteredBatchTrim.toLowerCase()
+                    )
+                  : undefined;
+                return (
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
+                          Purchase Date
+                        </label>
+                        <input
+                          type="date"
+                          value={restockPurchaseDate}
+                          onChange={(e) => setRestockPurchaseDate(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
+                          Manufacturer Batch / Lot #
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <input
+                            id="input-restock-batch-number"
+                            type="text"
+                            value={restockBatchNumber}
+                            onChange={(e) => setRestockBatchNumber(e.target.value)}
+                            placeholder="Enter or scan lot #"
+                            className="w-full min-w-0 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                          />
+                          <button
+                            type="button"
+                            id="btn-restock-scan-batch"
+                            onClick={() => setRestockScannerTarget('batch')}
+                            className="px-2 py-2 rounded-xl bg-slate-200/80 dark:bg-slate-700 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-slate-700 dark:text-slate-200 shrink-0 transition"
+                            title="Scan manufacturer batch / lot barcode or QR"
+                          >
+                            <Scan className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    {matchedExistingBatch && (
+                      <div className="px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/80 dark:border-indigo-800/70 text-[10.5px] font-bold text-indigo-700 dark:text-indigo-300 flex items-center justify-between gap-2">
+                        <span>
+                          Matches existing Batch #{matchedExistingBatch.batchNumber} ({formatQtyNumber(matchedExistingBatch.remainingQuantityBase)} {norm.baseUnit} left
+                          {matchedExistingBatch.expiryDate ? ` • Exp ${matchedExistingBatch.expiryDate}` : ''}) — will add to this batch
+                        </span>
+                        {(matchedExistingBatch.manufacturingDate || matchedExistingBatch.expiryDate) && !restockExpiryDate && !restockMfgDate && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (matchedExistingBatch.manufacturingDate) setRestockMfgDate(matchedExistingBatch.manufacturingDate);
+                              if (matchedExistingBatch.expiryDate) {
+                                setRestockNoExpiry(false);
+                                setRestockExpiryDate(matchedExistingBatch.expiryDate);
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[9.5px] font-extrabold shrink-0"
+                          >
+                            Fill Dates
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
+                          Mfg Date (Optional)
+                        </label>
+                        <input
+                          type="date"
+                          value={restockMfgDate}
+                          onChange={(e) => setRestockMfgDate(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
+                          Expiry Date
+                        </label>
+                        <input
+                          type="date"
+                          disabled={restockNoExpiry}
+                          value={restockNoExpiry ? '' : restockExpiryDate}
+                          onChange={(e) => setRestockExpiryDate(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold disabled:opacity-50"
+                        />
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={restockNoExpiry}
+                        onChange={(e) => {
+                          setRestockNoExpiry(e.target.checked);
+                          if (e.target.checked) setRestockExpiryDate('');
+                        }}
+                        className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                      />
+                      <span>Does not expire</span>
+                    </label>
+                  </div>
+                );
+              })()}
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
@@ -18871,8 +20479,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="relative">
+            <div className="p-3 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2">
+              <div className="relative flex-1">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -18883,6 +20491,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
                 />
               </div>
+              <button
+                type="button"
+                id="btn-receive-picker-scan"
+                onClick={() => setRestockScannerTarget('product')}
+                className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 shadow-xs transition"
+                title="Scan product barcode to identify existing item"
+              >
+                <Scan className="w-3.5 h-3.5" />
+                <span>Scan</span>
+              </button>
             </div>
             <div className="overflow-y-auto p-3 space-y-1.5 flex-1">
               {products
@@ -19029,7 +20647,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           <div>
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                                Batch #{b.batchNumber}
+                                {b.batchNumber ? `Batch #${b.batchNumber}` : 'Unnumbered Batch'}
                               </span>
                               <span className={`text-[9.5px] font-extrabold px-2 py-0.5 rounded-full ${statusStyle}`}>
                                 {st}
@@ -19066,12 +20684,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   onClick={() => {
                                     showConfirm(
                                       'Write Off Expired Stock',
-                                      `Write off ${formatQtyNumber(b.remainingQuantityBase)} expired ${baseU} from Batch #${b.batchNumber}?`,
+                                      `Write off ${formatQtyNumber(b.remainingQuantityBase)} expired ${baseU} from ${b.batchNumber ? `Batch #${b.batchNumber}` : 'Unnumbered Batch'}?`,
                                       () => {
                                         const res = StorageService.writeOffExpiredBatch(modalProd.id, b.id, 'Expired batch write-off');
                                         if (res.success) {
                                           refreshData();
-                                          showToast(`Batch #${b.batchNumber} written off.`);
+                                          showToast(`${b.batchNumber ? `Batch #${b.batchNumber}` : 'Batch'} written off.`);
                                         } else {
                                           showToast('Could not write off batch');
                                         }
@@ -19382,7 +21000,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 sellModalProduct,
                 deductedBase,
                 roundCurrency(effectiveTotal / deductedBase),
-                sellModalSelectedBatchId || undefined
+                canSelectSpecificBatch ? (sellModalSelectedBatchId || undefined) : undefined,
+                warnDays,
+                critDays
               )
             : null;
         const fefoAllocBase = fefoPreview ? fefoPreview.allocations.reduce((s, a) => s + a.quantityBase, 0) : 0;
@@ -19461,30 +21081,36 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               {activeBatches.length > 0 && (
                 <div className="space-y-1">
                   <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                    Batch Selection (FEFO Auto)
+                    Batch Deduction ({activeBatches.some((b) => Boolean(b.expiryDate)) ? 'FEFO Auto' : 'FIFO Auto'})
                   </label>
-                  <select
-                    aria-label="Quick Sell Batch"
-                    value={sellModalSelectedBatchId}
-                    onChange={(e) => setSellModalSelectedBatchId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-xs text-slate-800 dark:text-white"
-                  >
-                    <option value="">Automatic FEFO (Earliest Expiry First)</option>
-                    {[...activeBatches]
-                      .sort((a, b) => (!a.expiryDate ? 1 : !b.expiryDate ? -1 : a.expiryDate.localeCompare(b.expiryDate)))
-                      .map((b) => {
-                        const st = calculateBatchExpiryStatus(b.expiryDate, warnDays, critDays);
-                        const isExp = st === 'Expired';
-                        return (
-                          <option key={b.id} value={b.id} disabled={isExp}>
-                            #{b.batchNumber} • {formatQtyNumber(b.remainingQuantityBase)} {baseUnitName} • Exp: {b.expiryDate || 'No Expiry'} {isExp ? '(EXPIRED - BLOCKED)' : `(${st})`}
-                          </option>
-                        );
-                      })}
-                  </select>
+                  {canSelectSpecificBatch && (
+                    <select
+                      aria-label="Quick Sell Batch"
+                      value={sellModalSelectedBatchId}
+                      onChange={(e) => setSellModalSelectedBatchId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-xs text-slate-800 dark:text-white"
+                    >
+                      <option value="">
+                        {activeBatches.some((b) => Boolean(b.expiryDate))
+                          ? 'Automatic FEFO (Earliest Expiry First)'
+                          : 'Automatic FIFO (Oldest Stock First)'}
+                      </option>
+                      {[...activeBatches]
+                        .sort((a, b) => (!a.expiryDate ? 1 : !b.expiryDate ? -1 : a.expiryDate.localeCompare(b.expiryDate)))
+                        .map((b) => {
+                          const st = calculateBatchExpiryStatus(b.expiryDate, warnDays, critDays);
+                          const isExp = st === 'Expired';
+                          return (
+                            <option key={b.id} value={b.id} disabled={isExp}>
+                              {b.batchNumber ? `#${b.batchNumber}` : 'Unnumbered'} • {formatQtyNumber(b.remainingQuantityBase)} {baseUnitName} • Exp: {b.expiryDate || 'No Expiry'} {isExp ? '(EXPIRED - BLOCKED)' : `(${st})`}
+                            </option>
+                          );
+                        })}
+                    </select>
+                  )}
                   {fefoPreview && fefoPreview.allocations.length > 0 && (
                     <div className="text-[10px] text-emerald-700 dark:text-emerald-400 font-mono">
-                      Auto Batch: {fefoPreview.allocations.map((a) => `#${a.batchNumber} (${formatQtyNumber(a.quantityBase)})`).join(', ')}
+                      Auto Batch: {fefoPreview.allocations.map((a) => `${a.batchNumber ? `#${a.batchNumber}` : 'Batch'} (${formatQtyNumber(a.quantityBase)})`).join(', ')}
                     </div>
                   )}
                   {fefoPreview?.error && (
@@ -19552,6 +21178,81 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   />
                 </div>
               </div>
+
+              {(() => {
+                const showTierToggle = hasProductWholesalePriceLimits(sellModalProduct);
+                const bounds = getProductSellingPriceBounds(sellModalProduct, sellModalPriceTier, chosenUnit.conversionToBase);
+                const enteredUnit = sellQtyInput > 0 ? roundCurrency(effectiveTotal / sellQtyInput) : 0;
+                const priceCheck = validateProductSellingPrice({
+                  product: sellModalProduct,
+                  enteredUnitPrice: enteredUnit,
+                  priceTier: sellModalPriceTier,
+                  conversionToBase: chosenUnit.conversionToBase,
+                  canOverride: canOverrideSellingPrice,
+                  currency,
+                  unitName: chosenUnit.unitName,
+                });
+                if (!showTierToggle && !bounds.hasTierRestrictions) return null;
+                return (
+                  <div className="space-y-1.5">
+                    {showTierToggle && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Sale Type
+                        </span>
+                        <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                          {(['retail', 'wholesale'] as SalePriceTier[]).map((tier) => (
+                            <button
+                              key={tier}
+                              type="button"
+                              onClick={() => setSellModalPriceTier(tier)}
+                              className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold capitalize transition ${
+                                sellModalPriceTier === tier
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {tier}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {bounds.hasTierRestrictions && (
+                      <div className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                        Permitted {sellModalPriceTier} price:{' '}
+                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                          {bounds.min !== undefined && bounds.max !== undefined
+                            ? `${currency} ${bounds.min.toLocaleString()} – ${currency} ${bounds.max.toLocaleString()}`
+                            : bounds.min !== undefined
+                            ? `Min ${currency} ${bounds.min.toLocaleString()}`
+                            : `Max ${currency} ${(bounds.max || 0).toLocaleString()}`}
+                        </span>{' '}
+                        / {chosenUnit.unitName}
+                      </div>
+                    )}
+                    {!priceCheck.ok && (
+                      <div className="text-[11px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl px-3 py-2">
+                        {priceCheck.error}
+                      </div>
+                    )}
+                    {priceCheck.isOverride && (
+                      <div className="space-y-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3 py-2">
+                        <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                          Authorized price override active — recorded on sale.
+                        </div>
+                        <input
+                          type="text"
+                          value={sellModalOverrideReason}
+                          onChange={(e) => setSellModalOverrideReason(e.target.value)}
+                          placeholder="Override reason (optional)"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-xs text-slate-800 dark:text-white"
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs space-y-1">
                 <div className="flex justify-between">
@@ -20112,6 +21813,53 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         }}
       />
 
+      {/* Barcode Scanner Modal for Receive / Restock (Product Barcode & Manufacturer Batch #) */}
+      <BarcodeScannerModal
+        isOpen={Boolean(restockScannerTarget)}
+        currency={currency}
+        instantScan={true}
+        codeOnlyMode={restockScannerTarget === 'batch'}
+        onClose={() => setRestockScannerTarget(null)}
+        onScanResult={({ scannedCode, matchedProduct, matchedUnit }) => {
+          if (restockScannerTarget === 'batch') {
+            const batchCode = extractManufacturerBatchCode(scannedCode);
+            setRestockBatchNumber(batchCode);
+            const matchedExisting =
+              restockModalProduct && batchCode
+                ? (restockModalProduct.batches || []).find(
+                    (b) => (b.batchNumber || '').trim().toLowerCase() === batchCode.toLowerCase()
+                  )
+                : undefined;
+            if (matchedExisting) {
+              if (matchedExisting.manufacturingDate && !restockMfgDate) {
+                setRestockMfgDate(matchedExisting.manufacturingDate);
+              }
+              if (matchedExisting.expiryDate && !restockExpiryDate) {
+                setRestockNoExpiry(false);
+                setRestockExpiryDate(matchedExisting.expiryDate);
+              }
+              showToast(`Matched existing Batch #${batchCode}`);
+            } else {
+              showToast(`Scanned Batch / Lot #: ${batchCode}`);
+            }
+          } else if (restockScannerTarget === 'product') {
+            if (matchedProduct) {
+              setShowReceivePickerModal(false);
+              openRestockModal(matchedProduct, matchedUnit);
+              showToast(`Identified "${matchedProduct.name}" for restock`);
+            } else {
+              if (showReceivePickerModal) {
+                setReceivePickerSearch(scannedCode);
+              }
+              showToast(
+                `No existing product matches barcode #${scannedCode}. Select manually or add a new product first.`
+              );
+            }
+          }
+          setRestockScannerTarget(null);
+        }}
+      />
+
       {/* Barcode Scanner Modal for Add Debt */}
       <BarcodeScannerModal
         isOpen={isDebtBarcodeScannerOpen}
@@ -20393,6 +22141,84 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     onChange={(e) => setEditSalePrice(Math.max(0, parseFloat(e.target.value) || 0))}
                     className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-sm text-slate-800 dark:text-white"
                   />
+                  {linkedProd && !isTransportMode && !isServicesMode && (() => {
+                    const activeEditUnit =
+                      sellableUnits.find((u) => u.id === editSaleUnitId) ||
+                      sellableUnits.find((u) => u.unitName === editingSale.unitName);
+                    const convFactor = activeEditUnit?.conversionToBase || editingSale.conversionToBase || 1;
+                    const unitLabel = activeEditUnit?.unitName || editingSale.unitName || getProductBaseUnit(linkedProd);
+                    const showTierToggle = hasProductWholesalePriceLimits(linkedProd);
+                    const bounds = getProductSellingPriceBounds(linkedProd, editSalePriceTier, convFactor);
+                    const priceCheck = validateProductSellingPrice({
+                      product: linkedProd,
+                      enteredUnitPrice: editSalePrice,
+                      priceTier: editSalePriceTier,
+                      conversionToBase: convFactor,
+                      canOverride: canOverrideSellingPrice,
+                      currency,
+                      unitName: unitLabel,
+                    });
+                    if (!showTierToggle && !bounds.hasTierRestrictions) return null;
+                    return (
+                      <div className="mt-2 space-y-1.5">
+                        {showTierToggle && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              Sale Type
+                            </span>
+                            <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                              {(['retail', 'wholesale'] as SalePriceTier[]).map((tier) => (
+                                <button
+                                  key={tier}
+                                  type="button"
+                                  onClick={() => setEditSalePriceTier(tier)}
+                                  className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold capitalize transition ${
+                                    editSalePriceTier === tier
+                                      ? 'bg-sky-600 text-white'
+                                      : 'text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {tier}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {bounds.hasTierRestrictions && (
+                          <div className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                            Permitted {editSalePriceTier} price:{' '}
+                            <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                              {bounds.min !== undefined && bounds.max !== undefined
+                                ? `${currency} ${bounds.min.toLocaleString()} – ${currency} ${bounds.max.toLocaleString()}`
+                                : bounds.min !== undefined
+                                ? `Min ${currency} ${bounds.min.toLocaleString()}`
+                                : `Max ${currency} ${(bounds.max || 0).toLocaleString()}`}
+                            </span>{' '}
+                            / {unitLabel}
+                          </div>
+                        )}
+                        {!priceCheck.ok && (
+                          <div className="text-[11px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl px-3 py-2">
+                            {priceCheck.error}
+                          </div>
+                        )}
+                        {priceCheck.isOverride && (
+                          <div className="space-y-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3 py-2">
+                            <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                              Authorized price override active — recorded on save.
+                            </div>
+                            <input
+                              type="text"
+                              value={editSaleOverrideReason}
+                              onChange={(e) => setEditSaleOverrideReason(e.target.value)}
+                              placeholder="Override reason (optional)"
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-xs text-slate-800 dark:text-white"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div>
@@ -20539,6 +22365,375 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           />
         </div>
       )}
+
+      {/* Batch Product Upload Preview Modal */}
+      {batchUploadModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-fadeIn">
+              <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-black text-slate-900 dark:text-white">
+                      Batch Product Upload Preview
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Review parsed rows, validate data, and choose options before importing.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBatchUploadModalOpen(false)}
+                  className="p-2 rounded-full text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4 flex-1">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-center">
+                    <div className="text-xs text-slate-500 font-bold">Total Rows</div>
+                    <div className="text-lg font-black text-slate-900 dark:text-white">{batchPreviewRows.length}</div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-center">
+                    <div className="text-xs text-emerald-700 dark:text-emerald-300 font-bold">Valid</div>
+                    <div className="text-lg font-black text-emerald-600 dark:text-emerald-400">
+                      {batchPreviewRows.filter((r) => r.status === 'valid').length}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-center">
+                    <div className="text-xs text-amber-700 dark:text-amber-300 font-bold">Duplicates</div>
+                    <div className="text-lg font-black text-amber-600 dark:text-amber-400">
+                      {batchPreviewRows.filter((r) => r.status === 'duplicate_name' || r.status === 'duplicate_barcode').length}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-center">
+                    <div className="text-xs text-rose-700 dark:text-rose-300 font-bold">Invalid</div>
+                    <div className="text-lg font-black text-rose-600 dark:text-rose-400">
+                      {batchPreviewRows.filter((r) => r.status === 'invalid').length}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Stock Option Toggle */}
+                <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 flex items-start gap-3">
+                  <input
+                    type="checkbox"
+                    id="batch-opening-stock-check"
+                    checked={batchIncludeOpeningStock}
+                    onChange={(e) => setBatchIncludeOpeningStock(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 cursor-pointer"
+                  />
+                  <label htmlFor="batch-opening-stock-check" className="text-xs text-slate-700 dark:text-slate-300 cursor-pointer leading-relaxed">
+                    <strong className="font-bold text-slate-900 dark:text-white block mb-0.5">
+                      Create opening stock batches for rows with opening quantities
+                    </strong>
+                    If checked, products with opening quantities will automatically initialize stock batches and quantities. Unchecked imports products with 0 stock.
+                  </label>
+                </div>
+
+                {/* Table Preview */}
+                <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700">
+                          <th className="p-3 w-10 text-center">
+                            <input
+                              type="checkbox"
+                              checked={
+                                batchPreviewRows.length > 0 &&
+                                batchPreviewRows.every((r) => r.selected || r.status === 'invalid')
+                              }
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setBatchPreviewRows((prev) =>
+                                  prev.map((r) => (r.status !== 'invalid' ? { ...r, selected: checked } : r))
+                                );
+                              }}
+                              className="rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                            />
+                          </th>
+                          <th className="p-3">Product Name</th>
+                          <th className="p-3">Category</th>
+                          <th className="p-3">Barcode</th>
+                          <th className="p-3 text-right">Qty</th>
+                          <th className="p-3 text-right">Cost</th>
+                          <th className="p-3 text-right">Price</th>
+                          <th className="p-3">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {batchPreviewRows.map((row) => (
+                          <tr
+                            key={row.id}
+                            className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+                              !row.selected ? 'opacity-60' : ''
+                            }`}
+                          >
+                            <td className="p-3 text-center">
+                              <input
+                                type="checkbox"
+                                disabled={row.status === 'invalid'}
+                                checked={row.selected}
+                                onChange={(e) => {
+                                  const val = e.target.checked;
+                                  setBatchPreviewRows((prev) =>
+                                    prev.map((r) => (r.id === row.id ? { ...r, selected: val } : r))
+                                  );
+                                }}
+                                className="rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer disabled:opacity-40"
+                              />
+                            </td>
+                            <td className="p-3 font-bold text-slate-900 dark:text-white">
+                              {row.name || <span className="text-rose-500 italic">No name</span>}
+                            </td>
+                            <td className="p-3 text-slate-600 dark:text-slate-400">{row.category || '—'}</td>
+                            <td className="p-3 font-mono text-slate-600 dark:text-slate-400">{row.barcode || '—'}</td>
+                            <td className="p-3 text-right font-semibold">{row.quantity}</td>
+                            <td className="p-3 text-right font-semibold">{row.costPrice}</td>
+                            <td className="p-3 text-right font-semibold">{row.sellingPrice}</td>
+                            <td className="p-3">
+                              {row.status === 'valid' && (
+                                <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]">
+                                  Valid
+                                </span>
+                              )}
+                              {row.status === 'duplicate_name' && (
+                                <span
+                                  title="Product name already exists in inventory (will be skipped to prevent duplicates)"
+                                  className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 font-bold text-[10px]"
+                                >
+                                  Duplicate Name
+                                </span>
+                              )}
+                              {row.status === 'duplicate_barcode' && (
+                                <span
+                                  title="Barcode already exists in inventory (will be skipped to prevent duplicates)"
+                                  className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 font-bold text-[10px]"
+                                >
+                                  Duplicate Barcode
+                                </span>
+                              )}
+                              {row.status === 'invalid' && (
+                                <span
+                                  title={row.errorReason}
+                                  className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-bold text-[10px]"
+                                >
+                                  Invalid: {row.errorReason}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 flex items-center justify-between gap-3">
+                <div className="text-xs text-slate-500">
+                  Selected: <strong className="text-slate-900 dark:text-white">{batchPreviewRows.filter((r) => r.selected).length}</strong> product(s) ready to import.
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBatchUploadModalOpen(false)}
+                    className="px-4 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold hover:bg-slate-300 transition"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBatchImporting || batchPreviewRows.filter((r) => r.selected).length === 0}
+                    onClick={handleConfirmBatchImport}
+                    className="px-5 py-2.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold flex items-center gap-2 shadow-md transition disabled:opacity-50"
+                  >
+                    {isBatchImporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                    <span>{isBatchImporting ? 'Importing...' : 'Import Selected Products'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Debt CSV Import Preview Modal */}
+      {debtUploadModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-fadeIn">
+              <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-black text-slate-900 dark:text-white">
+                      Customer Debts CSV Import Preview
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Review parsed debt records, validate data, and match customers before importing.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDebtUploadModalOpen(false)}
+                  className="p-2 rounded-full text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4 flex-1">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-center">
+                    <div className="text-xs text-slate-500 font-bold">Total Rows</div>
+                    <div className="text-lg font-black text-slate-900 dark:text-white">{debtPreviewRows.length}</div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-center">
+                    <div className="text-xs text-emerald-700 dark:text-emerald-300 font-bold">Valid</div>
+                    <div className="text-lg font-black text-emerald-600 dark:text-emerald-400">
+                      {debtPreviewRows.filter((r) => r.status === 'valid').length}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-center">
+                    <div className="text-xs text-rose-700 dark:text-rose-300 font-bold">Invalid</div>
+                    <div className="text-lg font-black text-rose-600 dark:text-rose-400">
+                      {debtPreviewRows.filter((r) => r.status === 'invalid').length}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Table Preview */}
+                <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700">
+                          <th className="p-3 w-10 text-center">
+                            <input
+                              type="checkbox"
+                              checked={
+                                debtPreviewRows.length > 0 &&
+                                debtPreviewRows.every((r) => r.selected || r.status === 'invalid')
+                              }
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setDebtPreviewRows((prev) =>
+                                  prev.map((r) => (r.status !== 'invalid' ? { ...r, selected: checked } : r))
+                                );
+                              }}
+                              className="rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                            />
+                          </th>
+                          <th className="p-3">Customer Name</th>
+                          <th className="p-3">Phone</th>
+                          <th className="p-3 text-right">Debt Amount</th>
+                          <th className="p-3 text-right">Paid</th>
+                          <th className="p-3">Date</th>
+                          <th className="p-3">Description</th>
+                          <th className="p-3">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {debtPreviewRows.map((row) => (
+                          <tr
+                            key={row.id}
+                            className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+                              !row.selected ? 'opacity-60' : ''
+                            }`}
+                          >
+                            <td className="p-3 text-center">
+                              <input
+                                type="checkbox"
+                                disabled={row.status === 'invalid'}
+                                checked={row.selected}
+                                onChange={(e) => {
+                                  const val = e.target.checked;
+                                  setDebtPreviewRows((prev) =>
+                                    prev.map((r) => (r.id === row.id ? { ...r, selected: val } : r))
+                                  );
+                                }}
+                                className="rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer disabled:opacity-40"
+                              />
+                            </td>
+                            <td className="p-3 font-bold text-slate-900 dark:text-white">
+                              {row.customerName || <span className="text-rose-500 italic">No name</span>}
+                            </td>
+                            <td className="p-3 text-slate-600 dark:text-slate-400 font-mono">{row.phone || '—'}</td>
+                            <td className="p-3 text-right font-semibold">{row.amount.toLocaleString()}</td>
+                            <td className="p-3 text-right font-semibold">{row.paidAmount.toLocaleString()}</td>
+                            <td className="p-3 text-slate-600 dark:text-slate-400">{row.date || '—'}</td>
+                            <td className="p-3 text-slate-600 dark:text-slate-400 truncate max-w-[150px]">{row.description}</td>
+                            <td className="p-3">
+                              {row.status === 'valid' && (
+                                <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]">
+                                  Valid
+                                </span>
+                              )}
+                              {row.status === 'duplicate_debt' && (
+                                <span
+                                  title="Identical debt record already exists"
+                                  className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 font-bold text-[10px]"
+                                >
+                                  Duplicate
+                                </span>
+                              )}
+                              {row.status === 'invalid' && (
+                                <span
+                                  title={row.errorReason}
+                                  className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-bold text-[10px]"
+                                >
+                                  Invalid: {row.errorReason}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 flex items-center justify-between gap-3">
+                <div className="text-xs text-slate-500">
+                  Selected: <strong className="text-slate-900 dark:text-white">{debtPreviewRows.filter((r) => r.selected).length}</strong> debt record(s) ready to import.
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDebtUploadModalOpen(false)}
+                    className="px-4 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold hover:bg-slate-300 transition"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDebtImporting || debtPreviewRows.filter((r) => r.selected).length === 0}
+                    onClick={handleConfirmDebtImport}
+                    className="px-5 py-2.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold flex items-center gap-2 shadow-md transition disabled:opacity-50"
+                  >
+                    {isDebtImporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                    <span>{isDebtImporting ? 'Importing...' : 'Import Selected Debts'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       <ThermalPrinterSetupModal
         isOpen={salePrinterModal.open}

@@ -325,7 +325,7 @@ export const OrderSyncService = {
           if (currentAuth?.isWorkerSession && currentAuth.workerId) {
             const selfWorker = workersRes.workers.find((w) => w.id === currentAuth.workerId);
             if (selfWorker) {
-              StorageService.saveAuthUser({
+              const nextWorkerUser = {
                 ...currentAuth,
                 workerRole: selfWorker.role || currentAuth.workerRole,
                 branchId: selfWorker.branchId,
@@ -345,9 +345,21 @@ export const OrderSyncService = {
                 qrPermissions: hasKeys(selfWorker.qrPermissions)
                   ? selfWorker.qrPermissions
                   : currentAuth.qrPermissions,
-              });
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: StorageService.getAuthUser() || currentAuth }));
+              };
+              const workerProfileChanged =
+                nextWorkerUser.workerRole !== currentAuth.workerRole ||
+                nextWorkerUser.branchId !== currentAuth.branchId ||
+                nextWorkerUser.branchName !== currentAuth.branchName ||
+                JSON.stringify(nextWorkerUser.departmentIds || []) !== JSON.stringify(currentAuth.departmentIds || []) ||
+                JSON.stringify(nextWorkerUser.workerPermissions || {}) !== JSON.stringify(currentAuth.workerPermissions || {}) ||
+                JSON.stringify(nextWorkerUser.guestPermissions || {}) !== JSON.stringify(currentAuth.guestPermissions || {}) ||
+                JSON.stringify(nextWorkerUser.allowedPages || {}) !== JSON.stringify(currentAuth.allowedPages || {}) ||
+                JSON.stringify(nextWorkerUser.qrPermissions || {}) !== JSON.stringify(currentAuth.qrPermissions || {});
+              if (workerProfileChanged) {
+                StorageService.saveAuthUser(nextWorkerUser);
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: StorageService.getAuthUser() || nextWorkerUser }));
+                }
               }
             }
           }
