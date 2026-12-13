@@ -819,6 +819,13 @@ export interface MenuItemVariant {
   name: string;
   price: number;
   isAvailable?: boolean;
+  linkedProductId?: string;
+  linkedProductName?: string;
+  linkedUnitId?: string;
+  linkedUnitName?: string;
+  conversionToBase?: number;
+  stockDeductionQty?: number;
+  recipeIngredients?: MenuRecipeIngredient[];
 }
 
 export interface MenuRecipeIngredient {
@@ -1784,6 +1791,7 @@ export interface PublicCustomerMenuItem {
   photoUrl?: string;
   departmentName?: string;
   isAvailable: boolean;
+  linkedProductId?: string;
 }
 
 export interface PublicCustomerRoom {

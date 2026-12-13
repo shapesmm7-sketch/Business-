@@ -253,19 +253,30 @@ function buildOrderItemsWithOfficialPricing(
         menuMatch && item.variant && Array.isArray(menuMatch.variants)
           ? menuMatch.variants.find((v) => v.name === item.variant)
           : undefined;
-      const prod =
-        (item.productId || menuMatch?.linkedProductId)
-          ? products.find((p) => p.id === (item.productId || menuMatch?.linkedProductId))
-          : undefined;
+      const prodId = item.productId || variantMatch?.linkedProductId || menuMatch?.linkedProductId;
+      const prod = prodId ? products.find((p) => p.id === prodId) : undefined;
 
-      const conv =
+      const deductionMultiplier =
+        variantMatch?.stockDeductionQty && variantMatch.stockDeductionQty > 0
+          ? variantMatch.stockDeductionQty
+          : 1;
+
+      const baseConv =
         item.conversionToBase && item.conversionToBase > 0
           ? roundStockQty(item.conversionToBase)
+          : variantMatch?.conversionToBase && variantMatch.conversionToBase > 0
+          ? roundStockQty(variantMatch.conversionToBase)
           : menuMatch?.conversionToBase && menuMatch.conversionToBase > 0
           ? roundStockQty(menuMatch.conversionToBase)
           : 1;
 
-      const unitName = item.unitName || menuMatch?.linkedUnitName || (prod ? getProductBaseUnit(prod) : undefined);
+      const conv = roundStockQty(baseConv * deductionMultiplier);
+
+      const unitName =
+        item.unitName ||
+        variantMatch?.linkedUnitName ||
+        menuMatch?.linkedUnitName ||
+        (prod ? getProductBaseUnit(prod) : undefined);
 
       let officialUnitPrice =
         menuMatch
@@ -367,7 +378,7 @@ function buildOrderItemsWithOfficialPricing(
               departmentName: item.departmentName || menuMatch?.departmentName,
               categoryId: item.categoryId || menuMatch?.categoryId,
               categoryName: item.categoryName || menuMatch?.categoryName,
-              productId: item.productId || menuMatch?.linkedProductId,
+              productId: item.productId || variantMatch?.linkedProductId || menuMatch?.linkedProductId,
             },
             departments,
             menuCategories,
@@ -376,8 +387,11 @@ function buildOrderItemsWithOfficialPricing(
 
       if (deptResolved.unresolvedRouting) unresolvedRouting = true;
 
-      const productId = item.productId || menuMatch?.linkedProductId || undefined;
-      const recipeIngredients = item.recipeIngredients || menuMatch?.recipeIngredients;
+      const productId = prodId || undefined;
+      const recipeIngredients =
+        item.recipeIngredients ||
+        variantMatch?.recipeIngredients ||
+        menuMatch?.recipeIngredients;
 
       return {
         id: `oitem-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,

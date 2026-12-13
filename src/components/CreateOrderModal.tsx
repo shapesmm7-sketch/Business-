@@ -214,6 +214,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     [businessRooms, editingOrder]
   );
 
+  const allowNegativeInventory = useMemo(
+    () => Boolean(StorageService.getSettings()?.allowNegativeInventory),
+    [isOpen]
+  );
+
   const [orderKind, setOrderKind] = useState<OrderKind>('menu');
   const [orderType, setOrderType] = useState<OrderType>(() =>
     editingOrder?.orderType === 'room_service'
@@ -608,26 +613,34 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           idx === existingIdx ? { ...l, quantity: roundStockQty(l.quantity + 1) } : l
         );
       }
+      const vMultiplier =
+        chosenVariant?.stockDeductionQty && chosenVariant.stockDeductionQty > 0
+          ? chosenVariant.stockDeductionQty
+          : 1;
+      const vConv = roundStockQty(
+        (chosenVariant?.conversionToBase || item.conversionToBase || 1) * vMultiplier
+      );
+
       return [
         ...prev,
         {
           key: `menu-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           menuItemId: item.id,
-          productId: item.linkedProductId,
+          productId: chosenVariant?.linkedProductId || item.linkedProductId,
           categoryId: item.categoryId,
           categoryName: item.categoryName,
           departmentId: item.departmentId,
           departmentName: item.departmentName,
           itemName: item.name,
           quantity: 1,
-          unitId: item.linkedUnitId,
-          unitName: item.linkedUnitName || 'serving',
-          conversionToBase: item.conversionToBase || 1,
+          unitId: chosenVariant?.linkedUnitId || item.linkedUnitId,
+          unitName: chosenVariant?.linkedUnitName || item.linkedUnitName || 'serving',
+          conversionToBase: vConv,
           unitPrice: officialPrice,
           officialUnitPrice: officialPrice,
           costPerBase: 0,
           variant: chosenVariant?.name,
-          recipeIngredients: item.recipeIngredients,
+          recipeIngredients: chosenVariant?.recipeIngredients || item.recipeIngredients,
           isCustom: false,
         },
       ];
@@ -1476,24 +1489,57 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                               }
                               className="min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold"
                             >
-                              {variants.map((v) => (
-                                <option key={v.name} value={v.name}>
-                                  {v.name} ({formatCurrency(v.price, currency)})
-                                </option>
-                              ))}
+                              {variants.map((v) => {
+                                const vProd = v.linkedProductId
+                                  ? products.find((p) => p.id === v.linkedProductId)
+                                  : m.linkedProductId
+                                  ? products.find((p) => p.id === m.linkedProductId)
+                                  : undefined;
+                                const isVOutOfStock = Boolean(
+                                  vProd &&
+                                  !vProd.allowNegativeStock &&
+                                  !allowNegativeInventory &&
+                                  (vProd.quantity || 0) <= 0
+                                );
+                                return (
+                                  <option key={v.name} value={v.name}>
+                                    {v.name} ({formatCurrency(v.price, currency)}){isVOutOfStock ? ' · Out of Stock' : ''}
+                                  </option>
+                                );
+                              })}
                             </select>
                           )}
                           <span className="text-xs font-extrabold text-slate-900 dark:text-white tabular-nums">
                             {formatCurrency(effectivePrice, currency)}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => addMenuItemLine(m)}
-                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Add</span>
-                          </button>
+                          {(() => {
+                            const activeProd = selectedVar?.linkedProductId
+                              ? products.find((p) => p.id === selectedVar.linkedProductId)
+                              : m.linkedProductId
+                              ? products.find((p) => p.id === m.linkedProductId)
+                              : undefined;
+                            const isOutOfStock = Boolean(
+                              activeProd &&
+                              !activeProd.allowNegativeStock &&
+                              !allowNegativeInventory &&
+                              (activeProd.quantity || 0) <= 0
+                            );
+                            return (
+                              <button
+                                type="button"
+                                disabled={isOutOfStock}
+                                onClick={() => addMenuItemLine(m)}
+                                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-white text-xs font-bold flex items-center gap-1 transition ${
+                                  isOutOfStock
+                                    ? 'bg-slate-300 dark:bg-slate-700 cursor-not-allowed opacity-60'
+                                    : 'bg-[#0E6A33] hover:bg-[#0B5529] cursor-pointer'
+                                }`}
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>{isOutOfStock ? 'Sold Out' : 'Add'}</span>
+                              </button>
+                            );
+                          })()}
                         </div>
                       </div>
                     );

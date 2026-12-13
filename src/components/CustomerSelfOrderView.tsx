@@ -174,6 +174,7 @@ function buildLocalCatalogFallback(page: QRCodeHostedPage): {
       photoUrl: item.photoUrl,
       departmentName: item.departmentName,
       isAvailable: true,
+      linkedProductId: item.linkedProductId,
     });
   }
 
@@ -558,6 +559,21 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
     [cartLines]
   );
 
+  const localProducts = useMemo(() => StorageService.getInventoryProducts() || [], []);
+  const inventorySettings = useMemo(() => StorageService.getSettings(), []);
+
+  const checkVariantOutOfStock = (item: PublicCustomerMenuItem, variantName?: string) => {
+    const vMatch = variantName && Array.isArray(item.variants)
+      ? item.variants.find((v) => v.name === variantName)
+      : undefined;
+    const prodId = vMatch?.linkedProductId || item.linkedProductId;
+    if (!prodId) return false;
+    const prod = localProducts.find((p) => p.id === prodId);
+    if (!prod) return false;
+    if (prod.allowNegativeStock || inventorySettings.allowNegativeInventory) return false;
+    return (prod.quantity || 0) <= 0;
+  };
+
   const getEffectiveItemPrice = (item: PublicCustomerMenuItem, variantName?: string): number => {
     if (variantName && Array.isArray(item.variants) && item.variants.length > 0) {
       const matched = item.variants.find((v) => v.name === variantName && v.isAvailable !== false);
@@ -578,6 +594,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
       availableVariants.length > 0
         ? selectedVariantByItem[item.id] || availableVariants[0].name
         : undefined;
+    if (checkVariantOutOfStock(item, chosenVariant)) return;
     const unitPrice = getEffectiveItemPrice(item, chosenVariant);
     const key = getLineKey(item.id, chosenVariant);
 
@@ -1116,6 +1133,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                   const lineKey = getLineKey(item.id, activeVariant);
                   const inCart = cart[lineKey];
                   const showPromo = !activeVariant && item.hasPromo && item.promoPrice && item.promoPrice < item.price;
+                  const isOutOfStock = checkVariantOutOfStock(item, activeVariant);
 
                   return (
                     <div
@@ -1158,23 +1176,28 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                             <div className="flex flex-wrap gap-1.5 mt-2">
                               {availableVariants.map((v) => {
                                 const selected = activeVariant === v.name;
+                                const isVOutOfStock = checkVariantOutOfStock(item, v.name);
                                 return (
                                   <button
                                     key={v.id || v.name}
                                     type="button"
+                                    disabled={isVOutOfStock}
                                     onClick={() =>
                                       setSelectedVariantByItem((prev) => ({
                                         ...prev,
                                         [item.id]: v.name,
                                       }))
                                     }
-                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
-                                      selected
-                                        ? 'bg-slate-900 dark:bg-emerald-600 text-white'
-                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                                      isVOutOfStock
+                                        ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 line-through cursor-not-allowed opacity-60'
+                                        : selected
+                                        ? 'bg-slate-900 dark:bg-emerald-600 text-white cursor-pointer'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 cursor-pointer'
                                     }`}
                                   >
                                     {v.name} · {resolvedCurrency} {formatNumber(v.price)}
+                                    {isVOutOfStock ? ' · Sold Out' : ''}
                                   </button>
                                 );
                               })}
@@ -1209,8 +1232,13 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                               </span>
                               <button
                                 type="button"
+                                disabled={isOutOfStock}
                                 onClick={() => handleAddToCart(item)}
-                                className="w-9 h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center font-bold cursor-pointer"
+                                className={`w-9 h-9 rounded-lg text-white flex items-center justify-center font-bold transition ${
+                                  isOutOfStock
+                                    ? 'bg-slate-300 dark:bg-slate-700 cursor-not-allowed opacity-60'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 cursor-pointer'
+                                }`}
                                 aria-label="Increase quantity"
                               >
                                 <Plus className="w-4 h-4" />
@@ -1219,11 +1247,16 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                           ) : (
                             <button
                               type="button"
+                              disabled={isOutOfStock}
                               onClick={() => handleAddToCart(item)}
-                              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                              className={`min-h-[44px] px-4 rounded-xl text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition ${
+                                isOutOfStock
+                                  ? 'bg-slate-300 dark:bg-slate-700 cursor-not-allowed opacity-60'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 cursor-pointer'
+                              }`}
                             >
                               <Plus className="w-4 h-4" />
-                              <span>Add</span>
+                              <span>{isOutOfStock ? 'Sold Out' : 'Add'}</span>
                             </button>
                           )}
                         </div>

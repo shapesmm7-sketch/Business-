@@ -5081,11 +5081,12 @@ export async function handleHospitalityApiRequest(
             deptName = deptName || menuMatch.departmentName;
             catId = catId || menuMatch.categoryId;
             catName = catName || menuMatch.categoryName;
-            recipe = recipe || menuMatch.recipeIngredients;
-            productId = productId || menuMatch.linkedProductId;
-            linkedUnitId = linkedUnitId || menuMatch.linkedUnitId;
-            linkedUnitName = linkedUnitName || menuMatch.linkedUnitName;
-            conv = conv || menuMatch.conversionToBase;
+            recipe = recipe || variantMatch?.recipeIngredients || menuMatch.recipeIngredients;
+            productId = productId || variantMatch?.linkedProductId || menuMatch.linkedProductId;
+            linkedUnitId = linkedUnitId || variantMatch?.linkedUnitId || menuMatch.linkedUnitId;
+            linkedUnitName = linkedUnitName || variantMatch?.linkedUnitName || menuMatch.linkedUnitName;
+            const vMultiplier = (variantMatch?.stockDeductionQty && variantMatch.stockDeductionQty > 0) ? variantMatch.stockDeductionQty : 1;
+            conv = conv || ((variantMatch?.conversionToBase || menuMatch.conversionToBase || 1) * vMultiplier);
           } else if (it.productId && prodMap.has(it.productId)) {
             const pRow = prodMap.get(it.productId);
             if (!canOverridePrice && (!conv || conv === 1)) {
@@ -5358,11 +5359,12 @@ export async function handleHospitalityApiRequest(
           deptName = deptName || menuMatch.departmentName;
           catId = catId || menuMatch.categoryId;
           catName = catName || menuMatch.categoryName;
-          recipe = recipe || menuMatch.recipeIngredients;
-          productId = productId || menuMatch.linkedProductId;
-          linkedUnitId = linkedUnitId || menuMatch.linkedUnitId;
-          linkedUnitName = linkedUnitName || menuMatch.linkedUnitName;
-          conv = conv || menuMatch.conversionToBase;
+          recipe = recipe || variantMatch?.recipeIngredients || menuMatch.recipeIngredients;
+          productId = productId || variantMatch?.linkedProductId || menuMatch.linkedProductId;
+          linkedUnitId = linkedUnitId || variantMatch?.linkedUnitId || menuMatch.linkedUnitId;
+          linkedUnitName = linkedUnitName || variantMatch?.linkedUnitName || menuMatch.linkedUnitName;
+          const vMultiplier = (variantMatch?.stockDeductionQty && variantMatch.stockDeductionQty > 0) ? variantMatch.stockDeductionQty : 1;
+          conv = conv || ((variantMatch?.conversionToBase || menuMatch.conversionToBase || 1) * vMultiplier);
         } else if (it.productId && prodMap.has(it.productId)) {
           const pRow = prodMap.get(it.productId);
           if (!canOverridePrice && (!conv || conv === 1)) {

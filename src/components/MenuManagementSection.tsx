@@ -55,6 +55,31 @@ const CATEGORY_KIND_LABELS: { id: MenuCategoryKind; label: string }[] = [
   { id: 'other', label: 'Other / Custom' },
 ];
 
+const FOOD_PORTION_PRESETS = [
+  'Half',
+  'Full',
+  'Single',
+  'Double',
+  'Quarter',
+  'Half Plate',
+  'Full Plate',
+  'Small',
+  'Medium',
+  'Large',
+];
+
+const DRINK_SIZE_PRESETS = [
+  '300ml',
+  '500ml',
+  '1 Litre',
+  'Small',
+  'Medium',
+  'Large',
+  'Bottle',
+  'Glass',
+  'Tot / Shot',
+];
+
 export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
   currency,
   products,
@@ -105,8 +130,18 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
   const [itemPhoto, setItemPhoto] = useState<string | undefined>(undefined);
   const [itemAvailable, setItemAvailable] = useState(true);
   const [variants, setVariants] = useState<MenuItemVariant[]>([]);
+  const [editingVariantId, setEditingVariantId] = useState<string | null>(null);
   const [newVariantName, setNewVariantName] = useState('');
   const [newVariantPrice, setNewVariantPrice] = useState('');
+  const [newVariantStockLinkMode, setNewVariantStockLinkMode] = useState<
+    'inherit' | 'none' | 'product' | 'recipe'
+  >('inherit');
+  const [newVariantLinkedProductId, setNewVariantLinkedProductId] = useState('');
+  const [newVariantLinkedUnitId, setNewVariantLinkedUnitId] = useState('');
+  const [newVariantStockDeductionQty, setNewVariantStockDeductionQty] = useState('1');
+  const [newVariantRecipeIngredients, setNewVariantRecipeIngredients] = useState<MenuRecipeIngredient[]>([]);
+  const [newVariantRecProdId, setNewVariantRecProdId] = useState('');
+  const [newVariantRecQty, setNewVariantRecQty] = useState('1');
 
   const [linkMode, setLinkMode] = useState<'none' | 'product' | 'recipe'>('none');
   const [linkedProductId, setLinkedProductId] = useState<string>('');
@@ -114,6 +149,10 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
   const [recipeIngredients, setRecipeIngredients] = useState<MenuRecipeIngredient[]>([]);
   const [recProdId, setRecProdId] = useState<string>('');
   const [recQty, setRecQty] = useState<string>('1');
+
+  const [stockPickerModalOpen, setStockPickerModalOpen] = useState(false);
+  const [stockPickerTarget, setStockPickerTarget] = useState<'main' | 'variant'>('main');
+  const [stockPickerSearch, setStockPickerSearch] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
 
@@ -221,8 +260,16 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     setItemPhoto(undefined);
     setItemAvailable(true);
     setVariants([]);
+    setEditingVariantId(null);
     setNewVariantName('');
     setNewVariantPrice('');
+    setNewVariantStockLinkMode('inherit');
+    setNewVariantLinkedProductId('');
+    setNewVariantLinkedUnitId('');
+    setNewVariantStockDeductionQty('1');
+    setNewVariantRecipeIngredients([]);
+    setNewVariantRecProdId('');
+    setNewVariantRecQty('1');
     setLinkMode('none');
     setLinkedProductId('');
     setLinkedUnitId('');
@@ -283,8 +330,17 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     setItemDepartmentId(m.departmentId || departments[0]?.id || 'dept-kitchen');
     setItemPrice(String(m.price || 0));
     setItemPhoto(m.photoUrl);
-    setItemAvailable(m.isAvailable !== false);
     setVariants(Array.isArray(m.variants) ? m.variants : []);
+    setEditingVariantId(null);
+    setNewVariantName('');
+    setNewVariantPrice('');
+    setNewVariantStockLinkMode('inherit');
+    setNewVariantLinkedProductId('');
+    setNewVariantLinkedUnitId('');
+    setNewVariantStockDeductionQty('1');
+    setNewVariantRecipeIngredients([]);
+    setNewVariantRecProdId('');
+    setNewVariantRecQty('1');
     if (Array.isArray(m.recipeIngredients) && m.recipeIngredients.length > 0) {
       setLinkMode('recipe');
       setRecipeIngredients(m.recipeIngredients);
@@ -329,15 +385,186 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     }
   };
 
-  const handleAddVariant = () => {
-    if (!newVariantName.trim()) return;
-    const p = roundCurrency(Math.max(0, parseFloat(newVariantPrice) || parseFloat(itemPrice) || 0));
-    setVariants((prev) => [
-      ...prev,
-      { id: `var-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, name: newVariantName.trim(), price: p },
-    ]);
+  const handleStartEditVariant = (v: MenuItemVariant) => {
+    setEditingVariantId(v.id);
+    setNewVariantName(v.name);
+    setNewVariantPrice(String(v.price));
+    if (v.recipeIngredients && v.recipeIngredients.length > 0) {
+      setNewVariantStockLinkMode('recipe');
+      setNewVariantRecipeIngredients([...v.recipeIngredients]);
+      setNewVariantLinkedProductId('');
+      setNewVariantLinkedUnitId('');
+      setNewVariantStockDeductionQty('1');
+    } else if (v.linkedProductId) {
+      setNewVariantStockLinkMode('product');
+      setNewVariantLinkedProductId(v.linkedProductId);
+      setNewVariantLinkedUnitId(v.linkedUnitId || '');
+      setNewVariantStockDeductionQty(String(v.stockDeductionQty ?? 1));
+      setNewVariantRecipeIngredients([]);
+    } else if (v.stockDeductionQty !== undefined && v.stockDeductionQty === 0) {
+      setNewVariantStockLinkMode('none');
+      setNewVariantLinkedProductId('');
+      setNewVariantLinkedUnitId('');
+      setNewVariantStockDeductionQty('0');
+      setNewVariantRecipeIngredients([]);
+    } else {
+      setNewVariantStockLinkMode('inherit');
+      setNewVariantLinkedProductId('');
+      setNewVariantLinkedUnitId('');
+      setNewVariantStockDeductionQty('1');
+      setNewVariantRecipeIngredients([]);
+    }
+  };
+
+  const handleCancelEditVariant = () => {
+    setEditingVariantId(null);
     setNewVariantName('');
     setNewVariantPrice('');
+    setNewVariantStockLinkMode('inherit');
+    setNewVariantLinkedProductId('');
+    setNewVariantLinkedUnitId('');
+    setNewVariantStockDeductionQty('1');
+    setNewVariantRecipeIngredients([]);
+    setNewVariantRecProdId('');
+    setNewVariantRecQty('1');
+  };
+
+  const handleSaveVariantDraft = () => {
+    if (!newVariantName.trim()) return;
+    const p = roundCurrency(Math.max(0, parseFloat(newVariantPrice) || parseFloat(itemPrice) || 0));
+    const qtyMult = Math.max(0.001, parseFloat(newVariantStockDeductionQty) || 1);
+
+    let vLinkedProdId: string | undefined = undefined;
+    let vLinkedProdName: string | undefined = undefined;
+    let vLinkedUnitId: string | undefined = undefined;
+    let vLinkedUnitName: string | undefined = undefined;
+    let vConv: number = 1;
+    let vDeductQty: number = 1;
+    let vRecipe: MenuRecipeIngredient[] | undefined = undefined;
+
+    if (newVariantStockLinkMode === 'product') {
+      const targetProdId = newVariantLinkedProductId || linkedProductId;
+      const linkedProd = products.find((p) => p.id === targetProdId);
+      if (linkedProd) {
+        const sellable = getSellableUnits(linkedProd);
+        const u = sellable.find((unit) => unit.id === newVariantLinkedUnitId) || sellable[0];
+        vLinkedProdId = linkedProd.id;
+        vLinkedProdName = linkedProd.name;
+        vLinkedUnitId = u?.id;
+        vLinkedUnitName = u?.unitName || getProductBaseUnit(linkedProd);
+        vConv = u?.conversionToBase || 1;
+        vDeductQty = qtyMult;
+      }
+    } else if (newVariantStockLinkMode === 'recipe') {
+      vRecipe = newVariantRecipeIngredients.length > 0 ? newVariantRecipeIngredients : undefined;
+    } else if (newVariantStockLinkMode === 'none') {
+      vLinkedProdId = undefined;
+      vDeductQty = 0;
+    }
+
+    const varObj: MenuItemVariant = {
+      id: editingVariantId || `var-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: newVariantName.trim(),
+      price: p,
+      linkedProductId: vLinkedProdId,
+      linkedProductName: vLinkedProdName,
+      linkedUnitId: vLinkedUnitId,
+      linkedUnitName: vLinkedUnitName,
+      conversionToBase: vConv,
+      stockDeductionQty: vDeductQty,
+      recipeIngredients: vRecipe,
+    };
+
+    if (editingVariantId) {
+      setVariants((prev) => prev.map((v) => (v.id === editingVariantId ? varObj : v)));
+      setEditingVariantId(null);
+    } else {
+      setVariants((prev) => [...prev, varObj]);
+    }
+
+    setNewVariantName('');
+    setNewVariantPrice('');
+    setNewVariantLinkedProductId('');
+    setNewVariantLinkedUnitId('');
+    setNewVariantStockDeductionQty('1');
+    setNewVariantStockLinkMode('inherit');
+    setNewVariantRecipeIngredients([]);
+    setNewVariantRecProdId('');
+    setNewVariantRecQty('1');
+  };
+
+  const handleAddVariantRecipeIngredient = () => {
+    const prod = products.find((p) => p.id === newVariantRecProdId);
+    const qty = roundStockQty(parseFloat(newVariantRecQty) || 0);
+    if (!prod || qty <= 0) return;
+    const units = getSellableUnits(prod);
+    const defaultUnit = units[0];
+    const conv = defaultUnit?.conversionToBase && defaultUnit.conversionToBase > 0 ? defaultUnit.conversionToBase : 1;
+    const unitName = defaultUnit?.unitName || getProductBaseUnit(prod);
+    setNewVariantRecipeIngredients((prev) => [
+      ...prev,
+      {
+        productId: prod.id,
+        productName: prod.name,
+        unitId: defaultUnit?.id,
+        unitName,
+        quantityInUnit: qty,
+        conversionToBase: conv,
+      },
+    ]);
+    setNewVariantRecProdId('');
+    setNewVariantRecQty('1');
+  };
+
+  const handleSelectProductFromStock = (prod: InventoryProduct) => {
+    if (stockPickerTarget === 'variant') {
+      setNewVariantLinkedProductId(prod.id);
+      setNewVariantStockLinkMode('product');
+      const sellable = getSellableUnits(prod);
+      if (sellable[0]) {
+        setNewVariantLinkedUnitId(sellable[0].id);
+      }
+      if (!newVariantName) {
+        setNewVariantName(prod.name);
+      }
+      if (!newVariantPrice) {
+        setNewVariantPrice(String(prod.sellingPrice || 0));
+      }
+      setStockPickerModalOpen(false);
+      showToast(`Linked variant to stock product "${prod.name}"`);
+      return;
+    }
+
+    setItemName(prod.name);
+    setItemPrice(String(prod.sellingPrice || 0));
+    if (prod.image && !itemPhoto) {
+      setItemPhoto(prod.image);
+    }
+    setLinkMode('product');
+    setLinkedProductId(prod.id);
+    const sellable = getSellableUnits(prod);
+    const defaultUnit = sellable[0];
+    setLinkedUnitId(defaultUnit?.id || '');
+
+    if (sellable.length > 1 && variants.length === 0) {
+      const generatedVariants: MenuItemVariant[] = sellable.map((u, i) => ({
+        id: `var-${Date.now()}-${i}`,
+        name: u.unitName,
+        price: roundCurrency(u.sellingPrice || prod.sellingPrice || 0),
+        linkedProductId: prod.id,
+        linkedProductName: prod.name,
+        linkedUnitId: u.id,
+        linkedUnitName: u.unitName,
+        conversionToBase: u.conversionToBase || 1,
+        stockDeductionQty: 1,
+      }));
+      setVariants(generatedVariants);
+      showToast(`Selected "${prod.name}" and imported ${sellable.length} size variants`);
+    } else {
+      showToast(`Selected "${prod.name}" from inventory stock`);
+    }
+
+    setStockPickerModalOpen(false);
   };
 
   const handleAddRecipeIngredient = () => {
@@ -603,9 +830,23 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
           className="bg-white dark:bg-slate-900 rounded-2xl border border-emerald-300 dark:border-emerald-800 p-4 space-y-3.5"
         >
           <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
-            <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-white">
-              {editingItemId ? 'Edit Menu Item' : 'Create Menu Item'}
-            </h4>
+            <div className="flex items-center gap-3">
+              <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-white">
+                {editingItemId ? 'Edit Menu Item' : 'Create Menu Item'}
+              </h4>
+              <button
+                type="button"
+                onClick={() => {
+                  setStockPickerTarget('main');
+                  setStockPickerSearch('');
+                  setStockPickerModalOpen(true);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-[11px] font-bold flex items-center gap-1 cursor-pointer hover:bg-sky-100"
+              >
+                <Package className="w-3.5 h-3.5" />
+                <span>Pick From Stock</span>
+              </button>
+            </div>
             <button type="button" onClick={resetItemForm} className="text-slate-400 hover:text-slate-700 cursor-pointer">
               <X className="w-4 h-4" />
             </button>
@@ -800,57 +1041,341 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
             </button>
           </div>
 
-          {/* Variants / Sizes */}
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2">
-            <span className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-              <Tag className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Portion Sizes / Variants (Optional)</span>
-            </span>
-            {variants.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {variants.map((v) => (
-                  <span
-                    key={v.id}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold"
+          {/* Universal Portion Sizes / Variants */}
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <span className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                <Tag className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Portion Sizes & Drink Variants (Optional)</span>
+              </span>
+              <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                Independent pricing & optional variant-level stock linking
+              </span>
+            </div>
+
+            {/* Quick Presets for Fast Creation */}
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Drinks:</span>
+                {DRINK_SIZE_PRESETS.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => {
+                      setNewVariantName(p);
+                      if (!newVariantPrice) setNewVariantPrice(itemPrice || '');
+                    }}
+                    className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer transition"
                   >
-                    <span>
-                      {v.name}: {formatCurrency(v.price, currency)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setVariants((prev) => prev.filter((x) => x.id !== v.id))}
-                      className="text-rose-500 cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
+                    + {p}
+                  </button>
                 ))}
               </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Food:</span>
+                {FOOD_PORTION_PRESETS.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => {
+                      setNewVariantName(p);
+                      if (!newVariantPrice) setNewVariantPrice(itemPrice || '');
+                    }}
+                    className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer transition"
+                  >
+                    + {p}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Configured Variants List */}
+            {variants.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <div className="text-[10.5px] font-bold text-slate-600 dark:text-slate-300">
+                  Configured Variants ({variants.length}):
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {variants.map((v) => {
+                    const isEditingThis = editingVariantId === v.id;
+                    return (
+                      <div
+                        key={v.id}
+                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 transition ${
+                          isEditingThis
+                            ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-400'
+                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                              {v.name}
+                            </span>
+                            <span className="text-xs font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                              {formatCurrency(v.price, currency)}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {v.recipeIngredients && v.recipeIngredients.length > 0 ? (
+                              <span className="text-amber-600 font-bold">
+                                Recipe ({v.recipeIngredients.length} ingredients)
+                              </span>
+                            ) : v.linkedProductId ? (
+                              <span className="text-sky-600 font-bold">
+                                Stock: {v.linkedProductName || 'Product'} (deducts {v.stockDeductionQty ?? 1} {v.linkedUnitName || ''})
+                              </span>
+                            ) : v.stockDeductionQty === 0 ? (
+                              <span className="text-slate-400">No stock deduction</span>
+                            ) : (
+                              <span className="text-emerald-600 font-semibold">
+                                Inherits main item stock rule
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditVariant(v)}
+                            title="Edit variant"
+                            className="p-1 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingVariantId === v.id) handleCancelEditVariant();
+                              setVariants((prev) => prev.filter((x) => x.id !== v.id));
+                            }}
+                            title="Delete variant"
+                            className="p-1 rounded-md text-slate-400 hover:text-rose-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             )}
-            <div className="grid grid-cols-3 gap-2">
-              <input
-                type="text"
-                value={newVariantName}
-                onChange={(e) => setNewVariantName(e.target.value)}
-                placeholder="Size (e.g. Half, Large)"
-                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
-              />
-              <input
-                type="number"
-                min="0"
-                step="any"
-                value={newVariantPrice}
-                onChange={(e) => setNewVariantPrice(e.target.value)}
-                placeholder="Price"
-                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] tabular-nums"
-              />
-              <button
-                type="button"
-                onClick={handleAddVariant}
-                className="min-h-[34px] px-2.5 rounded-lg bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
-              >
-                Add Variant
-              </button>
+
+            {/* Add / Edit Variant Draft Box */}
+            <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-200">
+                  {editingVariantId ? 'Edit Variant Details' : 'Add New Variant / Portion'}
+                </span>
+                {editingVariantId && (
+                  <button
+                    type="button"
+                    onClick={handleCancelEditVariant}
+                    className="text-[10px] font-bold text-rose-500 hover:underline cursor-pointer"
+                  >
+                    Cancel Editing
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 block mb-0.5">
+                    Variant / Portion Name *
+                  </label>
+                  <input
+                    type="text"
+                    value={newVariantName}
+                    onChange={(e) => setNewVariantName(e.target.value)}
+                    placeholder="e.g. Small, Large, 300ml, Half, Full Plate"
+                    className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 block mb-0.5">
+                    Selling Price ({currency}) *
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={newVariantPrice}
+                    onChange={(e) => setNewVariantPrice(e.target.value)}
+                    placeholder={itemPrice || 'Price'}
+                    className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {/* Variant Stock Linking */}
+              <div className="pt-1 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <div className="flex items-center justify-between flex-wrap gap-1">
+                  <label className="text-[10px] font-extrabold text-slate-700 dark:text-slate-300">
+                    Stock Deduction for this Variant:
+                  </label>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: 'inherit', label: 'Inherit Main' },
+                        { id: 'none', label: 'None' },
+                        { id: 'product', label: 'Specific Stock Item' },
+                        { id: 'recipe', label: 'Recipe' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setNewVariantStockLinkMode(m.id)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                          newVariantStockLinkMode === m.id
+                            ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {newVariantStockLinkMode === 'product' && (
+                  <div className="space-y-2 bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <div className="sm:col-span-8 flex items-center gap-1.5">
+                        <select
+                          value={newVariantLinkedProductId || linkedProductId}
+                          onChange={(e) => {
+                            setNewVariantLinkedProductId(e.target.value);
+                            const p = products.find((x) => x.id === e.target.value);
+                            const sellable = p ? getSellableUnits(p) : [];
+                            setNewVariantLinkedUnitId(sellable[0]?.id || '');
+                          }}
+                          className="flex-1 min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold"
+                        >
+                          <option value="">Choose inventory stock product...</option>
+                          {products.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({p.quantity} {getProductBaseUnit(p)})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStockPickerTarget('variant');
+                            setStockPickerSearch('');
+                            setStockPickerModalOpen(true);
+                          }}
+                          className="min-h-[34px] px-2 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-[10px] font-bold whitespace-nowrap cursor-pointer hover:bg-sky-100"
+                        >
+                          Pick Stock
+                        </button>
+                      </div>
+
+                      <div className="sm:col-span-4 flex items-center gap-1.5">
+                        <div className="flex-1">
+                          <label className="text-[9px] font-bold text-slate-500 block">
+                            Deduct Qty (e.g. 0.5 or 1)
+                          </label>
+                          <input
+                            type="number"
+                            min="0.001"
+                            step="any"
+                            value={newVariantStockDeductionQty}
+                            onChange={(e) => setNewVariantStockDeductionQty(e.target.value)}
+                            placeholder="1"
+                            className="w-full min-h-[28px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold tabular-nums"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-slate-500">
+                      Fractional deduction supported (e.g. 0.5 deducts half a whole chicken, 1 deducts full item).
+                    </p>
+                  </div>
+                )}
+
+                {newVariantStockLinkMode === 'recipe' && (
+                  <div className="space-y-2 bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                    {newVariantRecipeIngredients.length > 0 && (
+                      <div className="space-y-1">
+                        {newVariantRecipeIngredients.map((ing, idx) => (
+                          <div
+                            key={`${ing.productId}-${idx}`}
+                            className="flex items-center justify-between px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px]"
+                          >
+                            <span className="font-semibold">
+                              {ing.quantityInUnit} {ing.unitName} · {ing.productName}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setNewVariantRecipeIngredients((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="text-rose-500 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <select
+                        value={newVariantRecProdId}
+                        onChange={(e) => setNewVariantRecProdId(e.target.value)}
+                        className="min-h-[32px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                      >
+                        <option value="">Choose stock item...</option>
+                        {products.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="any"
+                        value={newVariantRecQty}
+                        onChange={(e) => setNewVariantRecQty(e.target.value)}
+                        placeholder="Qty per serving"
+                        className="min-h-[32px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddVariantRecipeIngredient}
+                        className="min-h-[32px] px-2 rounded-lg bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        Add Ingredient
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                {editingVariantId && (
+                  <button
+                    type="button"
+                    onClick={handleCancelEditVariant}
+                    className="min-h-[34px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveVariantDraft}
+                  disabled={!newVariantName.trim()}
+                  className="min-h-[34px] px-4 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{editingVariantId ? 'Update Variant' : 'Add Variant'}</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1155,6 +1680,153 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Stock Product Picker Modal */}
+      {stockPickerModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-lg flex flex-col max-h-[85vh] overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            {/* Modal Header */}
+            <div className="p-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center">
+                  <Package className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    {stockPickerTarget === 'variant' ? 'Pick Stock for Variant' : 'Pick Product From Inventory Stock'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {stockPickerTarget === 'variant'
+                      ? 'Select an inventory product to link specifically to this size variant'
+                      : 'Select a stock product to auto-fill name, price, photo & setup stock deduction'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStockPickerModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Search */}
+            <div className="p-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={stockPickerSearch}
+                  onChange={(e) => setStockPickerSearch(e.target.value)}
+                  placeholder="Search by stock product name, category, or barcode..."
+                  className="w-full min-h-[38px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            {/* Modal Product List */}
+            <div className="flex-1 overflow-y-auto p-3 space-y-2 divide-y divide-slate-100 dark:divide-slate-800/50">
+              {(() => {
+                const q = stockPickerSearch.toLowerCase().trim();
+                const filtered = products.filter(
+                  (p) =>
+                    !q ||
+                    p.name.toLowerCase().includes(q) ||
+                    (p.category && p.category.toLowerCase().includes(q)) ||
+                    (p.barcode && p.barcode.toLowerCase().includes(q))
+                );
+
+                if (filtered.length === 0) {
+                  return (
+                    <div className="py-8 text-center space-y-1">
+                      <Package className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                      <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        {q ? 'No matching stock products found' : 'No inventory products in stock'}
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Check your spelling or register products in the Inventory section first.
+                      </p>
+                    </div>
+                  );
+                }
+
+                return filtered.map((prod) => {
+                  const baseUnit = getProductBaseUnit(prod);
+                  const isLow = (prod.quantity || 0) <= (prod.lowStockLevel || 5);
+                  const isOut = (prod.quantity || 0) <= 0;
+
+                  return (
+                    <div
+                      key={prod.id}
+                      onClick={() => handleSelectProductFromStock(prod)}
+                      className="pt-2 first:pt-0 flex items-center justify-between gap-3 p-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer transition"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {prod.image ? (
+                          <img
+                            src={prod.image}
+                            alt={prod.name}
+                            className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-600 flex items-center justify-center shrink-0">
+                            <Package className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                            {prod.name}
+                          </div>
+                          <div className="flex items-center gap-1.5 mt-0.5 text-[10.5px]">
+                            {prod.category && (
+                              <span className="text-slate-500 dark:text-slate-400">
+                                {prod.category} ·
+                              </span>
+                            )}
+                            <span
+                              className={`font-bold ${
+                                isOut
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : isLow
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {prod.quantity || 0} {baseUnit} in stock
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div className="text-xs font-extrabold text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                          {formatCurrency(prod.sellingPrice || 0, currency)}
+                        </div>
+                        <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[10px] font-bold border border-sky-200 dark:border-sky-800">
+                          Select
+                        </span>
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-3 border-t border-slate-100 dark:border-slate-800 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setStockPickerModalOpen(false)}
+                className="px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
