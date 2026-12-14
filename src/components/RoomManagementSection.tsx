@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -161,6 +161,8 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
     setShowForm(false);
   };
 
+  const roomFormRef = useRef<HTMLFormElement | null>(null);
+
   const openEditRoom = (r: BusinessRoom) => {
     setEditingRoomId(r.id);
     setRoomNumber(r.roomNumber);
@@ -177,6 +179,9 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
     setFormPhotos(Array.isArray(r.photos) ? r.photos.filter(Boolean) : []);
     setIsAvailable(r.isAvailable !== false);
     setShowForm(true);
+    setTimeout(() => {
+      roomFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -555,6 +560,7 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
 
       {showForm && canManageRooms && (
         <form
+          ref={roomFormRef}
           onSubmit={handleSaveRoom}
           className="bg-white dark:bg-slate-900 rounded-2xl border border-emerald-300 dark:border-emerald-800 p-4 space-y-3"
         >
