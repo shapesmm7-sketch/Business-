@@ -9,6 +9,7 @@ import {
   InventoryProduct,
   MenuCategory,
   MenuItem,
+  MenuItemVariant,
   OrderItem,
   OrderPermissionKey,
   OrderStatus,
@@ -1643,4 +1644,95 @@ export function formatOrderLocationSummary(
     return order.deliveryAddress ? `Delivery · ${order.deliveryAddress}` : 'Delivery';
   }
   return typeMeta?.label || 'Takeaway';
+}
+
+export interface ResolvedMenuOrderOption {
+  key: string;
+  label: string;
+  price: number;
+  isMain: boolean;
+  variant?: MenuItemVariant;
+}
+
+export function getMainOptionLabelForVariants(variants: MenuItemVariant[]): string {
+  const names = variants.map((v) => String(v?.name || '').trim().toLowerCase());
+  const has = (kw: string) => names.some((n) => n === kw || n.includes(kw));
+
+  if (has('half plate') && !has('full plate')) return 'Full Plate';
+  if ((has('half') || has('quarter')) && !has('full')) return 'Full';
+  if (has('short') && !has('full') && !has('tall') && !has('large')) return 'Full';
+  if (has('small') && !has('large') && !has('full')) return 'Large / Full';
+  if (has('large') && !has('small') && !has('regular') && !has('standard')) return 'Regular';
+  if (has('double') && !has('single')) return 'Single';
+  if ((has('glass') || has('tot') || has('shot')) && !has('bottle') && !has('full')) return 'Full Bottle';
+  return 'Full / Standard';
+}
+
+export function getMenuOrderOptions(params: {
+  mainPrice: number;
+  variants?: MenuItemVariant[];
+}): ResolvedMenuOrderOption[] {
+  const activeVariants = (params.variants || []).filter((v) => v && v.isAvailable !== false);
+  const cleanMainPrice = roundCurrency(Math.max(0, Number(params.mainPrice) || 0));
+
+  if (activeVariants.length === 0) {
+    return [
+      {
+        key: '__main__',
+        label: 'Standard',
+        price: cleanMainPrice,
+        isMain: true,
+      },
+    ];
+  }
+
+  const mainLabelSynonyms = new Set([
+    'full',
+    'full plate',
+    'full bottle',
+    'standard',
+    'regular',
+    'main',
+    'normal',
+  ]);
+  const explicitMainMatch = activeVariants.find((v) => {
+    const n = String(v.name || '').trim().toLowerCase();
+    return (
+      mainLabelSynonyms.has(n) &&
+      (activeVariants.length >= 2 || Math.abs(Number(v.price || 0) - cleanMainPrice) < 0.01)
+    );
+  });
+
+  const hasPairAlready =
+    (activeVariants.some((v) => v.name.trim().toLowerCase().includes('small')) &&
+      activeVariants.some((v) => v.name.trim().toLowerCase().includes('large'))) ||
+    (activeVariants.some((v) => v.name.trim().toLowerCase().includes('half')) &&
+      activeVariants.some((v) => v.name.trim().toLowerCase().includes('full')));
+
+  const skipMainOption =
+    Boolean(explicitMainMatch) ||
+    (hasPairAlready &&
+      activeVariants.some((v) => Math.abs(Number(v.price || 0) - cleanMainPrice) < 0.01));
+
+  const options: ResolvedMenuOrderOption[] = [];
+  if (!skipMainOption && cleanMainPrice > 0) {
+    options.push({
+      key: '__main__',
+      label: getMainOptionLabelForVariants(activeVariants),
+      price: cleanMainPrice,
+      isMain: true,
+    });
+  }
+
+  for (const v of activeVariants) {
+    options.push({
+      key: v.name,
+      label: v.name,
+      price: roundCurrency(Math.max(0, Number(v.price) || 0)),
+      isMain: false,
+      variant: v,
+    });
+  }
+
+  return options;
 }

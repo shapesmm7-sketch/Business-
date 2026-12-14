@@ -33,6 +33,7 @@ import { CloudflareService } from '../services/cloudflareService';
 import { StorageService } from '../services/storage';
 import { PhoneInputField } from './PhoneInputField';
 import { formatNumber } from '../utils/i18n';
+import { getMenuOrderOptions } from '../utils/orderHelpers';
 
 const TRACKED_ORDERS_STORAGE_KEY = 'brivu_customer_tracked_orders_v1';
 
@@ -338,6 +339,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedVariantByItem, setSelectedVariantByItem] = useState<Record<string, string>>({});
+  const [variantPickerItem, setVariantPickerItem] = useState<PublicCustomerMenuItem | null>(null);
 
   // Cart State
   const [cart, setCart] = useState<Record<string, CartLine>>({});
@@ -574,28 +576,42 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
     return (prod.quantity || 0) <= 0;
   };
 
-  const getEffectiveItemPrice = (item: PublicCustomerMenuItem, variantName?: string): number => {
-    if (variantName && Array.isArray(item.variants) && item.variants.length > 0) {
-      const matched = item.variants.find((v) => v.name === variantName && v.isAvailable !== false);
-      if (matched) return Number(matched.price || 0);
-    }
+  const getBaseDisplayPrice = (item: PublicCustomerMenuItem): number => {
     if (item.hasPromo && item.promoPrice !== undefined && item.promoPrice > 0) {
       return Number(item.promoPrice);
     }
     return Number(item.price || 0);
   };
 
+  const getEffectiveItemPrice = (item: PublicCustomerMenuItem, variantName?: string): number => {
+    if (variantName && Array.isArray(item.variants) && item.variants.length > 0) {
+      const matched = item.variants.find((v) => v.name === variantName && v.isAvailable !== false);
+      if (matched) return Number(matched.price || 0);
+    }
+    return getBaseDisplayPrice(item);
+  };
+
   const getLineKey = (itemId: string, variantName?: string) =>
     variantName ? `${itemId}::${variantName}` : itemId;
 
-  const handleAddToCart = (item: PublicCustomerMenuItem) => {
-    const availableVariants = (item.variants || []).filter((v) => v.isAvailable !== false);
-    const chosenVariant =
-      availableVariants.length > 0
-        ? selectedVariantByItem[item.id] || availableVariants[0].name
-        : undefined;
+  const handleAddToCart = (item: PublicCustomerMenuItem, explicitOptionKey?: string) => {
+    const options = getMenuOrderOptions({
+      mainPrice: getBaseDisplayPrice(item),
+      variants: item.variants,
+    });
+
+    if (!explicitOptionKey && options.length > 1) {
+      setVariantPickerItem(item);
+      return;
+    }
+
+    const chosenOpt =
+      (explicitOptionKey ? options.find((o) => o.key === explicitOptionKey) : undefined) ||
+      options[0];
+    const chosenVariant = chosenOpt?.isMain ? undefined : chosenOpt?.variant?.name;
+
     if (checkVariantOutOfStock(item, chosenVariant)) return;
-    const unitPrice = getEffectiveItemPrice(item, chosenVariant);
+    const unitPrice = chosenOpt ? chosenOpt.price : getEffectiveItemPrice(item, chosenVariant);
     const key = getLineKey(item.id, chosenVariant);
 
     menuRequestIdRef.current = '';
@@ -1124,15 +1140,26 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 {filteredMenuItems.map((item) => {
-                  const availableVariants = (item.variants || []).filter((v) => v.isAvailable !== false);
-                  const activeVariant =
-                    availableVariants.length > 0
-                      ? selectedVariantByItem[item.id] || availableVariants[0].name
-                      : undefined;
-                  const effectivePrice = getEffectiveItemPrice(item, activeVariant);
+                  const mainPrice = getBaseDisplayPrice(item);
+                  const orderOptions = getMenuOrderOptions({
+                    mainPrice,
+                    variants: item.variants,
+                  });
+                  const activeOptionKey =
+                    orderOptions.length > 1
+                      ? selectedVariantByItem[item.id] || orderOptions[0].key
+                      : orderOptions[0]?.key || '__main__';
+                  const activeOption =
+                    orderOptions.find((o) => o.key === activeOptionKey) || orderOptions[0];
+                  const activeVariant = activeOption?.isMain ? undefined : activeOption?.variant?.name;
+                  const effectivePrice = activeOption ? activeOption.price : mainPrice;
                   const lineKey = getLineKey(item.id, activeVariant);
                   const inCart = cart[lineKey];
-                  const showPromo = !activeVariant && item.hasPromo && item.promoPrice && item.promoPrice < item.price;
+                  const showPromo =
+                    (!activeOption || activeOption.isMain) &&
+                    item.hasPromo &&
+                    item.promoPrice &&
+                    item.promoPrice < item.price;
                   const isOutOfStock = checkVariantOutOfStock(item, activeVariant);
 
                   return (
@@ -1171,33 +1198,34 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                             </p>
                           )}
 
-                          {/* Variant Selection */}
-                          {availableVariants.length > 0 && (
+                          {/* Main + Variant Option Selection */}
+                          {orderOptions.length > 1 && (
                             <div className="flex flex-wrap gap-1.5 mt-2">
-                              {availableVariants.map((v) => {
-                                const selected = activeVariant === v.name;
-                                const isVOutOfStock = checkVariantOutOfStock(item, v.name);
+                              {orderOptions.map((opt) => {
+                                const selected = activeOption?.key === opt.key;
+                                const optVariantName = opt.isMain ? undefined : opt.variant?.name;
+                                const isOptOutOfStock = checkVariantOutOfStock(item, optVariantName);
                                 return (
                                   <button
-                                    key={v.id || v.name}
+                                    key={opt.key}
                                     type="button"
-                                    disabled={isVOutOfStock}
+                                    disabled={isOptOutOfStock}
                                     onClick={() =>
                                       setSelectedVariantByItem((prev) => ({
                                         ...prev,
-                                        [item.id]: v.name,
+                                        [item.id]: opt.key,
                                       }))
                                     }
                                     className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
-                                      isVOutOfStock
+                                      isOptOutOfStock
                                         ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 line-through cursor-not-allowed opacity-60'
                                         : selected
                                         ? 'bg-slate-900 dark:bg-emerald-600 text-white cursor-pointer'
                                         : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 cursor-pointer'
                                     }`}
                                   >
-                                    {v.name} · {resolvedCurrency} {formatNumber(v.price)}
-                                    {isVOutOfStock ? ' · Sold Out' : ''}
+                                    {opt.label} · {resolvedCurrency} {formatNumber(opt.price)}
+                                    {isOptOutOfStock ? ' · Sold Out' : ''}
                                   </button>
                                 );
                               })}
@@ -1206,19 +1234,29 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-1">
-                          <div className="flex items-baseline gap-2">
-                            <span className="text-sm sm:text-base font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                              {resolvedCurrency} {formatNumber(effectivePrice)}
-                            </span>
-                            {showPromo && (
-                              <span className="text-xs text-slate-400 line-through tabular-nums">
-                                {resolvedCurrency} {formatNumber(item.price)}
+                          <div className="min-w-0">
+                            <div className="flex items-baseline gap-2 flex-wrap">
+                              <span className="text-sm sm:text-base font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                {resolvedCurrency} {formatNumber(effectivePrice)}
                               </span>
+                              {showPromo && (
+                                <span className="text-xs text-slate-400 line-through tabular-nums">
+                                  {resolvedCurrency} {formatNumber(item.price)}
+                                </span>
+                              )}
+                            </div>
+                            {orderOptions.length > 1 && (
+                              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                                {orderOptions
+                                  .filter((opt) => opt.key !== activeOption?.key)
+                                  .map((opt) => `${opt.label}: ${resolvedCurrency} ${formatNumber(opt.price)}`)
+                                  .join(' · ')}
+                              </p>
                             )}
                           </div>
 
                           {inCart ? (
-                            <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 rounded-xl p-1">
+                            <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 rounded-xl p-1 shrink-0">
                               <button
                                 type="button"
                                 onClick={() => handleDecrementLine(lineKey)}
@@ -1233,7 +1271,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                               <button
                                 type="button"
                                 disabled={isOutOfStock}
-                                onClick={() => handleAddToCart(item)}
+                                onClick={() => handleAddToCart(item, activeOption?.key || '__main__')}
                                 className={`w-9 h-9 rounded-lg text-white flex items-center justify-center font-bold transition ${
                                   isOutOfStock
                                     ? 'bg-slate-300 dark:bg-slate-700 cursor-not-allowed opacity-60'
@@ -1247,16 +1285,16 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                           ) : (
                             <button
                               type="button"
-                              disabled={isOutOfStock}
+                              disabled={isOutOfStock && orderOptions.length <= 1}
                               onClick={() => handleAddToCart(item)}
-                              className={`min-h-[44px] px-4 rounded-xl text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition ${
-                                isOutOfStock
+                              className={`min-h-[44px] px-4 rounded-xl text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition shrink-0 ${
+                                isOutOfStock && orderOptions.length <= 1
                                   ? 'bg-slate-300 dark:bg-slate-700 cursor-not-allowed opacity-60'
                                   : 'bg-emerald-600 hover:bg-emerald-700 cursor-pointer'
                               }`}
                             >
                               <Plus className="w-4 h-4" />
-                              <span>{isOutOfStock ? 'Sold Out' : 'Add'}</span>
+                              <span>{isOutOfStock && orderOptions.length <= 1 ? 'Sold Out' : 'Add'}</span>
                             </button>
                           )}
                         </div>
@@ -1692,7 +1730,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                         <span className="text-xs font-bold w-5 text-center tabular-nums">{line.quantity}</span>
                         <button
                           type="button"
-                          onClick={() => handleAddToCart(line.item)}
+                          onClick={() => handleAddToCart(line.item, line.variant || '__main__')}
                           className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
@@ -2224,6 +2262,111 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Portion / Variant Option Picker Modal when clicking Add */}
+      {variantPickerItem && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/75 backdrop-blur-xs"
+          onClick={() => setVariantPickerItem(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {variantPickerItem.photoUrl ? (
+                  <img
+                    src={variantPickerItem.photoUrl}
+                    alt={variantPickerItem.name}
+                    className="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <div className="w-11 h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <Utensils className="w-5 h-5" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
+                    {variantPickerItem.name}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Choose the size or portion you want to order
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVariantPickerItem(null)}
+                className="min-w-[40px] min-h-[40px] rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                aria-label="Close options"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-2.5">
+              {getMenuOrderOptions({
+                mainPrice: getBaseDisplayPrice(variantPickerItem),
+                variants: variantPickerItem.variants,
+              }).map((opt) => {
+                const optVariantName = opt.isMain ? undefined : opt.variant?.name;
+                const isOptOutOfStock = checkVariantOutOfStock(variantPickerItem, optVariantName);
+                const optLineKey = getLineKey(variantPickerItem.id, optVariantName);
+                const existingInCart = cart[optLineKey];
+
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    disabled={isOptOutOfStock}
+                    onClick={() => {
+                      setSelectedVariantByItem((prev) => ({
+                        ...prev,
+                        [variantPickerItem.id]: opt.key,
+                      }));
+                      handleAddToCart(variantPickerItem, opt.key);
+                      setVariantPickerItem(null);
+                    }}
+                    className={`w-full p-3.5 rounded-2xl border flex items-center justify-between gap-3 text-left transition ${
+                      isOptOutOfStock
+                        ? 'bg-slate-100 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 opacity-60 cursor-not-allowed'
+                        : 'bg-slate-50 dark:bg-slate-800/70 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border-slate-200 dark:border-slate-700 hover:border-emerald-400 cursor-pointer'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                          {opt.label}
+                        </span>
+                        {existingInCart && (
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold tabular-nums">
+                            {existingInCart.quantity} in cart
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
+                        {resolvedCurrency} {formatNumber(opt.price)}
+                      </p>
+                    </div>
+                    <span
+                      className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1 shrink-0 ${
+                        isOptOutOfStock
+                          ? 'bg-slate-300 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                          : 'bg-emerald-600 text-white'
+                      }`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{isOptOutOfStock ? 'Sold Out' : `Order ${opt.label}`}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}

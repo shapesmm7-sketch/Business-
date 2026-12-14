@@ -2164,11 +2164,13 @@ function buildPublicCatalogSnapshot(params: {
               name: v.name,
               price: Number(v.price || 0),
               isAvailable: true,
+              linkedProductId: v.linkedProductId || undefined,
             }))
         : undefined,
       photoUrl: m.photoUrl || matchedQr?.photoUrl || undefined,
       departmentName: m.departmentName || (m.departmentId ? deptById.get(m.departmentId) : undefined),
       isAvailable: true,
+      linkedProductId: m.linkedProductId || undefined,
     });
   }
 
@@ -2740,6 +2742,7 @@ export async function handleHospitalityApiRequest(
         const officialMenu = menuMap.get(lookupId);
         let unitPrice = pubItem.hasPromo && pubItem.promoPrice ? Number(pubItem.promoPrice) : Number(pubItem.price || 0);
         let selectedVariantName: string | undefined = undefined;
+        let officialVariant: NonNullable<typeof officialMenu>['variants'] extends Array<infer U> ? U | undefined : undefined;
         if (rawIt.variant && Array.isArray(pubItem.variants) && pubItem.variants.length > 0) {
           const vMatch = pubItem.variants.find(
             (v) => v.name.trim().toLowerCase() === String(rawIt.variant).trim().toLowerCase() && v.isAvailable !== false
@@ -2749,7 +2752,23 @@ export async function handleHospitalityApiRequest(
           }
           unitPrice = Number(vMatch.price || 0);
           selectedVariantName = vMatch.name;
+          officialVariant = officialMenu?.variants?.find(
+            (v) => v.id === vMatch.id || v.name.trim().toLowerCase() === vMatch.name.trim().toLowerCase()
+          );
         }
+
+        const resolvedProductId = officialVariant?.linkedProductId || officialMenu?.linkedProductId;
+        const resolvedUnitId = officialVariant?.linkedUnitId || officialMenu?.linkedUnitId;
+        const resolvedUnitName = officialVariant?.linkedUnitName || officialMenu?.linkedUnitName;
+        const resolvedConv = Math.max(
+          0.0001,
+          Number(officialVariant?.conversionToBase || officialMenu?.conversionToBase || 1) *
+            Math.max(0.0001, Number(officialVariant?.stockDeductionQty || 1))
+        );
+        const resolvedRecipes =
+          officialVariant?.recipeIngredients && officialVariant.recipeIngredients.length > 0
+            ? officialVariant.recipeIngredients
+            : officialMenu?.recipeIngredients;
 
         const qty = Math.min(99, Math.max(1, Math.round(Number(rawIt.quantity) || 1)));
         const resolvedDept = resolveItemDepartment({
@@ -2757,7 +2776,7 @@ export async function handleHospitalityApiRequest(
             departmentId: officialMenu?.departmentId,
             departmentName: officialMenu?.departmentName || pubItem.departmentName,
             menuItemId: officialMenu?.id || pubItem.id,
-            productId: officialMenu?.linkedProductId,
+            productId: resolvedProductId,
             categoryId: officialMenu?.categoryId || pubItem.categoryId,
             categoryName: officialMenu?.categoryName || pubItem.categoryName,
             itemName: pubItem.name,
@@ -2771,10 +2790,10 @@ export async function handleHospitalityApiRequest(
         finalItems.push({
           id: `${orderId}_item_${idx}`,
           menuItemId: pubItem.id,
-          productId: officialMenu?.linkedProductId,
-          unitId: officialMenu?.linkedUnitId,
-          unitName: officialMenu?.linkedUnitName,
-          conversionToBase: officialMenu?.conversionToBase || 1,
+          productId: resolvedProductId,
+          unitId: resolvedUnitId,
+          unitName: resolvedUnitName,
+          conversionToBase: resolvedConv,
           categoryId: officialMenu?.categoryId || pubItem.categoryId,
           categoryName: pubItem.categoryName,
           departmentId: resolvedDept.departmentId,
@@ -2786,7 +2805,7 @@ export async function handleHospitalityApiRequest(
           variant: selectedVariantName,
           specialInstructions: rawIt.specialInstructions ? String(rawIt.specialInstructions).trim().slice(0, 160) : undefined,
           subtotal: roundCurrency(qty * unitPrice),
-          recipeIngredients: officialMenu?.recipeIngredients,
+          recipeIngredients: resolvedRecipes,
           ...(resolvedDept.unresolvedRouting ? { _unresolvedRouting: true } : {}),
         } as OrderItem & { _unresolvedRouting?: boolean });
       }

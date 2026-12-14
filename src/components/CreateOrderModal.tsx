@@ -48,6 +48,7 @@ import {
   calculateOrderTotals,
   calculateRoomBookingCharge,
   getDefaultOrderTypeForVenue,
+  getMenuOrderOptions,
   getVenueOrderCopy,
   getVenueOrderTypeOptions,
   ORDER_TYPE_META,
@@ -257,6 +258,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const [sourceTab, setSourceTab] = useState<'menu' | 'stock' | 'custom'>('menu');
   const [menuCategoryFilter, setMenuCategoryFilter] = useState<string>('all');
   const [selectedVariantByMenu, setSelectedVariantByMenu] = useState<Record<string, string>>({});
+  const [variantPickerMenuItem, setVariantPickerMenuItem] = useState<MenuItem | null>(null);
   const [itemSearch, setItemSearch] = useState<string>('');
   const [selectedUnitByProduct, setSelectedUnitByProduct] = useState<Record<string, string>>({});
   const [isScannerOpen, setIsScannerOpen] = useState<boolean>(false);
@@ -591,12 +593,22 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     setFormError(null);
   };
 
-  const addMenuItemLine = (item: MenuItem) => {
-    const chosenVarName = selectedVariantByMenu[item.id] || '';
-    const chosenVariant =
-      Array.isArray(item.variants) && item.variants.length > 0
-        ? item.variants.find((v) => v.name === chosenVarName) || item.variants[0]
-        : undefined;
+  const addMenuItemLine = (item: MenuItem, explicitOptionKey?: string) => {
+    const orderOptions = getMenuOrderOptions({
+      mainPrice: Number(item.price) || 0,
+      variants: item.variants,
+    });
+
+    if (!explicitOptionKey && orderOptions.length > 1) {
+      setVariantPickerMenuItem(item);
+      return;
+    }
+
+    const chosenOpt =
+      (explicitOptionKey
+        ? orderOptions.find((o) => o.key === explicitOptionKey)
+        : undefined) || orderOptions[0];
+    const chosenVariant = chosenOpt?.isMain ? undefined : chosenOpt?.variant;
     const officialPrice = roundCurrency(
       Number(chosenVariant ? chosenVariant.price : item.price) || 0
     );
@@ -1084,6 +1096,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             Short ({r.shortStayDurationHours || 4}h): {formatCurrency(r.shortStayPrice, currency)}
                           </div>
                         )}
+                        {(r.hourlyPrice || 0) > 0 && (
+                          <div className="text-[10px] text-sky-700 dark:text-sky-300 tabular-nums">
+                            Hourly: {formatCurrency(r.hourlyPrice || 0, currency)}
+                          </div>
+                        )}
                       </button>
                     );
                   })}
@@ -1454,10 +1471,33 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   </p>
                 ) : (
                   filteredMenuItems.map((m) => {
-                    const variants = Array.isArray(m.variants) ? m.variants : [];
-                    const selectedVar =
-                      variants.find((v) => v.name === selectedVariantByMenu[m.id]) || variants[0];
-                    const effectivePrice = Number(selectedVar ? selectedVar.price : m.price) || 0;
+                    const orderOptions = getMenuOrderOptions({
+                      mainPrice: Number(m.price) || 0,
+                      variants: m.variants,
+                    });
+                    const selectedOptionKey =
+                      orderOptions.length > 1
+                        ? selectedVariantByMenu[m.id] || orderOptions[0].key
+                        : orderOptions[0]?.key || '__main__';
+                    const selectedOption =
+                      orderOptions.find((o) => o.key === selectedOptionKey) || orderOptions[0];
+                    const selectedVar = selectedOption?.isMain ? undefined : selectedOption?.variant;
+                    const effectivePrice = Number(selectedOption ? selectedOption.price : m.price) || 0;
+                    const allOptionsOutOfStock = orderOptions.every((opt) => {
+                      const optVar = opt.isMain ? undefined : opt.variant;
+                      const prodRef = optVar?.linkedProductId
+                        ? products.find((p) => p.id === optVar.linkedProductId)
+                        : m.linkedProductId
+                        ? products.find((p) => p.id === m.linkedProductId)
+                        : undefined;
+                      return Boolean(
+                        prodRef &&
+                        !prodRef.allowNegativeStock &&
+                        !allowNegativeInventory &&
+                        (prodRef.quantity || 0) <= 0
+                      );
+                    });
+
                     return (
                       <div
                         key={m.id}
@@ -1477,21 +1517,31 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                               {m.categoryName || 'Menu'}
                               {m.departmentName ? ` · ${m.departmentName}` : ''}
                             </div>
+                            {orderOptions.length > 1 && (
+                              <div className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
+                                {orderOptions.map((opt) => (
+                                  <span key={opt.key}>
+                                    {opt.label}: {formatCurrency(opt.price, currency)}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {variants.length > 0 && (
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          {orderOptions.length > 1 && (
                             <select
-                              aria-label={`Variant for ${m.name}`}
-                              value={selectedVar?.name || ''}
+                              aria-label={`Option for ${m.name}`}
+                              value={selectedOption?.key || '__main__'}
                               onChange={(e) =>
                                 setSelectedVariantByMenu((prev) => ({ ...prev, [m.id]: e.target.value }))
                               }
                               className="min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold"
                             >
-                              {variants.map((v) => {
-                                const vProd = v.linkedProductId
-                                  ? products.find((p) => p.id === v.linkedProductId)
+                              {orderOptions.map((opt) => {
+                                const optVar = opt.isMain ? undefined : opt.variant;
+                                const vProd = optVar?.linkedProductId
+                                  ? products.find((p) => p.id === optVar.linkedProductId)
                                   : m.linkedProductId
                                   ? products.find((p) => p.id === m.linkedProductId)
                                   : undefined;
@@ -1502,8 +1552,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                                   (vProd.quantity || 0) <= 0
                                 );
                                 return (
-                                  <option key={v.name} value={v.name}>
-                                    {v.name} ({formatCurrency(v.price, currency)}){isVOutOfStock ? ' · Out of Stock' : ''}
+                                  <option key={opt.key} value={opt.key}>
+                                    {opt.label} ({formatCurrency(opt.price, currency)}){isVOutOfStock ? ' · Out of Stock' : ''}
                                   </option>
                                 );
                               })}
@@ -1518,25 +1568,27 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                               : m.linkedProductId
                               ? products.find((p) => p.id === m.linkedProductId)
                               : undefined;
-                            const isOutOfStock = Boolean(
+                            const isSelectedOutOfStock = Boolean(
                               activeProd &&
                               !activeProd.allowNegativeStock &&
                               !allowNegativeInventory &&
                               (activeProd.quantity || 0) <= 0
                             );
+                            const disableAddBtn =
+                              orderOptions.length > 1 ? allOptionsOutOfStock : isSelectedOutOfStock;
                             return (
                               <button
                                 type="button"
-                                disabled={isOutOfStock}
+                                disabled={disableAddBtn}
                                 onClick={() => addMenuItemLine(m)}
                                 className={`min-h-[36px] px-3 py-1.5 rounded-lg text-white text-xs font-bold flex items-center gap-1 transition ${
-                                  isOutOfStock
+                                  disableAddBtn
                                     ? 'bg-slate-300 dark:bg-slate-700 cursor-not-allowed opacity-60'
                                     : 'bg-[#0E6A33] hover:bg-[#0B5529] cursor-pointer'
                                 }`}
                               >
                                 <Plus className="w-3.5 h-3.5" />
-                                <span>{isOutOfStock ? 'Sold Out' : 'Add'}</span>
+                                <span>{disableAddBtn ? 'Sold Out' : 'Add'}</span>
                               </button>
                             );
                           })()}
@@ -2128,6 +2180,98 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           }
         }}
       />
+
+      {/* Portion / Variant Option Picker Modal when Worker clicks Add */}
+      {variantPickerMenuItem && (
+        <div
+          className="fixed inset-0 z-[9998] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs"
+          onClick={() => setVariantPickerMenuItem(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h4 className="text-sm font-black text-slate-900 dark:text-white truncate">
+                  {variantPickerMenuItem.name}
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Select portion or size to add to order
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVariantPickerMenuItem(null)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Close options"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 space-y-2">
+              {getMenuOrderOptions({
+                mainPrice: Number(variantPickerMenuItem.price) || 0,
+                variants: variantPickerMenuItem.variants,
+              }).map((opt) => {
+                const optVar = opt.isMain ? undefined : opt.variant;
+                const prodRef = optVar?.linkedProductId
+                  ? products.find((p) => p.id === optVar.linkedProductId)
+                  : variantPickerMenuItem.linkedProductId
+                  ? products.find((p) => p.id === variantPickerMenuItem.linkedProductId)
+                  : undefined;
+                const isOptOutOfStock = Boolean(
+                  prodRef &&
+                  !prodRef.allowNegativeStock &&
+                  !allowNegativeInventory &&
+                  (prodRef.quantity || 0) <= 0
+                );
+
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    disabled={isOptOutOfStock}
+                    onClick={() => {
+                      setSelectedVariantByMenu((prev) => ({
+                        ...prev,
+                        [variantPickerMenuItem.id]: opt.key,
+                      }));
+                      addMenuItemLine(variantPickerMenuItem, opt.key);
+                      setVariantPickerMenuItem(null);
+                    }}
+                    className={`w-full p-3 rounded-xl border flex items-center justify-between gap-3 text-left transition ${
+                      isOptOutOfStock
+                        ? 'bg-slate-100 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 opacity-60 cursor-not-allowed'
+                        : 'bg-slate-50 dark:bg-slate-800/70 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border-slate-200 dark:border-slate-700 hover:border-emerald-400 cursor-pointer'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                        {opt.label}
+                      </div>
+                      <div className="text-xs font-bold text-[#0E6A33] dark:text-emerald-400 tabular-nums mt-0.5">
+                        {formatCurrency(opt.price, currency)}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 shrink-0 ${
+                        isOptOutOfStock
+                          ? 'bg-slate-300 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                          : 'bg-[#0E6A33] text-white'
+                      }`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{isOptOutOfStock ? 'Sold Out' : `Add ${opt.label}`}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 

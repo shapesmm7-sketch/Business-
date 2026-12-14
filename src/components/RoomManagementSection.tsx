@@ -908,7 +908,11 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
                       )}
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div
+                      className={`grid gap-2 text-[11px] ${
+                        (rm.hourlyPrice || 0) > 0 ? 'grid-cols-3' : 'grid-cols-2'
+                      }`}
+                    >
                       <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
                         <div className="text-slate-400 font-semibold">Overnight</div>
                         <div className="font-black text-slate-900 dark:text-white tabular-nums">
@@ -923,6 +927,14 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
                           {formatCurrency(rm.shortStayPrice, currency)}
                         </div>
                       </div>
+                      {(rm.hourlyPrice || 0) > 0 && (
+                        <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                          <div className="text-slate-400 font-semibold">Hourly</div>
+                          <div className="font-black text-slate-900 dark:text-white tabular-nums">
+                            {formatCurrency(rm.hourlyPrice || 0, currency)}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {live.checkedInOrder && (
