@@ -186,6 +186,7 @@ import {
   getProductSellingPriceBounds,
   getProductStockValuation,
   getSellableUnits,
+  getStockBreakdownParts,
   getUnexpiredAvailableStockBase,
   getUnitCost,
   getUnitSellingPrice,
@@ -1045,8 +1046,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [quickPayDate, setQuickPayDate] = useState<string>(() => getLocalTodayIsoDate());
   const [quickPayNotes, setQuickPayNotes] = useState<string>('');
 
+  const [expandedProductIds, setExpandedProductIds] = useState<Record<string, boolean>>({});
+
   const toggleWorkerExpand = (id: string) => {
     setExpandedWorkerIds(prev => ({
+      ...prev,
+      [id]: !prev[id]
+    }));
+  };
+
+  const toggleProductExpand = (id: string) => {
+    setExpandedProductIds(prev => ({
       ...prev,
       [id]: !prev[id]
     }));
@@ -12001,12 +12011,37 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {currentCategory === 'products' && activeTab === 'stock' && isTabAllowedForActor('stock') && (
           <div className="space-y-2 animate-fadeIn pb-6">
-            <YearFilterBar
-              id="stock-year-filter"
-              selectedYear={stockYearFilter}
-              years={availableInventoryYears}
-              onChange={handleGlobalYearChange}
-            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <YearFilterBar
+                id="stock-year-filter"
+                selectedYear={stockYearFilter}
+                years={availableInventoryYears}
+                onChange={handleGlobalYearChange}
+              />
+
+              {products.length > 0 && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleExportReport('stock')}
+                    className="px-2.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1 shadow-xs transition bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-sky-700 dark:text-sky-300 border border-slate-200/80 dark:border-slate-800 cursor-pointer"
+                    title="Export Stock Report (PDF)"
+                  >
+                    <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                    <span>{t('export', business?.language)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveReportPhoto('stock')}
+                    className="px-2.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1 shadow-xs transition bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-sky-700 dark:text-sky-300 border border-slate-200/80 dark:border-slate-800 cursor-pointer"
+                    title="Save Stock Report as Image"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>{t('photo', business?.language)}</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             {/* Inline Add Product Form */}
             {showAddProductInline && (
@@ -12127,85 +12162,64 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
 
                 {/* Category Action Panel */}
-                <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 rounded-xl px-2.5 py-2.5 shadow-xs border border-sky-100 dark:border-slate-800">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowAddProductInline(!showAddProductInline);
-                        setShowProductCategoryForm(false);
-                      }}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition ${
-                        showAddProductInline
-                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200'
-                          : 'bg-sky-600 hover:bg-sky-700 text-white'
-                      }`}
-                    >
-                      {showAddProductInline ? (
-                        <>
-                          <X className="w-3.5 h-3.5" /> {t('close', business?.language)}
-                        </>
-                      ) : (
-                        <>
-                          <Plus className="w-3.5 h-3.5" /> {t('add_product', business?.language)}
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReceivePickerSearch('');
-                        setShowReceivePickerModal(true);
-                      }}
-                      className="px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition bg-indigo-600 hover:bg-indigo-700 text-white"
-                      title="Receive stock / purchase batch into existing product"
-                    >
-                      <Truck className="w-3.5 h-3.5" />
-                      <span>Receive Stock</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowProductCategoryForm(!showProductCategoryForm);
-                        setShowAddProductInline(false);
-                      }}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition ${
-                        showProductCategoryForm
-                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200'
-                          : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                      }`}
-                    >
-                      {showProductCategoryForm ? (
-                        <>
-                          <X className="w-3.5 h-3.5" /> {t('close', business?.language)}
-                        </>
-                      ) : (
-                        <>
-                          <Tag className="w-3.5 h-3.5" /> {t('create_category', business?.language)}
-                        </>
-                      )}
-                    </button>
-                  </div>
-
+                <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 rounded-xl px-2.5 py-2.5 shadow-xs border border-sky-100 dark:border-slate-800">
                   <button
                     type="button"
-                    onClick={() => handleExportReport('stock')}
-                    className="px-2.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1 shadow-sm transition bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-700 dark:text-sky-300 border border-slate-200 dark:border-slate-700"
-                    title="Export Stock Report (PDF)"
+                    onClick={() => {
+                      setShowAddProductInline(!showAddProductInline);
+                      setShowProductCategoryForm(false);
+                    }}
+                    className={`flex-1 sm:flex-initial min-w-0 justify-center px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition cursor-pointer ${
+                      showAddProductInline
+                        ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200'
+                        : 'bg-sky-600 hover:bg-sky-700 text-white'
+                    }`}
                   >
-                    <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                    <span>{t('export', business?.language)}</span>
+                    {showAddProductInline ? (
+                      <>
+                        <X className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{t('close', business?.language)}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{t('add_product', business?.language)}</span>
+                      </>
+                    )}
                   </button>
+
                   <button
                     type="button"
-                    onClick={() => handleSaveReportPhoto('stock')}
-                    className="px-2.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1 shadow-sm transition bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-700 dark:text-sky-300 border border-slate-200 dark:border-slate-700"
-                    title="Save Stock Report as Image"
+                    onClick={() => {
+                      setReceivePickerSearch('');
+                      setShowReceivePickerModal(true);
+                    }}
+                    className="flex-1 sm:flex-initial min-w-0 justify-center px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                    title="Receive stock / purchase batch into existing product"
                   >
-                    <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>{t('photo', business?.language)}</span>
+                    <Truck className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Receive Stock</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowProductCategoryForm(!showProductCategoryForm);
+                      setShowAddProductInline(false);
+                    }}
+                    className={`flex-1 sm:flex-initial min-w-0 justify-center px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition cursor-pointer ${
+                      showProductCategoryForm
+                        ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    }`}
+                  >
+                    {showProductCategoryForm ? (
+                      <>
+                        <X className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{t('close', business?.language)}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Tag className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{t('create_category', business?.language)}</span>
+                      </>
+                    )}
                   </button>
                 </div>
 
@@ -12528,15 +12542,51 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   /* ========================================================== */
                   <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                     {filteredProducts.map((prod, index) => {
-                      const isOutOfStock = prod.quantity === 0;
                       const isLowStock = isProductLowStock(prod);
                       const catObj = productCategories.find((c) => c.id === prod.categoryId);
+                      const isExpanded = !!expandedProductIds[prod.id];
+                      const isMulti = isMultiUnitProduct(prod);
+                      const descUnits = isMulti
+                        ? [...getSellableUnits(prod)].sort((a, b) => b.conversionToBase - a.conversionToBase)
+                        : [];
+                      const topUnit = descUnits[0];
+                      const mainUnitPrice = isMulti && topUnit ? getUnitSellingPrice(prod, topUnit) : prod.sellingPrice;
+                      const mainUnitName = isMulti && topUnit ? topUnit.unitName : getProductBaseUnit(prod);
+                      const breakdownParts = isMulti ? getStockBreakdownParts(prod) : [];
+                      const shortStockLabel =
+                        prod.quantity <= 0
+                          ? 'Out of Stock'
+                          : isMulti && breakdownParts.length > 0
+                          ? `${formatQtyNumber(breakdownParts[0].quantity)} ${pluralizeUnitName(breakdownParts[0].unitName, breakdownParts[0].quantity)}${breakdownParts.length > 1 ? '+' : ''}`
+                          : formatBaseStock(prod);
+                      const adj = productAdjustmentMap.get(prod.id);
+                      const isAdjustmentFilter =
+                        stockFilter === 'damaged' || stockFilter === 'lost' || stockFilter === 'returned';
+                      const activeAdjustmentBadge =
+                        stockFilter === 'damaged' && adj?.hasDamaged
+                          ? { label: `Damaged: ${formatQtyNumber(adj.damagedQty)}`, cls: 'bg-orange-500/95 text-white', pillCls: 'bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300' }
+                          : stockFilter === 'lost' && adj?.hasLost
+                          ? { label: `Lost: ${formatQtyNumber(adj.lostQty)}`, cls: 'bg-slate-700/95 text-white', pillCls: 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300' }
+                          : stockFilter === 'returned' && adj?.hasReturned
+                          ? { label: `Returned: ${formatQtyNumber(adj.returnedQty)}`, cls: 'bg-indigo-600/95 text-white', pillCls: 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300' }
+                          : null;
 
                       return (
                         <React.Fragment key={prod.id}>
                           <div className="bg-white dark:bg-slate-900 rounded-2xl overflow-hidden shadow-xs border border-sky-100 dark:border-slate-800 flex flex-col hover:border-sky-300 transition group">
                             {/* Card Image Header with Overlaid Badges */}
-                            <div className="relative aspect-[4/3] bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => toggleProductExpand(prod.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  toggleProductExpand(prod.id);
+                                }
+                              }}
+                              className="relative aspect-[4/3] bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-pointer"
+                            >
                               {prod.image && !brokenImageKeys[`${prod.id}::${prod.image}`] ? (
                                 <img
                                   src={prod.image}
@@ -12547,13 +12597,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               ) : (
                                 <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-sky-50 to-slate-100 dark:from-slate-800 dark:to-slate-900 text-sky-600 dark:text-sky-400 p-2 overflow-hidden">
                                   <Package className="w-8 h-8 opacity-40 mb-1" />
-                                  <span className="text-[9px] font-mono font-bold text-slate-400 truncate max-w-full px-1">#{prod.itemId.length > 8 ? `...${prod.itemId.slice(-6)}` : prod.itemId}</span>
+                                  {!isAdjustmentFilter && (
+                                    <span className="text-[9px] font-mono font-bold text-slate-400 truncate max-w-full px-1">#{prod.itemId.length > 8 ? `...${prod.itemId.slice(-6)}` : prod.itemId}</span>
+                                  )}
                                 </div>
                               )}
 
-                              {/* Overlaid Badges */}
                               {/* Top-Left: Category badge */}
-                              {catObj && (
+                              {!isAdjustmentFilter && catObj && (
                                 <div className="absolute top-2 left-2 z-10">
                                   <span
                                     className="text-[9px] font-black px-2 py-0.5 rounded-md text-white shadow-xs drop-shadow-xs"
@@ -12564,10 +12615,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 </div>
                               )}
 
-                                {/* Bottom-Left: Stock Status Indicator */}
-                                <div className="absolute bottom-2 left-2 right-2 z-10">
+                              {/* Bottom-Left: Short Stock Status Indicator (or Damaged/Lost/Returned count) */}
+                              <div className="absolute bottom-2 left-2 right-2 z-10">
+                                {isAdjustmentFilter && activeAdjustmentBadge ? (
+                                  <span className={`text-[9.5px] font-extrabold px-2 py-0.5 rounded-xl shadow-xs backdrop-blur-xs inline-flex items-center gap-1 max-w-full leading-tight ${activeAdjustmentBadge.cls}`}>
+                                    <span className="truncate">{activeAdjustmentBadge.label}</span>
+                                  </span>
+                                ) : (
                                   <span
-                                    className={`text-[9.5px] font-extrabold px-2 py-0.5 rounded-xl shadow-xs backdrop-blur-xs inline-flex items-start gap-1 max-w-full leading-tight ${
+                                    className={`text-[9.5px] font-extrabold px-2 py-0.5 rounded-xl shadow-xs backdrop-blur-xs inline-flex items-center gap-1 max-w-full leading-tight ${
                                       prod.quantity <= 0
                                         ? 'bg-rose-500/90 text-white'
                                         : isLowStock
@@ -12575,42 +12631,70 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                         : 'bg-emerald-600/90 text-white'
                                     }`}
                                   >
-                                    <span className="text-[8px] shrink-0 mt-0.5">
+                                    <span className="text-[8px] shrink-0">
                                       {prod.quantity <= 0 ? '🔴' : isLowStock ? '🟠' : '🟢'}
                                     </span>
-                                    <span className="break-words">
-                                      {prod.quantity === 0
-                                        ? 'Out of Stock'
-                                        : formatInventoryStockLabel(prod, stockDisplayMode)}
-                                    </span>
+                                    <span className="truncate">{shortStockLabel}</span>
                                   </span>
-                                </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Card Content: Main Words Only + More Info Toggle */}
+                            <div className="p-2.5 flex-1 flex flex-col justify-between space-y-2">
+                              <div>
+                                {!isAdjustmentFilter && (
+                                  <div className="text-[9px] text-slate-400 font-mono font-bold mb-0.5">
+                                    #{prod.itemId}
+                                  </div>
+                                )}
+                                <h4 className="font-extrabold text-xs sm:text-[13px] text-slate-900 dark:text-white line-clamp-2 leading-tight">
+                                  {prod.name}
+                                </h4>
+                                {isAdjustmentFilter && activeAdjustmentBadge ? (
+                                  <div className="mt-1">
+                                    <span className={`inline-block text-[10px] font-extrabold px-2 py-0.5 rounded-lg ${activeAdjustmentBadge.pillCls}`}>
+                                      {activeAdjustmentBadge.label}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <div className="font-mono font-black text-xs text-sky-600 dark:text-sky-400 mt-1 truncate">
+                                    {currency} {mainUnitPrice.toLocaleString()}{' '}
+                                    <span className="text-[9px] font-sans text-slate-400 font-semibold">/ {mainUnitName}</span>
+                                  </div>
+                                )}
                               </div>
 
-                              {/* Card Content */}
-                              <div className="p-2.5 flex-1 flex flex-col justify-between space-y-2">
-                                <div>
-                                  <div className="flex items-center gap-1 text-[9px] text-slate-400 font-mono font-bold mb-0.5">
-                                    <span>#{prod.itemId}</span>
-                                    {isMultiUnitProduct(prod) && (
-                                      <span className="px-1 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-sans">
+                              <button
+                                type="button"
+                                onClick={() => toggleProductExpand(prod.id)}
+                                className="w-full py-1.5 px-2.5 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 text-[11px] font-bold flex items-center justify-center gap-1 transition border border-slate-200/70 dark:border-slate-700/70 cursor-pointer"
+                              >
+                                <Info className="w-3 h-3 text-sky-500" />
+                                <span>{isExpanded ? 'Hide Info' : 'More Info'}</span>
+                                {isExpanded ? (
+                                  <ChevronUp className="w-3 h-3 text-slate-400" />
+                                ) : (
+                                  <ChevronDown className="w-3 h-3 text-slate-400" />
+                                )}
+                              </button>
+
+                              {isExpanded && (
+                                <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 animate-fadeIn">
+                                  {/* Tags, Batches & Adjustments */}
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    {isMulti && (
+                                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold">
                                         Multi-Unit
                                       </span>
                                     )}
-                                  </div>
-                                  <h4 className="font-extrabold text-xs sm:text-[13px] text-slate-900 dark:text-white line-clamp-2 leading-tight">
-                                    {prod.name}
-                                  </h4>
-
-                                  {/* Size & Color tags + Batch Status */}
-                                  <div className="flex items-center gap-1 flex-wrap mt-1">
                                     {prod.sizes && prod.sizes.length > 0 && (
-                                      <span className="text-[9px] px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 truncate max-w-[80px]">
+                                      <span className="text-[9px] px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
                                         {prod.sizes.join(', ')}
                                       </span>
                                     )}
                                     {prod.color && (
-                                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 font-bold truncate max-w-[70px]">
+                                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 font-bold">
                                         {prod.color}
                                       </span>
                                     )}
@@ -12636,7 +12720,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                             setEditingBatchId(null);
                                             setBatchesModalProductId(prod.id);
                                           }}
-                                          className={`text-[9px] px-1.5 py-0.2 rounded font-extrabold inline-flex items-center gap-1 ${badgeCls}`}
+                                          className={`text-[9px] px-1.5 py-0.5 rounded font-extrabold inline-flex items-center gap-1 ${badgeCls}`}
                                         >
                                           <Layers className="w-2.5 h-2.5" />
                                           <span>
@@ -12652,17 +12736,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                       return (
                                         <>
                                           {adj.hasDamaged && (
-                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 font-extrabold">
+                                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 font-extrabold">
                                               Damaged: {formatQtyNumber(adj.damagedQty)}
                                             </span>
                                           )}
                                           {adj.hasLost && (
-                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-extrabold">
+                                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-extrabold">
                                               Lost: {formatQtyNumber(adj.lostQty)}
                                             </span>
                                           )}
                                           {adj.hasReturned && (
-                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-extrabold">
+                                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-extrabold">
                                               Returned: {formatQtyNumber(adj.returnedQty)}
                                             </span>
                                           )}
@@ -12670,434 +12754,505 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                       );
                                     })()}
                                   </div>
-                                </div>
 
-                                {/* Price Section */}
-                                <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80 space-y-1">
-                                  {isMultiUnitProduct(prod) ? (
-                                    (() => {
-                                      const descUnits = [...getSellableUnits(prod)].sort(
-                                        (a, b) => b.conversionToBase - a.conversionToBase
-                                      );
-                                      const topUnit = descUnits[0];
-                                      const topCost = topUnit ? getUnitCost(prod, topUnit) : getCostPerBaseUnit(prod);
-                                      return (
-                                        <>
-                                          <div className="space-y-0.5">
-                                            {descUnits.map((u, idx) => {
-                                              const uSell = getUnitSellingPrice(prod, u);
-                                              const uCost = getUnitCost(prod, u);
-                                              const uProfit = roundCurrency(uSell - uCost);
-                                              return (
-                                                <div
-                                                  key={u.id}
-                                                  className={`flex items-center justify-between gap-1 text-[10px] leading-tight ${
-                                                    idx === 0
-                                                      ? 'font-black text-sky-600 dark:text-sky-400'
-                                                      : 'font-bold text-slate-700 dark:text-slate-200'
-                                                  }`}
-                                                >
-                                                  <span className="truncate">{u.unitName}</span>
-                                                  <span className="font-mono shrink-0">
-                                                    {currency} {uSell.toLocaleString()}
-                                                    {uCost > 0 && (
-                                                      <span
-                                                        className={`ml-1 font-sans text-[8.5px] ${
-                                                          uProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
-                                                        }`}
-                                                      >
-                                                        ({uProfit >= 0 ? '+' : ''}{uProfit.toLocaleString()})
-                                                      </span>
-                                                    )}
-                                                  </span>
-                                                </div>
-                                              );
-                                            })}
-                                          </div>
-                                          <div className="flex items-center justify-between text-[9px] text-slate-400 pt-0.5">
-                                            <span>Cost / {topUnit?.unitName || normalizeProductUnits(prod).purchaseUnit}:</span>
-                                            <span className="font-mono font-semibold">{currency} {topCost.toLocaleString()}</span>
-                                          </div>
-                                        </>
-                                      );
-                                    })()
-                                  ) : (
-                                    <>
-                                      <div className="font-mono font-black text-xs sm:text-sm text-sky-600 dark:text-sky-400 truncate">
-                                        {currency} {prod.sellingPrice.toLocaleString()} <span className="text-[9px] font-sans text-slate-400">/ {getProductBaseUnit(prod)}</span>
-                                      </div>
-                                      <div className="flex items-center justify-between text-[9px] text-slate-400">
-                                        <span>Cost: {getCostPerBaseUnit(prod).toLocaleString()}</span>
+                                  {isMulti && prod.quantity > 0 && (
+                                    <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/40 rounded-lg px-2 py-1 leading-snug">
+                                      {formatInventoryStockLabel(prod, stockDisplayMode)}
+                                    </div>
+                                  )}
+
+                                  {/* Full Unit Pricing & Cost Breakdown */}
+                                  <div className="space-y-1">
+                                    {isMulti ? (
+                                      (() => {
+                                        const topCost = topUnit ? getUnitCost(prod, topUnit) : getCostPerBaseUnit(prod);
+                                        return (
+                                          <>
+                                            <div className="space-y-0.5">
+                                              {descUnits.map((u, idx) => {
+                                                const uSell = getUnitSellingPrice(prod, u);
+                                                const uCost = getUnitCost(prod, u);
+                                                const uProfit = roundCurrency(uSell - uCost);
+                                                return (
+                                                  <div
+                                                    key={u.id}
+                                                    className={`flex items-center justify-between gap-1 text-[10px] leading-tight ${
+                                                      idx === 0
+                                                        ? 'font-black text-sky-600 dark:text-sky-400'
+                                                        : 'font-bold text-slate-700 dark:text-slate-200'
+                                                    }`}
+                                                  >
+                                                    <span className="truncate">{u.unitName}</span>
+                                                    <span className="font-mono shrink-0">
+                                                      {currency} {uSell.toLocaleString()}
+                                                      {uCost > 0 && (
+                                                        <span
+                                                          className={`ml-1 font-sans text-[8.5px] ${
+                                                            uProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
+                                                          }`}
+                                                        >
+                                                          ({uProfit >= 0 ? '+' : ''}{uProfit.toLocaleString()})
+                                                        </span>
+                                                      )}
+                                                    </span>
+                                                  </div>
+                                                );
+                                              })}
+                                            </div>
+                                            <div className="flex items-center justify-between text-[9px] text-slate-400 pt-0.5">
+                                              <span>Cost / {topUnit?.unitName || normalizeProductUnits(prod).purchaseUnit}:</span>
+                                              <span className="font-mono font-semibold">{currency} {topCost.toLocaleString()}</span>
+                                            </div>
+                                          </>
+                                        );
+                                      })()
+                                    ) : (
+                                      <div className="flex items-center justify-between text-[9.5px] text-slate-400">
+                                        <span>Cost: {currency} {getCostPerBaseUnit(prod).toLocaleString()}</span>
                                         <span className="text-emerald-600 dark:text-emerald-400 font-bold">
                                           +{roundCurrency(prod.sellingPrice - getCostPerBaseUnit(prod)).toLocaleString()}
                                         </span>
                                       </div>
-                                    </>
-                                  )}
-                                </div>
-
-                                {/* Action Row */}
-                                <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1">
-                                  <div className="flex items-center gap-1 flex-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => openRestockModal(prod)}
-                                      className="flex-1 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 font-bold text-[10px] flex items-center justify-center gap-0.5"
-                                      title="Receive / Purchase Stock"
-                                    >
-                                      <Plus className="w-2.5 h-2.5" />
-                                      <span>Stock</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => openSellModal(prod)}
-                                      disabled={prod.quantity <= 0 && !allowNegativeInventory && !prod.allowNegativeStock}
-                                      className="flex-1 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] flex items-center justify-center gap-0.5 disabled:opacity-40"
-                                      title="Record Sale"
-                                    >
-                                      <Tag className="w-2.5 h-2.5" />
-                                      <span>Sell</span>
-                                    </button>
+                                    )}
                                   </div>
 
-                                  <div className="flex items-center gap-0.5 shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingBatchId(null);
-                                        setBatchesModalProductId(prod.id);
-                                      }}
-                                      className="p-1 text-slate-400 hover:text-indigo-600 transition rounded"
-                                      title="View & Manage Batches / Expiry"
-                                    >
-                                      <Layers className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => openAdjustModal(prod)}
-                                      className="p-1 text-slate-400 hover:text-amber-600 transition rounded"
-                                      title="Return, Damage or Adjust Stock"
-                                    >
-                                      <SlidersHorizontal className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => startEditProduct(prod)}
-                                      className="p-1 text-slate-400 hover:text-sky-600 transition rounded"
-                                      title="Edit Product"
-                                    >
-                                      <Edit3 className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteProduct(prod.id, prod.name)}
-                                      className="p-1 text-slate-400 hover:text-rose-500 transition rounded"
-                                      title="Delete Product"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                    </button>
+                                  {/* Action Row */}
+                                  <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1">
+                                    <div className="flex items-center gap-1 flex-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => openRestockModal(prod)}
+                                        className="flex-1 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 font-bold text-[10px] flex items-center justify-center gap-0.5"
+                                        title="Receive / Purchase Stock"
+                                      >
+                                        <Plus className="w-2.5 h-2.5" />
+                                        <span>Stock</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openSellModal(prod)}
+                                        disabled={prod.quantity <= 0 && !allowNegativeInventory && !prod.allowNegativeStock}
+                                        className="flex-1 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] flex items-center justify-center gap-0.5 disabled:opacity-40"
+                                        title="Record Sale"
+                                      >
+                                        <Tag className="w-2.5 h-2.5" />
+                                        <span>Sell</span>
+                                      </button>
+                                    </div>
+
+                                    <div className="flex items-center gap-0.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingBatchId(null);
+                                          setBatchesModalProductId(prod.id);
+                                        }}
+                                        className="p-1 text-slate-400 hover:text-indigo-600 transition rounded"
+                                        title="View & Manage Batches / Expiry"
+                                      >
+                                        <Layers className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openAdjustModal(prod)}
+                                        className="p-1 text-slate-400 hover:text-amber-600 transition rounded"
+                                        title="Return, Damage or Adjust Stock"
+                                      >
+                                        <SlidersHorizontal className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => startEditProduct(prod)}
+                                        className="p-1 text-slate-400 hover:text-sky-600 transition rounded"
+                                        title="Edit Product"
+                                      >
+                                        <Edit3 className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteProduct(prod.id, prod.name)}
+                                        className="p-1 text-slate-400 hover:text-rose-500 transition rounded"
+                                        title="Delete Product"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
                                   </div>
                                 </div>
-                              </div>
+                              )}
                             </div>
+                          </div>
 
-                            {(index + 1) % 6 === 0 && (
-                              <div key={`inline-admob-grid-${prod.id}`} className="col-span-2 py-1">
-                                <AdMobNativeAd
-                                  context="inventory"
-                                  variant="in-feed"
-                                  unitId={ADMOB_UNITS.NATIVE_ADVANCED}
-                                />
-                              </div>
-                            )}
-                          </React.Fragment>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    /* ========================================================== */
-                    /* LIST VIEW (Existing detailed compact layout)               */
-                    /* ========================================================== */
-                    <div className="space-y-1.5">
-                      {filteredProducts.map((prod, index) => {
-                        const isOutOfStock = prod.quantity === 0;
-                        const isLowStock = isProductLowStock(prod);
-                        const catObj = productCategories.find((c) => c.id === prod.categoryId);
+                          {(index + 1) % 6 === 0 && (
+                            <div key={`inline-admob-grid-${prod.id}`} className="col-span-2 py-1">
+                              <AdMobNativeAd
+                                context="inventory"
+                                variant="in-feed"
+                                unitId={ADMOB_UNITS.NATIVE_ADVANCED}
+                              />
+                            </div>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  /* ========================================================== */
+                  /* LIST VIEW (Clean summary row + expandable More Info)       */
+                  /* ========================================================== */
+                  <div className="space-y-2">
+                    {filteredProducts.map((prod, index) => {
+                      const isLowStock = isProductLowStock(prod);
+                      const catObj = productCategories.find((c) => c.id === prod.categoryId);
+                      const isExpanded = !!expandedProductIds[prod.id];
+                      const isMulti = isMultiUnitProduct(prod);
+                      const descUnits = isMulti
+                        ? [...getSellableUnits(prod)].sort((a, b) => b.conversionToBase - a.conversionToBase)
+                        : [];
+                      const topUnit = descUnits[0];
+                      const mainUnitPrice = isMulti && topUnit ? getUnitSellingPrice(prod, topUnit) : prod.sellingPrice;
+                      const mainUnitName = isMulti && topUnit ? topUnit.unitName : getProductBaseUnit(prod);
+                      const breakdownParts = isMulti ? getStockBreakdownParts(prod) : [];
+                      const shortStockLabel =
+                        prod.quantity <= 0
+                          ? 'Out'
+                          : isMulti && breakdownParts.length > 0
+                          ? `${formatQtyNumber(breakdownParts[0].quantity)} ${pluralizeUnitName(breakdownParts[0].unitName, breakdownParts[0].quantity)}${breakdownParts.length > 1 ? '+' : ''}`
+                          : formatBaseStock(prod);
+                      const adj = productAdjustmentMap.get(prod.id);
+                      const isAdjustmentFilter =
+                        stockFilter === 'damaged' || stockFilter === 'lost' || stockFilter === 'returned';
 
-                        return (
-                          <React.Fragment key={prod.id}>
-                            <div
-                              className="bg-white dark:bg-slate-900 rounded-xl px-2.5 py-2 shadow-xs border border-sky-100 dark:border-slate-800 transition hover:border-sky-300"
-                            >
-                            {/* Top Row: Thumbnail + Item info + Stock Badge */}
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                      return (
+                        <React.Fragment key={prod.id}>
+                          <div className="bg-white dark:bg-slate-900 rounded-2xl px-3 py-2.5 shadow-xs border border-sky-100 dark:border-slate-800 transition hover:border-sky-300 space-y-2">
+                            {/* Collapsed Main Row: Thumbnail, Name, Price/Stock (or Adjustment Qty) & More Info Toggle */}
+                            <div className="flex items-center justify-between gap-2.5">
+                              <div
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => toggleProductExpand(prod.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    toggleProductExpand(prod.id);
+                                  }
+                                }}
+                                className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer text-left"
+                              >
                                 {prod.image && !brokenImageKeys[`${prod.id}::${prod.image}`] ? (
                                   <img
                                     src={prod.image}
                                     alt={prod.name}
                                     onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))}
-                                    className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                    className="w-10 h-10 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                                   />
                                 ) : (
-                                  <div className="w-10 h-10 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-sky-600 dark:text-sky-400 font-mono font-extrabold text-[11px] shrink-0 overflow-hidden">
-                                    #{prod.itemId}
+                                  <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-sky-600 dark:text-sky-400 font-mono font-extrabold text-[11px] shrink-0 overflow-hidden">
+                                    #{prod.itemId.length > 4 ? prod.itemId.slice(-4) : prod.itemId}
                                   </div>
                                 )}
 
                                 <div className="min-w-0 flex-1">
-                                  {/* Row 1: #ID + Product Name + Size tags */}
-                                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                                    <span className="text-[9px] px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-mono font-bold shrink-0">
-                                      <span className="truncate max-w-full">#{prod.itemId.length > 6 ? prod.itemId.slice(-4) : prod.itemId}</span>
-                                    </span>
-                                    {catObj && (
-                                      <span
-                                        className="text-[9px] font-black px-1.5 py-0.2 rounded text-white shrink-0"
-                                        style={{ backgroundColor: catObj.color || '#64748b' }}
-                                      >
-                                        {catObj.name}
-                                      </span>
-                                    )}
-                                    <h4 className="font-bold text-xs text-slate-900 dark:text-white truncate">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <h4 className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
                                       {prod.name}
                                     </h4>
-                                    {isMultiUnitProduct(prod) && (
-                                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-extrabold shrink-0">
-                                        Multi-Unit
-                                      </span>
-                                    )}
-                                    {(() => {
-                                      const bSum = getProductBatchSummary(
-                                        prod,
-                                        appSettings.expiryWarningDays ?? 90,
-                                        appSettings.expiryCriticalDays ?? 30
-                                      );
-                                      if (bSum.totalBatches === 0) return null;
-                                      const badgeCls =
-                                        bSum.worstStatus === 'Expired'
-                                          ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300'
-                                          : bSum.worstStatus === 'Critical'
-                                          ? 'bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300'
-                                          : bSum.worstStatus === 'Expiring Soon'
-                                          ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300'
-                                          : 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300';
-                                      return (
-                                        <span className={`text-[9px] px-1.5 py-0.2 rounded font-extrabold shrink-0 ${badgeCls}`}>
-                                          {bSum.activeBatches || bSum.totalBatches} {bSum.activeBatches === 1 ? 'Batch' : 'Batches'}
-                                          {bSum.worstStatus && bSum.worstStatus !== 'No Expiry' ? ` • ${bSum.worstStatus}` : ''}
-                                        </span>
-                                      );
-                                    })()}
-                                    {prod.sizes && prod.sizes.length > 0 && (
-                                      <span className="text-[9px] text-slate-400 font-medium shrink-0 truncate max-w-[65px]">
-                                        ({prod.sizes.join(',')})
-                                      </span>
-                                    )}
-                                    {prod.color && (
-                                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 font-extrabold shrink-0">
-                                        Color: {prod.color}
-                                      </span>
-                                    )}
-                                    {(() => {
-                                      const adj = productAdjustmentMap.get(prod.id);
-                                      if (!adj) return null;
-                                      return (
-                                        <>
-                                          {adj.hasDamaged && (
-                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 font-extrabold shrink-0">
-                                              Damaged: {formatQtyNumber(adj.damagedQty)}
-                                            </span>
-                                          )}
-                                          {adj.hasLost && (
-                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-extrabold shrink-0">
-                                              Lost: {formatQtyNumber(adj.lostQty)}
-                                            </span>
-                                          )}
-                                          {adj.hasReturned && (
-                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-extrabold shrink-0">
-                                              Returned: {formatQtyNumber(adj.returnedQty)}
-                                            </span>
-                                          )}
-                                        </>
-                                      );
-                                    })()}
                                   </div>
 
-                                  {/* Row 2: Price details across all configured sections */}
-                                  {isMultiUnitProduct(prod) ? (
-                                    (() => {
-                                      const descUnits = [...getSellableUnits(prod)].sort(
-                                        (a, b) => b.conversionToBase - a.conversionToBase
-                                      );
-                                      const topUnit = descUnits[0];
-                                      const topCost = topUnit ? getUnitCost(prod, topUnit) : getCostPerBaseUnit(prod);
-                                      return (
-                                        <div className="flex items-center gap-1.5 text-[10px] mt-1 flex-wrap">
-                                          {descUnits.map((u, idx) => {
-                                            const uSell = getUnitSellingPrice(prod, u);
-                                            const uCost = getUnitCost(prod, u);
-                                            const uProfit = roundCurrency(uSell - uCost);
-                                            return (
-                                              <span
-                                                key={u.id}
-                                                className={`px-1.5 py-0.5 rounded-md font-mono font-bold border ${
-                                                  idx === 0
-                                                    ? 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300'
-                                                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                                                }`}
-                                              >
-                                                <span className="font-sans">{u.unitName}:</span> {currency} {uSell.toLocaleString()}
-                                                {uCost > 0 && (
-                                                  <span className={`ml-1 font-sans text-[9px] ${uProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
-                                                    ({uProfit >= 0 ? '+' : ''}{uProfit.toLocaleString()})
-                                                  </span>
-                                                )}
-                                              </span>
-                                            );
-                                          })}
-                                          <span className="text-slate-400 text-[9.5px]">
-                                            Cost/{topUnit?.unitName || normalizeProductUnits(prod).purchaseUnit}: {currency} {topCost.toLocaleString()}
-                                          </span>
-                                        </div>
-                                      );
-                                    })()
+                                  {isAdjustmentFilter ? (
+                                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[11px]">
+                                      {stockFilter === 'damaged' && adj?.hasDamaged && (
+                                        <span className="text-[10.5px] px-2 py-0.5 rounded-lg bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 font-extrabold">
+                                          Damaged: {formatQtyNumber(adj.damagedQty)}
+                                        </span>
+                                      )}
+                                      {stockFilter === 'lost' && adj?.hasLost && (
+                                        <span className="text-[10.5px] px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-extrabold">
+                                          Lost: {formatQtyNumber(adj.lostQty)}
+                                        </span>
+                                      )}
+                                      {stockFilter === 'returned' && adj?.hasReturned && (
+                                        <span className="text-[10.5px] px-2 py-0.5 rounded-lg bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-extrabold">
+                                          Returned: {formatQtyNumber(adj.returnedQty)}
+                                        </span>
+                                      )}
+                                    </div>
                                   ) : (
-                                    <div className="flex items-center gap-2 text-[10.5px] mt-0.5 flex-wrap">
-                                      <span className="font-extrabold text-sky-600 dark:text-sky-400 font-mono">
-                                        {currency} {prod.sellingPrice.toLocaleString()} / {getProductBaseUnit(prod)}
+                                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[11px]">
+                                      <span className="font-extrabold text-sky-600 dark:text-sky-400 font-mono tabular-nums">
+                                        {currency} {mainUnitPrice.toLocaleString()}
                                       </span>
-                                      <span className="text-slate-400 text-[9.5px]">
-                                        Cost: {getCostPerBaseUnit(prod).toLocaleString()}
-                                      </span>
-                                      <span className="font-semibold text-emerald-600 dark:text-emerald-400 text-[9.5px]">
-                                        +{roundCurrency(prod.sellingPrice - getCostPerBaseUnit(prod)).toLocaleString()}
+                                      <span
+                                        className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-lg inline-flex items-center gap-1 ${
+                                          prod.quantity <= 0
+                                            ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                                            : isLowStock
+                                            ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                                            : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                        }`}
+                                      >
+                                        <span className="text-[8px]">
+                                          {prod.quantity <= 0 ? '🔴' : isLowStock ? '🟠' : '🟢'}
+                                        </span>
+                                        <span>{shortStockLabel}</span>
                                       </span>
                                     </div>
                                   )}
                                 </div>
                               </div>
 
-                              {/* Stock Status Badge */}
-                              <div className="shrink-0 flex flex-col items-end gap-1 max-w-[46%]">
-                                <span
-                                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-xl inline-flex items-start gap-1 text-right leading-tight ${
-                                    prod.quantity <= 0
-                                      ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
-                                      : isLowStock
-                                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                                      : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                                  }`}
-                                >
-                                  <span className="text-[8px] shrink-0 mt-0.5">
-                                    {prod.quantity <= 0 ? '🔴' : isLowStock ? '🟠' : '🟢'}
+                              <button
+                                type="button"
+                                onClick={() => toggleProductExpand(prod.id)}
+                                className="py-1.5 px-2.5 sm:px-3 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 text-xs font-bold flex items-center gap-1 transition border border-slate-200/70 dark:border-slate-700/70 shrink-0 cursor-pointer"
+                              >
+                                <Info className="w-3.5 h-3.5 text-sky-500" />
+                                <span>{isExpanded ? 'Hide Info' : 'More Info'}</span>
+                                {isExpanded ? (
+                                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                                )}
+                              </button>
+                            </div>
+
+                            {/* Expanded Details Section */}
+                            {isExpanded && (
+                              <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800/80 animate-fadeIn">
+                                {/* Metadata Badges */}
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-mono font-bold">
+                                    ID #{prod.itemId}
                                   </span>
-                                  <span className="break-words">{prod.quantity === 0 ? 'Out' : formatInventoryStockLabel(prod, stockDisplayMode)}</span>
-                                </span>
-                              </div>
-                            </div>
+                                  {catObj && (
+                                    <span
+                                      className="text-[9.5px] font-black px-2 py-0.5 rounded text-white"
+                                      style={{ backgroundColor: catObj.color || '#64748b' }}
+                                    >
+                                      {catObj.name}
+                                    </span>
+                                  )}
+                                  {isMulti && (
+                                    <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-extrabold">
+                                      Multi-Unit
+                                    </span>
+                                  )}
+                                  {(() => {
+                                    const bSum = getProductBatchSummary(
+                                      prod,
+                                      appSettings.expiryWarningDays ?? 90,
+                                      appSettings.expiryCriticalDays ?? 30
+                                    );
+                                    if (bSum.totalBatches === 0) return null;
+                                    const badgeCls =
+                                      bSum.worstStatus === 'Expired'
+                                        ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300'
+                                        : bSum.worstStatus === 'Critical'
+                                        ? 'bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300'
+                                        : bSum.worstStatus === 'Expiring Soon'
+                                        ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300'
+                                        : 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300';
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingBatchId(null);
+                                          setBatchesModalProductId(prod.id);
+                                        }}
+                                        className={`text-[9.5px] px-1.5 py-0.5 rounded font-extrabold inline-flex items-center gap-1 cursor-pointer ${badgeCls}`}
+                                      >
+                                        <Layers className="w-2.5 h-2.5" />
+                                        <span>
+                                          {bSum.activeBatches || bSum.totalBatches} {bSum.activeBatches === 1 ? 'Batch' : 'Batches'}
+                                          {bSum.worstStatus && bSum.worstStatus !== 'No Expiry' ? ` • ${bSum.worstStatus}` : ''}
+                                        </span>
+                                      </button>
+                                    );
+                                  })()}
+                                  {prod.sizes && prod.sizes.length > 0 && (
+                                    <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-medium">
+                                      Sizes: {prod.sizes.join(', ')}
+                                    </span>
+                                  )}
+                                  {prod.color && (
+                                    <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 font-extrabold">
+                                      Color: {prod.color}
+                                    </span>
+                                  )}
+                                  {adj?.hasDamaged && (
+                                    <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 font-extrabold">
+                                      Damaged: {formatQtyNumber(adj.damagedQty)}
+                                    </span>
+                                  )}
+                                  {adj?.hasLost && (
+                                    <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-extrabold">
+                                      Lost: {formatQtyNumber(adj.lostQty)}
+                                    </span>
+                                  )}
+                                  {adj?.hasReturned && (
+                                    <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-extrabold">
+                                      Returned: {formatQtyNumber(adj.returnedQty)}
+                                    </span>
+                                  )}
+                                </div>
 
-                            {/* Bottom Row: Quick Actions Bar */}
-                            <div className="flex items-center justify-between pt-1.5 mt-1.5 border-t border-slate-100 dark:border-slate-800/80">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <button
-                                  type="button"
-                                  onClick={() => openRestockModal(prod)}
-                                  className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 font-bold transition flex items-center gap-1 text-[10px]"
-                                >
-                                  <Plus className="w-2.5 h-2.5" />
-                                  <span>Restock</span>
-                                </button>
+                                {/* Full Stock Quantity Details */}
+                                <div className="p-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/60 dark:border-emerald-900/50 text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+                                  Available Stock:{' '}
+                                  {prod.quantity === 0 ? 'Out of Stock' : formatInventoryStockLabel(prod, stockDisplayMode)}
+                                </div>
 
-                                <button
-                                  type="button"
-                                  onClick={() => openSellModal(prod)}
-                                  disabled={prod.quantity <= 0 && !allowNegativeInventory && !prod.allowNegativeStock}
-                                  className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-bold transition flex items-center gap-1 text-[10px] disabled:opacity-40"
-                                >
-                                  <Tag className="w-2.5 h-2.5" />
-                                  <span>Sell</span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingBatchId(null);
-                                    setBatchesModalProductId(prod.id);
-                                  }}
-                                  className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 font-bold transition flex items-center gap-1 text-[10px]"
-                                  title="View & Manage Batches"
-                                >
-                                  <Layers className="w-2.5 h-2.5" />
-                                  <span>Batches</span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => openAdjustModal(prod)}
-                                  className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 font-bold transition flex items-center gap-1 text-[10px]"
-                                  title="Return, Damage or Adjust Stock"
-                                >
-                                  <SlidersHorizontal className="w-2.5 h-2.5" />
-                                  <span>Adjust</span>
-                                </button>
-
-                                {/* Create Receipt or Invoice with this item */}
-                                {onCreateReceiptWithItem && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onCreateReceiptWithItem({ name: prod.name, unitPrice: prod.sellingPrice, quantity: 1 })}
-                                    className="p-1 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                                    title="Create receipt with this product"
-                                  >
-                                    <ReceiptIcon className="w-3 h-3" />
-                                  </button>
+                                {/* Detailed Unit Pricing & Cost Breakdown */}
+                                {isMulti ? (
+                                  (() => {
+                                    const topCost = topUnit ? getUnitCost(prod, topUnit) : getCostPerBaseUnit(prod);
+                                    return (
+                                      <div className="flex items-center gap-1.5 text-[10px] flex-wrap">
+                                        {descUnits.map((u, idx) => {
+                                          const uSell = getUnitSellingPrice(prod, u);
+                                          const uCost = getUnitCost(prod, u);
+                                          const uProfit = roundCurrency(uSell - uCost);
+                                          return (
+                                            <span
+                                              key={u.id}
+                                              className={`px-2 py-1 rounded-lg font-mono font-bold border ${
+                                                idx === 0
+                                                  ? 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300'
+                                                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                                              }`}
+                                            >
+                                              <span className="font-sans">{u.unitName}:</span> {currency} {uSell.toLocaleString()}
+                                              {uCost > 0 && (
+                                                <span className={`ml-1 font-sans text-[9px] ${uProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                                                  ({uProfit >= 0 ? '+' : ''}{uProfit.toLocaleString()})
+                                                </span>
+                                              )}
+                                            </span>
+                                          );
+                                        })}
+                                        <span className="text-slate-500 dark:text-slate-400 text-[10px] font-medium">
+                                          Cost/{topUnit?.unitName || normalizeProductUnits(prod).purchaseUnit}: {currency} {topCost.toLocaleString()}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()
+                                ) : (
+                                  <div className="flex items-center gap-3 text-[11px] flex-wrap">
+                                    <span className="font-extrabold text-sky-600 dark:text-sky-400 font-mono">
+                                      {currency} {prod.sellingPrice.toLocaleString()} / {mainUnitName}
+                                    </span>
+                                    <span className="text-slate-500 dark:text-slate-400 text-[10.5px]">
+                                      Cost: {currency} {getCostPerBaseUnit(prod).toLocaleString()}
+                                    </span>
+                                    <span className="font-semibold text-emerald-600 dark:text-emerald-400 text-[10.5px]">
+                                      Profit: +{roundCurrency(prod.sellingPrice - getCostPerBaseUnit(prod)).toLocaleString()}
+                                    </span>
+                                  </div>
                                 )}
 
-                                {onCreateInvoiceWithItem && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onCreateInvoiceWithItem({ name: prod.name, unitPrice: prod.sellingPrice, quantity: 1 })}
-                                    className="p-1 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                                    title="Create invoice with this product"
-                                  >
-                                    <FileText className="w-3 h-3" />
-                                  </button>
-                                )}
-                              </div>
+                                {/* Quick Actions Bar */}
+                                <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => openRestockModal(prod)}
+                                      className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 font-bold transition flex items-center gap-1 text-[10.5px] cursor-pointer"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      <span>Restock</span>
+                                    </button>
 
-                              <div className="flex items-center gap-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => startEditProduct(prod)}
-                                  className="p-1 text-slate-400 hover:text-sky-600 transition rounded"
-                                  title="Edit product"
-                                >
-                                  <Edit3 className="w-3 h-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteProduct(prod.id, prod.name)}
-                                  className="p-1 text-slate-400 hover:text-rose-500 transition rounded"
-                                  title="Delete product"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openSellModal(prod)}
+                                      disabled={prod.quantity <= 0 && !allowNegativeInventory && !prod.allowNegativeStock}
+                                      className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-bold transition flex items-center gap-1 text-[10.5px] disabled:opacity-40 cursor-pointer"
+                                    >
+                                      <Tag className="w-3 h-3" />
+                                      <span>Sell</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingBatchId(null);
+                                        setBatchesModalProductId(prod.id);
+                                      }}
+                                      className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 font-bold transition flex items-center gap-1 text-[10.5px] cursor-pointer"
+                                      title="View & Manage Batches"
+                                    >
+                                      <Layers className="w-3 h-3" />
+                                      <span>Batches</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => openAdjustModal(prod)}
+                                      className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 font-bold transition flex items-center gap-1 text-[10.5px] cursor-pointer"
+                                      title="Return, Damage or Adjust Stock"
+                                    >
+                                      <SlidersHorizontal className="w-3 h-3" />
+                                      <span>Adjust</span>
+                                    </button>
+
+                                    {onCreateReceiptWithItem && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onCreateReceiptWithItem({ name: prod.name, unitPrice: prod.sellingPrice, quantity: 1 })}
+                                        className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                                        title="Create receipt with this product"
+                                      >
+                                        <ReceiptIcon className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+
+                                    {onCreateInvoiceWithItem && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onCreateInvoiceWithItem({ name: prod.name, unitPrice: prod.sellingPrice, quantity: 1 })}
+                                        className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                                        title="Create invoice with this product"
+                                      >
+                                        <FileText className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditProduct(prod)}
+                                      className="p-1.5 text-slate-400 hover:text-sky-600 transition rounded-lg cursor-pointer"
+                                      title="Edit product"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteProduct(prod.id, prod.name)}
+                                      className="p-1.5 text-slate-400 hover:text-rose-500 transition rounded-lg cursor-pointer"
+                                      title="Delete product"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
                               </div>
-                            </div>
-                        </div>
-                        {(index + 1) % 6 === 0 && (
-                          <div key={`inline-admob-prod-${prod.id}`} className="py-1">
-                            <AdMobNativeAd
-                              context="inventory"
-                              variant="in-feed"
-                              unitId={ADMOB_UNITS.NATIVE_ADVANCED}
-                            />
+                            )}
                           </div>
-                        )}
-                      </React.Fragment>
-                    );
-                  })}
+                          {(index + 1) % 6 === 0 && (
+                            <div key={`inline-admob-prod-${prod.id}`} className="py-1">
+                              <AdMobNativeAd
+                                context="inventory"
+                                variant="in-feed"
+                                unitId={ADMOB_UNITS.NATIVE_ADVANCED}
+                              />
+                            </div>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -169,6 +169,7 @@ function buildLocalCatalogFallback(page: QRCodeHostedPage): {
       name: item.name,
       description: item.description,
       price: Number(item.price || 0),
+      priceLabel: item.priceLabel,
       variants: Array.isArray(item.variants)
         ? item.variants.filter((v) => v.isAvailable !== false)
         : undefined,
@@ -280,16 +281,25 @@ function buildLocalCatalogFallback(page: QRCodeHostedPage): {
 
   const services: PublicCustomerService[] = officialFacilities
     .filter((f) => f && f.isAvailable !== false && f.name)
-    .map((f) => ({
-      id: f.id,
-      name: f.name,
-      presetKey: f.presetKey,
-      pricingMethod: f.pricingMethod || 'per_person',
-      price: Number(f.price || 0),
-      additionalFees: Array.isArray(f.additionalFees) ? f.additionalFees : undefined,
-      description: f.description || undefined,
-      isAvailable: true,
-    }));
+    .map((f) => {
+      const facPhotos = Array.isArray(f.photos)
+        ? f.photos.map((p) => String(p || '').trim()).filter(Boolean)
+        : f.photoUrl
+        ? [String(f.photoUrl).trim()].filter(Boolean)
+        : [];
+      return {
+        id: f.id,
+        name: f.name,
+        presetKey: f.presetKey,
+        pricingMethod: f.pricingMethod || 'per_person',
+        price: Number(f.price || 0),
+        additionalFees: Array.isArray(f.additionalFees) ? f.additionalFees : undefined,
+        description: f.description || undefined,
+        photos: facPhotos,
+        photoUrl: facPhotos[0] || undefined,
+        isAvailable: true,
+      };
+    });
 
   return {
     menuCategories: Array.from(categorySet),
@@ -335,6 +345,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
   const [rooms, setRooms] = useState<PublicCustomerRoom[]>([]);
   const [services, setServices] = useState<PublicCustomerService[]>([]);
   const [roomPhotoIdxById, setRoomPhotoIdxById] = useState<Record<string, number>>({});
+  const [servicePhotoIdxById, setServicePhotoIdxById] = useState<Record<string, number>>({});
 
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -597,6 +608,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
   const handleAddToCart = (item: PublicCustomerMenuItem, explicitOptionKey?: string) => {
     const options = getMenuOrderOptions({
       mainPrice: getBaseDisplayPrice(item),
+      mainLabel: item.priceLabel,
       variants: item.variants,
     });
 
@@ -1143,6 +1155,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                   const mainPrice = getBaseDisplayPrice(item);
                   const orderOptions = getMenuOrderOptions({
                     mainPrice,
+                    mainLabel: item.priceLabel,
                     variants: item.variants,
                   });
                   const activeOptionKey =
@@ -1239,6 +1252,11 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                               <span className="text-sm sm:text-base font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
                                 {resolvedCurrency} {formatNumber(effectivePrice)}
                               </span>
+                              {orderOptions.length === 1 && item.priceLabel && (
+                                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                  ({item.priceLabel})
+                                </span>
+                              )}
                               {showPromo && (
                                 <span className="text-xs text-slate-400 line-through tabular-nums">
                                   {resolvedCurrency} {formatNumber(item.price)}
@@ -1449,11 +1467,59 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 {services.map((srv) => {
                   const rateUnit = String(srv.pricingMethod || 'per_person').replace(/_/g, ' ');
+                  const srvPhotos = Array.isArray(srv.photos) && srv.photos.length > 0
+                    ? srv.photos.filter(Boolean)
+                    : srv.photoUrl
+                    ? [srv.photoUrl]
+                    : [];
+                  const activeSrvIdx = Math.min(servicePhotoIdxById[srv.id] || 0, Math.max(0, srvPhotos.length - 1));
+                  const activeSrvPhoto = srvPhotos[activeSrvIdx];
                   return (
                     <div
                       key={srv.id}
-                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3 shadow-2xs"
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-2xs"
                     >
+                      {activeSrvPhoto ? (
+                        <div className="relative">
+                          <img
+                            src={activeSrvPhoto}
+                            alt={srv.name}
+                            className="w-full aspect-video object-cover bg-slate-100 dark:bg-slate-800"
+                            referrerPolicy="no-referrer"
+                          />
+                          {srvPhotos.length > 1 && (
+                            <div className="flex items-center gap-1.5 px-3 py-2 bg-slate-950/60 backdrop-blur-xs overflow-x-auto scrollbar-none">
+                              {srvPhotos.map((pUrl, pIdx) => (
+                                <button
+                                  key={`${srv.id}_p_${pIdx}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setServicePhotoIdxById((prev) => ({ ...prev, [srv.id]: pIdx }))
+                                  }
+                                  className={`w-10 h-10 rounded-lg overflow-hidden border-2 shrink-0 transition cursor-pointer ${
+                                    pIdx === activeSrvIdx
+                                      ? 'border-emerald-400 scale-105'
+                                      : 'border-white/30 opacity-75 hover:opacity-100'
+                                  }`}
+                                >
+                                  <img
+                                    src={pUrl}
+                                    alt={`${srv.name} photo ${pIdx + 1}`}
+                                    className="w-full h-full object-cover"
+                                    referrerPolicy="no-referrer"
+                                  />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="w-full h-24 bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
+                          <Sparkles className="w-8 h-8" />
+                        </div>
+                      )}
+
+                      <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                       <div className="space-y-1.5">
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
@@ -1495,6 +1561,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                         <Sparkles className="w-4 h-4" />
                         <span>Order / Request Service</span>
                       </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -1636,10 +1703,20 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                       <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
                         {ord.items.map((it) => (
                           <div key={it.id} className="flex items-center justify-between gap-2 text-xs sm:text-sm">
-                            <span className="text-slate-700 dark:text-slate-200">
-                              <span className="font-bold tabular-nums">{it.quantity}×</span> {it.itemName}
-                              {it.variant ? ` (${it.variant})` : ''}
-                            </span>
+                            <div className="flex items-center gap-2 min-w-0">
+                              {it.photoUrl && (
+                                <img
+                                  src={it.photoUrl}
+                                  alt={it.itemName}
+                                  className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                  referrerPolicy="no-referrer"
+                                />
+                              )}
+                              <span className="text-slate-700 dark:text-slate-200 truncate">
+                                <span className="font-bold tabular-nums">{it.quantity}×</span> {it.itemName}
+                                {it.variant ? ` (${it.variant})` : ''}
+                              </span>
+                            </div>
                             <span className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums shrink-0">
                               {ord.currency || resolvedCurrency} {formatNumber(it.subtotal)}
                             </span>
@@ -1713,7 +1790,11 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                       <div className="min-w-0">
                         <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
                           {line.item.name}
-                          {line.variant ? ` (${line.variant})` : ''}
+                          {line.variant
+                            ? ` (${line.variant})`
+                            : line.item.priceLabel
+                            ? ` (${line.item.priceLabel})`
+                            : ''}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                           {resolvedCurrency} {formatNumber(line.unitPrice)} each
@@ -2108,6 +2189,54 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
             </div>
 
             <form onSubmit={handleSubmitServiceBooking} className="p-5 space-y-4 overflow-y-auto flex-1">
+              {(() => {
+                const modalSrvPhotos =
+                  Array.isArray(bookingService.photos) && bookingService.photos.length > 0
+                    ? bookingService.photos.filter(Boolean)
+                    : bookingService.photoUrl
+                    ? [bookingService.photoUrl]
+                    : [];
+                if (modalSrvPhotos.length === 0) return null;
+                const activeIdx = Math.min(
+                  servicePhotoIdxById[bookingService.id] || 0,
+                  Math.max(0, modalSrvPhotos.length - 1)
+                );
+                return (
+                  <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800">
+                    <img
+                      src={modalSrvPhotos[activeIdx]}
+                      alt={bookingService.name}
+                      className="w-full aspect-video object-cover bg-slate-100 dark:bg-slate-800"
+                      referrerPolicy="no-referrer"
+                    />
+                    {modalSrvPhotos.length > 1 && (
+                      <div className="flex items-center gap-1.5 p-2 bg-slate-100 dark:bg-slate-800/80 overflow-x-auto">
+                        {modalSrvPhotos.map((pUrl, pIdx) => (
+                          <button
+                            key={`${bookingService.id}_modal_p_${pIdx}`}
+                            type="button"
+                            onClick={() =>
+                              setServicePhotoIdxById((prev) => ({ ...prev, [bookingService.id]: pIdx }))
+                            }
+                            className={`w-10 h-10 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer ${
+                              pIdx === activeIdx
+                                ? 'border-emerald-500'
+                                : 'border-transparent opacity-75 hover:opacity-100'
+                            }`}
+                          >
+                            <img
+                              src={pUrl}
+                              alt={`${bookingService.name} ${pIdx + 1}`}
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               <div className="flex items-center justify-between gap-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl p-3 border border-slate-200 dark:border-slate-800">
                 <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
                   Quantity ({String(bookingService.pricingMethod || 'per_person').replace(/^per_/, '').replace(/_/g, ' ')})
@@ -2312,6 +2441,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
             <div className="p-4 space-y-2.5">
               {getMenuOrderOptions({
                 mainPrice: getBaseDisplayPrice(variantPickerItem),
+                mainLabel: variantPickerItem.priceLabel,
                 variants: variantPickerItem.variants,
               }).map((opt) => {
                 const optVariantName = opt.isMain ? undefined : opt.variant?.name;

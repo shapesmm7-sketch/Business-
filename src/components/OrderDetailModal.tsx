@@ -889,24 +889,34 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {order.items.map((item) => (
                 <div key={item.id} className="px-3.5 py-2.5 flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-900 dark:text-white">
-                      <span className="tabular-nums">{item.quantity}</span>{' '}
-                      {item.unitName || 'x'} · {item.itemName}
-                      {item.variant ? ` (${item.variant})` : ''}
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                      {formatCurrency(item.unitPrice, currency)} per {item.unitName || 'unit'}
-                      {item.departmentName ? ` · ${item.departmentName}` : ''}
-                      {item.productId && item.baseUnitsDeducted
-                        ? ` · ${item.baseUnitsDeducted} base units`
-                        : ''}
-                    </div>
-                    {item.specialInstructions && (
-                      <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 mt-1">
-                        Prep Note: {item.specialInstructions}
-                      </div>
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {item.photoUrl && (
+                      <img
+                        src={item.photoUrl}
+                        alt={item.itemName}
+                        className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 mt-0.5"
+                        referrerPolicy="no-referrer"
+                      />
                     )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white">
+                        <span className="tabular-nums">{item.quantity}</span>{' '}
+                        {item.unitName || 'x'} · {item.itemName}
+                        {item.variant ? ` (${item.variant})` : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                        {formatCurrency(item.unitPrice, currency)} per {item.unitName || 'unit'}
+                        {item.departmentName ? ` · ${item.departmentName}` : ''}
+                        {item.productId && item.baseUnitsDeducted
+                          ? ` · ${item.baseUnitsDeducted} base units`
+                          : ''}
+                      </div>
+                      {item.specialInstructions && (
+                        <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 mt-1">
+                          Prep Note: {item.specialInstructions}
+                        </div>
+                      )}
+                    </div>
                   </div>
                   <div className="text-xs font-extrabold text-slate-900 dark:text-white tabular-nums shrink-0">
                     {formatCurrency(item.subtotal, currency)}

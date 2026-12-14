@@ -26,7 +26,7 @@ import {
   ClipboardList,
   Lock,
 } from 'lucide-react';
-import { BusinessProfile, RoomQrItem, QRCodeHostedPage } from '../types';
+import { BusinessProfile, HotelFacility, RoomQrItem, QRCodeHostedPage } from '../types';
 import { QRHostingService } from '../services/qrHostingService';
 import { saveFile, shareContent } from '../services/fileSaver';
 import { compressImageFile } from '../utils/imageCompressor';
@@ -37,6 +37,7 @@ import { CloudflareService } from '../services/cloudflareService';
 import { QrDeleteConfirmModal } from './QrDeleteConfirmModal';
 import { FlyerQrPosterModal } from './FlyerQrPosterModal';
 import { t, formatNumber } from '../utils/i18n';
+import { computeSharedRoomFacilityPhotoUsage } from '../utils/planEntitlements';
 
 interface RoomsQrSectionProps {
   business: BusinessProfile;
@@ -67,6 +68,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
   onOpenCustomerView,
 }) => {
   const [rooms, setRooms] = useState<RoomQrItem[]>(() => StorageService.getRoomsQrItems());
+  const [hotelFacilities, setHotelFacilities] = useState<HotelFacility[]>(() => StorageService.getHotelFacilities());
   const [selectedRoomId, setSelectedRoomId] = useState<string>(() => {
     const stored = StorageService.getRoomsQrItems();
     return stored.length > 0 ? 'all' : '';
@@ -201,6 +203,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
       const reconciled = StorageService.reconcileRoomsBidirectional();
       const fresh = reconciled.qrRooms;
       setRooms(fresh);
+      setHotelFacilities(StorageService.getHotelFacilities());
       const nextEmail = StorageService.getAuthenticatedEmail() || business.email || '';
       setOwnerEmail(nextEmail);
       setSelectedRoomId((prev) => {
@@ -213,6 +216,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
     window.addEventListener('brivu_data_refreshed', syncFromStorage);
     window.addEventListener('brivu_auth_changed', syncFromStorage);
     window.addEventListener('brivu_orders_changed', syncFromStorage);
+    window.addEventListener('brivu_facilities_changed', syncFromStorage);
     window.addEventListener('storage', syncFromStorage);
 
     const authEmail = StorageService.getAuthenticatedEmail();
@@ -230,6 +234,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
       window.removeEventListener('brivu_data_refreshed', syncFromStorage);
       window.removeEventListener('brivu_auth_changed', syncFromStorage);
       window.removeEventListener('brivu_orders_changed', syncFromStorage);
+      window.removeEventListener('brivu_facilities_changed', syncFromStorage);
       window.removeEventListener('storage', syncFromStorage);
     };
   }, []);
@@ -271,24 +276,21 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
   const maxRoomPhotos = entitlements.maxRoomPhotos;
   const maxPhotosPerRoom = entitlements.maxPhotosPerRoom;
 
-  const totalUsedRoomPhotos = useMemo(
-    () => rooms.reduce((sum, r) => sum + (Array.isArray(r.photos) ? r.photos.length : 0), 0),
-    [rooms]
-  );
-
-  const otherRoomsPhotosCount = useMemo(
+  const sharedPhotoQuota = useMemo(
     () =>
-      rooms.reduce(
-        (sum, r) =>
-          editingRoom && r.id === editingRoom.id
-            ? sum
-            : sum + (Array.isArray(r.photos) ? r.photos.length : 0),
-        0
-      ),
-    [rooms, editingRoom]
+      computeSharedRoomFacilityPhotoUsage({
+        maxTotalPhotos: maxRoomPhotos,
+        rooms,
+        facilities: hotelFacilities,
+        excludeRoomId: editingRoom?.id || null,
+        draftPhotosCount: formPhotos.length,
+      }),
+    [maxRoomPhotos, rooms, hotelFacilities, editingRoom?.id, formPhotos.length]
   );
-  const totalRoomPhotosWithDraft = otherRoomsPhotosCount + formPhotos.length;
-  const remainingTotalRoomPhotoSlots = Math.max(0, maxRoomPhotos - totalRoomPhotosWithDraft);
+  const totalUsedRoomPhotos = sharedPhotoQuota.totalUsedPhotos;
+  const otherRoomsPhotosCount = sharedPhotoQuota.otherItemsPhotosCount;
+  const totalRoomPhotosWithDraft = sharedPhotoQuota.totalWithDraft;
+  const remainingTotalRoomPhotoSlots = sharedPhotoQuota.remainingSlots;
 
   useEffect(() => {
     const syncEntitlements = () => {
@@ -382,7 +384,9 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
     const availableSlots = Math.min(perRoomSlots, totalPlanSlots);
     if (availableSlots <= 0) {
       if (totalPlanSlots <= 0) {
-        showToast(`Limit reached: Maximum ${maxRoomPhotos} total room photos allowed on your plan. Delete an existing photo or upgrade.`);
+        showToast(
+          `Limit reached: Maximum ${maxRoomPhotos} total shared room & service photos allowed on your plan. Delete an existing photo or upgrade.`
+        );
       } else {
         showToast(`Maximum of ${maxPhotosPerRoom} photos per room allowed on your plan.`);
       }
@@ -1117,7 +1121,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
                 <BedDouble className="w-4 h-4 text-emerald-600" />
-                <span>Your Rooms ({rooms.length} · {totalUsedRoomPhotos}/{maxRoomPhotos} photos)</span>
+                <span>Your Rooms ({rooms.length} · {totalUsedRoomPhotos}/{maxRoomPhotos} room &amp; service photos)</span>
               </h3>
               {canUploadQr && (
                 <button
@@ -1427,7 +1431,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                   ) : (
                     <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-xl px-3 py-2">
                       {remainingTotalRoomPhotoSlots <= 0
-                        ? `Total room photo limit reached (${totalRoomPhotosWithDraft}/${maxRoomPhotos}). Delete a photo or upgrade for more room photos.`
+                        ? `Total room & service photo limit reached (${totalRoomPhotosWithDraft}/${maxRoomPhotos}). Delete a room or facility photo, or upgrade.`
                         : `Room limit reached (${maxPhotosPerRoom}/${maxPhotosPerRoom} photos for this room).`}
                     </p>
                   )}

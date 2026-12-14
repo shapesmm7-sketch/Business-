@@ -244,11 +244,15 @@ function buildOrderItemsWithOfficialPricing(
   const priceOverrides: Omit<PriceOverrideRecord, 'id' | 'createdAt' | 'referenceId' | 'referenceNumber'>[] = [];
   const nowIso = new Date().toISOString();
 
+  const facilities = StorageService.getHotelFacilities();
+  const facilityMap = new Map(facilities.map((f) => [f.id, f]));
+
   const built = (rawItems || [])
     .filter((item) => item && String(item.itemName || '').trim() && Number(item.quantity) > 0)
     .map((item, idx) => {
       const qty = roundStockQty(Number(item.quantity) || 0);
       const menuMatch = item.menuItemId ? menuMap.get(item.menuItemId) : undefined;
+      const facilityMatch = !menuMatch && item.menuItemId ? facilityMap.get(item.menuItemId) : undefined;
       const variantMatch =
         menuMatch && item.variant && Array.isArray(menuMatch.variants)
           ? menuMatch.variants.find((v) => v.name === item.variant)
@@ -281,6 +285,8 @@ function buildOrderItemsWithOfficialPricing(
       let officialUnitPrice =
         menuMatch
           ? Number(variantMatch ? variantMatch.price : menuMatch.price)
+          : facilityMatch
+          ? Number(facilityMatch.price || 0)
           : prod
           ? Number(prod.sellingPrice || item.unitPrice || 0)
           : roundCurrency(Math.max(0, Number(item.officialUnitPrice ?? item.unitPrice) || 0));
@@ -418,6 +424,13 @@ function buildOrderItemsWithOfficialPricing(
         isCustom: Boolean(item.isCustom || (!productId && !item.menuItemId && !item.isRoomCharge)),
         isRoomCharge: Boolean(item.isRoomCharge),
         recipeIngredients,
+        photoUrl:
+          item.photoUrl ||
+          menuMatch?.photoUrl ||
+          facilityMatch?.photoUrl ||
+          (Array.isArray(facilityMatch?.photos) ? facilityMatch.photos[0] : undefined) ||
+          prod?.image ||
+          undefined,
         stockDeducted: false,
         baseUnitsDeducted: productId ? toBaseUnits(qty, conv) : undefined,
       } as OrderItem;

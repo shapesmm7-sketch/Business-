@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -55,31 +55,6 @@ const CATEGORY_KIND_LABELS: { id: MenuCategoryKind; label: string }[] = [
   { id: 'other', label: 'Other / Custom' },
 ];
 
-const FOOD_PORTION_PRESETS = [
-  'Half',
-  'Full',
-  'Single',
-  'Double',
-  'Quarter',
-  'Half Plate',
-  'Full Plate',
-  'Small',
-  'Medium',
-  'Large',
-];
-
-const DRINK_SIZE_PRESETS = [
-  '300ml',
-  '500ml',
-  '1 Litre',
-  'Small',
-  'Medium',
-  'Large',
-  'Bottle',
-  'Glass',
-  'Tot / Shot',
-];
-
 export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
   currency,
   products,
@@ -127,8 +102,10 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
   const [itemCategoryId, setItemCategoryId] = useState<string>(categories[0]?.id || '');
   const [itemDepartmentId, setItemDepartmentId] = useState<string>(departments[0]?.id || 'dept-kitchen');
   const [itemPrice, setItemPrice] = useState('');
+  const [itemPriceLabel, setItemPriceLabel] = useState('');
   const [itemPhoto, setItemPhoto] = useState<string | undefined>(undefined);
   const [itemAvailable, setItemAvailable] = useState(true);
+  const itemFormRef = useRef<HTMLFormElement | null>(null);
   const [variants, setVariants] = useState<MenuItemVariant[]>([]);
   const [editingVariantId, setEditingVariantId] = useState<string | null>(null);
   const [newVariantName, setNewVariantName] = useState('');
@@ -166,6 +143,16 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     setCategories(StorageService.getMenuCategories());
     setItems(StorageService.getMenuItems());
     onDataChanged();
+  };
+
+  const scrollToItemForm = () => {
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        const el = itemFormRef.current;
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    });
   };
 
   const resetCategoryForm = () => {
@@ -257,6 +244,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     setItemCategoryId(categories[0]?.id || '');
     setItemDepartmentId(departments[0]?.id || 'dept-kitchen');
     setItemPrice('');
+    setItemPriceLabel('');
     setItemPhoto(undefined);
     setItemAvailable(true);
     setVariants([]);
@@ -329,7 +317,9 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     setItemCategoryId(m.categoryId || categories[0]?.id || '');
     setItemDepartmentId(m.departmentId || departments[0]?.id || 'dept-kitchen');
     setItemPrice(String(m.price || 0));
+    setItemPriceLabel(m.priceLabel || '');
     setItemPhoto(m.photoUrl);
+    setItemAvailable(m.isAvailable !== false);
     setVariants(Array.isArray(m.variants) ? m.variants : []);
     setEditingVariantId(null);
     setNewVariantName('');
@@ -358,6 +348,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
       setRecipeIngredients([]);
     }
     setShowItemForm(true);
+    scrollToItemForm();
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -610,6 +601,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
         categoryId: cat?.id || itemCategoryId || 'mcat-meals',
         categoryName: cat?.name || 'Menu',
         price: roundCurrency(Math.max(0, parseFloat(itemPrice) || 0)),
+        priceLabel: itemPriceLabel.trim() || undefined,
         variants: variants.length > 0 ? variants : undefined,
         photoUrl: itemPhoto,
         departmentId: dept?.id || itemDepartmentId,
@@ -755,6 +747,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
               onClick={() => {
                 resetItemForm();
                 setShowItemForm(true);
+                scrollToItemForm();
               }}
               className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
             >
@@ -826,8 +819,9 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
       {/* Menu Item Form */}
       {showItemForm && canManageMenus && (
         <form
+          ref={itemFormRef}
           onSubmit={handleSaveMenuItem}
-          className="bg-white dark:bg-slate-900 rounded-2xl border border-emerald-300 dark:border-emerald-800 p-4 space-y-3.5"
+          className="scroll-mt-24 bg-white dark:bg-slate-900 rounded-2xl border border-emerald-300 dark:border-emerald-800 ring-2 ring-emerald-500/15 p-4 space-y-3.5"
         >
           <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
             <div className="flex items-center gap-3">
@@ -867,20 +861,34 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
               />
             </div>
 
-            <div>
-              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                Official Price ({currency}) *
-              </label>
-              <input
-                type="number"
-                min="0"
-                step="any"
-                required
-                value={itemPrice}
-                onChange={(e) => setItemPrice(e.target.value)}
-                placeholder="15000"
-                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white tabular-nums"
-              />
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                  Official Price ({currency}) *
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  required
+                  value={itemPrice}
+                  onChange={(e) => setItemPrice(e.target.value)}
+                  placeholder="15000"
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                  Type / Size (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={itemPriceLabel}
+                  onChange={(e) => setItemPriceLabel(e.target.value)}
+                  placeholder="e.g. Full, Big, 500ml"
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
+                />
+              </div>
             </div>
 
             <div>
@@ -1051,42 +1059,6 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
               <span className="text-[10px] text-slate-500 dark:text-slate-400">
                 Independent pricing & optional variant-level stock linking
               </span>
-            </div>
-
-            {/* Quick Presets for Fast Creation */}
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Drinks:</span>
-                {DRINK_SIZE_PRESETS.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => {
-                      setNewVariantName(p);
-                      if (!newVariantPrice) setNewVariantPrice(itemPrice || '');
-                    }}
-                    className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer transition"
-                  >
-                    + {p}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Food:</span>
-                {FOOD_PORTION_PRESETS.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => {
-                      setNewVariantName(p);
-                      if (!newVariantPrice) setNewVariantPrice(itemPrice || '');
-                    }}
-                    className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer transition"
-                  >
-                    + {p}
-                  </button>
-                ))}
-              </div>
             </div>
 
             {/* Configured Variants List */}
@@ -1618,8 +1590,13 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
                   <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
                     {item.name}
                   </div>
-                  <div className="text-xs font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums shrink-0">
+                  <div className="text-xs font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums shrink-0 text-right">
                     {formatCurrency(item.price, currency)}
+                    {item.priceLabel && (
+                      <span className="ml-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                        ({item.priceLabel})
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-1 mt-1">

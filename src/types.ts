@@ -844,6 +844,7 @@ export interface MenuItem {
   name: string;
   description?: string;
   price: number;
+  priceLabel?: string;
   variants?: MenuItemVariant[];
   photoUrl?: string;
   isAvailable: boolean;
@@ -1050,6 +1051,7 @@ export interface OrderItem {
   stockDeducted?: boolean;
   baseUnitsDeducted?: number;
   recipeIngredients?: MenuRecipeIngredient[];
+  photoUrl?: string;
   priceTier?: SalePriceTier;
   priceOverride?: PriceOverrideInfo;
 }
@@ -1443,6 +1445,8 @@ export interface HotelFacility {
   pricingMethod: FacilityPricingMethod;
   additionalFees?: FacilityAdditionalFee[];
   isAvailable: boolean;
+  photos?: string[];
+  photoUrl?: string;
   assignedWorkerIds: string[];
   assignedWorkerNames?: string[];
   branchId?: string;
@@ -1784,6 +1788,7 @@ export interface PublicCustomerMenuItem {
   name: string;
   description?: string;
   price: number;
+  priceLabel?: string;
   promoPrice?: number;
   hasPromo?: boolean;
   promoDescription?: string;
@@ -1822,6 +1827,8 @@ export interface PublicCustomerService {
   price: number;
   additionalFees?: FacilityAdditionalFee[];
   description?: string;
+  photos?: string[];
+  photoUrl?: string;
   isAvailable: boolean;
 }
 
@@ -1854,6 +1861,7 @@ export interface PublicCustomerOrderStatusView {
     isRoomCharge?: boolean;
     departmentName?: string;
     specialInstructions?: string;
+    photoUrl?: string;
   }>;
   roomBooking?: {
     roomNumber: string;

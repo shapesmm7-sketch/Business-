@@ -18,13 +18,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { BusinessBranch, BusinessOrder, BusinessRoom } from '../types';
+import { BusinessBranch, BusinessOrder, BusinessRoom, HotelFacility } from '../types';
 import { StorageService } from '../services/storage';
 import { CloudflareService } from '../services/cloudflareService';
 import { QRHostingService } from '../services/qrHostingService';
 import { compressImageFile } from '../utils/imageCompressor';
 import { OrderActor, OrderService } from '../services/orderService';
 import { formatCurrency } from '../utils/currencies';
+import { computeSharedRoomFacilityPhotoUsage } from '../utils/planEntitlements';
 
 interface RoomManagementSectionProps {
   currency: string;
@@ -63,6 +64,7 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
     const reconciled = StorageService.reconcileRoomsBidirectional();
     return reconciled.businessRooms;
   });
+  const [hotelFacilities, setHotelFacilities] = useState<HotelFacility[]>(() => StorageService.getHotelFacilities());
   const [branches] = useState<BusinessBranch[]>(() => StorageService.getBranches());
   const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
   const [showForm, setShowForm] = useState(false);
@@ -98,39 +100,41 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
   const maxRoomPhotos = entitlements.maxRoomPhotos;
   const maxPhotosPerRoom = entitlements.maxPhotosPerRoom;
 
-  const totalUsedRoomPhotos = useMemo(
-    () => rooms.reduce((sum, r) => sum + (Array.isArray(r.photos) ? r.photos.length : 0), 0),
-    [rooms]
-  );
-
-  const otherRoomsPhotosCount = useMemo(
+  const sharedPhotoQuota = useMemo(
     () =>
-      rooms.reduce(
-        (sum, r) =>
-          editingRoomId && r.id === editingRoomId
-            ? sum
-            : sum + (Array.isArray(r.photos) ? r.photos.length : 0),
-        0
-      ),
-    [rooms, editingRoomId]
+      computeSharedRoomFacilityPhotoUsage({
+        maxTotalPhotos: maxRoomPhotos,
+        rooms,
+        facilities: hotelFacilities,
+        excludeRoomId: editingRoomId,
+        draftPhotosCount: formPhotos.length,
+      }),
+    [maxRoomPhotos, rooms, hotelFacilities, editingRoomId, formPhotos.length]
   );
-  const remainingTotalPhotoSlots = Math.max(0, maxRoomPhotos - (otherRoomsPhotosCount + formPhotos.length));
+  const totalUsedRoomPhotos = sharedPhotoQuota.totalUsedPhotos;
+  const otherRoomsPhotosCount = sharedPhotoQuota.otherItemsPhotosCount;
+  const remainingTotalPhotoSlots = sharedPhotoQuota.remainingSlots;
 
   useEffect(() => {
     const syncState = () => {
       const reconciled = StorageService.reconcileRoomsBidirectional();
       setRooms(reconciled.businessRooms);
+      setHotelFacilities(StorageService.getHotelFacilities());
       setEntitlements(StorageService.getEntitlements());
     };
     window.addEventListener('brivu_data_refreshed', syncState);
     window.addEventListener('brivu_subscription_changed', syncState);
     window.addEventListener('brivu_auth_changed', syncState);
     window.addEventListener('brivu_orders_changed', syncState);
+    window.addEventListener('brivu_facilities_changed', syncState);
+    window.addEventListener('storage', syncState);
     return () => {
       window.removeEventListener('brivu_data_refreshed', syncState);
       window.removeEventListener('brivu_subscription_changed', syncState);
       window.removeEventListener('brivu_auth_changed', syncState);
       window.removeEventListener('brivu_orders_changed', syncState);
+      window.removeEventListener('brivu_facilities_changed', syncState);
+      window.removeEventListener('storage', syncState);
     };
   }, []);
 
@@ -184,7 +188,9 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
     const availableSlots = Math.min(perRoomSlots, totalPlanSlots);
     if (availableSlots <= 0) {
       if (totalPlanSlots <= 0) {
-        showToast(`Limit reached: Maximum ${maxRoomPhotos} room photos allowed on your plan.`);
+        showToast(
+          `Limit reached: Maximum ${maxRoomPhotos} shared room & service photos allowed on your plan (${sharedPhotoQuota.roomPhotosCount} room + ${sharedPhotoQuota.facilityPhotosCount} service).`
+        );
       } else {
         showToast(`Maximum of ${maxPhotosPerRoom} photos per room allowed on your plan.`);
       }
@@ -520,7 +526,7 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
             <BedDouble className="w-4 h-4 text-[#0E6A33]" />
             <span>Rooms, Stay Rates &amp; Live Occupancy</span>
             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 tabular-nums">
-              {rooms.length} Rooms · {totalUsedRoomPhotos}/{maxRoomPhotos} Photos
+              {rooms.length} Rooms · {totalUsedRoomPhotos}/{maxRoomPhotos} Room &amp; Service Photos
             </span>
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">

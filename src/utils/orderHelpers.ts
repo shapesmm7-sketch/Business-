@@ -1670,16 +1670,18 @@ export function getMainOptionLabelForVariants(variants: MenuItemVariant[]): stri
 
 export function getMenuOrderOptions(params: {
   mainPrice: number;
+  mainLabel?: string;
   variants?: MenuItemVariant[];
 }): ResolvedMenuOrderOption[] {
   const activeVariants = (params.variants || []).filter((v) => v && v.isAvailable !== false);
   const cleanMainPrice = roundCurrency(Math.max(0, Number(params.mainPrice) || 0));
+  const customMainLabel = String(params.mainLabel || '').trim();
 
   if (activeVariants.length === 0) {
     return [
       {
         key: '__main__',
-        label: 'Standard',
+        label: customMainLabel || 'Standard',
         price: cleanMainPrice,
         isMain: true,
       },
@@ -1695,19 +1697,28 @@ export function getMenuOrderOptions(params: {
     'main',
     'normal',
   ]);
-  const explicitMainMatch = activeVariants.find((v) => {
-    const n = String(v.name || '').trim().toLowerCase();
-    return (
-      mainLabelSynonyms.has(n) &&
-      (activeVariants.length >= 2 || Math.abs(Number(v.price || 0) - cleanMainPrice) < 0.01)
-    );
-  });
+  const explicitMainMatch = customMainLabel
+    ? activeVariants.find((v) => {
+        const n = String(v.name || '').trim().toLowerCase();
+        return (
+          n === customMainLabel.toLowerCase() &&
+          (activeVariants.length >= 2 || Math.abs(Number(v.price || 0) - cleanMainPrice) < 0.01)
+        );
+      })
+    : activeVariants.find((v) => {
+        const n = String(v.name || '').trim().toLowerCase();
+        return (
+          mainLabelSynonyms.has(n) &&
+          (activeVariants.length >= 2 || Math.abs(Number(v.price || 0) - cleanMainPrice) < 0.01)
+        );
+      });
 
   const hasPairAlready =
-    (activeVariants.some((v) => v.name.trim().toLowerCase().includes('small')) &&
+    !customMainLabel &&
+    ((activeVariants.some((v) => v.name.trim().toLowerCase().includes('small')) &&
       activeVariants.some((v) => v.name.trim().toLowerCase().includes('large'))) ||
-    (activeVariants.some((v) => v.name.trim().toLowerCase().includes('half')) &&
-      activeVariants.some((v) => v.name.trim().toLowerCase().includes('full')));
+      (activeVariants.some((v) => v.name.trim().toLowerCase().includes('half')) &&
+        activeVariants.some((v) => v.name.trim().toLowerCase().includes('full'))));
 
   const skipMainOption =
     Boolean(explicitMainMatch) ||
@@ -1718,7 +1729,7 @@ export function getMenuOrderOptions(params: {
   if (!skipMainOption && cleanMainPrice > 0) {
     options.push({
       key: '__main__',
-      label: getMainOptionLabelForVariants(activeVariants),
+      label: customMainLabel || getMainOptionLabelForVariants(activeVariants),
       price: cleanMainPrice,
       isMain: true,
     });

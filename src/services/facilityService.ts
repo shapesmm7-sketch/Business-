@@ -13,6 +13,7 @@ import {
 import { CloudflareService } from './cloudflareService';
 import { StorageService } from './storage';
 import { roundCurrency } from '../utils/unitConversion';
+import { computeSharedRoomFacilityPhotoUsage, extractPhotoList } from '../utils/planEntitlements';
 
 export interface FacilityPresetSpec {
   key: FacilityPresetKey;
@@ -384,6 +385,27 @@ export const FacilityService = {
           .filter((fee) => fee.name.length > 0)
       : [];
 
+    const rawPhotos =
+      input.photos !== undefined
+        ? input.photos
+        : input.photoUrl !== undefined
+        ? [input.photoUrl]
+        : extractPhotoList(existing);
+    const cleanedPhotos = Array.isArray(rawPhotos)
+      ? Array.from(new Set(rawPhotos.map((p) => String(p || '').trim()).filter(Boolean)))
+      : [];
+
+    const entitlements = StorageService.getEntitlements();
+    const { businessRooms } = StorageService.reconcileRoomsBidirectional();
+    const allFacilities = StorageService.getHotelFacilities();
+    const sharedQuota = computeSharedRoomFacilityPhotoUsage({
+      maxTotalPhotos: entitlements.maxRoomPhotos,
+      rooms: businessRooms,
+      facilities: allFacilities,
+      excludeFacilityId: existing?.id || input.id || null,
+    });
+    const sanitizedPhotos = cleanedPhotos.slice(0, sharedQuota.maxSlotsForCurrentItem);
+
     const facility: HotelFacility = {
       id: existing?.id || input.id || `fac_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
@@ -393,6 +415,8 @@ export const FacilityService = {
       pricingMethod: input.pricingMethod || existing?.pricingMethod || 'per_session',
       additionalFees: sanitizedAdditionalFees,
       isAvailable: input.isAvailable !== undefined ? Boolean(input.isAvailable) : existing?.isAvailable !== false,
+      photos: sanitizedPhotos,
+      photoUrl: sanitizedPhotos[0] || undefined,
       assignedWorkerIds: assignedIds,
       assignedWorkerNames: assignedNames,
       branchId: input.branchId || existing?.branchId || (actor.branchId !== 'all' ? actor.branchId : undefined),
@@ -416,6 +440,10 @@ export const FacilityService = {
     }
     if (!this.canDeleteFacilityOrUsage()) {
       return { ok: false, error: 'Only Admin or authorized workers with Delete Facilities permission can delete facilities.' };
+    }
+    const existing = StorageService.getHotelFacilities().find((f) => f.id === facilityId);
+    for (const ph of extractPhotoList(existing)) {
+      CloudflareService.deleteFile(ph).catch(() => {});
     }
     StorageService.deleteHotelFacility(facilityId);
     if (StorageService.getAuthSession()?.sessionToken) {

@@ -1955,6 +1955,7 @@ function buildPublicCustomerOrderStatusView(
       isRoomCharge: Boolean(it.isRoomCharge),
       departmentName: it.departmentName || undefined,
       specialInstructions: it.specialInstructions || undefined,
+      photoUrl: it.photoUrl || undefined,
     })),
     roomBooking: order.roomBooking
       ? {
@@ -2153,6 +2154,7 @@ function buildPublicCatalogSnapshot(params: {
       name: m.name,
       description: m.description || matchedQr?.description || undefined,
       price: Number(m.price || 0),
+      priceLabel: m.priceLabel ? String(m.priceLabel).trim() : undefined,
       hasPromo: activePromo ? true : undefined,
       promoPrice: activePromo ? Number(matchedQr.promoPrice) : undefined,
       promoDescription: activePromo ? matchedQr.promoDescription : undefined,
@@ -2316,17 +2318,26 @@ function buildPublicCatalogSnapshot(params: {
 
   const services: PublicCustomerService[] = (params.facilities || [])
     .filter((f) => f && f.isAvailable !== false && f.name)
-    .map((f) => ({
-      id: String(f.id),
-      name: String(f.name),
-      presetKey: f.presetKey,
-      pricingMethod: f.pricingMethod || 'per_person',
-      price: Number(f.price || 0),
-      additionalFees:
-        Array.isArray(f.additionalFees) && f.additionalFees.length > 0 ? f.additionalFees : undefined,
-      description: f.description || undefined,
-      isAvailable: true,
-    }));
+    .map((f) => {
+      const facPhotos = Array.isArray(f.photos)
+        ? f.photos.map((p) => String(p || '').trim()).filter(Boolean)
+        : f.photoUrl
+        ? [String(f.photoUrl).trim()].filter(Boolean)
+        : [];
+      return {
+        id: String(f.id),
+        name: String(f.name),
+        presetKey: f.presetKey,
+        pricingMethod: f.pricingMethod || 'per_person',
+        price: Number(f.price || 0),
+        additionalFees:
+          Array.isArray(f.additionalFees) && f.additionalFees.length > 0 ? f.additionalFees : undefined,
+        description: f.description || undefined,
+        photos: facPhotos,
+        photoUrl: facPhotos[0] || undefined,
+        isAvailable: true,
+      };
+    });
 
   return { menuCategories, menuItems, rooms, services };
 }
@@ -2647,6 +2658,7 @@ export async function handleHospitalityApiRequest(
           subtotal: roundCurrency(charge.totalStayPrice),
           departmentId: receptionDept?.id || 'dept-reception',
           departmentName: receptionDept?.name || 'Hotel Reception',
+          photoUrl: Array.isArray(pubRoom.photos) ? pubRoom.photos.find(Boolean) : undefined,
           isRoomCharge: true,
         },
       ];
@@ -2688,6 +2700,10 @@ export async function handleHospitalityApiRequest(
           const qty = Math.min(99, Math.max(1, Math.round(Number(rawIt.quantity) || 1)));
           const unitPrice = Number(matchedService.price || 0);
           const pricingLabel = String(matchedService.pricingMethod || 'per_person').replace(/_/g, ' ');
+          const matchedServicePhoto =
+            matchedService.photoUrl ||
+            (Array.isArray(matchedService.photos) ? matchedService.photos[0] : undefined) ||
+            undefined;
           finalItems.push({
             id: `${orderId}_item_${idx}`,
             menuItemId: matchedService.id,
@@ -2699,6 +2715,7 @@ export async function handleHospitalityApiRequest(
             quantity: qty,
             unitPrice: roundCurrency(unitPrice),
             officialUnitPrice: roundCurrency(unitPrice),
+            photoUrl: matchedServicePhoto,
             specialInstructions: rawIt.specialInstructions
               ? String(rawIt.specialInstructions).trim().slice(0, 160)
               : undefined,
@@ -4246,6 +4263,15 @@ export async function handleHospitalityApiRequest(
             }))
             .filter((fee: FacilityAdditionalFee) => fee.name.length > 0)
         : [];
+      const sanitizedPhotos: string[] = Array.isArray(raw?.photos)
+        ? Array.from(
+            new Set<string>(
+              raw.photos.map((p: any) => String(p || '').trim()).filter((p: string) => Boolean(p))
+            )
+          )
+        : raw?.photoUrl && String(raw.photoUrl).trim()
+        ? [String(raw.photoUrl).trim()]
+        : [];
       const nowIso = new Date().toISOString();
       const doc: HotelFacility = {
         id: String(raw.id || `fac_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
@@ -4255,6 +4281,8 @@ export async function handleHospitalityApiRequest(
         price: roundCurrency(Math.max(0, Number(raw.price) || 0)),
         pricingMethod,
         additionalFees: sanitizedAdditionalFees,
+        photos: sanitizedPhotos,
+        photoUrl: sanitizedPhotos[0] || undefined,
         isAvailable: raw.isAvailable !== false,
         assignedWorkerIds: Array.isArray(raw.assignedWorkerIds) ? raw.assignedWorkerIds.map(String) : [],
         assignedWorkerNames: Array.isArray(raw.assignedWorkerNames) ? raw.assignedWorkerNames.map(String) : [],

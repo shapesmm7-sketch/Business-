@@ -4,16 +4,20 @@ import {
   ArrowUpRight,
   Edit3,
   History,
+  Image as ImageIcon,
+  Loader2,
   Lock,
   Minus,
   Plus,
   Search,
   Trash2,
+  Upload,
   Users,
   Waves,
   X,
 } from 'lucide-react';
 import {
+  BusinessRoom,
   BusinessWorker,
   Customer,
   FacilityAdditionalFee,
@@ -37,6 +41,19 @@ import {
   formatPricingUnitShort,
 } from '../services/facilityService';
 import { CloudflareService } from '../services/cloudflareService';
+import { QRHostingService } from '../services/qrHostingService';
+import { compressImageFile } from '../utils/imageCompressor';
+import { computeSharedRoomFacilityPhotoUsage, extractPhotoList } from '../utils/planEntitlements';
+
+const resolveOnlinePhotoUrl = (rawUrl?: string): string => {
+  if (!rawUrl) return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/api/files/')) {
+    return `https://brivu.shapesmm.com${trimmed}`;
+  }
+  return trimmed;
+};
 
 interface FacilitiesManagementSectionProps {
   currency: string;
@@ -85,6 +102,8 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
 }) => {
   const [facilities, setFacilities] = useState<HotelFacility[]>(() => StorageService.getHotelFacilities());
   const [usages, setUsages] = useState<FacilityUsageRecord[]>(() => StorageService.getFacilityUsages());
+  const [rooms, setRooms] = useState<BusinessRoom[]>(() => StorageService.reconcileRoomsBidirectional().businessRooms);
+  const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
 
   const [subView, setSubView] = useState<SubView>('overview');
   const [timeframe, setTimeframe] = useState<FacilityTimeframe>('month');
@@ -112,6 +131,8 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
   const [facAdditionalFees, setFacAdditionalFees] = useState<
     Array<{ id: string; name: string; price: string }>
   >([]);
+  const [facPhotos, setFacPhotos] = useState<string[]>([]);
+  const [isUploadingFacPhoto, setIsUploadingFacPhoto] = useState(false);
   const [savingFacility, setSavingFacility] = useState(false);
 
   // Usage modal state
@@ -159,6 +180,8 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
   const reloadLocal = useCallback(() => {
     setFacilities(StorageService.getHotelFacilities());
     setUsages(StorageService.getFacilityUsages());
+    setRooms(StorageService.reconcileRoomsBidirectional().businessRooms);
+    setEntitlements(StorageService.getEntitlements());
   }, []);
 
   useEffect(() => {
@@ -167,12 +190,32 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
     window.addEventListener('brivu_facilities_changed', onChanged);
     window.addEventListener('brivu_inventory_changed', onChanged);
     window.addEventListener('brivu_data_refreshed', onChanged);
+    window.addEventListener('brivu_subscription_changed', onChanged);
+    window.addEventListener('brivu_auth_changed', onChanged);
+    window.addEventListener('brivu_orders_changed', onChanged);
+    window.addEventListener('storage', onChanged);
     return () => {
       window.removeEventListener('brivu_facilities_changed', onChanged);
       window.removeEventListener('brivu_inventory_changed', onChanged);
       window.removeEventListener('brivu_data_refreshed', onChanged);
+      window.removeEventListener('brivu_subscription_changed', onChanged);
+      window.removeEventListener('brivu_auth_changed', onChanged);
+      window.removeEventListener('brivu_orders_changed', onChanged);
+      window.removeEventListener('storage', onChanged);
     };
   }, [reloadLocal]);
+
+  const sharedPhotoQuota = useMemo(
+    () =>
+      computeSharedRoomFacilityPhotoUsage({
+        maxTotalPhotos: entitlements.maxRoomPhotos,
+        rooms,
+        facilities,
+        excludeFacilityId: editingFacility?.id || null,
+        draftPhotosCount: facPhotos.length,
+      }),
+    [entitlements.maxRoomPhotos, rooms, facilities, editingFacility?.id, facPhotos.length]
+  );
 
   // Initial D1 sync when mounted
   useEffect(() => {
@@ -364,6 +407,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
     setFacIsAvailable(true);
     setFacAssignedWorkerIds([]);
     setFacAdditionalFees([]);
+    setFacPhotos([]);
     setFacilityModalOpen(true);
   };
 
@@ -387,12 +431,91 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
         price: String(fee.price),
       }))
     );
+    setFacPhotos(extractPhotoList(fac));
     setFacilityModalOpen(true);
+  };
+
+  const handleFacilityPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []) as File[];
+    if (files.length === 0) return;
+
+    const latestRooms = StorageService.reconcileRoomsBidirectional().businessRooms;
+    const latestFacilities = StorageService.getHotelFacilities();
+    const latestEntitlements = StorageService.getEntitlements();
+    const liveQuota = computeSharedRoomFacilityPhotoUsage({
+      maxTotalPhotos: latestEntitlements.maxRoomPhotos,
+      rooms: latestRooms,
+      facilities: latestFacilities,
+      excludeFacilityId: editingFacility?.id || null,
+      draftPhotosCount: facPhotos.length,
+    });
+
+    if (liveQuota.remainingSlots <= 0) {
+      notify?.(
+        'error',
+        `Photo limit reached: Maximum ${latestEntitlements.maxRoomPhotos} shared room & service photos allowed on your plan (${liveQuota.roomPhotosCount} room + ${liveQuota.facilityPhotosCount} service).`
+      );
+      if (e.target) e.target.value = '';
+      return;
+    }
+
+    setIsUploadingFacPhoto(true);
+    try {
+      const filesToProcess = files.slice(0, liveQuota.remainingSlots);
+      const uploadedUrls: string[] = [];
+
+      for (let i = 0; i < filesToProcess.length; i++) {
+        const file = filesToProcess[i];
+        let finalUrl = '';
+        const slotId = `facility_photo_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+        try {
+          const uploadRes = await CloudflareService.uploadFile({
+            data: file,
+            filename: `${slotId}.webp`,
+            mimeType: file.type || 'image/jpeg',
+            folder: 'photos',
+            force: true,
+            slotId,
+          });
+          if (uploadRes.success && uploadRes.url) {
+            finalUrl = resolveOnlinePhotoUrl(uploadRes.url) || uploadRes.url;
+          }
+        } catch {}
+
+        if (!finalUrl) {
+          finalUrl = await compressImageFile(file, {
+            maxDimension: 960,
+            mimeType: 'image/webp',
+            quality: 0.8,
+            maxBytes: 120 * 1024,
+          });
+        }
+        if (finalUrl) uploadedUrls.push(finalUrl);
+      }
+
+      if (uploadedUrls.length > 0) {
+        setFacPhotos((prev) => [...prev, ...uploadedUrls].slice(0, liveQuota.maxSlotsForCurrentItem));
+        notify?.('success', `${uploadedUrls.length} facility photo(s) attached!`);
+      }
+    } catch {
+      notify?.('error', 'Failed to process facility photo.');
+    } finally {
+      setIsUploadingFacPhoto(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleRemoveFacilityPhoto = (index: number) => {
+    const targetUrl = facPhotos[index];
+    if (targetUrl) {
+      CloudflareService.deleteFile(targetUrl).catch(() => {});
+    }
+    setFacPhotos((prev) => prev.filter((_, i) => i !== index));
   };
 
   const handleSaveFacility = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingFacility) return;
+    if (savingFacility || isUploadingFacPhoto) return;
     setSavingFacility(true);
     try {
       const sanitizedAdditionalFees: FacilityAdditionalFee[] = facAdditionalFees
@@ -410,12 +533,16 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
         price: Number(facPrice) || 0,
         pricingMethod: facPricingMethod,
         additionalFees: sanitizedAdditionalFees,
+        photos: facPhotos.slice(0, sharedPhotoQuota.maxSlotsForCurrentItem),
         isAvailable: facIsAvailable,
         assignedWorkerIds: facAssignedWorkerIds,
       });
       if (!res.ok) {
         notify?.('error', res.error || 'Could not save facility.');
         return;
+      }
+      if (StorageService.getAuthSession()?.sessionToken) {
+        QRHostingService.syncCustomerOrdersPage(StorageService.getProfile()).catch(() => {});
       }
       setFacilityModalOpen(false);
       reloadLocal();
@@ -635,6 +762,9 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
         notify?.('error', res.error || 'Unable to delete facility.');
       } else {
         if (selectedFacilityId === confirmDelete.id) setSelectedFacilityId(null);
+        if (StorageService.getAuthSession()?.sessionToken) {
+          QRHostingService.syncCustomerOrdersPage(StorageService.getProfile()).catch(() => {});
+        }
         notify?.('success', `${confirmDelete.label} deleted.`);
       }
     } else {
@@ -658,11 +788,16 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
       {/* Header Bar */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-xl p-4 sm:p-5">
         <div>
-          <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
-            Hotel Facilities & Services
-          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
+              Hotel Facilities &amp; Services
+            </h2>
+            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 tabular-nums">
+              {sharedPhotoQuota.totalUsedPhotos}/{entitlements.maxRoomPhotos} Shared Photos (Rooms &amp; Services)
+            </span>
+          </div>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-            Swimming pool, sauna, steam bath, gym, spa, conference rooms & customer accounting synced with Sales and Debts.
+            Swimming pool, sauna, steam bath, gym, spa, conference rooms &amp; customer accounting synced with Sales and Debts.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -860,6 +995,19 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                       .map((f) => `${f.name} (${formatCurrency(f.price, currency)})`)
                       .join(', ')}
                   </span>
+                </div>
+              )}
+              {extractPhotoList(selectedFacility).length > 0 && (
+                <div className="flex flex-wrap gap-2 mt-2.5">
+                  {extractPhotoList(selectedFacility).map((phUrl, pIdx) => (
+                    <img
+                      key={`${selectedFacility.id}_dash_ph_${pIdx}`}
+                      src={phUrl}
+                      alt={`${selectedFacility.name} ${pIdx + 1}`}
+                      className="w-16 h-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+                      referrerPolicy="no-referrer"
+                    />
+                  ))}
                 </div>
               )}
             </div>
@@ -1243,12 +1391,41 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {facilities.map((fac) => {
                 const metrics = analytics.facilityBreakdown.find((b) => b.facilityId === fac.id);
+                const facImages = extractPhotoList(fac);
                 return (
                   <div
                     key={fac.id}
-                    className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-xl p-4 flex flex-col justify-between gap-4"
+                    className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-xl overflow-hidden flex flex-col justify-between gap-4"
                   >
                     <div>
+                      {facImages.length > 0 ? (
+                        <div className="relative h-36 bg-slate-100 dark:bg-slate-800">
+                          <img
+                            src={facImages[0]}
+                            alt={fac.name}
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                          />
+                          {facImages.length > 1 && (
+                            <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-lg bg-slate-950/75 text-white text-[10px] font-bold">
+                              {facImages.length} photos
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        canManage && (
+                          <button
+                            type="button"
+                            onClick={() => openEditFacilityModal(fac)}
+                            className="w-full h-16 bg-slate-50 dark:bg-slate-800/40 border-b border-dashed border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 text-[11px] font-bold text-slate-500 hover:text-emerald-700 hover:bg-emerald-50/40 transition cursor-pointer"
+                          >
+                            <ImageIcon className="w-4 h-4 text-emerald-600" />
+                            <span>Add Facility Photo</span>
+                          </button>
+                        )
+                      )}
+
+                      <div className="p-4 pb-0">
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -1293,9 +1470,10 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                           Assigned: {fac.assignedWorkerNames.join(', ')}
                         </div>
                       )}
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800">
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
@@ -1654,6 +1832,69 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                 />
               </div>
 
+              {/* Facility / Service Photos Upload — Shared Quota with Room Photos */}
+              <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/70 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>
+                        Facility Photos ({facPhotos.length} · {sharedPhotoQuota.totalWithDraft}/{entitlements.maxRoomPhotos} shared)
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {sharedPhotoQuota.remainingSlots > 0
+                        ? `${sharedPhotoQuota.remainingSlots} shared room & service photo slot(s) remaining (${sharedPhotoQuota.roomPhotosCount} room + ${sharedPhotoQuota.facilityPhotosCount} service).`
+                        : `Limit reached (${sharedPhotoQuota.totalWithDraft}/${entitlements.maxRoomPhotos} room & service photos).`}
+                    </p>
+                  </div>
+                  <label
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition shrink-0 ${
+                      isUploadingFacPhoto || sharedPhotoQuota.remainingSlots <= 0
+                        ? 'bg-slate-200 dark:bg-slate-700 text-slate-400 cursor-not-allowed'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-xs'
+                    }`}
+                  >
+                    {isUploadingFacPhoto ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                    <span>{isUploadingFacPhoto ? 'Uploading...' : sharedPhotoQuota.remainingSlots <= 0 ? 'Limit Reached' : 'Upload Photos'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      disabled={isUploadingFacPhoto || sharedPhotoQuota.remainingSlots <= 0}
+                      onChange={handleFacilityPhotoUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                {facPhotos.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-0.5">
+                    {facPhotos.map((url, idx) => (
+                      <div
+                        key={`${url}_${idx}`}
+                        className="relative w-16 h-16 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      >
+                        <img
+                          src={url}
+                          alt={`Facility photo ${idx + 1}`}
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFacilityPhoto(idx)}
+                          className="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow-sm cursor-pointer"
+                          aria-label="Remove facility photo"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -1853,7 +2094,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                 </button>
                 <button
                   type="submit"
-                  disabled={savingFacility}
+                  disabled={savingFacility || isUploadingFacPhoto}
                   className="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
                 >
                   {savingFacility ? 'Saving...' : editingFacility ? 'Update Facility' : 'Save Facility'}

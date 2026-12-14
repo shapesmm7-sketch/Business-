@@ -162,3 +162,66 @@ export function formatStorageUsageLabel(usedMB: number, entitlements: PlanEntitl
   }
   return `${usedStr} / ${entitlements.storageLabel}`;
 }
+
+export function extractPhotoList(item?: { photos?: string[]; photoUrl?: string } | null): string[] {
+  if (!item) return [];
+  if (Array.isArray(item.photos) && item.photos.length > 0) {
+    return item.photos.map((p) => String(p || '').trim()).filter(Boolean);
+  }
+  if (item.photoUrl && String(item.photoUrl).trim()) {
+    return [String(item.photoUrl).trim()];
+  }
+  return [];
+}
+
+export function computeSharedRoomFacilityPhotoUsage(params: {
+  maxTotalPhotos: number;
+  rooms: Array<{ id: string; photos?: string[]; photoUrl?: string }>;
+  facilities: Array<{ id: string; photos?: string[]; photoUrl?: string }>;
+  excludeRoomId?: string | null;
+  excludeFacilityId?: string | null;
+  draftPhotosCount?: number;
+}): {
+  roomPhotosCount: number;
+  facilityPhotosCount: number;
+  totalUsedPhotos: number;
+  otherItemsPhotosCount: number;
+  totalWithDraft: number;
+  remainingSlots: number;
+  maxSlotsForCurrentItem: number;
+} {
+  const {
+    maxTotalPhotos,
+    rooms,
+    facilities,
+    excludeRoomId,
+    excludeFacilityId,
+    draftPhotosCount = 0,
+  } = params;
+  const roomPhotosCount = (rooms || []).reduce((sum, r) => sum + extractPhotoList(r).length, 0);
+  const facilityPhotosCount = (facilities || []).reduce((sum, f) => sum + extractPhotoList(f).length, 0);
+  const totalUsedPhotos = roomPhotosCount + facilityPhotosCount;
+
+  const otherRoomsCount = (rooms || []).reduce(
+    (sum, r) => (excludeRoomId && r.id === excludeRoomId ? sum : sum + extractPhotoList(r).length),
+    0
+  );
+  const otherFacilitiesCount = (facilities || []).reduce(
+    (sum, f) => (excludeFacilityId && f.id === excludeFacilityId ? sum : sum + extractPhotoList(f).length),
+    0
+  );
+  const otherItemsPhotosCount = otherRoomsCount + otherFacilitiesCount;
+  const maxSlotsForCurrentItem = Math.max(0, maxTotalPhotos - otherItemsPhotosCount);
+  const totalWithDraft = otherItemsPhotosCount + Math.max(0, draftPhotosCount);
+  const remainingSlots = Math.max(0, maxTotalPhotos - totalWithDraft);
+
+  return {
+    roomPhotosCount,
+    facilityPhotosCount,
+    totalUsedPhotos,
+    otherItemsPhotosCount,
+    totalWithDraft,
+    remainingSlots,
+    maxSlotsForCurrentItem,
+  };
+}

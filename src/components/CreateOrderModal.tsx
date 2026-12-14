@@ -16,6 +16,7 @@ import {
   Scan,
   Search,
   ShoppingBag,
+  Sparkles,
   Trash2,
   User,
   Users,
@@ -30,6 +31,7 @@ import {
   BusinessWorker,
   Customer,
   HospitalityVenueType,
+  HotelFacility,
   InventoryProduct,
   MenuCategory,
   MenuItem,
@@ -41,6 +43,8 @@ import {
   RoomStayType,
   SalePriceTier,
 } from '../types';
+import { formatPricingMethodLabel, formatPricingUnitShort } from '../services/facilityService';
+import { extractPhotoList } from '../utils/planEntitlements';
 import { StorageService } from '../services/storage';
 import { OrderActor, OrderService } from '../services/orderService';
 import { formatCurrency } from '../utils/currencies';
@@ -91,6 +95,7 @@ interface DraftOrderLine {
   variant?: string;
   specialInstructions?: string;
   recipeIngredients?: MenuRecipeIngredient[];
+  photoUrl?: string;
   isCustom?: boolean;
   isRoomCharge?: boolean;
   priceTier?: SalePriceTier;
@@ -202,8 +207,29 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       }));
   }, [isOpen]);
 
-  const businessRooms: BusinessRoom[] = useMemo(
-    () => (isOpen ? StorageService.getBusinessRooms() : []),
+  const businessRooms: BusinessRoom[] = useMemo(() => {
+    if (!isOpen) return [];
+    const reconciled = StorageService.reconcileRoomsBidirectional();
+    const qrRooms = reconciled.qrRooms || [];
+    return (reconciled.businessRooms || []).map((r) => {
+      const matchedQr = qrRooms.find(
+        (qr) =>
+          qr.id === r.id ||
+          qr.id === r.linkedQrRoomId ||
+          qr.id === r.qrRoomId ||
+          qr.name.trim().toLowerCase() === r.name.trim().toLowerCase() ||
+          qr.name.replace(/^room\s+/i, '').trim().toLowerCase() ===
+            r.roomNumber.replace(/^room\s+/i, '').trim().toLowerCase()
+      );
+      const mergedPhotos = Array.from(
+        new Set([...extractPhotoList(r), ...(matchedQr ? extractPhotoList(matchedQr) : [])])
+      );
+      return mergedPhotos.length > 0 ? { ...r, photos: mergedPhotos } : r;
+    });
+  }, [isOpen]);
+
+  const hotelFacilities: HotelFacility[] = useMemo(
+    () => (isOpen ? StorageService.getHotelFacilities().filter((f) => f.isAvailable !== false) : []),
     [isOpen]
   );
 
@@ -255,7 +281,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const [notes, setNotes] = useState<string>('');
 
   const [lines, setLines] = useState<DraftOrderLine[]>([]);
-  const [sourceTab, setSourceTab] = useState<'menu' | 'stock' | 'custom'>('menu');
+  const [sourceTab, setSourceTab] = useState<'menu' | 'stock' | 'services' | 'custom'>('menu');
   const [menuCategoryFilter, setMenuCategoryFilter] = useState<string>('all');
   const [selectedVariantByMenu, setSelectedVariantByMenu] = useState<Record<string, string>>({});
   const [variantPickerMenuItem, setVariantPickerMenuItem] = useState<MenuItem | null>(null);
@@ -299,6 +325,16 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       ) || null,
     [businessRooms, selectedRoomId, roomNumber]
   );
+
+  const selectedRoomPhotos = useMemo(
+    () => (selectedRoomObj ? extractPhotoList(selectedRoomObj) : []),
+    [selectedRoomObj]
+  );
+  const [selectedRoomPhotoIdx, setSelectedRoomPhotoIdx] = useState<number>(0);
+
+  useEffect(() => {
+    setSelectedRoomPhotoIdx(0);
+  }, [isOpen, selectedRoomId]);
 
   // Reset form cleanly when opened
   useEffect(() => {
@@ -388,6 +424,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           variant: it.variant,
           specialInstructions: it.specialInstructions,
           recipeIngredients: it.recipeIngredients,
+          photoUrl: it.photoUrl,
           isCustom: it.isCustom,
           isRoomCharge: it.isRoomCharge,
           priceTier: it.priceTier || defaultPriceTier,
@@ -498,6 +535,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       officialUnitPrice: computedRoomCharge.officialRate,
       costPerBase: 0,
       variant: selectedRoomObj?.roomType,
+      photoUrl: selectedRoomPhotos[0] || undefined,
       isCustom: false,
       isRoomCharge: true,
     };
@@ -505,7 +543,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       const extras = prev.filter((l) => !l.isRoomCharge);
       return [roomLine, ...extras];
     });
-  }, [isOpen, orderKind, selectedRoomObj, roomNumber, stayType, computedRoomCharge]);
+  }, [isOpen, orderKind, selectedRoomObj, selectedRoomPhotos, roomNumber, stayType, computedRoomCharge]);
 
   const filteredCustomers = useMemo(() => {
     const q = (customerSearch || customerName).trim().toLowerCase();
@@ -551,6 +589,17 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     });
   }, [catalogMenuItems, itemSearch, menuCategoryFilter, menuCategories]);
 
+  const filteredFacilities = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
+    return hotelFacilities.filter((f) => {
+      if (!q) return true;
+      return (
+        f.name.toLowerCase().includes(q) ||
+        (f.description && f.description.toLowerCase().includes(q))
+      );
+    });
+  }, [hotelFacilities, itemSearch]);
+
   const addProductLine = (prod: InventoryProduct, unitIdOverride?: string) => {
     const sellable = getSellableUnits(prod);
     const chosenId = unitIdOverride || selectedUnitByProduct[prod.id];
@@ -585,6 +634,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           officialUnitPrice: unitPrice,
           costPerBase,
           variant: defaultVariant,
+          photoUrl: prod.image || undefined,
           isCustom: false,
           priceTier: defaultPriceTier,
         },
@@ -596,6 +646,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const addMenuItemLine = (item: MenuItem, explicitOptionKey?: string) => {
     const orderOptions = getMenuOrderOptions({
       mainPrice: Number(item.price) || 0,
+      mainLabel: item.priceLabel,
       variants: item.variants,
     });
 
@@ -653,6 +704,42 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           costPerBase: 0,
           variant: chosenVariant?.name,
           recipeIngredients: chosenVariant?.recipeIngredients || item.recipeIngredients,
+          photoUrl: item.photoUrl || undefined,
+          isCustom: false,
+        },
+      ];
+    });
+    setFormError(null);
+  };
+
+  const addFacilityLine = (fac: HotelFacility) => {
+    const unitLabel = formatPricingUnitShort(fac.pricingMethod);
+    const facPhoto = extractPhotoList(fac)[0];
+    const officialPrice = roundCurrency(Math.max(0, Number(fac.price) || 0));
+    setLines((prev) => {
+      const existingIdx = prev.findIndex(
+        (l) => l.menuItemId === fac.id && !l.specialInstructions && !l.isRoomCharge
+      );
+      if (existingIdx >= 0) {
+        return prev.map((l, idx) =>
+          idx === existingIdx ? { ...l, quantity: roundStockQty(l.quantity + 1) } : l
+        );
+      }
+      return [
+        ...prev,
+        {
+          key: `srv-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          menuItemId: fac.id,
+          categoryName: 'Services',
+          departmentName: 'Facilities & Services',
+          itemName: `${fac.name} (${formatPricingMethodLabel(fac.pricingMethod)})`,
+          quantity: 1,
+          unitName: unitLabel,
+          conversionToBase: 1,
+          unitPrice: officialPrice,
+          officialUnitPrice: officialPrice,
+          costPerBase: 0,
+          photoUrl: facPhoto,
           isCustom: false,
         },
       ];
@@ -842,6 +929,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           variant: l.variant,
           specialInstructions: l.specialInstructions,
           recipeIngredients: l.recipeIngredients,
+          photoUrl: l.photoUrl,
           isCustom: l.isCustom,
           isRoomCharge: l.isRoomCharge,
           priceTier: l.priceTier,
@@ -1064,46 +1152,128 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
               </div>
 
               {availableBusinessRooms.length > 0 ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-40 overflow-y-auto pr-0.5">
-                  {availableBusinessRooms.map((r) => {
-                    const active = selectedRoomId === r.id;
-                    return (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedRoomId(r.id);
-                          setRoomNumber(r.roomNumber);
-                          const d = defaultDatesForStay(stayType, r.shortStayDurationHours);
-                          setCheckInAt(d.checkIn);
-                          setExpectedCheckoutAt(d.expectedOut);
-                          setCustomRoomRate('');
-                        }}
-                        className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                          active
-                            ? 'bg-emerald-50 dark:bg-emerald-950/50 border-[#0E6A33] ring-1 ring-[#0E6A33]'
-                            : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
-                        }`}
-                      >
-                        <div className="text-xs font-black text-slate-900 dark:text-white truncate">
-                          Room {r.roomNumber} · {r.roomType || 'Standard'}
-                        </div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                          Night: {formatCurrency(r.overnightPrice, currency)}
-                        </div>
-                        {r.shortStayPrice > 0 && (
-                          <div className="text-[10px] text-emerald-700 dark:text-emerald-300 tabular-nums">
-                            Short ({r.shortStayDurationHours || 4}h): {formatCurrency(r.shortStayPrice, currency)}
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-0.5">
+                    {availableBusinessRooms.map((r) => {
+                      const active = selectedRoomId === r.id;
+                      const rPhotos = extractPhotoList(r);
+                      const coverPhoto = rPhotos[0];
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedRoomId(r.id);
+                            setRoomNumber(r.roomNumber);
+                            setSelectedRoomPhotoIdx(0);
+                            const d = defaultDatesForStay(stayType, r.shortStayDurationHours);
+                            setCheckInAt(d.checkIn);
+                            setExpectedCheckoutAt(d.expectedOut);
+                            setCustomRoomRate('');
+                          }}
+                          className={`rounded-xl border text-left transition cursor-pointer overflow-hidden flex flex-col ${
+                            active
+                              ? 'bg-emerald-50 dark:bg-emerald-950/50 border-[#0E6A33] ring-1 ring-[#0E6A33]'
+                              : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 hover:border-emerald-300'
+                          }`}
+                        >
+                          <div className="relative w-full aspect-video bg-slate-200/70 dark:bg-slate-800 overflow-hidden shrink-0">
+                            {coverPhoto ? (
+                              <img
+                                src={coverPhoto}
+                                alt={`Room ${r.roomNumber}`}
+                                className="w-full h-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-slate-400 dark:text-slate-500">
+                                <BedDouble className="w-6 h-6" />
+                              </div>
+                            )}
+                            {rPhotos.length > 1 && (
+                              <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-950/75 text-white text-[9px] font-bold">
+                                {rPhotos.length} photos
+                              </span>
+                            )}
                           </div>
-                        )}
-                        {(r.hourlyPrice || 0) > 0 && (
-                          <div className="text-[10px] text-sky-700 dark:text-sky-300 tabular-nums">
-                            Hourly: {formatCurrency(r.hourlyPrice || 0, currency)}
+                          <div className="p-2.5 flex-1">
+                            <div className="text-xs font-black text-slate-900 dark:text-white truncate">
+                              Room {r.roomNumber} · {r.roomType || 'Standard'}
+                            </div>
+                            {r.name && r.name.toLowerCase() !== `room ${r.roomNumber}`.toLowerCase() && (
+                              <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                                {r.name}
+                              </div>
+                            )}
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums mt-1">
+                              Night: {formatCurrency(r.overnightPrice, currency)}
+                            </div>
+                            {r.shortStayPrice > 0 && (
+                              <div className="text-[10px] text-emerald-700 dark:text-emerald-300 tabular-nums">
+                                Short ({r.shortStayDurationHours || 4}h): {formatCurrency(r.shortStayPrice, currency)}
+                              </div>
+                            )}
+                            {(r.hourlyPrice || 0) > 0 && (
+                              <div className="text-[10px] text-sky-700 dark:text-sky-300 tabular-nums">
+                                Hourly: {formatCurrency(r.hourlyPrice || 0, currency)}
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </button>
-                    );
-                  })}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {selectedRoomObj && selectedRoomPhotos.length > 0 && (
+                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                      <div className="flex items-start gap-3">
+                        <img
+                          src={selectedRoomPhotos[Math.min(selectedRoomPhotoIdx, selectedRoomPhotos.length - 1)]}
+                          alt={`Selected Room ${selectedRoomObj.roomNumber}`}
+                          className="w-24 h-16 sm:w-28 sm:h-20 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                          referrerPolicy="no-referrer"
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="text-xs font-black text-slate-900 dark:text-white truncate">
+                            {selectedRoomObj.name || `Room ${selectedRoomObj.roomNumber}`}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            Room {selectedRoomObj.roomNumber} · {selectedRoomObj.roomType || 'Standard'}
+                            {selectedRoomObj.occupancy ? ` · ${selectedRoomObj.occupancy}` : ''}
+                            {selectedRoomObj.bedType ? ` · ${selectedRoomObj.bedType}` : ''}
+                          </div>
+                          {selectedRoomObj.amenities && selectedRoomObj.amenities.length > 0 && (
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-1">
+                              {selectedRoomObj.amenities.join(' · ')}
+                            </div>
+                          )}
+                          {selectedRoomPhotos.length > 1 && (
+                            <div className="flex items-center gap-1.5 pt-1 overflow-x-auto scrollbar-none">
+                              {selectedRoomPhotos.map((pUrl, pIdx) => (
+                                <button
+                                  key={`${selectedRoomObj.id}_thumb_${pIdx}`}
+                                  type="button"
+                                  onClick={() => setSelectedRoomPhotoIdx(pIdx)}
+                                  className={`w-8 h-8 rounded-md overflow-hidden border-2 shrink-0 cursor-pointer transition ${
+                                    pIdx === Math.min(selectedRoomPhotoIdx, selectedRoomPhotos.length - 1)
+                                      ? 'border-[#0E6A33] scale-105'
+                                      : 'border-slate-200 dark:border-slate-700 opacity-75 hover:opacity-100'
+                                  }`}
+                                >
+                                  <img
+                                    src={pUrl}
+                                    alt={`Room photo ${pIdx + 1}`}
+                                    className="w-full h-full object-cover"
+                                    referrerPolicy="no-referrer"
+                                  />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-1.5">
@@ -1375,7 +1545,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
+            <div className={`grid gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 ${hotelFacilities.length > 0 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
               <button
                 type="button"
                 onClick={() => setSourceTab('menu')}
@@ -1400,6 +1570,20 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 <Package className="w-3.5 h-3.5" />
                 <span>Stock ({products.length})</span>
               </button>
+              {hotelFacilities.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSourceTab('services')}
+                  className={`py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    sourceTab === 'services'
+                      ? 'bg-white dark:bg-slate-900 text-[#0E6A33] dark:text-emerald-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Services ({hotelFacilities.length})</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSourceTab('custom')}
@@ -1425,6 +1609,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                     placeholder={
                       sourceTab === 'stock'
                         ? 'Search stock products, SKU or barcode...'
+                        : sourceTab === 'services'
+                        ? 'Search hotel facilities & services...'
                         : 'Search menu dishes, drinks or categories...'
                     }
                     className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
@@ -1473,6 +1659,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   filteredMenuItems.map((m) => {
                     const orderOptions = getMenuOrderOptions({
                       mainPrice: Number(m.price) || 0,
+                      mainLabel: m.priceLabel,
                       variants: m.variants,
                     });
                     const selectedOptionKey =
@@ -1561,6 +1748,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           )}
                           <span className="text-xs font-extrabold text-slate-900 dark:text-white tabular-nums">
                             {formatCurrency(effectivePrice, currency)}
+                            {orderOptions.length === 1 && m.priceLabel ? ` (${m.priceLabel})` : ''}
                           </span>
                           {(() => {
                             const activeProd = selectedVar?.linkedProductId
@@ -1655,6 +1843,62 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             type="button"
                             onClick={() => addProductLine(prod, activeUnit?.id)}
                             className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {/* Hotel Facilities / Services Picker */}
+            {sourceTab === 'services' && (
+              <div className="max-h-56 overflow-y-auto space-y-2 pr-0.5">
+                {filteredFacilities.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-6">
+                    No matching hotel facilities or services found.
+                  </p>
+                ) : (
+                  filteredFacilities.map((fac) => {
+                    const facImg = extractPhotoList(fac)[0];
+                    return (
+                      <div
+                        key={fac.id}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          {facImg ? (
+                            <img
+                              src={facImg}
+                              alt={fac.name}
+                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/70 dark:border-emerald-800/70 flex items-center justify-center shrink-0">
+                              <Sparkles className="w-4 h-4 text-emerald-600" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{fac.name}</div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {formatPricingMethodLabel(fac.pricingMethod)}
+                              {fac.description ? ` · ${fac.description}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white tabular-nums">
+                            {formatCurrency(fac.price, currency)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => addFacilityLine(fac)}
+                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
                             <span>Add</span>
@@ -1773,7 +2017,16 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                       className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-2"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          {line.photoUrl && (
+                            <img
+                              src={line.photoUrl}
+                              alt={line.itemName}
+                              className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 mt-0.5"
+                              referrerPolicy="no-referrer"
+                            />
+                          )}
+                          <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-xs font-extrabold text-slate-900 dark:text-white">
                               {line.itemName}
@@ -1802,6 +2055,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                               Deducts {roundStockQty(line.quantity * line.conversionToBase)} {getProductBaseUnit(linkedProd)} when completed
                             </p>
                           )}
+                          </div>
                         </div>
                         {!line.isRoomCharge && (
                           <button
@@ -2213,6 +2467,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             <div className="p-3.5 space-y-2">
               {getMenuOrderOptions({
                 mainPrice: Number(variantPickerMenuItem.price) || 0,
+                mainLabel: variantPickerMenuItem.priceLabel,
                 variants: variantPickerMenuItem.variants,
               }).map((opt) => {
                 const optVar = opt.isMain ? undefined : opt.variant;
