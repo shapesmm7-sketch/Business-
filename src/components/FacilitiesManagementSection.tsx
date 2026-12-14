@@ -85,7 +85,7 @@ const FACILITY_EXTRA_FEE_SUGGESTIONS: Record<string, string[]> = {
   steam_bath: ['Towel Hire', 'Bathrobe Rental', 'Locker Rental'],
   gym: ['Towel Hire', 'Locker Rental', 'Personal Trainer'],
   spa_massage: ['Aromatherapy Oil Upgrade', 'Hot Stone Add-On', 'Bathrobe Rental'],
-  conference_facilities: ['Projector Hire', 'Tea & Snacks Break', 'PA / Mic System'],
+  conference_facilities: [],
   custom: ['Towel Hire', 'Locker Rental', 'Equipment Rental'],
 };
 
@@ -1475,13 +1475,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
 
                     <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800">
                       <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedFacilityId(fac.id)}
-                          className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                        >
-                          Dashboard
-                        </button>
+
                         {canRecord && fac.isAvailable && (
                           <button
                             type="button"
