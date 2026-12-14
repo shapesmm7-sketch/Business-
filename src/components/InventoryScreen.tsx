@@ -12162,14 +12162,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
 
                 {/* Category Action Panel */}
-                <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 rounded-xl px-2.5 py-2.5 shadow-xs border border-sky-100 dark:border-slate-800">
+                <div className="grid grid-cols-3 gap-2 bg-white dark:bg-slate-900 rounded-xl p-2.5 shadow-xs border border-sky-100 dark:border-slate-800">
                   <button
                     type="button"
                     onClick={() => {
                       setShowAddProductInline(!showAddProductInline);
                       setShowProductCategoryForm(false);
                     }}
-                    className={`flex-1 sm:flex-initial min-w-0 justify-center px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition cursor-pointer ${
+                    className={`min-w-0 px-2 py-2 rounded-xl text-[11px] font-extrabold flex flex-col items-center justify-center text-center shadow-sm transition cursor-pointer ${
                       showAddProductInline
                         ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200'
                         : 'bg-sky-600 hover:bg-sky-700 text-white'
@@ -12177,11 +12177,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   >
                     {showAddProductInline ? (
                       <>
-                        <X className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{t('close', business?.language)}</span>
+                        <X className="w-3.5 h-3.5 mb-1 shrink-0" />
+                        <span className="leading-tight">{t('close', business?.language)}</span>
                       </>
                     ) : (
                       <>
-                        <Plus className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{t('add_product', business?.language)}</span>
+                        <Plus className="w-3.5 h-3.5 mb-1 shrink-0" />
+                        <span className="leading-tight">Add Product</span>
                       </>
                     )}
                   </button>
@@ -12192,11 +12194,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       setReceivePickerSearch('');
                       setShowReceivePickerModal(true);
                     }}
-                    className="flex-1 sm:flex-initial min-w-0 justify-center px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                    className="min-w-0 px-2 py-2 rounded-xl text-[11px] font-extrabold flex flex-col items-center justify-center text-center shadow-sm transition bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
                     title="Receive stock / purchase batch into existing product"
                   >
-                    <Truck className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">Receive Stock</span>
+                    <Truck className="w-3.5 h-3.5 mb-1 shrink-0" />
+                    <span className="leading-tight">New Stock</span>
                   </button>
 
                   <button
@@ -12205,7 +12207,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       setShowProductCategoryForm(!showProductCategoryForm);
                       setShowAddProductInline(false);
                     }}
-                    className={`flex-1 sm:flex-initial min-w-0 justify-center px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition cursor-pointer ${
+                    className={`min-w-0 px-2 py-2 rounded-xl text-[11px] font-extrabold flex flex-col items-center justify-center text-center shadow-sm transition cursor-pointer ${
                       showProductCategoryForm
                         ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200'
                         : 'bg-emerald-600 hover:bg-emerald-700 text-white'
@@ -12213,11 +12215,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   >
                     {showProductCategoryForm ? (
                       <>
-                        <X className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{t('close', business?.language)}</span>
+                        <X className="w-3.5 h-3.5 mb-1 shrink-0" />
+                        <span className="leading-tight">{t('close', business?.language)}</span>
                       </>
                     ) : (
                       <>
-                        <Tag className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{t('create_category', business?.language)}</span>
+                        <Tag className="w-3.5 h-3.5 mb-1 shrink-0" />
+                        <span className="leading-tight">Create Category</span>
                       </>
                     )}
                   </button>
