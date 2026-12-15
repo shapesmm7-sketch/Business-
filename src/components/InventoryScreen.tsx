@@ -5280,11 +5280,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setNewFolderName('');
     setNewFolderNotes('');
     setShowCreateFolderForm(false);
-    setActiveShoppingFolderId(created.id);
-    setShoppingItemFolderId(created.id);
-    setShowShoppingForm(true);
+    setActiveShoppingFolderId('all');
+    setShoppingItemFolderId('');
+    setShowShoppingForm(false);
     refreshData();
-    showToast(`Folder "${created.name}" created! Add items inside this folder.`);
+    showToast(`Folder "${created.name}" created! Tap the folder in the shopping list to open it.`);
   };
 
   const handleDeleteShoppingFolder = (folder: ShoppingFolder) => {
@@ -5479,9 +5479,48 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         const matchNotes = (item.notes || '').toLowerCase().includes(q);
         if (!matchName && !matchNotes) return false;
       }
-      return true;
     });
   }, [folderScopedShoppingList, shoppingFilter, shoppingCategoryFilter, shoppingSearchQuery]);
+
+  // Items to display in the list:
+  // When inside a folder: show only items in that folder.
+  // When at top level ('all'): if folders exist and no search query, show only unfiled items (folders appear as cards).
+  const displayShoppingItems = useMemo(() => {
+    if (activeShoppingFolderId !== 'all') {
+      return filteredShoppingList;
+    }
+    if (shoppingSearchQuery.trim() || shoppingFilter === 'hidden') {
+      return filteredShoppingList;
+    }
+    if (shoppingFolders.length > 0) {
+      return filteredShoppingList.filter((item) => !item.folderId);
+    }
+    return filteredShoppingList;
+  }, [activeShoppingFolderId, filteredShoppingList, shoppingSearchQuery, shoppingFilter, shoppingFolders.length]);
+
+  // Folders to display as folder cards in the shopping items list when at top level ('all')
+  const visibleShoppingFolders = useMemo(() => {
+    if (activeShoppingFolderId !== 'all' || shoppingFilter === 'hidden') return [];
+    let list = shoppingFolders;
+    if (shoppingFilter === 'checked') {
+      list = list.filter((f) =>
+        yearFilteredShoppingList.some((i) => i.folderId === f.id && !i.hidden && i.checked)
+      );
+    } else if (shoppingFilter === 'unchecked') {
+      list = list.filter((f) =>
+        yearFilteredShoppingList.some((i) => i.folderId === f.id && !i.hidden && !i.checked)
+      );
+    }
+    if (shoppingSearchQuery.trim()) {
+      const q = shoppingSearchQuery.toLowerCase().trim();
+      list = list.filter(
+        (f) =>
+          f.name.toLowerCase().includes(q) ||
+          (f.notes && f.notes.toLowerCase().includes(q))
+      );
+    }
+    return list;
+  }, [activeShoppingFolderId, shoppingFilter, shoppingSearchQuery, shoppingFolders, yearFilteredShoppingList]);
 
   // Calculate total budget (strictly active non-hidden items in current folder scope)
   const shoppingBudgetSummary = useMemo(() => {
@@ -8752,7 +8791,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                        COST PRICE
+                        COST PRICE (EACH)
                       </label>
                       <div className="relative flex items-center">
                         <input
@@ -8772,7 +8811,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                     <div className="space-y-1">
                       <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                        SELLING PRICE
+                        SELLING PRICE (EACH)
                       </label>
                       <div className="relative flex items-center">
                         <input
@@ -8792,7 +8831,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </div>
                   {hasMultiLevels && (
                     <p className="text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-400 px-0.5">
-                      For 1 {mainUnitName.trim() || 'Box'} — smaller section costs below auto-calculate from this Cost Price.
+                      For 1 {mainUnitName.trim() || 'Box'} — smaller section costs below auto-calculate from this Cost Price (Each).
                     </p>
                   )}
                 </div>
@@ -8882,7 +8921,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-800/60 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                        Section #1 • Main Unit (From Cost &amp; Selling Price Above)
+                        Section #1 • Main Unit (From Cost &amp; Selling Price (Each) Above)
                       </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
@@ -9041,7 +9080,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 <div>
                                   <div className="flex items-center justify-between mb-0.5">
                                     <label className="text-[9.5px] font-bold text-slate-400 block">
-                                      Selling Price ({currency})
+                                      Selling Price (Each) ({currency})
                                     </label>
                                     {suggestedSell > 0 && secSell !== suggestedSell && (
                                       <button
@@ -15378,109 +15417,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </form>
               )}
 
-              {shoppingFolders.length > 0 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveShoppingFolderId('all');
-                      setShoppingItemFolderId('');
-                    }}
-                    className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold flex items-center gap-1.5 transition whitespace-nowrap ${
-                      activeShoppingFolderId === 'all'
-                        ? 'bg-slate-800 dark:bg-sky-600 text-white shadow-xs'
-                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    <span>All Folders</span>
-                    <span className={`px-1.5 rounded-full text-[9px] ${activeShoppingFolderId === 'all' ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-800'}`}>
-                      {yearFilteredShoppingList.length}
-                    </span>
-                  </button>
-
-                  {shoppingFolders.map((folder) => {
-                    const count = yearFilteredShoppingList.filter((i) => i.folderId === folder.id).length;
-                    const isSelected = activeShoppingFolderId === folder.id;
-                    return (
-                      <div key={folder.id} className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveShoppingFolderId(folder.id);
-                            setShoppingItemFolderId(folder.id);
-                          }}
-                          className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold flex items-center gap-1.5 transition whitespace-nowrap ${
-                            isSelected
-                              ? 'bg-sky-600 text-white shadow-xs'
-                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-sky-50 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <Folder className={`w-3.5 h-3.5 ${isSelected ? 'text-white' : 'text-sky-500'}`} />
-                          <span>{folder.name}</span>
-                          <span className={`px-1.5 rounded-full text-[9px] ${isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
-                            {count}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteShoppingFolder(folder)}
-                          className="p-1.5 text-slate-400 hover:text-rose-500 rounded-lg transition bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                          title={`Delete folder "${folder.name}"`}
-                        >
-                          <X className="w-2.5 h-2.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {activeShoppingFolder && (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 text-[11px]">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Folder className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                    <div className="min-w-0">
-                      <span className="font-extrabold text-sky-900 dark:text-sky-100">
-                        {activeShoppingFolder.name}
-                      </span>
-                      {activeShoppingFolder.notes && (
-                        <span className="text-sky-700 dark:text-sky-300 ml-1.5">
-                          ({activeShoppingFolder.notes})
-                        </span>
-                      )}
-                      <span className="text-sky-700 dark:text-sky-300 block sm:inline sm:ml-2 text-[10px]">
-                        • Showing only this folder ({folderScopedShoppingList.length} item(s))
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShoppingItemFolderId(activeShoppingFolder.id);
-                        setShowShoppingForm(true);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-[10px] font-extrabold flex items-center gap-1 transition"
-                    >
-                      <Plus className="w-3 h-3" /> Add Item Here
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveShoppingFolderId('all');
-                        setShoppingItemFolderId('');
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[10px] font-bold"
-                    >
-                      All Folders
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
 
-            {/* If no items have been added yet (or active folder is empty), show Add Shopping Item button */}
-            {(shoppingList.length === 0 || (activeShoppingFolder && folderScopedShoppingList.length === 0)) && (
+            {/* If no items or folders have been added yet (or active folder is empty), show Add Shopping Item button */}
+            {((shoppingList.length === 0 && shoppingFolders.length === 0) || (activeShoppingFolder && folderScopedShoppingList.length === 0)) && (
               <button
                 id="btn-add-shopping-item-empty"
                 type="button"
@@ -16281,24 +16221,199 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </div>
                 )}
 
-                {/* Items List */}
-                {filteredShoppingList.length === 0 ? (
-                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 text-center text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                    <p className="text-xs font-medium">
-                      {shoppingSearchQuery
-                        ? 'No shopping items match your search.'
-                        : shoppingFilter === 'hidden'
-                        ? 'No hidden lists found. Completed lists marked as hidden will appear here.'
-                        : shoppingFilter === 'unchecked'
-                        ? 'All items bought! Good job.'
-                        : shoppingFilter === 'checked'
-                        ? 'No items have been checked off yet.'
-                        : 'Your shopping list is empty. Add items above to prepare for your shopping trip.'}
-                    </p>
+                {/* Active Folder Header (Shown when a folder is opened) */}
+                {activeShoppingFolder && (
+                  <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/80 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs mb-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveShoppingFolderId('all');
+                          setShoppingItemFolderId('');
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-black flex items-center gap-1.5 transition shadow-2xs shrink-0 cursor-pointer"
+                        title="Back to all folders"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>All Folders</span>
+                      </button>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <Folder className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                          <h4 className="text-xs sm:text-sm font-black text-slate-900 dark:text-white truncate">
+                            {activeShoppingFolder.name}
+                          </h4>
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200">
+                            {displayShoppingItems.length} {displayShoppingItems.length === 1 ? 'item' : 'items'}
+                          </span>
+                        </div>
+                        {activeShoppingFolder.notes && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {activeShoppingFolder.notes}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShoppingItemFolderId(activeShoppingFolder.id);
+                          setShowShoppingForm(true);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-[11px] font-extrabold flex items-center gap-1 transition shadow-2xs cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add to Folder</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteShoppingFolder(activeShoppingFolder)}
+                        className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition border border-slate-200/80 dark:border-slate-700 cursor-pointer"
+                        title={`Delete folder "${activeShoppingFolder.name}"`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
+                )}
+
+                {/* Folder Cards List (Shown when at top level 'all' and folders exist) */}
+                {activeShoppingFolderId === 'all' && visibleShoppingFolders.length > 0 && (
+                  <div className="space-y-1.5 mb-2">
+                    {visibleShoppingFolders.map((folder) => {
+                      const folderItems = yearFilteredShoppingList.filter(
+                        (i) => i.folderId === folder.id && !i.hidden
+                      );
+                      const folderBoughtCount = folderItems.filter((i) => i.checked).length;
+                      const folderTotalCost = folderItems.reduce((acc, i) => {
+                        const price = i.estimatedPrice || 0;
+                        const qty = parseFloat(i.quantity) || 1;
+                        return acc + price * qty;
+                      }, 0);
+
+                      return (
+                        <div
+                          key={`folder-card-${folder.id}`}
+                          onClick={() => {
+                            setActiveShoppingFolderId(folder.id);
+                            setShoppingItemFolderId(folder.id);
+                          }}
+                          className="bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 border border-sky-200/80 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-600 shadow-2xs transition-all flex items-center justify-between gap-3 group cursor-pointer"
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0 border border-sky-200/50 dark:border-sky-800/50 group-hover:scale-105 transition-transform">
+                              <Folder className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs sm:text-sm font-black text-slate-800 dark:text-white group-hover:text-sky-600 dark:group-hover:text-sky-400 transition truncate">
+                                  {folder.name}
+                                </span>
+                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/80 text-sky-700 dark:text-sky-300 uppercase tracking-wider">
+                                  Folder
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 flex-wrap text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
+                                <span className="font-bold text-slate-600 dark:text-slate-300">
+                                  {folderItems.length} {folderItems.length === 1 ? 'item' : 'items'}
+                                </span>
+                                <span>•</span>
+                                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                  {folderBoughtCount} bought
+                                </span>
+                                {folder.notes && (
+                                  <>
+                                    <span>•</span>
+                                    <span className="italic truncate max-w-[130px] sm:max-w-[200px]">
+                                      {folder.notes}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+                            {folderTotalCost > 0 && (
+                              <div className="text-right">
+                                <div className="text-xs font-black font-mono text-slate-700 dark:text-slate-200">
+                                  {currency} {folderTotalCost.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                </div>
+                                <div className="text-[10px] font-bold text-sky-600 dark:text-sky-400 flex items-center justify-end gap-0.5">
+                                  <span>Open</span>
+                                  <ChevronRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
+                                </div>
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteShoppingFolder(folder);
+                              }}
+                              className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition"
+                              title={`Delete folder "${folder.name}"`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Sub-header for unfiled/other items when folders also exist */}
+                {activeShoppingFolderId === 'all' && visibleShoppingFolders.length > 0 && displayShoppingItems.length > 0 && (
+                  <div className="text-[11px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-wider pt-2 pb-1 flex items-center gap-1.5">
+                    <span>Other Shopping Items</span>
+                    <span className="px-1.5 py-0.2 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] font-bold">
+                      {displayShoppingItems.length}
+                    </span>
+                  </div>
+                )}
+
+                {/* Items List */}
+                {displayShoppingItems.length === 0 ? (
+                  activeShoppingFolder ? (
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 text-center text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-2">
+                      <Folder className="w-8 h-8 text-sky-400 mx-auto opacity-70" />
+                      <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        No shopping items in "{activeShoppingFolder.name}" yet.
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Add items above to start preparing for this shopping trip.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShoppingItemFolderId(activeShoppingFolder.id);
+                          setShowShoppingForm(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold transition shadow-xs cursor-pointer mt-1"
+                      >
+                        <Plus className="w-3 h-3" /> Add First Item
+                      </button>
+                    </div>
+                  ) : visibleShoppingFolders.length === 0 ? (
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 text-center text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-800 shadow-2xs">
+                      <p className="text-xs font-medium">
+                        {shoppingSearchQuery
+                          ? 'No shopping items or folders match your search.'
+                          : shoppingFilter === 'hidden'
+                          ? 'No hidden lists found. Completed lists marked as hidden will appear here.'
+                          : shoppingFilter === 'unchecked'
+                          ? 'All items bought! Good job.'
+                          : shoppingFilter === 'checked'
+                          ? 'No items have been checked off yet.'
+                          : 'Your shopping list is empty. Add items above or create a folder to prepare for your shopping trip.'}
+                      </p>
+                    </div>
+                  ) : null
                 ) : (
                   <div className="space-y-1.5">
-                    {filteredShoppingList.map((item, index) => {
+                    {displayShoppingItems.map((item, index) => {
                       const priceNum = item.estimatedPrice || 0;
                       const qtyVal = parseFloat(item.quantity) || 1;
                       const totalCost = priceNum * qtyVal;
@@ -20629,7 +20744,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                    Cost / {chosenUnit.unitName} ({currency})
+                    Cost (Each) / {chosenUnit.unitName} ({currency})
                   </label>
                   <input
                     id="input-restock-cost-price"
@@ -20644,7 +20759,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                 <div className="space-y-1">
                   <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                    Selling Price / {chosenUnit.unitName} ({currency})
+                    Selling Price (Each) / {chosenUnit.unitName} ({currency})
                   </label>
                   <input
                     id="input-restock-selling-price"
@@ -22714,7 +22829,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       ? `Trip Fare / Income (${currency})`
                       : isServicesMode
                       ? `Service Income (${currency})`
-                      : `Selling Price (${currency})`}
+                      : `Selling Price (Each) (${currency})`}
                   </label>
                   <input
                     type="number"

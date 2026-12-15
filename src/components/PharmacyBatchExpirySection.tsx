@@ -793,7 +793,7 @@ export const PharmacyBatchExpirySection: React.FC<PharmacyBatchExpirySectionProp
                 </div>
                 <div>
                   <label className="text-[10px] font-bold text-slate-400 uppercase block mb-0.5">
-                    Unit Cost ({currency})
+                    Unit Cost (Each) ({currency})
                   </label>
                   <input
                     type="number"

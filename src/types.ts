@@ -471,14 +471,24 @@ export interface Supplier {
   updatedAt?: string;
 }
 
+export interface StockPurchaseStoreSplit {
+  storeId: string;
+  storeName: string;
+  quantityInUnit: number;
+  baseUnits?: number;
+}
+
 export interface StockPurchase {
   id: string;
   productId: string;
   productName: string;
   supplierId?: string;
   supplierName?: string;
+  destinationType?: 'stock' | 'store' | 'split';
   storeId?: string;
   storeName?: string;
+  stockQuantityInUnit?: number;
+  storeSplits?: StockPurchaseStoreSplit[];
   unitId?: string;
   unitName: string;
   quantityInUnit: number;

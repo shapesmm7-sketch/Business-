@@ -3550,8 +3550,11 @@ export const StorageService = {
     productId: string;
     supplierId?: string;
     supplierName?: string;
+    destinationType?: 'stock' | 'store' | 'split';
     storeId?: string;
     storeName?: string;
+    stockQuantityInUnit?: number;
+    storeSplits?: Array<{ storeId: string; storeName: string; quantityInUnit: number }>;
     unitId?: string;
     unitName: string;
     quantityInUnit: number;
@@ -3675,14 +3678,18 @@ export const StorageService = {
 
     writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
 
+    const purchaseDestination = input.destinationType || (input.storeSplits && input.storeSplits.length > 0 ? 'split' : input.storeId ? 'store' : 'stock');
     const purchase: StockPurchase = {
       id: `purch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       productId: prod.id,
       productName: prod.name,
       supplierId: input.supplierId,
       supplierName: input.supplierName,
+      destinationType: purchaseDestination,
       storeId: input.storeId,
       storeName: input.storeName,
+      stockQuantityInUnit: input.stockQuantityInUnit,
+      storeSplits: input.storeSplits,
       unitId: input.unitId,
       unitName: input.unitName,
       quantityInUnit: qty,
@@ -3700,6 +3707,47 @@ export const StorageService = {
     const purchases = this.getStockPurchases();
     purchases.unshift(purchase);
     writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, purchases);
+
+    // Integrate with Stores and Stock Transfers seamlessly
+    if (purchaseDestination === 'store' && input.storeId) {
+      const stores = this.getStores();
+      const targetStore = stores.find((s) => s.id === input.storeId);
+      if (targetStore) {
+        this.createStockTransfer({
+          productId: prod.id,
+          unitName: input.unitName,
+          quantityInUnit: qty,
+          conversionToBase: conv,
+          fromStoreName: 'Main Stock',
+          toStoreId: targetStore.id,
+          toStoreName: targetStore.name,
+          status: 'Completed',
+          date: dateStr,
+          notes: `Purchase direct intake (${qty} ${input.unitName}) to ${targetStore.name}`,
+        });
+      }
+    } else if (purchaseDestination === 'split' && Array.isArray(input.storeSplits) && input.storeSplits.length > 0) {
+      const stores = this.getStores();
+      for (const split of input.storeSplits) {
+        const splitQty = Number(split.quantityInUnit || 0);
+        if (splitQty <= 0) continue;
+        const targetStore = stores.find((s) => s.id === split.storeId);
+        if (targetStore) {
+          this.createStockTransfer({
+            productId: prod.id,
+            unitName: input.unitName,
+            quantityInUnit: splitQty,
+            conversionToBase: conv,
+            fromStoreName: 'Main Stock',
+            toStoreId: targetStore.id,
+            toStoreName: targetStore.name,
+            status: 'Completed',
+            date: dateStr,
+            notes: `Purchase split allocation (${splitQty} ${input.unitName}) to ${targetStore.name}`,
+          });
+        }
+      }
+    }
 
     this.addStockMovement({
       productId: prod.id,

@@ -101,7 +101,10 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
   const [pQty, setPQty] = useState('1');
   const [pUnitCost, setPUnitCost] = useState('');
   const [pSupplierId, setPSupplierId] = useState('');
+  const [pDestination, setPDestination] = useState<'stock' | 'store' | 'split'>('stock');
   const [pStoreId, setPStoreId] = useState('');
+  const [pStockSplitQty, setPStockSplitQty] = useState('0');
+  const [pStoreSplits, setPStoreSplits] = useState<Array<{ id: string; storeId: string; quantity: string }>>([]);
   const [pDate, setPDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [pBatchNumber, setPBatchNumber] = useState('');
   const [pMfgDate, setPMfgDate] = useState('');
@@ -195,6 +198,22 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
 
   // ==================== HANDLERS ====================
 
+  const handleAddNewStorePrompt = (onStoreCreated?: (storeId: string) => void) => {
+    const name = window.prompt('Enter new Store / Warehouse name:');
+    if (!name || !name.trim()) return;
+    const code = window.prompt('Optional Store Code (e.g. WH-01):') || '';
+    const newStore = StorageService.saveStore({
+      name: name.trim(),
+      code: code.trim().toUpperCase() || undefined,
+      branchId: branches[0]?.id || undefined,
+      isDefault: false,
+      isActive: true,
+    });
+    reloadAll();
+    showToast(`Store "${newStore.name}" created.`);
+    if (onStoreCreated) onStoreCreated(newStore.id);
+  };
+
   const handleRecordPurchase = (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminPerms.add) {
@@ -211,14 +230,64 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
       showToast('Enter a valid quantity.');
       return;
     }
+
+    let finalStoreId: string | undefined = undefined;
+    let finalStoreName: string | undefined = undefined;
+    let finalStockQty: number | undefined = undefined;
+    let finalSplits: Array<{ storeId: string; storeName: string; quantityInUnit: number }> | undefined = undefined;
+
+    if (pDestination === 'store') {
+      if (!pStoreId) {
+        showToast('Please select a store to send purchased goods to.');
+        return;
+      }
+      const st = stores.find((s) => s.id === pStoreId);
+      finalStoreId = st?.id;
+      finalStoreName = st?.name;
+    } else if (pDestination === 'split') {
+      const stockPart = Math.max(0, Number(pStockSplitQty) || 0);
+      const splitList = pStoreSplits.map((s) => ({
+        storeId: s.storeId,
+        storeName: stores.find((st) => st.id === s.storeId)?.name || 'Store',
+        quantityInUnit: Math.max(0, Number(s.quantity) || 0),
+      }));
+
+      for (const sp of splitList) {
+        if (!sp.storeId) {
+          showToast('Please select a store for each split row.');
+          return;
+        }
+        if (sp.quantityInUnit <= 0) {
+          showToast('Each store allocation quantity must be greater than 0.');
+          return;
+        }
+      }
+
+      const totalSplitStores = splitList.reduce((sum, s) => sum + s.quantityInUnit, 0);
+      const totalAllocated = Math.round((stockPart + totalSplitStores) * 10000) / 10000;
+      const targetTotal = Math.round(qty * 10000) / 10000;
+
+      if (totalAllocated !== targetTotal) {
+        showToast(
+          `Allocated ${totalAllocated} ${pSelectedUnit.unitName} (${stockPart} Stock + ${totalSplitStores} Stores). Must equal total purchase of ${targetTotal} ${pSelectedUnit.unitName}.`
+        );
+        return;
+      }
+
+      finalStockQty = stockPart;
+      finalSplits = splitList;
+    }
+
     const sup = suppliers.find((s) => s.id === pSupplierId);
-    const st = stores.find((s) => s.id === pStoreId);
     const res = StorageService.recordStockPurchase({
       productId: pSelectedProduct.id,
       supplierId: sup?.id,
       supplierName: sup?.name,
-      storeId: st?.id,
-      storeName: st?.name,
+      destinationType: pDestination,
+      storeId: finalStoreId,
+      storeName: finalStoreName,
+      stockQuantityInUnit: finalStockQty,
+      storeSplits: finalSplits,
       unitId: pSelectedUnit.id,
       unitName: pSelectedUnit.unitName,
       quantityInUnit: qty,
@@ -233,13 +302,24 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
       showToast(res.error || 'Could not record purchase.');
       return;
     }
+    const destSummary =
+      pDestination === 'store'
+        ? ` -> ${finalStoreName}`
+        : pDestination === 'split'
+        ? ` -> Split (Stock & ${finalSplits?.length || 0} Stores)`
+        : ' -> Stock';
+
     StorageService.logActivity({
       module: 'Purchases',
       action: 'added',
-      summary: `Purchased ${qty} ${pSelectedUnit.unitName} of ${pSelectedProduct.name} (${formatCurrency(roundCurrency(qty * unitCost), currency)})`,
+      summary: `Purchased ${qty} ${pSelectedUnit.unitName} of ${pSelectedProduct.name}${destSummary} (${formatCurrency(roundCurrency(qty * unitCost), currency)})`,
     });
     setShowPurchaseForm(false);
     setPQty('1');
+    setPDestination('stock');
+    setPStoreId('');
+    setPStockSplitQty('0');
+    setPStoreSplits([]);
     setPBatchNumber('');
     setPMfgDate('');
     setPExpDate('');
@@ -615,7 +695,7 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Product *</label>
                 <select
@@ -707,21 +787,6 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                   ))}
                 </select>
               </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Store (Optional)</label>
-                <select
-                  value={pStoreId}
-                  onChange={(e) => setPStoreId(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
-                >
-                  <option value="">-- Main Store / Default --</option>
-                  {stores.map((st) => (
-                    <option key={st.id} value={st.id}>
-                      {st.name} {st.code ? `(${st.code})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -756,7 +821,7 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Unit Cost ({currency})</label>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Cost Price (Each) ({currency})</label>
                 <input
                   type="number"
                   min="0"
@@ -775,6 +840,259 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
                 />
               </div>
+            </div>
+
+            {/* WHERE PRODUCTS GO */}
+            <div className="space-y-2 bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-700/80">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between">
+                <span>Where should products go?</span>
+                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  {pDestination === 'stock' ? 'Main Stock' : pDestination === 'store' ? 'Specific Store' : 'Split Allocation'}
+                </span>
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPDestination('stock')}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-extrabold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition cursor-pointer border ${
+                    pDestination === 'stock'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Warehouse className="w-4 h-4 shrink-0" />
+                  <span>Add to Stock</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPDestination('store');
+                    if (!pStoreId && stores[0]) setPStoreId(stores[0].id);
+                  }}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-extrabold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition cursor-pointer border ${
+                    pDestination === 'store'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Building2 className="w-4 h-4 shrink-0" />
+                  <span>Send to Store</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPDestination('split');
+                    if (pStoreSplits.length === 0) {
+                      const firstStore = stores[0];
+                      const half = Math.floor(Number(pQty) / 2) || 0;
+                      setPStockSplitQty(String(half));
+                      if (firstStore) {
+                        setPStoreSplits([{ id: `sp-${Date.now()}`, storeId: firstStore.id, quantity: String(Number(pQty) - half) }]);
+                      }
+                    }
+                  }}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-extrabold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition cursor-pointer border ${
+                    pDestination === 'split'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                  <span>Split Stock & Stores</span>
+                </button>
+              </div>
+
+              {/* DESTINATION: SEND TO STORE */}
+              {pDestination === 'store' && (
+                <div className="pt-2 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-300">
+                    <label>Select Destination Store *</label>
+                    <button
+                      type="button"
+                      onClick={() => handleAddNewStorePrompt((newId) => setPStoreId(newId))}
+                      className="text-[#0E6A33] dark:text-emerald-400 hover:underline cursor-pointer flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>New Store</span>
+                    </button>
+                  </div>
+                  <select
+                    value={pStoreId}
+                    onChange={(e) => {
+                      if (e.target.value === 'add_new_store') {
+                        handleAddNewStorePrompt((newId) => setPStoreId(newId));
+                        return;
+                      }
+                      setPStoreId(e.target.value);
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                    required
+                  >
+                    <option value="">-- Select Store --</option>
+                    <option value="add_new_store" className="font-bold text-emerald-600 dark:text-emerald-400">➕ Add New Store...</option>
+                    {stores.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.name} {st.code ? `(${st.code})` : ''} {st.isDefault ? '· Default' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    All {pQty} {pSelectedUnit?.unitName || 'units'} will be sent directly to this store.
+                  </p>
+                </div>
+              )}
+
+              {/* DESTINATION: SPLIT STOCK & STORES */}
+              {pDestination === 'split' && (
+                <div className="pt-2 space-y-3">
+                  <div className="p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <Warehouse className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Quantity to Main Stock</span>
+                      </label>
+                      <span className="text-[11px] font-bold text-slate-500">
+                        {pSelectedUnit?.unitName}
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={pStockSplitQty}
+                      onChange={(e) => setPStockSplitQty(e.target.value)}
+                      placeholder="0"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white font-bold"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                        Allocations to Stores ({pStoreSplits.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const unusedStore = stores.find((s) => !pStoreSplits.some((ps) => ps.storeId === s.id)) || stores[0];
+                          setPStoreSplits((prev) => [
+                            ...prev,
+                            { id: `sp-${Date.now()}-${Math.random().toString(36).slice(2, 4)}`, storeId: unusedStore?.id || '', quantity: '0' },
+                          ]);
+                        }}
+                        className="text-xs font-extrabold text-[#0E6A33] dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add Store Split</span>
+                      </button>
+                    </div>
+
+                    {pStoreSplits.map((sp, idx) => (
+                      <div
+                        key={sp.id}
+                        className="p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex flex-wrap sm:flex-nowrap items-center gap-2"
+                      >
+                        <div className="w-6 h-6 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-black flex items-center justify-center shrink-0">
+                          #{idx + 1}
+                        </div>
+                        <select
+                          value={sp.storeId}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === 'add_new_store') {
+                              handleAddNewStorePrompt((newId) => {
+                                setPStoreSplits((prev) =>
+                                  prev.map((item) => (item.id === sp.id ? { ...item, storeId: newId } : item))
+                                );
+                              });
+                              return;
+                            }
+                            setPStoreSplits((prev) =>
+                              prev.map((item) => (item.id === sp.id ? { ...item, storeId: val } : item))
+                            );
+                          }}
+                          className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                        >
+                          <option value="">-- Choose Store --</option>
+                          <option value="add_new_store" className="font-bold text-emerald-600 dark:text-emerald-400">➕ Add New Store...</option>
+                          {stores.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.name} {st.code ? `(${st.code})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={sp.quantity}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPStoreSplits((prev) =>
+                                prev.map((item) => (item.id === sp.id ? { ...item, quantity: val } : item))
+                              );
+                            }}
+                            placeholder="Qty"
+                            className="w-20 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white font-bold text-right"
+                          />
+                          <span className="text-[11px] font-bold text-slate-500 w-10 truncate">
+                            {pSelectedUnit?.unitName}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPStoreSplits((prev) => prev.filter((item) => item.id !== sp.id))}
+                            className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg cursor-pointer"
+                            title="Remove Store Split"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
+                    {/* SPLIT BALANCE BAR */}
+                    {(() => {
+                      const totalPurchased = Number(pQty) || 0;
+                      const stockVal = Number(pStockSplitQty) || 0;
+                      const storesVal = pStoreSplits.reduce((acc, s) => acc + (Number(s.quantity) || 0), 0);
+                      const allocatedSum = Math.round((stockVal + storesVal) * 1000) / 1000;
+                      const diff = Math.round((totalPurchased - allocatedSum) * 1000) / 1000;
+                      const isBalanced = Math.abs(diff) < 0.0001;
+
+                      return (
+                        <div
+                          className={`p-2.5 rounded-xl text-xs font-bold flex items-center justify-between border ${
+                            isBalanced
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                              : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5">
+                            {isBalanced ? <Check className="w-4 h-4 text-emerald-600" /> : <Sliders className="w-4 h-4 text-amber-600" />}
+                            <span>
+                              Allocated: {allocatedSum} / {totalPurchased} {pSelectedUnit?.unitName} (Stock: {stockVal}, Stores: {storesVal})
+                            </span>
+                          </div>
+                          <div>
+                            {isBalanced ? (
+                              <span className="text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400">✓ Balanced</span>
+                            ) : diff > 0 ? (
+                              <span className="text-[11px] font-extrabold text-amber-700 dark:text-amber-300">
+                                {diff} unassigned
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-extrabold text-rose-600 dark:text-rose-400">
+                                {Math.abs(diff)} over-allocated
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -834,6 +1152,11 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                   <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">{p.productName}</div>
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     +{p.quantityInUnit} {p.unitName} · {p.date}
+                    {p.destinationType === 'store'
+                      ? ` · Store: ${p.storeName || 'Store'}`
+                      : p.destinationType === 'split'
+                      ? ' · Split (Stock & Stores)'
+                      : ' · Main Stock'}
                     {p.supplierName ? ` · ${p.supplierName}` : ''}
                     {p.batchNumber ? ` · Batch ${p.batchNumber}` : ''}
                   </div>
