@@ -349,7 +349,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-4 gap-3 sm:gap-4">
             {filteredCards.map((item) => {
               const Icon = item.icon;
               return (
@@ -358,27 +358,16 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
                   id={`btn-more-feature-${item.key}`}
                   type="button"
                   onClick={() => setActiveFeature(item.key)}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-3 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/20 dark:hover:bg-slate-800/80 active:scale-[0.99] transition text-left cursor-pointer shadow-xs"
+                  className="group flex flex-col items-center text-center p-2 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800/50 active:scale-[0.98] transition cursor-pointer"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${item.accentBg} ${item.accentText}`}
-                    >
-                      <Icon className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                        {item.title}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {item.subtitle}
-                      </div>
-                      <div className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-400 mt-0.5">
-                        {badgeCounts[item.key]}
-                      </div>
-                    </div>
+                  <div
+                    className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform ${item.accentBg} ${item.accentText}`}
+                  >
+                    <Icon className="w-6 h-6 sm:w-7 sm:h-7" />
                   </div>
-                  <ChevronRight className="w-4 h-4 text-slate-400 group-hover:translate-x-0.5 transition-transform shrink-0" />
+                  <div className="text-[11px] sm:text-xs font-bold text-slate-900 dark:text-white mt-2 leading-tight break-words w-full">
+                    {item.title}
+                  </div>
                 </button>
               );
             })}

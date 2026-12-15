@@ -477,6 +477,8 @@ export interface StockPurchase {
   productName: string;
   supplierId?: string;
   supplierName?: string;
+  storeId?: string;
+  storeName?: string;
   unitId?: string;
   unitName: string;
   quantityInUnit: number;

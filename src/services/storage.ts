@@ -3550,6 +3550,8 @@ export const StorageService = {
     productId: string;
     supplierId?: string;
     supplierName?: string;
+    storeId?: string;
+    storeName?: string;
     unitId?: string;
     unitName: string;
     quantityInUnit: number;
@@ -3679,6 +3681,8 @@ export const StorageService = {
       productName: prod.name,
       supplierId: input.supplierId,
       supplierName: input.supplierName,
+      storeId: input.storeId,
+      storeName: input.storeName,
       unitId: input.unitId,
       unitName: input.unitName,
       quantityInUnit: qty,

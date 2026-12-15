@@ -101,6 +101,7 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
   const [pQty, setPQty] = useState('1');
   const [pUnitCost, setPUnitCost] = useState('');
   const [pSupplierId, setPSupplierId] = useState('');
+  const [pStoreId, setPStoreId] = useState('');
   const [pDate, setPDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [pBatchNumber, setPBatchNumber] = useState('');
   const [pMfgDate, setPMfgDate] = useState('');
@@ -211,10 +212,13 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
       return;
     }
     const sup = suppliers.find((s) => s.id === pSupplierId);
+    const st = stores.find((s) => s.id === pStoreId);
     const res = StorageService.recordStockPurchase({
       productId: pSelectedProduct.id,
       supplierId: sup?.id,
       supplierName: sup?.name,
+      storeId: st?.id,
+      storeName: st?.name,
       unitId: pSelectedUnit.id,
       unitName: pSelectedUnit.unitName,
       quantityInUnit: qty,
@@ -222,7 +226,6 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
       unitCost,
       batchNumber: pBatchNumber.trim() || undefined,
       manufacturingDate: pMfgDate || undefined,
-      expiryDate: pExpDate || undefined,
       date: pDate,
       notes: pNotes.trim() || undefined,
     });
@@ -612,13 +615,42 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Product *</label>
                 <select
                   value={pProductId}
                   onChange={(e) => {
                     const pid = e.target.value;
+                    if (pid === 'add_new_product') {
+                      const name = window.prompt('Enter new product name:');
+                      if (name && name.trim()) {
+                        const newId = `prod-${Date.now()}`;
+                        const newProd: InventoryProduct = {
+                          id: newId,
+                          itemId: `SKU-${Date.now().toString().slice(-4)}`,
+                          name: name.trim(),
+                          quantity: 0,
+                          costPrice: 0,
+                          sellingPrice: 0,
+                          taxPercent: 0,
+                          unit: 'pcs',
+                          baseUnit: 'pcs',
+                          purchaseUnit: 'pcs',
+                          purchaseConversion: 1,
+                          multiUnitEnabled: false,
+                          unitConfigs: [{ id: `uc-${Date.now()}`, unitName: 'pcs', conversionToBase: 1, purchasePrice: 0, sellingPrice: 0 }],
+                          createdAt: new Date().toISOString(),
+                          updatedAt: new Date().toISOString(),
+                        };
+                        StorageService.saveInventoryProduct(newProd);
+                        reloadAll();
+                        setPProductId(newId);
+                        setPUnitId(newProd.unitConfigs[0].id);
+                        setPUnitCost('0');
+                      }
+                      return;
+                    }
                     setPProductId(pid);
                     const prod = products.find((item) => item.id === pid);
                     if (prod) {
@@ -635,6 +667,7 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                   required
                 >
                   <option value="">-- Select Product --</option>
+                  <option value="add_new_product" className="font-bold text-emerald-600 dark:text-emerald-400">➕ Add New Product...</option>
                   {products.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} ({formatInventoryStockLabel(p, 'both')})
@@ -646,13 +679,45 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Supplier (Optional)</label>
                 <select
                   value={pSupplierId}
-                  onChange={(e) => setPSupplierId(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === 'add_new_supplier') {
+                      const supNameInput = window.prompt('Enter new supplier name:');
+                      if (supNameInput && supNameInput.trim()) {
+                        const newSupId = `sup-${Date.now()}`;
+                        StorageService.saveSupplier({
+                          id: newSupId,
+                          name: supNameInput.trim(),
+                        });
+                        reloadAll();
+                        setPSupplierId(newSupId);
+                      }
+                      return;
+                    }
+                    setPSupplierId(val);
+                  }}
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
                 >
                   <option value="">-- Direct / Walk-in --</option>
+                  <option value="add_new_supplier" className="font-bold text-emerald-600 dark:text-emerald-400">➕ Add New Supplier...</option>
                   {suppliers.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Store (Optional)</label>
+                <select
+                  value={pStoreId}
+                  onChange={(e) => setPStoreId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                >
+                  <option value="">-- Main Store / Default --</option>
+                  {stores.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.name} {st.code ? `(${st.code})` : ''}
                     </option>
                   ))}
                 </select>
@@ -712,19 +777,12 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input
                 type="text"
                 value={pBatchNumber}
                 onChange={(e) => setPBatchNumber(e.target.value)}
                 placeholder="Batch / Lot # (optional)"
-                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-              />
-              <input
-                type="date"
-                value={pExpDate}
-                onChange={(e) => setPExpDate(e.target.value)}
-                title="Expiry date (optional)"
                 className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
               />
               <input
