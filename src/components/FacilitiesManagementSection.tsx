@@ -431,13 +431,13 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
         price: String(fee.price),
       }))
     );
-    setFacPhotos(extractPhotoList(fac));
+    setFacPhotos(extractPhotoList(fac).slice(0, 1));
     setFacilityModalOpen(true);
   };
 
   const handleFacilityPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []) as File[];
-    if (files.length === 0) return;
+    const file = (e.target.files || [])[0] as File | undefined;
+    if (!file) return;
 
     const latestRooms = StorageService.reconcileRoomsBidirectional().businessRooms;
     const latestFacilities = StorageService.getHotelFacilities();
@@ -447,10 +447,10 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
       rooms: latestRooms,
       facilities: latestFacilities,
       excludeFacilityId: editingFacility?.id || null,
-      draftPhotosCount: facPhotos.length,
+      draftPhotosCount: 0,
     });
 
-    if (liveQuota.remainingSlots <= 0) {
+    if (liveQuota.maxSlotsForCurrentItem <= 0) {
       notify?.(
         'error',
         `Photo limit reached: Maximum ${latestEntitlements.maxRoomPhotos} shared room & service photos allowed on your plan (${liveQuota.roomPhotosCount} room + ${liveQuota.facilityPhotosCount} service).`
@@ -461,41 +461,38 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
 
     setIsUploadingFacPhoto(true);
     try {
-      const filesToProcess = files.slice(0, liveQuota.remainingSlots);
-      const uploadedUrls: string[] = [];
-
-      for (let i = 0; i < filesToProcess.length; i++) {
-        const file = filesToProcess[i];
-        let finalUrl = '';
-        const slotId = `facility_photo_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
-        try {
-          const uploadRes = await CloudflareService.uploadFile({
-            data: file,
-            filename: `${slotId}.webp`,
-            mimeType: file.type || 'image/jpeg',
-            folder: 'photos',
-            force: true,
-            slotId,
-          });
-          if (uploadRes.success && uploadRes.url) {
-            finalUrl = resolveOnlinePhotoUrl(uploadRes.url) || uploadRes.url;
-          }
-        } catch {}
-
-        if (!finalUrl) {
-          finalUrl = await compressImageFile(file, {
-            maxDimension: 960,
-            mimeType: 'image/webp',
-            quality: 0.8,
-            maxBytes: 120 * 1024,
-          });
+      let finalUrl = '';
+      const slotId = `facility_photo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        const uploadRes = await CloudflareService.uploadFile({
+          data: file,
+          filename: `${slotId}.webp`,
+          mimeType: file.type || 'image/jpeg',
+          folder: 'photos',
+          force: true,
+          slotId,
+        });
+        if (uploadRes.success && uploadRes.url) {
+          finalUrl = resolveOnlinePhotoUrl(uploadRes.url) || uploadRes.url;
         }
-        if (finalUrl) uploadedUrls.push(finalUrl);
+      } catch {}
+
+      if (!finalUrl) {
+        finalUrl = await compressImageFile(file, {
+          maxDimension: 960,
+          mimeType: 'image/webp',
+          quality: 0.8,
+          maxBytes: 120 * 1024,
+        });
       }
 
-      if (uploadedUrls.length > 0) {
-        setFacPhotos((prev) => [...prev, ...uploadedUrls].slice(0, liveQuota.maxSlotsForCurrentItem));
-        notify?.('success', `${uploadedUrls.length} facility photo(s) attached!`);
+      if (finalUrl) {
+        const previousUrl = facPhotos[0];
+        if (previousUrl && previousUrl !== finalUrl) {
+          CloudflareService.deleteFile(previousUrl).catch(() => {});
+        }
+        setFacPhotos([finalUrl]);
+        notify?.('success', previousUrl ? 'Facility photo replaced!' : 'Facility photo attached!');
       }
     } catch {
       notify?.('error', 'Failed to process facility photo.');
@@ -533,7 +530,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
         price: Number(facPrice) || 0,
         pricingMethod: facPricingMethod,
         additionalFees: sanitizedAdditionalFees,
-        photos: facPhotos.slice(0, sharedPhotoQuota.maxSlotsForCurrentItem),
+        photos: facPhotos.slice(0, Math.min(1, sharedPhotoQuota.maxSlotsForCurrentItem)),
         isAvailable: facIsAvailable,
         assignedWorkerIds: facAssignedWorkerIds,
       });
@@ -1826,36 +1823,43 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                 />
               </div>
 
-              {/* Facility / Service Photos Upload — Shared Quota with Room Photos */}
+              {/* Facility / Service Single Photo Upload — Max 1 Photo per Service */}
               <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/70 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
                     <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                       <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
                       <span>
-                        Facility Photos ({facPhotos.length} · {sharedPhotoQuota.totalWithDraft}/{entitlements.maxRoomPhotos} shared)
+                        Facility Photo ({Math.min(1, facPhotos.length)}/1 · {sharedPhotoQuota.totalWithDraft}/{entitlements.maxRoomPhotos} shared)
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {sharedPhotoQuota.remainingSlots > 0
-                        ? `${sharedPhotoQuota.remainingSlots} shared room & service photo slot(s) remaining (${sharedPhotoQuota.roomPhotosCount} room + ${sharedPhotoQuota.facilityPhotosCount} service).`
+                      {sharedPhotoQuota.maxSlotsForCurrentItem > 0
+                        ? `Upload 1 photo for this facility/service (${sharedPhotoQuota.remainingSlots} shared slot(s) remaining).`
                         : `Limit reached (${sharedPhotoQuota.totalWithDraft}/${entitlements.maxRoomPhotos} room & service photos).`}
                     </p>
                   </div>
                   <label
                     className={`min-h-[34px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition shrink-0 ${
-                      isUploadingFacPhoto || sharedPhotoQuota.remainingSlots <= 0
+                      isUploadingFacPhoto || sharedPhotoQuota.maxSlotsForCurrentItem <= 0
                         ? 'bg-slate-200 dark:bg-slate-700 text-slate-400 cursor-not-allowed'
                         : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-xs'
                     }`}
                   >
                     {isUploadingFacPhoto ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                    <span>{isUploadingFacPhoto ? 'Uploading...' : sharedPhotoQuota.remainingSlots <= 0 ? 'Limit Reached' : 'Upload Photos'}</span>
+                    <span>
+                      {isUploadingFacPhoto
+                        ? 'Uploading...'
+                        : sharedPhotoQuota.maxSlotsForCurrentItem <= 0
+                        ? 'Limit Reached'
+                        : facPhotos.length > 0
+                        ? 'Replace Photo'
+                        : 'Upload Photo'}
+                    </span>
                     <input
                       type="file"
                       accept="image/*"
-                      multiple
-                      disabled={isUploadingFacPhoto || sharedPhotoQuota.remainingSlots <= 0}
+                      disabled={isUploadingFacPhoto || sharedPhotoQuota.maxSlotsForCurrentItem <= 0}
                       onChange={handleFacilityPhotoUpload}
                       className="hidden"
                     />
@@ -1864,14 +1868,14 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
 
                 {facPhotos.length > 0 && (
                   <div className="flex flex-wrap gap-2 pt-0.5">
-                    {facPhotos.map((url, idx) => (
+                    {facPhotos.slice(0, 1).map((url, idx) => (
                       <div
                         key={`${url}_${idx}`}
-                        className="relative w-16 h-16 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        className="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
                       >
                         <img
                           src={url}
-                          alt={`Facility photo ${idx + 1}`}
+                          alt="Facility photo"
                           className="w-full h-full object-cover"
                           referrerPolicy="no-referrer"
                         />

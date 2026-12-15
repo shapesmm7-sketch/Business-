@@ -13,8 +13,11 @@ import {
   InventoryDebt,
   ShoppingListItem,
   ShoppingCategory,
+  ShoppingFolder,
   ProductCategory,
   Customer,
+  CustomerPaymentRecord,
+  PaymentMethod,
   BusinessAgent,
   AgentLedgerRecord,
   BusinessWorker,
@@ -72,6 +75,20 @@ import {
   FacilityActivityEntry,
   PriceOverrideRecord,
   SalePriceTier,
+  BusinessStore,
+  StockTransferRecord,
+  StockTransferStatus,
+  ReturnedItemRecord,
+  CashRegisterSession,
+  CashRegisterMovement,
+  SalesLead,
+  MoneyTransaction,
+  FinancialYearConfig,
+  AdminCrudPermissions,
+  AdminRole,
+  BusinessAdminMember,
+  ActivityLogAction,
+  ActivityLogEntry,
 } from '../types';
 import { PushNotificationService } from './pushNotificationService';
 import { CloudflareService } from './cloudflareService';
@@ -129,8 +146,10 @@ const STORAGE_KEYS = {
   STOCK_MOVEMENTS: 'brivu_inventory_movements_v1',
   SHOPPING_LIST: 'quickreceipt_shopping_list_v1',
   SHOPPING_CATEGORIES: 'quickreceipt_shopping_categories_v1',
+  SHOPPING_FOLDERS: 'brivu_shopping_folders_v1',
   PRODUCT_CATEGORIES: 'quickreceipt_product_categories_v1',
   CUSTOMERS: 'quickreceipt_customers_v1',
+  CUSTOMER_PAYMENTS: 'brivu_customer_payments_v1',
   AGENTS: 'quickreceipt_agents_v1',
   AGENT_LEDGER: 'quickreceipt_agent_ledger_v1',
   WORKERS: 'quickreceipt_workers_v1',
@@ -185,6 +204,16 @@ const STORAGE_KEYS = {
   FACILITY_USAGES: 'brivu_facility_usages_v1',
   DELETED_FACILITY_USAGES: 'brivu_deleted_facility_usages_v1',
   PRICE_OVERRIDES: 'brivu_price_overrides_v1',
+  BUSINESS_STORES: 'brivu_business_stores_v1',
+  STOCK_TRANSFERS: 'brivu_stock_transfers_v1',
+  RETURNED_ITEMS: 'brivu_returned_items_v1',
+  CASH_REGISTER_SESSIONS: 'brivu_cash_registers_v1',
+  SALES_LEADS: 'brivu_sales_leads_v1',
+  MONEY_TRANSACTIONS: 'brivu_money_transactions_v1',
+  FINANCIAL_YEARS: 'brivu_financial_years_v1',
+  ADMIN_ROLES: 'brivu_admin_roles_v1',
+  ADMIN_MEMBERS: 'brivu_admin_members_v1',
+  ACTIVITY_LOGS: 'brivu_activity_logs_v1',
 };
 
 export const ADMIN_LIFETIME_EMAILS = [
@@ -344,8 +373,10 @@ const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.STOCK_MOVEMENTS,
   STORAGE_KEYS.SHOPPING_LIST,
   STORAGE_KEYS.SHOPPING_CATEGORIES,
+  STORAGE_KEYS.SHOPPING_FOLDERS,
   STORAGE_KEYS.PRODUCT_CATEGORIES,
   STORAGE_KEYS.CUSTOMERS,
+  STORAGE_KEYS.CUSTOMER_PAYMENTS,
   STORAGE_KEYS.AGENTS,
   STORAGE_KEYS.AGENT_LEDGER,
   STORAGE_KEYS.WORKERS,
@@ -375,6 +406,16 @@ const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.FACILITY_USAGES,
   STORAGE_KEYS.DELETED_FACILITY_USAGES,
   STORAGE_KEYS.PRICE_OVERRIDES,
+  STORAGE_KEYS.BUSINESS_STORES,
+  STORAGE_KEYS.STOCK_TRANSFERS,
+  STORAGE_KEYS.RETURNED_ITEMS,
+  STORAGE_KEYS.CASH_REGISTER_SESSIONS,
+  STORAGE_KEYS.SALES_LEADS,
+  STORAGE_KEYS.MONEY_TRANSACTIONS,
+  STORAGE_KEYS.FINANCIAL_YEARS,
+  STORAGE_KEYS.ADMIN_ROLES,
+  STORAGE_KEYS.ADMIN_MEMBERS,
+  STORAGE_KEYS.ACTIVITY_LOGS,
 ]);
 
 const AUTO_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
@@ -1651,8 +1692,10 @@ export const StorageService = {
       stockMovements: this.getStockMovements(),
       shoppingListItems: this.getShoppingListItems(),
       shoppingCategories: this.getShoppingCategories(),
+      shoppingFolders: this.getShoppingFolders(),
       productCategories: this.getProductCategories(),
       customers: this.getCustomers(),
+      customerPayments: this.getCustomerPayments(),
       agents: this.getAgents(),
       agentLedger: this.getAgentLedger(),
       workers: this.getWorkers(),
@@ -1690,6 +1733,16 @@ export const StorageService = {
       deletedFacilityIds: this.getDeletedFacilityIds(),
       facilityUsages: this.getFacilityUsages(),
       deletedFacilityUsageIds: this.getDeletedFacilityUsageIds(),
+      businessStores: this.getStores(),
+      stockTransfers: this.getStockTransfers(),
+      returnedItems: this.getReturnedItems(),
+      cashRegisterSessions: this.getCashRegisterSessions(),
+      salesLeads: this.getSalesLeads(),
+      moneyTransactions: this.getMoneyTransactions(),
+      financialYears: this.getFinancialYears(),
+      adminRoles: this.getAdminRoles(),
+      adminMembers: this.getAdminMembers(),
+      activityLogs: this.getActivityLogs(),
     };
   },
 
@@ -1758,6 +1811,8 @@ export const StorageService = {
       (Array.isArray(backupData.stockMovements) && backupData.stockMovements.length > 0) ||
       (Array.isArray(backupData.productCategories) && backupData.productCategories.length > 0) ||
       (Array.isArray(backupData.shoppingCategories) && backupData.shoppingCategories.length > 0) ||
+      (Array.isArray(backupData.shoppingFolders) && backupData.shoppingFolders.length > 0) ||
+      (Array.isArray(backupData.customerPayments) && backupData.customerPayments.length > 0) ||
       (Array.isArray(backupData.agentLedger) && backupData.agentLedger.length > 0) ||
       (Array.isArray(backupData.staffAttendance) && backupData.staffAttendance.length > 0) ||
       (Array.isArray(backupData.staffLosses) && backupData.staffLosses.length > 0) ||
@@ -2146,11 +2201,17 @@ export const StorageService = {
         );
       }
 
-      // 9. Categories (preserve existing categories + restore backup categories)
+      // 9. Categories & Folders (preserve existing + restore backup)
       if (Array.isArray(backupData.shoppingCategories)) {
         writeToStorage(
           STORAGE_KEYS.SHOPPING_CATEGORIES,
           mergeByIdPreservingLocalNonMatching(this.getShoppingCategories(), backupData.shoppingCategories, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.shoppingFolders)) {
+        writeToStorage(
+          STORAGE_KEYS.SHOPPING_FOLDERS,
+          mergeByIdPreservingLocalNonMatching(this.getShoppingFolders(), backupData.shoppingFolders, replaceExisting)
         );
       }
       if (Array.isArray(backupData.productCategories)) {
@@ -2938,6 +2999,72 @@ export const StorageService = {
           this.getFacilityUsages().filter((u: any) => u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()))
         );
       }
+      if (Array.isArray(backupData.businessStores)) {
+        writeToStorage(
+          STORAGE_KEYS.BUSINESS_STORES,
+          mergeByIdPreservingLocalNonMatching(this.getStores(), backupData.businessStores, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.stockTransfers)) {
+        writeToStorage(
+          STORAGE_KEYS.STOCK_TRANSFERS,
+          mergeByIdPreservingLocalNonMatching(this.getStockTransfers(), backupData.stockTransfers, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.returnedItems)) {
+        writeToStorage(
+          STORAGE_KEYS.RETURNED_ITEMS,
+          mergeByIdPreservingLocalNonMatching(this.getReturnedItems(), backupData.returnedItems, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.cashRegisterSessions)) {
+        writeToStorage(
+          STORAGE_KEYS.CASH_REGISTER_SESSIONS,
+          mergeByIdPreservingLocalNonMatching(this.getCashRegisterSessions(), backupData.cashRegisterSessions, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.salesLeads)) {
+        writeToStorage(
+          STORAGE_KEYS.SALES_LEADS,
+          mergeByIdPreservingLocalNonMatching(this.getSalesLeads(), backupData.salesLeads, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.moneyTransactions)) {
+        writeToStorage(
+          STORAGE_KEYS.MONEY_TRANSACTIONS,
+          mergeByIdPreservingLocalNonMatching(this.getMoneyTransactions(), backupData.moneyTransactions, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.financialYears)) {
+        writeToStorage(
+          STORAGE_KEYS.FINANCIAL_YEARS,
+          mergeByIdPreservingLocalNonMatching(this.getFinancialYears(), backupData.financialYears, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.adminRoles)) {
+        writeToStorage(
+          STORAGE_KEYS.ADMIN_ROLES,
+          mergeByIdPreservingLocalNonMatching(this.getAdminRoles(), backupData.adminRoles, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.adminMembers)) {
+        writeToStorage(
+          STORAGE_KEYS.ADMIN_MEMBERS,
+          mergeByIdPreservingLocalNonMatching(this.getAdminMembers(), backupData.adminMembers, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.activityLogs)) {
+        writeToStorage(
+          STORAGE_KEYS.ACTIVITY_LOGS,
+          mergeByIdPreservingLocalNonMatching(this.getActivityLogs(), backupData.activityLogs, replaceExisting).slice(0, 1000)
+        );
+      }
+      if (Array.isArray(backupData.customerPayments)) {
+        writeToStorage(
+          STORAGE_KEYS.CUSTOMER_PAYMENTS,
+          mergeByIdPreservingLocalNonMatching(this.getCustomerPayments(), backupData.customerPayments, replaceExisting)
+        );
+      }
       const recCount = Array.isArray(incomingReceipts) ? incomingReceipts.length : 0;
       const prodCount = Array.isArray(incomingProducts) ? incomingProducts.length : 0;
       return {
@@ -2982,8 +3109,8 @@ export const StorageService = {
   getInventoryProducts(): InventoryProduct[] {
     const products = readFromStorage<InventoryProduct[]>(STORAGE_KEYS.INVENTORY_PRODUCTS, []);
     const deletedSet = new Set(this.getDeletedProductIds().map((x) => String(x || '').trim().toLowerCase()));
-    if (deletedSet.size === 0) return products;
-    return (products || []).filter((p) => p && p.id && !deletedSet.has(String(p.id).trim().toLowerCase()));
+    const filtered = deletedSet.size === 0 ? products : (products || []).filter((p) => p && p.id && !deletedSet.has(String(p.id).trim().toLowerCase()));
+    return this.filterByBranch(filtered);
   },
 
   isItemIdTaken(itemId: string, excludeProductId?: string): boolean {
@@ -2997,7 +3124,11 @@ export const StorageService = {
 
   saveInventoryProduct(product: InventoryProduct): boolean {
     if (product?.id) this.unmarkDeletedProductId(product.id);
-    const products = this.getInventoryProducts();
+    const activeBr = this.getActiveBranchId();
+    if (activeBr && activeBr !== 'main' && activeBr !== 'all' && !product.branchId) {
+      product.branchId = activeBr;
+    }
+    const products = readFromStorage<InventoryProduct[]>(STORAGE_KEYS.INVENTORY_PRODUCTS, []);
 
     // Prevent saving duplicate Item ID
     const duplicate = products.find(
@@ -3104,6 +3235,7 @@ export const StorageService = {
       unitConfigs: norm.unitConfigs,
       multiUnitEnabled: norm.multiUnitEnabled,
       lowStockLevel: parseOptQty(product.lowStockLevel),
+      maxStockLevel: parseOptQty(product.maxStockLevel),
       minRetailPrice: parseOptPrice(product.minRetailPrice),
       maxRetailPrice: parseOptPrice(product.maxRetailPrice),
       minWholesalePrice: parseOptPrice(product.minWholesalePrice),
@@ -4653,6 +4785,70 @@ export const StorageService = {
       return item;
     });
     writeToStorage(STORAGE_KEYS.SHOPPING_LIST, items);
+  },
+
+  getShoppingFolders(): ShoppingFolder[] {
+    const raw = readFromStorage<ShoppingFolder[]>(STORAGE_KEYS.SHOPPING_FOLDERS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  addShoppingFolder(name: string, notes?: string, color?: string): ShoppingFolder {
+    const folders = this.getShoppingFolders();
+    const now = new Date().toISOString();
+    const folder: ShoppingFolder = {
+      id: `sfold-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      name: name.trim(),
+      notes: notes?.trim() || undefined,
+      color: color || '#0284c7',
+      createdAt: now,
+      updatedAt: now,
+    };
+    const next = [folder, ...folders];
+    writeToStorage(STORAGE_KEYS.SHOPPING_FOLDERS, next);
+    this.logActivity({
+      module: 'Shopping List',
+      action: 'added',
+      summary: `Created shopping folder "${folder.name}"`,
+    });
+    return folder;
+  },
+
+  updateShoppingFolder(id: string, updates: Partial<ShoppingFolder>): boolean {
+    const folders = this.getShoppingFolders();
+    const idx = folders.findIndex((f) => f.id === id);
+    if (idx === -1) return false;
+    folders[idx] = { ...folders[idx], ...updates, updatedAt: new Date().toISOString() };
+    return writeToStorage(STORAGE_KEYS.SHOPPING_FOLDERS, folders);
+  },
+
+  deleteShoppingFolder(id: string, deleteItemsInside = false): void {
+    const target = this.getShoppingFolders().find((f) => f.id === id);
+    const folders = this.getShoppingFolders().filter((f) => f.id !== id);
+    writeToStorage(STORAGE_KEYS.SHOPPING_FOLDERS, folders);
+
+    const items = this.getShoppingListItems();
+    if (deleteItemsInside) {
+      writeToStorage(
+        STORAGE_KEYS.SHOPPING_LIST,
+        items.filter((item) => item.folderId !== id)
+      );
+    } else {
+      const cleaned = items.map((item) => {
+        if (item.folderId === id) {
+          const { folderId, ...rest } = item;
+          return rest as ShoppingListItem;
+        }
+        return item;
+      });
+      writeToStorage(STORAGE_KEYS.SHOPPING_LIST, cleaned);
+    }
+    if (target) {
+      this.logActivity({
+        module: 'Shopping List',
+        action: 'deleted',
+        summary: `Deleted shopping folder "${target.name}"`,
+      });
+    }
   },
 
   getProductCategories(): ProductCategory[] {
@@ -6651,6 +6847,10 @@ export const StorageService = {
       writeRawToStorage(STORAGE_KEYS.SHOPPING_CATEGORIES, pagesData.shoppingCategories);
       updated = true;
     }
+    if (Array.isArray(pagesData.shoppingFolders)) {
+      writeRawToStorage(STORAGE_KEYS.SHOPPING_FOLDERS, pagesData.shoppingFolders);
+      updated = true;
+    }
     if (Array.isArray(pagesData.receipts)) {
       writeRawToStorage(
         STORAGE_KEYS.RECEIPTS,
@@ -6660,6 +6860,10 @@ export const StorageService = {
     }
     if (Array.isArray(pagesData.customers)) {
       writeRawToStorage(STORAGE_KEYS.CUSTOMERS, pagesData.customers);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.customerPayments)) {
+      writeRawToStorage(STORAGE_KEYS.CUSTOMER_PAYMENTS, pagesData.customerPayments);
       updated = true;
     }
     if (Array.isArray(pagesData.agents)) {
@@ -6798,6 +7002,7 @@ export const StorageService = {
     if (allowedPages.shoppingList) {
       payload.shoppingListItems = readFromStorage(STORAGE_KEYS.SHOPPING_LIST, []);
       payload.shoppingCategories = readFromStorage(STORAGE_KEYS.SHOPPING_CATEGORIES, []);
+      payload.shoppingFolders = readFromStorage(STORAGE_KEYS.SHOPPING_FOLDERS, []);
     }
     if (allowedPages.receipts) {
       payload.receipts = readFromStorage(STORAGE_KEYS.RECEIPTS, []);
@@ -6809,6 +7014,7 @@ export const StorageService = {
       payload.guestRoomAssignments = readFromStorage(STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS, []);
     }
     if (allowedPages.customers) {
+      payload.customerPayments = readFromStorage(STORAGE_KEYS.CUSTOMER_PAYMENTS, []);
       payload.agents = readFromStorage(STORAGE_KEYS.AGENTS, []);
       payload.agentLedger = readFromStorage(STORAGE_KEYS.AGENT_LEDGER, []);
       payload.guestAmenities = readFromStorage(STORAGE_KEYS.GUEST_AMENITIES, []);
@@ -6840,6 +7046,46 @@ export const StorageService = {
       payload.socialsQrItems = readFromStorage(STORAGE_KEYS.SOCIALS_QR, []);
     }
     return payload;
+  },
+
+  getActiveBranchId(): string {
+    return readFromStorage<string>('brivu_active_branch_id_v1', 'main');
+  },
+
+  setActiveBranchId(branchId: string): void {
+    writeToStorage('brivu_active_branch_id_v1', branchId || 'main');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_branch_changed', { detail: { branchId: branchId || 'main' } }));
+      window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+  },
+
+  canUseBranches(): boolean {
+    const isAdmin = this.isCurrentUserAdmin();
+    if (isAdmin) return true;
+    const sub = this.getSubscription();
+    const tier = resolveEffectivePlanTier(sub, false);
+    return tier === 'growth' || tier === 'enterprise';
+  },
+
+  getMaxAllowedBranches(): number {
+    const isAdmin = this.isCurrentUserAdmin();
+    if (isAdmin) return 10;
+    const sub = this.getSubscription();
+    const tier = resolveEffectivePlanTier(sub, false);
+    if (tier === 'enterprise') return 10;
+    if (tier === 'growth') return 2;
+    return 0;
+  },
+
+  filterByBranch<T extends { branchId?: string }>(items: T[]): T[] {
+    if (!Array.isArray(items)) return [];
+    const activeId = this.getActiveBranchId();
+    if (!activeId || activeId === 'main' || activeId === 'all') {
+      return items.filter((item) => !item.branchId || item.branchId === 'main' || item.branchId === 'all');
+    }
+    return items.filter((item) => item.branchId === activeId);
   },
 
   getBranches(): BusinessBranch[] {
@@ -8677,8 +8923,10 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.PRICE_OVERRIDES, []);
     writeToStorage(STORAGE_KEYS.SHOPPING_LIST, []);
     writeToStorage(STORAGE_KEYS.SHOPPING_CATEGORIES, []);
+    writeToStorage(STORAGE_KEYS.SHOPPING_FOLDERS, []);
     writeToStorage(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
     writeToStorage(STORAGE_KEYS.CUSTOMERS, []);
+    writeToStorage(STORAGE_KEYS.CUSTOMER_PAYMENTS, []);
     writeToStorage(STORAGE_KEYS.AGENTS, []);
     writeToStorage(STORAGE_KEYS.AGENT_LEDGER, []);
     writeToStorage(STORAGE_KEYS.WORKERS, []);
@@ -9572,4 +9820,1078 @@ export const StorageService = {
       }
     } catch {}
   },
+
+  // --- MORE FEATURES: STORES, TRANSFERS, RETURNS, CASH, LEADS, FINANCE, ADMIN ROLES & ACTIVITY LOGS ---
+
+  getActivityLogs(): ActivityLogEntry[] {
+    const raw = readFromStorage<ActivityLogEntry[]>(STORAGE_KEYS.ACTIVITY_LOGS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  logActivity(input: {
+    module: string;
+    action: ActivityLogAction;
+    summary: string;
+    actorName?: string;
+    actorEmail?: string;
+    actorRole?: string;
+  }): ActivityLogEntry {
+    const auth = this.getAuthUser();
+    const actor = this.getActiveActorContext();
+    const adminAccess = this.getActiveAdminAccess();
+    const entry: ActivityLogEntry = {
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      module: input.module,
+      action: input.action,
+      summary: input.summary,
+      actorName: input.actorName || adminAccess.adminMember?.name || actor.actorName || auth?.name || 'Owner',
+      actorEmail: input.actorEmail || auth?.email || adminAccess.adminMember?.email,
+      actorRole: input.actorRole || adminAccess.adminRole?.name || actor.actorRole || 'Owner',
+      timestamp: new Date().toISOString(),
+    };
+    const next = [entry, ...this.getActivityLogs()].slice(0, 1000);
+    writeToStorage(STORAGE_KEYS.ACTIVITY_LOGS, next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return entry;
+  },
+
+  clearActivityLogs(): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.ACTIVITY_LOGS, []);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  // Stores / Warehouses
+  getStores(): BusinessStore[] {
+    const INIT_KEY = 'brivu_stores_initialized_v1';
+    const raw = readFromStorage<BusinessStore[]>(STORAGE_KEYS.BUSINESS_STORES, []);
+    if (Array.isArray(raw) && raw.length > 0) {
+      return raw;
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        if (localStorage.getItem(INIT_KEY) === '1' && Array.isArray(raw)) return raw;
+      } catch {}
+    }
+    const now = new Date().toISOString();
+    const mainBranch = this.getBranches()[0];
+    const defaults: BusinessStore[] = [
+      {
+        id: 'store-main',
+        name: 'Main Store',
+        code: 'MAIN',
+        branchId: mainBranch?.id,
+        branchName: mainBranch?.name,
+        isDefault: true,
+        isActive: true,
+        stockByProduct: {},
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    writeToStorage(STORAGE_KEYS.BUSINESS_STORES, defaults);
+    if (typeof window !== 'undefined') {
+      try { localStorage.setItem(INIT_KEY, '1'); } catch {}
+    }
+    return defaults;
+  },
+
+  saveStore(input: Omit<BusinessStore, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): BusinessStore {
+    const now = new Date().toISOString();
+    const list = this.getStores();
+    let saved: BusinessStore;
+    if (input.id && list.some((s) => s.id === input.id)) {
+      saved = {
+        ...list.find((s) => s.id === input.id)!,
+        ...input,
+        id: input.id,
+        updatedAt: now,
+      };
+      const next = list.map((s) => {
+        if (s.id === saved.id) return saved;
+        return saved.isDefault ? { ...s, isDefault: false } : s;
+      });
+      writeToStorage(STORAGE_KEYS.BUSINESS_STORES, next);
+      this.logActivity({ module: 'Stores', action: 'edited', summary: `Updated store "${saved.name}"` });
+    } else {
+      saved = {
+        ...input,
+        id: input.id || `store-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        stockByProduct: input.stockByProduct || {},
+        createdAt: now,
+        updatedAt: now,
+      };
+      const next = [
+        saved,
+        ...list.map((s) => (saved.isDefault ? { ...s, isDefault: false } : s)),
+      ];
+      writeToStorage(STORAGE_KEYS.BUSINESS_STORES, next);
+      this.logActivity({ module: 'Stores', action: 'added', summary: `Created store "${saved.name}"` });
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return saved;
+  },
+
+  deleteStore(id: string): boolean {
+    const target = this.getStores().find((s) => s.id === id);
+    const next = this.getStores().filter((s) => s.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.BUSINESS_STORES, next);
+    if (ok) {
+      if (target) this.logActivity({ module: 'Stores', action: 'deleted', summary: `Deleted store "${target.name}"` });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  // Stock Transfers
+  getStockTransfers(): StockTransferRecord[] {
+    const raw = readFromStorage<StockTransferRecord[]>(STORAGE_KEYS.STOCK_TRANSFERS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  createStockTransfer(input: {
+    productId: string;
+    unitName: string;
+    quantityInUnit: number;
+    conversionToBase: number;
+    fromStoreId?: string;
+    fromStoreName: string;
+    toStoreId?: string;
+    toStoreName: string;
+    status?: StockTransferStatus;
+    date?: string;
+    notes?: string;
+  }): { success: boolean; transfer?: StockTransferRecord; error?: string } {
+    const products = this.getInventoryProducts();
+    const prod = products.find((p) => p.id === input.productId);
+    if (!prod) return { success: false, error: 'Product not found.' };
+    const qty = Number(input.quantityInUnit);
+    const conv = Math.max(0.0001, Number(input.conversionToBase) || 1);
+    if (!Number.isFinite(qty) || qty <= 0) return { success: false, error: 'Transfer quantity must be greater than 0.' };
+    if (input.fromStoreName.trim().toLowerCase() === input.toStoreName.trim().toLowerCase()) {
+      return { success: false, error: 'Source and destination stores must be different.' };
+    }
+
+    const baseUnitsTransferred = toBaseUnits(qty, conv);
+    const now = new Date().toISOString();
+    const status: StockTransferStatus = input.status || 'Completed';
+    const actor = this.getActiveActorContext();
+
+    const transfer: StockTransferRecord = {
+      id: `trf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      referenceNumber: `TRF-${String(Date.now()).slice(-6)}`,
+      productId: prod.id,
+      productName: prod.name,
+      unitName: input.unitName,
+      quantityInUnit: qty,
+      conversionToBase: conv,
+      baseUnitsTransferred,
+      fromStoreId: input.fromStoreId,
+      fromStoreName: input.fromStoreName.trim(),
+      toStoreId: input.toStoreId,
+      toStoreName: input.toStoreName.trim(),
+      status,
+      date: input.date || now.slice(0, 10),
+      notes: input.notes?.trim() || undefined,
+      createdByName: actor.actorName,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (status === 'Completed') {
+      this.applyTransferToStores(transfer);
+    }
+
+    const next = [transfer, ...this.getStockTransfers()];
+    writeToStorage(STORAGE_KEYS.STOCK_TRANSFERS, next);
+    this.logActivity({
+      module: 'Stock Transfers',
+      action: 'transferred',
+      summary: `${qty} ${input.unitName} of ${prod.name} (${transfer.fromStoreName} -> ${transfer.toStoreName}) [${status}]`,
+    });
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    return { success: true, transfer };
+  },
+
+  applyTransferToStores(transfer: StockTransferRecord): void {
+    const stores = this.getStores();
+    const products = this.getInventoryProducts();
+    const prod = products.find((p) => p.id === transfer.productId);
+    let touched = false;
+    const updatedStores = stores.map((st) => {
+      const map = { ...(st.stockByProduct || {}) };
+      if (transfer.fromStoreId && st.id === transfer.fromStoreId) {
+        const current = Number(map[transfer.productId] ?? (st.isDefault ? prod?.quantity || 0 : 0));
+        map[transfer.productId] = roundStockQty(Math.max(0, current - transfer.baseUnitsTransferred));
+        touched = true;
+        return { ...st, stockByProduct: map, updatedAt: new Date().toISOString() };
+      }
+      if (transfer.toStoreId && st.id === transfer.toStoreId) {
+        const current = Number(map[transfer.productId] ?? 0);
+        map[transfer.productId] = roundStockQty(current + transfer.baseUnitsTransferred);
+        touched = true;
+        return { ...st, stockByProduct: map, updatedAt: new Date().toISOString() };
+      }
+      return st;
+    });
+    if (touched) {
+      writeToStorage(STORAGE_KEYS.BUSINESS_STORES, updatedStores);
+    }
+    if (prod) {
+      this.addStockMovement({
+        productId: prod.id,
+        productName: prod.name,
+        type: 'adjustment',
+        unitName: transfer.unitName,
+        unitQuantity: transfer.quantityInUnit,
+        conversionToBase: transfer.conversionToBase,
+        baseDelta: 0,
+        stockBeforeBase: roundStockQty(prod.quantity || 0),
+        stockAfterBase: roundStockQty(prod.quantity || 0),
+        partyName: `${transfer.fromStoreName} -> ${transfer.toStoreName}`,
+        referenceId: transfer.id,
+        reason: `Store transfer ${transfer.referenceNumber}`,
+        date: transfer.date,
+      });
+    }
+  },
+
+  updateStockTransferStatus(id: string, status: StockTransferStatus): boolean {
+    const list = this.getStockTransfers();
+    const target = list.find((t) => t.id === id);
+    if (!target) return false;
+    const wasCompleted = target.status === 'Completed';
+    if (!wasCompleted && status === 'Completed') {
+      this.applyTransferToStores({ ...target, status });
+    }
+    const next = list.map((t) => (t.id === id ? { ...t, status, updatedAt: new Date().toISOString() } : t));
+    const ok = writeToStorage(STORAGE_KEYS.STOCK_TRANSFERS, next);
+    if (ok) {
+      this.logActivity({
+        module: 'Stock Transfers',
+        action: 'edited',
+        summary: `Transfer ${target.referenceNumber} marked ${status}`,
+      });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  deleteStockTransfer(id: string): boolean {
+    const target = this.getStockTransfers().find((t) => t.id === id);
+    const next = this.getStockTransfers().filter((t) => t.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.STOCK_TRANSFERS, next);
+    if (ok) {
+      if (target) this.logActivity({ module: 'Stock Transfers', action: 'deleted', summary: `Deleted transfer ${target.referenceNumber}` });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  // Returned Items
+  getReturnedItems(): ReturnedItemRecord[] {
+    const raw = readFromStorage<ReturnedItemRecord[]>(STORAGE_KEYS.RETURNED_ITEMS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  recordReturnedItem(input: {
+    returnType: 'customer_return' | 'supplier_return';
+    productId: string;
+    unitName: string;
+    quantityInUnit: number;
+    conversionToBase: number;
+    partyName?: string;
+    refundAmount?: number;
+    restockInventory: boolean;
+    condition: 'good' | 'damaged' | 'expired';
+    reason?: string;
+    date?: string;
+  }): { success: boolean; record?: ReturnedItemRecord; error?: string } {
+    const prod = this.getInventoryProducts().find((p) => p.id === input.productId);
+    if (!prod) return { success: false, error: 'Product not found.' };
+    const qty = Number(input.quantityInUnit);
+    const conv = Math.max(0.0001, Number(input.conversionToBase) || 1);
+    if (!Number.isFinite(qty) || qty <= 0) return { success: false, error: 'Quantity must be greater than 0.' };
+
+    const dateStr = input.date || new Date().toISOString().slice(0, 10);
+    const now = new Date().toISOString();
+    const baseUnitsAffected = toBaseUnits(qty, conv);
+
+    if (input.returnType === 'customer_return') {
+      if (input.restockInventory && input.condition === 'good') {
+        const res = this.recordStockAdjustment({
+          productId: prod.id,
+          type: 'return',
+          direction: 'add',
+          unitName: input.unitName,
+          unitQuantity: qty,
+          conversionToBase: conv,
+          partyName: input.partyName,
+          reason: input.reason || 'Customer return (restocked)',
+          date: dateStr,
+        });
+        if (!res.success) return { success: false, error: res.error };
+      } else {
+        this.addStockMovement({
+          productId: prod.id,
+          productName: prod.name,
+          type: input.condition === 'damaged' ? 'damage' : 'return',
+          unitName: input.unitName,
+          unitQuantity: qty,
+          conversionToBase: conv,
+          baseDelta: 0,
+          stockBeforeBase: roundStockQty(prod.quantity || 0),
+          stockAfterBase: roundStockQty(prod.quantity || 0),
+          partyName: input.partyName,
+          reason: input.reason || `Customer return (${input.condition}, not restocked)`,
+          date: dateStr,
+        });
+      }
+    } else {
+      // Supplier return deducts from inventory if item came out of stock
+      const res = this.recordStockAdjustment({
+        productId: prod.id,
+        type: 'return',
+        direction: 'deduct',
+        unitName: input.unitName,
+        unitQuantity: qty,
+        conversionToBase: conv,
+        partyName: input.partyName,
+        reason: input.reason || 'Returned to supplier',
+        date: dateStr,
+      });
+      if (!res.success) return { success: false, error: res.error };
+    }
+
+    const record: ReturnedItemRecord = {
+      id: `ret-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      returnType: input.returnType,
+      productId: prod.id,
+      productName: prod.name,
+      unitName: input.unitName,
+      quantityInUnit: qty,
+      conversionToBase: conv,
+      baseUnitsAffected,
+      partyName: input.partyName?.trim() || undefined,
+      refundAmount: input.refundAmount ? roundCurrency(Math.max(0, input.refundAmount)) : undefined,
+      restockInventory: input.restockInventory,
+      condition: input.condition,
+      reason: input.reason?.trim() || undefined,
+      date: dateStr,
+      createdByName: this.getActiveActorContext().actorName,
+      createdAt: now,
+    };
+
+    const next = [record, ...this.getReturnedItems()];
+    writeToStorage(STORAGE_KEYS.RETURNED_ITEMS, next);
+    this.logActivity({
+      module: 'Returned Items',
+      action: 'added',
+      summary: `${input.returnType === 'customer_return' ? 'Customer' : 'Supplier'} return: ${qty} ${input.unitName} of ${prod.name}`,
+    });
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    return { success: true, record };
+  },
+
+  deleteReturnedItem(id: string): boolean {
+    const target = this.getReturnedItems().find((r) => r.id === id);
+    const next = this.getReturnedItems().filter((r) => r.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.RETURNED_ITEMS, next);
+    if (ok) {
+      if (target) this.logActivity({ module: 'Returned Items', action: 'deleted', summary: `Deleted return record for ${target.productName}` });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  // Register Cash (Cash Drawer Sessions)
+  getCashRegisterSessions(): CashRegisterSession[] {
+    const raw = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  openCashRegister(input: {
+    registerName: string;
+    openingFloat: number;
+    branchId?: string;
+    branchName?: string;
+    notes?: string;
+  }): CashRegisterSession {
+    const now = new Date().toISOString();
+    const actor = this.getActiveActorContext();
+    const session: CashRegisterSession = {
+      id: `reg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      registerName: input.registerName.trim() || 'Main Till',
+      branchId: input.branchId || undefined,
+      branchName: input.branchName || undefined,
+      status: 'open',
+      openingFloat: roundCurrency(Math.max(0, Number(input.openingFloat) || 0)),
+      openedAt: now,
+      openedByName: actor.actorName,
+      movements: [],
+      notes: input.notes?.trim() || undefined,
+    };
+    const next = [session, ...this.getCashRegisterSessions()];
+    writeToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, next);
+    this.logActivity({
+      module: 'Register Cash',
+      action: 'added',
+      summary: `Opened register "${session.registerName}" with float ${session.openingFloat}`,
+    });
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    return session;
+  },
+
+  addCashRegisterMovement(sessionId: string, movement: { type: 'cash_in' | 'cash_out'; amount: number; reason: string }): boolean {
+    const list = this.getCashRegisterSessions();
+    const target = list.find((s) => s.id === sessionId && s.status === 'open');
+    if (!target) return false;
+    const amt = roundCurrency(Math.max(0, Number(movement.amount) || 0));
+    if (amt <= 0) return false;
+    const entry: CashRegisterMovement = {
+      id: `cmov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      type: movement.type,
+      amount: amt,
+      reason: movement.reason.trim() || (movement.type === 'cash_in' ? 'Cash added' : 'Cash drop / payout'),
+      actorName: this.getActiveActorContext().actorName,
+      at: new Date().toISOString(),
+    };
+    const next = list.map((s) => (s.id === sessionId ? { ...s, movements: [entry, ...(s.movements || [])] } : s));
+    const ok = writeToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, next);
+    if (ok) {
+      this.logActivity({
+        module: 'Register Cash',
+        action: 'adjusted',
+        summary: `${movement.type === 'cash_in' ? 'Cash In' : 'Cash Out'} (${amt}) in "${target.registerName}": ${entry.reason}`,
+      });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  closeCashRegister(sessionId: string, input: { expectedClosingCash: number; actualCountedCash: number; notes?: string }): boolean {
+    const list = this.getCashRegisterSessions();
+    const target = list.find((s) => s.id === sessionId && s.status === 'open');
+    if (!target) return false;
+    const expected = roundCurrency(Number(input.expectedClosingCash) || 0);
+    const actual = roundCurrency(Math.max(0, Number(input.actualCountedCash) || 0));
+    const variance = roundCurrency(actual - expected);
+    const next = list.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            status: 'closed' as const,
+            closedAt: new Date().toISOString(),
+            closedByName: this.getActiveActorContext().actorName,
+            expectedClosingCash: expected,
+            actualCountedCash: actual,
+            variance,
+            notes: input.notes?.trim() || s.notes,
+          }
+        : s
+    );
+    const ok = writeToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, next);
+    if (ok) {
+      this.logActivity({
+        module: 'Register Cash',
+        action: 'edited',
+        summary: `Closed register "${target.registerName}" (Counted: ${actual}, Variance: ${variance})`,
+      });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  deleteCashRegisterSession(id: string): boolean {
+    const target = this.getCashRegisterSessions().find((s) => s.id === id);
+    const next = this.getCashRegisterSessions().filter((s) => s.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, next);
+    if (ok) {
+      if (target) this.logActivity({ module: 'Register Cash', action: 'deleted', summary: `Deleted register shift "${target.registerName}"` });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  // Sales Leads
+  getSalesLeads(): SalesLead[] {
+    const raw = readFromStorage<SalesLead[]>(STORAGE_KEYS.SALES_LEADS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  saveSalesLead(input: Omit<SalesLead, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): SalesLead {
+    const now = new Date().toISOString();
+    const list = this.getSalesLeads();
+    let saved: SalesLead;
+    if (input.id && list.some((l) => l.id === input.id)) {
+      saved = {
+        ...list.find((l) => l.id === input.id)!,
+        ...input,
+        id: input.id,
+        expectedValue: roundCurrency(Math.max(0, Number(input.expectedValue) || 0)),
+        updatedAt: now,
+      };
+      writeToStorage(STORAGE_KEYS.SALES_LEADS, list.map((l) => (l.id === saved.id ? saved : l)));
+      this.logActivity({ module: 'Sales Leads', action: 'edited', summary: `Updated lead "${saved.name}" (${saved.stage})` });
+    } else {
+      saved = {
+        ...input,
+        id: input.id || `lead-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        expectedValue: roundCurrency(Math.max(0, Number(input.expectedValue) || 0)),
+        createdAt: now,
+        updatedAt: now,
+      };
+      writeToStorage(STORAGE_KEYS.SALES_LEADS, [saved, ...list]);
+      this.logActivity({ module: 'Sales Leads', action: 'added', summary: `Added sales lead "${saved.name}"` });
+    }
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    return saved;
+  },
+
+  deleteSalesLead(id: string): boolean {
+    const target = this.getSalesLeads().find((l) => l.id === id);
+    const next = this.getSalesLeads().filter((l) => l.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.SALES_LEADS, next);
+    if (ok) {
+      if (target) this.logActivity({ module: 'Sales Leads', action: 'deleted', summary: `Deleted sales lead "${target.name}"` });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  convertSalesLeadToCustomer(leadId: string): { customer?: Customer; alreadyConverted?: boolean } {
+    const leads = this.getSalesLeads();
+    const lead = leads.find((l) => l.id === leadId);
+    if (!lead) return {};
+    if (lead.convertedCustomerId) return { alreadyConverted: true };
+    const created = this.addCustomer({
+      name: lead.company ? `${lead.name} (${lead.company})` : lead.name,
+      contact: lead.phone,
+      email: lead.email,
+      notes: lead.notes ? `Converted from lead: ${lead.notes}` : 'Converted from sales lead',
+    });
+    const next = leads.map((l) =>
+      l.id === leadId
+        ? { ...l, stage: 'Won' as const, convertedCustomerId: created.id, updatedAt: new Date().toISOString() }
+        : l
+    );
+    writeToStorage(STORAGE_KEYS.SALES_LEADS, next);
+    this.logActivity({ module: 'Sales Leads', action: 'edited', summary: `Converted lead "${lead.name}" to Client` });
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    return { customer: created };
+  },
+
+  // Money Transactions
+  getMoneyTransactions(): MoneyTransaction[] {
+    const raw = readFromStorage<MoneyTransaction[]>(STORAGE_KEYS.MONEY_TRANSACTIONS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  saveMoneyTransaction(input: Omit<MoneyTransaction, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): MoneyTransaction {
+    const now = new Date().toISOString();
+    const list = this.getMoneyTransactions();
+    let saved: MoneyTransaction;
+    if (input.id && list.some((t) => t.id === input.id)) {
+      saved = {
+        ...list.find((t) => t.id === input.id)!,
+        ...input,
+        id: input.id,
+        amount: roundCurrency(Math.max(0, Number(input.amount) || 0)),
+        updatedAt: now,
+      };
+      writeToStorage(STORAGE_KEYS.MONEY_TRANSACTIONS, list.map((t) => (t.id === saved.id ? saved : t)));
+      this.logActivity({ module: 'Money Transactions', action: 'edited', summary: `Updated transaction "${saved.title}" (${saved.amount})` });
+    } else {
+      saved = {
+        ...input,
+        id: input.id || `mtx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        amount: roundCurrency(Math.max(0, Number(input.amount) || 0)),
+        createdByName: input.createdByName || this.getActiveActorContext().actorName,
+        createdAt: now,
+        updatedAt: now,
+      };
+      writeToStorage(STORAGE_KEYS.MONEY_TRANSACTIONS, [saved, ...list]);
+      this.logActivity({
+        module: 'Money Transactions',
+        action: 'added',
+        summary: `${saved.type === 'money_in' ? 'Money In' : 'Money Out'}: ${saved.title} (${saved.amount})`,
+      });
+    }
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    return saved;
+  },
+
+  deleteMoneyTransaction(id: string): boolean {
+    const target = this.getMoneyTransactions().find((t) => t.id === id);
+    const next = this.getMoneyTransactions().filter((t) => t.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.MONEY_TRANSACTIONS, next);
+    if (ok) {
+      if (target) this.logActivity({ module: 'Money Transactions', action: 'deleted', summary: `Deleted transaction "${target.title}"` });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  // Financial Years
+  getFinancialYears(): FinancialYearConfig[] {
+    const INIT_KEY = 'brivu_financial_years_initialized_v1';
+    const raw = readFromStorage<FinancialYearConfig[]>(STORAGE_KEYS.FINANCIAL_YEARS, []);
+    if (Array.isArray(raw) && raw.length > 0) return raw;
+    if (typeof window !== 'undefined') {
+      try {
+        if (localStorage.getItem(INIT_KEY) === '1' && Array.isArray(raw)) return raw;
+      } catch {}
+    }
+    const year = new Date().getFullYear();
+    const now = new Date().toISOString();
+    const defaults: FinancialYearConfig[] = [
+      {
+        id: `fy-${year}`,
+        label: `FY ${year}`,
+        startDate: `${year}-01-01`,
+        endDate: `${year}-12-31`,
+        status: 'Active',
+        openingBalance: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    writeToStorage(STORAGE_KEYS.FINANCIAL_YEARS, defaults);
+    if (typeof window !== 'undefined') {
+      try { localStorage.setItem(INIT_KEY, '1'); } catch {}
+    }
+    return defaults;
+  },
+
+  saveFinancialYear(input: Omit<FinancialYearConfig, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): FinancialYearConfig {
+    const now = new Date().toISOString();
+    const list = this.getFinancialYears();
+    let saved: FinancialYearConfig;
+    if (input.id && list.some((y) => y.id === input.id)) {
+      saved = {
+        ...list.find((y) => y.id === input.id)!,
+        ...input,
+        id: input.id,
+        updatedAt: now,
+      };
+      const next = list.map((y) => {
+        if (y.id === saved.id) return saved;
+        return saved.status === 'Active' && y.status === 'Active' ? { ...y, status: 'Closed' as const, closedAt: y.closedAt || now } : y;
+      });
+      writeToStorage(STORAGE_KEYS.FINANCIAL_YEARS, next);
+      this.logActivity({ module: 'Financial Year', action: 'edited', summary: `Updated "${saved.label}" (${saved.status})` });
+    } else {
+      saved = {
+        ...input,
+        id: input.id || `fy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const next = [
+        saved,
+        ...list.map((y) =>
+          saved.status === 'Active' && y.status === 'Active' ? { ...y, status: 'Closed' as const, closedAt: y.closedAt || now } : y
+        ),
+      ];
+      writeToStorage(STORAGE_KEYS.FINANCIAL_YEARS, next);
+      this.logActivity({ module: 'Financial Year', action: 'added', summary: `Added financial year "${saved.label}"` });
+    }
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    return saved;
+  },
+
+  setActiveFinancialYear(id: string): boolean {
+    const now = new Date().toISOString();
+    const list = this.getFinancialYears();
+    const target = list.find((y) => y.id === id);
+    if (!target) return false;
+    const next = list.map((y) =>
+      y.id === id
+        ? { ...y, status: 'Active' as const, updatedAt: now }
+        : y.status === 'Active'
+        ? { ...y, status: 'Closed' as const, closedAt: y.closedAt || now, updatedAt: now }
+        : y
+    );
+    const ok = writeToStorage(STORAGE_KEYS.FINANCIAL_YEARS, next);
+    if (ok) {
+      this.logActivity({ module: 'Financial Year', action: 'edited', summary: `Activated financial year "${target.label}"` });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  deleteFinancialYear(id: string): boolean {
+    const target = this.getFinancialYears().find((y) => y.id === id);
+    const next = this.getFinancialYears().filter((y) => y.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.FINANCIAL_YEARS, next);
+    if (ok) {
+      if (target) this.logActivity({ module: 'Financial Year', action: 'deleted', summary: `Deleted financial year "${target.label}"` });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  // Management: Distinct Admin Roles & Admins Directory (Separate from Staff Operational Roles)
+  getAdminRoles(): AdminRole[] {
+    const INIT_KEY = 'brivu_admin_roles_initialized_v1';
+    const raw = readFromStorage<AdminRole[]>(STORAGE_KEYS.ADMIN_ROLES, []);
+    if (Array.isArray(raw) && raw.length > 0) return raw;
+    if (typeof window !== 'undefined') {
+      try {
+        if (localStorage.getItem(INIT_KEY) === '1' && Array.isArray(raw)) return raw;
+      } catch {}
+    }
+    const now = new Date().toISOString();
+    const defaults: AdminRole[] = [
+      {
+        id: 'admin-role-super',
+        name: 'Super Admin',
+        description: 'Full View, Add, Edit & Delete access across management and all features',
+        permissions: { view: true, add: true, edit: true, delete: true },
+        isSystemDefault: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'admin-role-ops',
+        name: 'Operations Admin',
+        description: 'Can view, add, and edit business operations without deleting records',
+        permissions: { view: true, add: true, edit: true, delete: false },
+        isSystemDefault: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'admin-role-finance',
+        name: 'Finance & Cash Admin',
+        description: 'Can view and record cash register, cash flow, and money transactions',
+        permissions: { view: true, add: true, edit: false, delete: false },
+        isSystemDefault: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'admin-role-viewer',
+        name: 'Audit / View-Only Admin',
+        description: 'Read-only administrative oversight (View permission only)',
+        permissions: { view: true, add: false, edit: false, delete: false },
+        isSystemDefault: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    writeToStorage(STORAGE_KEYS.ADMIN_ROLES, defaults);
+    if (typeof window !== 'undefined') {
+      try { localStorage.setItem(INIT_KEY, '1'); } catch {}
+    }
+    return defaults;
+  },
+
+  saveAdminRole(input: Omit<AdminRole, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): AdminRole {
+    const now = new Date().toISOString();
+    const list = this.getAdminRoles();
+    let saved: AdminRole;
+    if (input.id && list.some((r) => r.id === input.id)) {
+      saved = {
+        ...list.find((r) => r.id === input.id)!,
+        ...input,
+        id: input.id,
+        updatedAt: now,
+      };
+      writeToStorage(STORAGE_KEYS.ADMIN_ROLES, list.map((r) => (r.id === saved.id ? saved : r)));
+      // Keep matching admin members' role name synced
+      const members = this.getAdminMembers();
+      if (members.some((m) => m.adminRoleId === saved.id)) {
+        writeToStorage(
+          STORAGE_KEYS.ADMIN_MEMBERS,
+          members.map((m) => (m.adminRoleId === saved.id ? { ...m, adminRoleName: saved.name, updatedAt: now } : m))
+        );
+      }
+      this.logActivity({ module: 'Management (Admin Roles)', action: 'edited', summary: `Updated admin role "${saved.name}"` });
+    } else {
+      saved = {
+        ...input,
+        id: input.id || `arole-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      writeToStorage(STORAGE_KEYS.ADMIN_ROLES, [saved, ...list]);
+      this.logActivity({ module: 'Management (Admin Roles)', action: 'added', summary: `Created admin role "${saved.name}"` });
+    }
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    return saved;
+  },
+
+  deleteAdminRole(id: string): boolean {
+    const target = this.getAdminRoles().find((r) => r.id === id);
+    const next = this.getAdminRoles().filter((r) => r.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.ADMIN_ROLES, next);
+    if (ok) {
+      if (target) this.logActivity({ module: 'Management (Admin Roles)', action: 'deleted', summary: `Deleted admin role "${target.name}"` });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  getAdminMembers(): BusinessAdminMember[] {
+    const raw = readFromStorage<BusinessAdminMember[]>(STORAGE_KEYS.ADMIN_MEMBERS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  saveAdminMember(input: Omit<BusinessAdminMember, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): BusinessAdminMember {
+    const now = new Date().toISOString();
+    const list = this.getAdminMembers();
+    const cleanEmail = String(input.email || '').trim().toLowerCase();
+    let saved: BusinessAdminMember;
+    if (input.id && list.some((m) => m.id === input.id)) {
+      saved = {
+        ...list.find((m) => m.id === input.id)!,
+        ...input,
+        id: input.id,
+        email: cleanEmail,
+        updatedAt: now,
+      };
+      writeToStorage(STORAGE_KEYS.ADMIN_MEMBERS, list.map((m) => (m.id === saved.id ? saved : m)));
+      this.logActivity({
+        module: 'Management (Admins)',
+        action: 'edited',
+        summary: `Updated admin "${saved.name}" (${saved.email}) -> Role: ${saved.adminRoleName}`,
+      });
+    } else {
+      saved = {
+        ...input,
+        id: input.id || `admin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        email: cleanEmail,
+        assignedBy: input.assignedBy || this.getActiveActorContext().actorName,
+        createdAt: now,
+        updatedAt: now,
+      };
+      writeToStorage(STORAGE_KEYS.ADMIN_MEMBERS, [saved, ...list]);
+      this.logActivity({
+        module: 'Management (Admins)',
+        action: 'added',
+        summary: `Assigned admin "${saved.name}" (${saved.email}) -> Role: ${saved.adminRoleName}`,
+      });
+    }
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    return saved;
+  },
+
+  deleteAdminMember(id: string): boolean {
+    const target = this.getAdminMembers().find((m) => m.id === id);
+    const next = this.getAdminMembers().filter((m) => m.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.ADMIN_MEMBERS, next);
+    if (ok) {
+      if (target) this.logActivity({ module: 'Management (Admins)', action: 'deleted', summary: `Removed admin "${target.name}" (${target.email})` });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  getActiveAdminAccess(): {
+    isOwner: boolean;
+    isAssignedAdmin: boolean;
+    adminMember?: BusinessAdminMember;
+    adminRole?: AdminRole;
+    permissions: AdminCrudPermissions;
+  } {
+    const authUser = this.getAuthUser();
+    const members = this.getAdminMembers();
+    const roles = this.getAdminRoles();
+    const userEmail = String(authUser?.email || '').trim().toLowerCase();
+
+    if (!authUser?.isWorkerSession) {
+      // Account Owner — check if specifically constrained or default full owner access
+      return {
+        isOwner: true,
+        isAssignedAdmin: false,
+        permissions: { view: true, add: true, edit: true, delete: true },
+      };
+    }
+
+    // Worker session: check if worker is matched in Management Admins by staffWorkerId or email
+    const matched = members.find(
+      (m) =>
+        m.isActive !== false &&
+        ((authUser.workerId && m.staffWorkerId === authUser.workerId) ||
+          (userEmail && m.email.trim().toLowerCase() === userEmail))
+    );
+
+    if (!matched) {
+      return {
+        isOwner: false,
+        isAssignedAdmin: false,
+        permissions: { view: false, add: false, edit: false, delete: false },
+      };
+    }
+
+    const role = roles.find((r) => r.id === matched.adminRoleId);
+    const permissions: AdminCrudPermissions = matched.customPermissions
+      ? { ...matched.customPermissions }
+      : role
+      ? { ...role.permissions }
+      : { view: true, add: false, edit: false, delete: false };
+
+    return {
+      isOwner: false,
+      isAssignedAdmin: true,
+      adminMember: matched,
+      adminRole: role,
+      permissions,
+    };
+  },
+
+  // Customer Payments & Balances
+  getCustomerPayments(customerId?: string): CustomerPaymentRecord[] {
+    const raw = readFromStorage<CustomerPaymentRecord[]>(STORAGE_KEYS.CUSTOMER_PAYMENTS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    if (!customerId) return list;
+    return list.filter((p) => p.customerId === customerId);
+  },
+
+  recordCustomerPayment(input: {
+    customerId: string;
+    customerName: string;
+    customerPhone?: string;
+    productId?: string;
+    productName?: string;
+    unitName?: string;
+    quantity?: number;
+    unitPrice?: number;
+    totalAmount?: number;
+    amountPaid: number;
+    paymentMethod?: PaymentMethod;
+    debtId?: string;
+    createDebtForBalance?: boolean;
+    date?: string;
+    notes?: string;
+  }): { success: boolean; payment?: CustomerPaymentRecord; debt?: InventoryDebt; error?: string } {
+    const amountPaidNum = roundCurrency(Math.max(0, Number(input.amountPaid) || 0));
+    const totalNum =
+      input.totalAmount !== undefined && Number(input.totalAmount) > 0
+        ? roundCurrency(Number(input.totalAmount))
+        : amountPaidNum;
+    const balanceRemaining = roundCurrency(Math.max(0, totalNum - amountPaidNum));
+
+    if (amountPaidNum <= 0 && !(input.createDebtForBalance && totalNum > 0)) {
+      return { success: false, error: 'Please enter a valid payment amount greater than 0.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const dateStr = (input.date || nowIso.slice(0, 10)).slice(0, 10);
+    const actor = this.getActiveActorContext();
+
+    let linkedDebtId = input.debtId;
+    let updatedOrCreatedDebt: InventoryDebt | undefined;
+
+    if (linkedDebtId && amountPaidNum > 0) {
+      const debts = this.getInventoryDebts();
+      const targetDebt = debts.find((d) => d.id === linkedDebtId);
+      if (targetDebt) {
+        const nextPaid = roundCurrency((Number(targetDebt.paidAmount) || 0) + amountPaidNum);
+        const totalDebt = roundCurrency(Number(targetDebt.amount) || 0);
+        const isPaid = nextPaid >= totalDebt - 0.001;
+        const nextPayments = [
+          ...(Array.isArray(targetDebt.payments) ? targetDebt.payments : []),
+          { amount: amountPaidNum, date: nowIso },
+        ];
+        const nextStatus: 'paid' | 'partial' | 'unpaid' = isPaid
+          ? 'paid'
+          : nextPaid > 0
+          ? 'partial'
+          : 'unpaid';
+        this.updateInventoryDebt(targetDebt.id, {
+          paidAmount: isPaid ? totalDebt : nextPaid,
+          status: nextStatus,
+          payments: nextPayments,
+          settledAt: isPaid ? nowIso : undefined,
+        });
+        updatedOrCreatedDebt = {
+          ...targetDebt,
+          paidAmount: isPaid ? totalDebt : nextPaid,
+          status: nextStatus,
+          payments: nextPayments,
+        };
+      }
+    } else if (!linkedDebtId && input.createDebtForBalance && balanceRemaining > 0) {
+      const createdDebt = this.recordInventoryDebt({
+        customerName: input.customerName.trim(),
+        phone: input.customerPhone?.trim() || 'N/A',
+        productTaken:
+          input.productName?.trim() || input.notes?.trim() || 'Client Account Balance',
+        quantity: input.quantity && input.quantity > 0 ? input.quantity : 1,
+        unitName: input.unitName?.trim() || undefined,
+        amount: totalNum,
+        paidAmount: amountPaidNum,
+        status: amountPaidNum > 0 ? 'partial' : 'unpaid',
+        payments: amountPaidNum > 0 ? [{ amount: amountPaidNum, date: nowIso }] : [],
+        description: input.notes?.trim() || `Balance recorded from client management for ${input.customerName}`,
+        date: dateStr,
+      });
+      linkedDebtId = createdDebt.id;
+      updatedOrCreatedDebt = createdDebt;
+    }
+
+    const payment: CustomerPaymentRecord = {
+      id: `cpay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      customerId: input.customerId,
+      customerName: input.customerName.trim(),
+      customerPhone: input.customerPhone?.trim() || undefined,
+      productId: input.productId || undefined,
+      productName: input.productName?.trim() || undefined,
+      unitName: input.unitName?.trim() || undefined,
+      quantity: input.quantity && input.quantity > 0 ? input.quantity : undefined,
+      unitPrice: input.unitPrice && input.unitPrice > 0 ? roundCurrency(input.unitPrice) : undefined,
+      totalAmount: totalNum,
+      amountPaid: amountPaidNum,
+      balanceRemaining: balanceRemaining > 0 ? balanceRemaining : 0,
+      paymentMethod: input.paymentMethod || 'Cash',
+      debtId: linkedDebtId,
+      date: dateStr,
+      notes: input.notes?.trim() || undefined,
+      createdByName: actor.actorName,
+      createdAt: nowIso,
+    };
+
+    const nextList = [payment, ...this.getCustomerPayments()];
+    writeToStorage(STORAGE_KEYS.CUSTOMER_PAYMENTS, nextList);
+    this.logActivity({
+      module: 'Clients',
+      action: 'added',
+      summary: `Recorded payment of ${amountPaidNum.toLocaleString()} from ${payment.customerName}${payment.productName ? ` (${payment.productName})` : ''}`,
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return { success: true, payment, debt: updatedOrCreatedDebt };
+  },
+
+  deleteCustomerPayment(id: string): boolean {
+    const existing = this.getCustomerPayments();
+    const target = existing.find((p) => p.id === id);
+    const next = existing.filter((p) => p.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.CUSTOMER_PAYMENTS, next);
+    if (ok) {
+      if (target) {
+        this.logActivity({
+          module: 'Clients',
+          action: 'deleted',
+          summary: `Deleted payment record (${target.amountPaid.toLocaleString()}) for ${target.customerName}`,
+        });
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+        window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+      }
+    }
+    return ok;
+  },
 };
+

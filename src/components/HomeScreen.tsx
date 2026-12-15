@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   FileText,
   ChevronRight,
+  LayoutGrid,
   Scan,
   Lock,
 } from 'lucide-react';
@@ -436,6 +437,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </div>
           )}
+          {StorageService.getActiveAdminAccess().permissions.view && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                id="btn-worker-home-more-features"
+                type="button"
+                onClick={() => onNavigate('more-features')}
+                className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/80 text-left hover:bg-emerald-50 dark:hover:bg-emerald-950/70 active:scale-[0.99] transition cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#0E6A33] text-white flex items-center justify-center shrink-0">
+                    <LayoutGrid className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                      More Features
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                      Admin Management, Purchases, Cash Flow &amp; more
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400 shrink-0" />
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -570,6 +596,29 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             );
           })}
         </div>
+
+        {/* MORE FEATURES BUTTON BELOW QUICK ACTIONS */}
+        <button
+          id="btn-home-more-features"
+          type="button"
+          onClick={() => onNavigate('more-features')}
+          className="w-full group flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.99] transition-all text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#E4F3E7] dark:bg-emerald-950/70 text-[#0E6A33] dark:text-emerald-400 border border-[#CBE7D1] dark:border-emerald-800/70 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+              <LayoutGrid className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[14px] sm:text-[15px] font-extrabold text-slate-900 dark:text-white leading-tight truncate">
+                More Features
+              </div>
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                Purchases, stock transfers, branches, cash flow, management &amp; more
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-[#0E6A33] dark:group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all shrink-0" />
+        </button>
 
         {/* BOTTOM TEXT-ICON LINKS: QUOTATION & SCAN QR CODE */}
         <div className="pt-2 px-1 flex items-center gap-6">

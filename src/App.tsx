@@ -25,6 +25,7 @@ import { CloudBackupScreen } from './components/CloudBackupScreen';
 import { DownloadSuccessModal } from './components/DownloadSuccessModal';
 import { QrCodeScannerModal } from './components/QrCodeScannerModal';
 import { SyncToGoogleDriveScreen } from './components/SyncToGoogleDriveScreen';
+import { MoreFeaturesScreen } from './components/MoreFeaturesScreen';
 import { AdMobModalOverlay } from './components/AdMobModalOverlay';
 import { AppUpdatePromptModal } from './components/AppUpdatePromptModal';
 import { AdMobService, ADMOB_UNITS } from './services/admobService';
@@ -1655,10 +1656,12 @@ export function App() {
         'preview-receipt',
       ].includes(screen);
 
+      const hasMoreFeaturesAccess = StorageService.getActiveAdminAccess().permissions.view;
       const allowedScreen =
         !ownerOnlyScreens.includes(screen) &&
-        ((screen === 'home' && enabledCount > 1) ||
+        ((screen === 'home' && (enabledCount > 1 || hasMoreFeaturesAccess)) ||
           (screen === 'qr-hosting' && ap.qrHosting) ||
+          (screen === 'more-features' && hasMoreFeaturesAccess) ||
           (isReceiptScreen && ap.receipts));
 
       if (!allowedScreen) {
@@ -2550,6 +2553,16 @@ export function App() {
           />
         )}
 
+        {activeScreen === 'more-features' && (
+          <MoreFeaturesScreen
+            business={business}
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            onUpdateBusiness={handleUpdateBusiness}
+            onBack={() => handleNavigate('home')}
+          />
+        )}
+
         {/* Safety Catch-All Screen: Guarantees the UI never renders empty white space */}
         {![
           'home',
@@ -2575,6 +2588,7 @@ export function App() {
           'app-lock-setup',
           'cloud-backup',
           'google-drive-sync',
+          'more-features',
         ].includes(activeScreen) && (
           <HomeScreen
             business={business}

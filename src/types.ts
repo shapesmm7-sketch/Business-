@@ -356,6 +356,7 @@ export interface InventoryProduct {
   id: string;
   itemId: string;
   barcode?: string;
+  branchId?: string;
   name: string;
   description?: string; // Optional customer-facing product description
   image?: string;
@@ -373,6 +374,7 @@ export interface InventoryProduct {
   batches?: StockBatch[];
   allowNegativeStock?: boolean;
   lowStockLevel?: number; // Optional custom low-stock threshold in base units
+  maxStockLevel?: number; // Optional custom maximum stock level in base units
   minRetailPrice?: number; // Optional min retail selling price per base unit
   maxRetailPrice?: number; // Optional max retail selling price per base unit
   minWholesalePrice?: number; // Optional min wholesale selling price per base unit
@@ -586,6 +588,15 @@ export interface ShoppingCategory {
   createdAt: string;
 }
 
+export interface ShoppingFolder {
+  id: string;
+  name: string;
+  notes?: string;
+  color?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface ShoppingListItem {
   id: string;
   name: string;
@@ -597,6 +608,7 @@ export interface ShoppingListItem {
   checked: boolean;
   notes?: string;
   categoryId?: string; // category referencing ShoppingCategory
+  folderId?: string; // folder referencing ShoppingFolder
   hidden?: boolean;
   hiddenAt?: string;
   createdAt: string;
@@ -1536,8 +1548,10 @@ export interface AppBackupData {
   stockMovements?: StockMovement[];
   shoppingListItems?: ShoppingListItem[];
   shoppingCategories?: ShoppingCategory[];
+  shoppingFolders?: ShoppingFolder[];
   productCategories?: ProductCategory[];
   customers?: Customer[];
+  customerPayments?: CustomerPaymentRecord[];
   agents?: BusinessAgent[];
   agentLedger?: AgentLedgerRecord[];
   workers?: BusinessWorker[];
@@ -1576,6 +1590,16 @@ export interface AppBackupData {
   facilityUsages?: FacilityUsageRecord[];
   deletedFacilityUsageIds?: string[];
   priceOverrides?: PriceOverrideRecord[];
+  businessStores?: BusinessStore[];
+  stockTransfers?: StockTransferRecord[];
+  returnedItems?: ReturnedItemRecord[];
+  cashRegisterSessions?: CashRegisterSession[];
+  salesLeads?: SalesLead[];
+  moneyTransactions?: MoneyTransaction[];
+  financialYears?: FinancialYearConfig[];
+  adminRoles?: AdminRole[];
+  adminMembers?: BusinessAdminMember[];
+  activityLogs?: ActivityLogEntry[];
 }
 
 export type SocialPlatform =
@@ -1908,7 +1932,8 @@ export type ActiveScreen =
   | 'upgrade'
   | 'app-lock-setup'
   | 'cloud-backup'
-  | 'google-drive-sync';
+  | 'google-drive-sync'
+  | 'more-features';
 
 export type QrCategoryId =
   | 'business'
@@ -2074,4 +2099,232 @@ export interface BrivuAuthState {
   lastSyncedAt?: string;
   authProvider?: string;
 }
+
+export type MoreFeatureKey =
+  | 'purchases'
+  | 'stock_levels'
+  | 'branches'
+  | 'batches'
+  | 'suppliers'
+  | 'register_cash'
+  | 'sales_leads'
+  | 'stock_transfers'
+  | 'stock_adjustment'
+  | 'returned_items'
+  | 'stores'
+  | 'cash_flow'
+  | 'money_transactions'
+  | 'configurations'
+  | 'management'
+  | 'financial_year'
+  | 'activity_logs';
+
+export interface BusinessStore {
+  id: string;
+  name: string;
+  code?: string;
+  branchId?: string;
+  branchName?: string;
+  location?: string;
+  managerName?: string;
+  isDefault?: boolean;
+  isActive: boolean;
+  stockByProduct?: Record<string, number>;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type StockTransferStatus = 'Pending' | 'In Transit' | 'Completed' | 'Cancelled';
+
+export interface StockTransferRecord {
+  id: string;
+  referenceNumber: string;
+  productId: string;
+  productName: string;
+  unitName: string;
+  quantityInUnit: number;
+  conversionToBase: number;
+  baseUnitsTransferred: number;
+  fromStoreId?: string;
+  fromStoreName: string;
+  toStoreId?: string;
+  toStoreName: string;
+  status: StockTransferStatus;
+  date: string;
+  notes?: string;
+  createdByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReturnedItemRecord {
+  id: string;
+  returnType: 'customer_return' | 'supplier_return';
+  productId: string;
+  productName: string;
+  unitName: string;
+  quantityInUnit: number;
+  conversionToBase: number;
+  baseUnitsAffected: number;
+  partyName?: string;
+  refundAmount?: number;
+  restockInventory: boolean;
+  condition: 'good' | 'damaged' | 'expired';
+  reason?: string;
+  date: string;
+  createdByName?: string;
+  createdAt: string;
+}
+
+export interface CashRegisterMovement {
+  id: string;
+  type: 'cash_in' | 'cash_out';
+  amount: number;
+  reason: string;
+  actorName?: string;
+  at: string;
+}
+
+export interface CashRegisterSession {
+  id: string;
+  registerName: string;
+  branchId?: string;
+  branchName?: string;
+  status: 'open' | 'closed';
+  openingFloat: number;
+  openedAt: string;
+  openedByName: string;
+  closedAt?: string;
+  closedByName?: string;
+  expectedClosingCash?: number;
+  actualCountedCash?: number;
+  variance?: number;
+  movements: CashRegisterMovement[];
+  notes?: string;
+}
+
+export type SalesLeadStage = 'New' | 'Contacted' | 'Qualified' | 'Proposal Sent' | 'Won' | 'Lost';
+
+export interface SalesLead {
+  id: string;
+  name: string;
+  phone: string;
+  email?: string;
+  company?: string;
+  source?: string;
+  expectedValue: number;
+  stage: SalesLeadStage;
+  assignedStaffId?: string;
+  assignedStaffName?: string;
+  followUpDate?: string;
+  convertedCustomerId?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MoneyTransactionType = 'money_in' | 'money_out';
+
+export interface MoneyTransaction {
+  id: string;
+  type: MoneyTransactionType;
+  category: string;
+  title: string;
+  amount: number;
+  paymentMethod: PaymentMethod;
+  accountLabel?: string;
+  partyName?: string;
+  referenceNumber?: string;
+  date: string;
+  notes?: string;
+  createdByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FinancialYearConfig {
+  id: string;
+  label: string;
+  startDate: string;
+  endDate: string;
+  status: 'Active' | 'Closed' | 'Upcoming';
+  openingBalance?: number;
+  notes?: string;
+  closedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminCrudPermissions {
+  view: boolean;
+  add: boolean;
+  edit: boolean;
+  delete: boolean;
+}
+
+export interface AdminRole {
+  id: string;
+  name: string;
+  description?: string;
+  permissions: AdminCrudPermissions;
+  isSystemDefault?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessAdminMember {
+  id: string;
+  name: string;
+  email: string;
+  source: 'email' | 'staff';
+  staffWorkerId?: string;
+  staffRoleSnapshot?: string;
+  adminRoleId: string;
+  adminRoleName: string;
+  customPermissions?: AdminCrudPermissions;
+  branchId?: string;
+  branchName?: string;
+  isActive: boolean;
+  notes?: string;
+  assignedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ActivityLogAction = 'added' | 'edited' | 'deleted' | 'adjusted' | 'transferred' | 'viewed' | 'system';
+
+export interface ActivityLogEntry {
+  id: string;
+  module: string;
+  action: ActivityLogAction;
+  summary: string;
+  actorName: string;
+  actorEmail?: string;
+  actorRole?: string;
+  timestamp: string;
+}
+
+export interface CustomerPaymentRecord {
+  id: string;
+  customerId: string;
+  customerName: string;
+  customerPhone?: string;
+  productId?: string;
+  productName?: string;
+  unitName?: string;
+  quantity?: number;
+  unitPrice?: number;
+  totalAmount?: number;
+  amountPaid: number;
+  balanceRemaining?: number;
+  paymentMethod: PaymentMethod;
+  debtId?: string;
+  date: string;
+  notes?: string;
+  createdByName?: string;
+  createdAt: string;
+}
+
+
 

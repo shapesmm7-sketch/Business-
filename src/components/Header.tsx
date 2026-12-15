@@ -24,6 +24,7 @@ import {
   LogOut,
   User as UserIcon,
   Scan,
+  Building2,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
@@ -92,6 +93,20 @@ export const Header: React.FC<HeaderProps> = ({
   );
 
   const [isLoggingOutWorker, setIsLoggingOutWorker] = useState(false);
+
+  const canUseBranches = StorageService.canUseBranches();
+  const branchesList = StorageService.getBranches();
+  const [activeBranchId, setActiveBranchIdState] = useState(() => StorageService.getActiveBranchId());
+
+  useEffect(() => {
+    const handleBranchSync = () => setActiveBranchIdState(StorageService.getActiveBranchId());
+    window.addEventListener('brivu_branch_changed', handleBranchSync);
+    window.addEventListener('brivu_data_refreshed', handleBranchSync);
+    return () => {
+      window.removeEventListener('brivu_branch_changed', handleBranchSync);
+      window.removeEventListener('brivu_data_refreshed', handleBranchSync);
+    };
+  }, []);
 
   const handleOpenAuthModal = () => {
     setAuthModalNotice(null);
@@ -383,6 +398,27 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Right Action Tools: PWA, Google Sign-In, Upgrade, Notifications, & 3-line Hamburger Menu Trigger */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {canUseBranches && branchesList.length > 0 && !isWorkerSession && (
+              <div className="hidden sm:flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-xl px-2.5 py-1.5 shrink-0">
+                <Building2 className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-300 shrink-0" />
+                <select
+                  value={activeBranchId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    StorageService.setActiveBranchId(val);
+                    setActiveBranchIdState(val);
+                  }}
+                  className="bg-transparent text-xs font-black text-[#0E6A33] dark:text-emerald-300 focus:outline-hidden cursor-pointer"
+                >
+                  <option value="main">📍 Main (HQ)</option>
+                  {branchesList.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      📍 {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <PWAInstallButton />
 
             {/* Sign-In / Account Button in Header Bar */}

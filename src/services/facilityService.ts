@@ -404,7 +404,7 @@ export const FacilityService = {
       facilities: allFacilities,
       excludeFacilityId: existing?.id || input.id || null,
     });
-    const sanitizedPhotos = cleanedPhotos.slice(0, sharedQuota.maxSlotsForCurrentItem);
+    const sanitizedPhotos = cleanedPhotos.slice(0, Math.min(1, sharedQuota.maxSlotsForCurrentItem));
 
     const facility: HotelFacility = {
       id: existing?.id || input.id || `fac_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
