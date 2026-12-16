@@ -590,13 +590,23 @@ export const ClientManageModal: React.FC<ClientManageModalProps> = ({
     triggerReload();
   };
 
+  const canDeleteClientRecords = StorageService.canAdminDelete();
+
   const handleDeletePayment = (payment: CustomerPaymentRecord) => {
+    if (!StorageService.canAdminDelete()) {
+      showToast('Permission required to delete records.');
+      return;
+    }
     StorageService.deleteCustomerPayment(payment.id);
     showToast('Payment record deleted.');
     triggerReload();
   };
 
   const handleDeleteReturn = (ret: ReturnedItemRecord) => {
+    if (!StorageService.canAdminDelete()) {
+      showToast('Permission required to delete records.');
+      return;
+    }
     StorageService.deleteReturnedItem(ret.id);
     showToast('Return record removed.');
     triggerReload();
@@ -1322,14 +1332,16 @@ export const ClientManageModal: React.FC<ClientManageModalProps> = ({
                           <span className="text-xs font-black font-mono text-emerald-600 dark:text-emerald-400">
                             {currency} {pay.amountPaid.toLocaleString()}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeletePayment(pay)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
-                            title="Delete payment"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteClientRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePayment(pay)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                              title="Delete payment"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -1562,14 +1574,16 @@ export const ClientManageModal: React.FC<ClientManageModalProps> = ({
                             -{currency} {ret.refundAmount.toLocaleString()}
                           </span>
                         ) : null}
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteReturn(ret)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
-                          title="Delete return record"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDeleteClientRecords && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteReturn(ret)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                            title="Delete return record"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}

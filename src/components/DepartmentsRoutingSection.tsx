@@ -152,8 +152,10 @@ export const DepartmentsRoutingSection: React.FC<DepartmentsRoutingSectionProps>
     showToast(`Mapped "${cat.name}" to ${departments.find((d) => d.id === departmentId)?.name || 'Auto-detect'}`);
   };
 
+  const canDeleteDepartments = canManageDepartments && StorageService.canAdminDelete();
+
   const handleDeleteDept = async (dept: BusinessDepartment) => {
-    if (!canManageDepartments) return;
+    if (!canDeleteDepartments) return;
     setSavingDeptId(dept.id);
     try {
       StorageService.deleteDepartment(dept.id);
@@ -340,23 +342,25 @@ export const DepartmentsRoutingSection: React.FC<DepartmentsRoutingSectionProps>
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingDeptId(null);
-                          setConfirmDeleteDeptId(isConfirmingDelete ? null : dept.id);
-                        }}
-                        disabled={isBusy}
-                        title={`Delete ${dept.name}`}
-                        aria-label={`Delete ${dept.name}`}
-                        className={`p-1.5 rounded-lg border transition cursor-pointer ${
-                          isConfirmingDelete
-                            ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-700 text-rose-600'
-                            : 'border-slate-200 dark:border-slate-700 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                        }`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canDeleteDepartments && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDeptId(null);
+                            setConfirmDeleteDeptId(isConfirmingDelete ? null : dept.id);
+                          }}
+                          disabled={isBusy}
+                          title={`Delete ${dept.name}`}
+                          aria-label={`Delete ${dept.name}`}
+                          className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                            isConfirmingDelete
+                              ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-700 text-rose-600'
+                              : 'border-slate-200 dark:border-slate-700 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                          }`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -410,7 +414,7 @@ export const DepartmentsRoutingSection: React.FC<DepartmentsRoutingSectionProps>
                   </form>
                 )}
 
-                {isConfirmingDelete && canManageDepartments && (
+                {isConfirmingDelete && canDeleteDepartments && (
                   <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
                       Delete &ldquo;{dept.name}&rdquo;?

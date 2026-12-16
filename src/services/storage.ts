@@ -44,6 +44,12 @@ import {
   SectorRecord,
   Supplier,
   StockPurchase,
+  StockPurchaseItem,
+  StockPurchaseStoreSplit,
+  PurchaseStatus,
+  PurchaseAllocationEntry,
+  PurchaseAttachment,
+  ProductUnitConfig,
   StockMovement,
   StockMovementType,
   StockDisplayMode,
@@ -98,6 +104,8 @@ import {
   FULL_OWNER_ALLOWED_PAGES,
   FULL_OWNER_ORDER_PERMISSIONS,
   FULL_QR_ACCESS_PERMISSIONS,
+  buildAdminOrderPermissions,
+  buildAdminQrPermissions,
   intervalsOverlap,
   isOrderPreparingOrLater,
   resolveWorkerAllowedPages,
@@ -212,7 +220,9 @@ const STORAGE_KEYS = {
   MONEY_TRANSACTIONS: 'brivu_money_transactions_v1',
   FINANCIAL_YEARS: 'brivu_financial_years_v1',
   ADMIN_ROLES: 'brivu_admin_roles_v1',
+  DELETED_ADMIN_ROLES: 'brivu_deleted_admin_roles_v1',
   ADMIN_MEMBERS: 'brivu_admin_members_v1',
+  DELETED_ADMIN_MEMBERS: 'brivu_deleted_admin_members_v1',
   ACTIVITY_LOGS: 'brivu_activity_logs_v1',
 };
 
@@ -432,6 +442,14 @@ function emitAutoCloudSyncIfNeeded(key: string): void {
   try {
     const sub = readFromStorage<UserSubscription | null>(STORAGE_KEYS.SUBSCRIPTION, null);
     const authUser = readFromStorage<BrivuUser | null>(STORAGE_KEYS.AUTH_USER, null);
+    if (authUser?.isAssignedAdmin) {
+      const p = authUser.adminPermissions;
+      if (p && !p.add && !p.edit && !p.delete) {
+        return;
+      }
+      window.dispatchEvent(new CustomEvent('brivu_auto_cloud_sync_request'));
+      return;
+    }
     if (authUser?.isWorkerSession) {
       window.dispatchEvent(new CustomEvent('brivu_auto_cloud_sync_request'));
       return;
@@ -1741,7 +1759,11 @@ export const StorageService = {
       moneyTransactions: this.getMoneyTransactions(),
       financialYears: this.getFinancialYears(),
       adminRoles: this.getAdminRoles(),
-      adminMembers: this.getAdminMembers(),
+      adminMembers: this.getAdminMembers().map((m: any) => {
+        if (!m || typeof m !== 'object') return m;
+        const { pin: _p, password: _pw, pinHash: _ph, passwordHash: _pwh, ...safe } = m;
+        return safe;
+      }),
       activityLogs: this.getActivityLogs(),
     };
   },
@@ -3041,16 +3063,79 @@ export const StorageService = {
           mergeByIdPreservingLocalNonMatching(this.getFinancialYears(), backupData.financialYears, replaceExisting)
         );
       }
+      if (replaceExisting) {
+        writeRawToStorage(STORAGE_KEYS.DELETED_ADMIN_ROLES, []);
+        writeRawToStorage(STORAGE_KEYS.DELETED_ADMIN_MEMBERS, []);
+      } else {
+        const incDelRoles = Array.isArray((backupData as any).deletedAdminRoleIds)
+          ? (backupData as any).deletedAdminRoleIds
+          : [];
+        if (incDelRoles.length > 0) {
+          const merged = Array.from(
+            new Set(
+              [
+                ...this.getDeletedAdminRoleIds().map((s) => String(s).trim().toLowerCase()),
+                ...incDelRoles.map((s: any) => String(s || '').trim().toLowerCase()),
+              ].filter(Boolean)
+            )
+          ).slice(-500);
+          writeRawToStorage(STORAGE_KEYS.DELETED_ADMIN_ROLES, merged);
+        }
+        const incDelMembers = Array.isArray((backupData as any).deletedAdminMemberIds)
+          ? (backupData as any).deletedAdminMemberIds
+          : [];
+        if (incDelMembers.length > 0) {
+          const merged = Array.from(
+            new Set(
+              [
+                ...this.getDeletedAdminMemberIds().map((s) => String(s).trim().toLowerCase()),
+                ...incDelMembers.map((s: any) => String(s || '').trim().toLowerCase()),
+              ].filter(Boolean)
+            )
+          ).slice(-500);
+          writeRawToStorage(STORAGE_KEYS.DELETED_ADMIN_MEMBERS, merged);
+        }
+      }
+      const deletedRoleSet = new Set(
+        this.getDeletedAdminRoleIds().map((s) => String(s).trim().toLowerCase())
+      );
+      const deletedMemberSet = new Set(
+        this.getDeletedAdminMemberIds().map((s) => String(s).trim().toLowerCase())
+      );
+
       if (Array.isArray(backupData.adminRoles)) {
+        const filteredRoles = replaceExisting
+          ? backupData.adminRoles
+          : backupData.adminRoles.filter((r: any) => r && r.id && !deletedRoleSet.has(String(r.id).trim().toLowerCase()));
         writeToStorage(
           STORAGE_KEYS.ADMIN_ROLES,
-          mergeByIdPreservingLocalNonMatching(this.getAdminRoles(), backupData.adminRoles, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(this.getAdminRoles(), filteredRoles, replaceExisting).filter(
+            (r: any) => replaceExisting || (r && r.id && !deletedRoleSet.has(String(r.id).trim().toLowerCase()))
+          )
+        );
+      } else if (!replaceExisting && deletedRoleSet.size > 0) {
+        writeToStorage(
+          STORAGE_KEYS.ADMIN_ROLES,
+          this.getAdminRoles().filter((r: any) => r && r.id && !deletedRoleSet.has(String(r.id).trim().toLowerCase()))
         );
       }
       if (Array.isArray(backupData.adminMembers)) {
+        const sanitizedIncomingMembers = backupData.adminMembers
+          .filter((m: any) => m && m.id && (replaceExisting || !deletedMemberSet.has(String(m.id).trim().toLowerCase())))
+          .map((m: any) => {
+            const { pin: _p, password: _pw, pinHash: _ph, passwordHash: _pwh, ...safe } = m;
+            return safe;
+          });
         writeToStorage(
           STORAGE_KEYS.ADMIN_MEMBERS,
-          mergeByIdPreservingLocalNonMatching(this.getAdminMembers(), backupData.adminMembers, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(this.getAdminMembers(), sanitizedIncomingMembers, replaceExisting).filter(
+            (m: any) => replaceExisting || (m && m.id && !deletedMemberSet.has(String(m.id).trim().toLowerCase()))
+          )
+        );
+      } else if (!replaceExisting && deletedMemberSet.size > 0) {
+        writeToStorage(
+          STORAGE_KEYS.ADMIN_MEMBERS,
+          this.getAdminMembers().filter((m: any) => m && m.id && !deletedMemberSet.has(String(m.id).trim().toLowerCase()))
         );
       }
       if (Array.isArray(backupData.activityLogs)) {
@@ -3776,6 +3861,843 @@ export const StorageService = {
     }
 
     return { success: true, purchase, stockAfterBase: stockAfter, matchedExistingBatch };
+  },
+
+  _applyAllocatedPurchaseStockIntake(input: {
+    productId: string;
+    allocatedStockInUnit: number;
+    allocatedStores: Array<{ storeId: string; storeName: string; quantityInUnit: number }>;
+    unitName: string;
+    conversionToBase: number;
+    unitCost: number;
+    sellingPrice?: number;
+    taxPercent?: number;
+    batchNumber?: string;
+    manufacturingDate?: string;
+    expiryDate?: string;
+    supplierId?: string;
+    supplierName?: string;
+    dateStr: string;
+    notes?: string;
+    purchaseRefId: string;
+    purchaseRefLabel: string;
+  }): { allocatedBase: number; entries: PurchaseAllocationEntry[] } {
+    const conv = Math.max(0.0001, Number(input.conversionToBase) || 1);
+    const stockQty = Math.max(0, roundStockQty(Number(input.allocatedStockInUnit) || 0));
+    const cleanStores = (input.allocatedStores || [])
+      .map((s) => ({
+        storeId: s.storeId,
+        storeName: s.storeName,
+        quantityInUnit: Math.max(0, roundStockQty(Number(s.quantityInUnit) || 0)),
+      }))
+      .filter((s) => s.storeId && s.quantityInUnit > 0);
+
+    const totalAllocatedUnit = roundStockQty(
+      stockQty + cleanStores.reduce((sum, s) => sum + s.quantityInUnit, 0)
+    );
+    if (totalAllocatedUnit <= 0) {
+      return { allocatedBase: 0, entries: [] };
+    }
+
+    const products = this.getInventoryProducts();
+    const prod = products.find((p) => p.id === input.productId);
+    if (!prod) {
+      return { allocatedBase: 0, entries: [] };
+    }
+
+    const baseUnitsAdded = toBaseUnits(totalAllocatedUnit, conv);
+    const stockBefore = roundStockQty(prod.quantity || 0);
+    const unitCost = Math.max(0, Number(input.unitCost) || 0);
+    const costPerBase = roundUnitCost(unitCost / conv);
+    const nowIso = new Date().toISOString();
+    const batchNumber = (input.batchNumber || '').trim();
+    const expiryDate = input.expiryDate?.trim() || undefined;
+    const manufacturingDate = input.manufacturingDate?.trim() || undefined;
+
+    const currentBatches = Array.isArray(prod.batches) ? [...prod.batches] : [];
+    const existingBatchIdx = batchNumber
+      ? currentBatches.findIndex(
+          (b) => (b.batchNumber || '').trim().toLowerCase() === batchNumber.toLowerCase()
+        )
+      : -1;
+
+    if (existingBatchIdx >= 0) {
+      const prevBatch = currentBatches[existingBatchIdx];
+      const prevRem = roundStockQty(Math.max(0, Number(prevBatch.remainingQuantityBase || 0)));
+      const nextRem = roundStockQty(prevRem + baseUnitsAdded);
+      const prevUnitCost = Number(prevBatch.unitCost ?? costPerBase);
+      const nextUnitCost =
+        unitCost > 0
+          ? prevRem > 0
+            ? roundUnitCost(((prevRem * prevUnitCost) + (baseUnitsAdded * costPerBase)) / nextRem)
+            : costPerBase
+          : prevUnitCost;
+
+      currentBatches[existingBatchIdx] = {
+        ...prevBatch,
+        batchNumber: batchNumber || prevBatch.batchNumber,
+        manufacturingDate: prevBatch.manufacturingDate || manufacturingDate,
+        expiryDate: prevBatch.expiryDate || expiryDate,
+        originalQuantityBase: roundStockQty((prevBatch.originalQuantityBase || 0) + baseUnitsAdded),
+        remainingQuantityBase: nextRem,
+        purchaseUnitName: input.unitName || prevBatch.purchaseUnitName,
+        purchaseUnitCost: unitCost > 0 ? unitCost : prevBatch.purchaseUnitCost,
+        unitCost: nextUnitCost,
+        supplierId: input.supplierId || prevBatch.supplierId,
+        supplierName: input.supplierName || prevBatch.supplierName,
+        purchaseDate: input.dateStr,
+        notes: input.notes || prevBatch.notes,
+        writtenOffAt: undefined,
+        updatedAt: nowIso,
+      };
+      prod.batches = currentBatches;
+    } else {
+      const newBatch: StockBatch = {
+        id: `batch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        batchNumber,
+        manufacturingDate,
+        expiryDate,
+        originalQuantityBase: baseUnitsAdded,
+        remainingQuantityBase: baseUnitsAdded,
+        purchaseUnitName: input.unitName,
+        purchaseUnitCost: unitCost,
+        unitCost: costPerBase,
+        supplierId: input.supplierId,
+        supplierName: input.supplierName,
+        purchaseDate: input.dateStr,
+        notes: input.notes,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      prod.batches = [...currentBatches, newBatch];
+    }
+
+    const totalQty = (prod.batches || []).reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0);
+    const stockAfter = roundStockQty(totalQty);
+    prod.quantity = stockAfter;
+    prod.updatedAt = nowIso;
+
+    if (unitCost > 0) {
+      prod.costPrice = costPerBase;
+      if (prod.purchaseUnit && prod.purchaseUnit.toLowerCase() === input.unitName.trim().toLowerCase()) {
+        prod.purchaseUnitCost = unitCost;
+      }
+      if (Array.isArray(prod.unitConfigs)) {
+        prod.unitConfigs = prod.unitConfigs.map((uc) => ({
+          ...uc,
+          purchasePrice: roundCurrency(costPerBase * uc.conversionToBase),
+        }));
+      }
+    }
+
+    if (input.sellingPrice !== undefined && Number(input.sellingPrice) > 0) {
+      const sellPerBase = roundCurrency(Number(input.sellingPrice) / conv);
+      if (prod.sellingPrice <= 0) {
+        prod.sellingPrice = sellPerBase;
+      }
+    }
+
+    writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
+
+    const destParts: string[] = [];
+    if (stockQty > 0) destParts.push(`Main Stock (${stockQty} ${input.unitName})`);
+    for (const sp of cleanStores) destParts.push(`${sp.storeName} (${sp.quantityInUnit} ${input.unitName})`);
+
+    this.addStockMovement({
+      productId: prod.id,
+      productName: prod.name,
+      type: 'purchase',
+      unitName: input.unitName,
+      unitQuantity: totalAllocatedUnit,
+      conversionToBase: conv,
+      baseDelta: baseUnitsAdded,
+      stockBeforeBase: stockBefore,
+      stockAfterBase: stockAfter,
+      unitCostPerBase: costPerBase,
+      totalValue: roundCurrency(totalAllocatedUnit * unitCost),
+      partyName: input.supplierName,
+      referenceId: input.purchaseRefId,
+      reason:
+        input.notes ||
+        `${input.purchaseRefLabel}: ${totalAllocatedUnit} ${input.unitName} -> ${destParts.join(', ')}${batchNumber ? ` [Batch ${batchNumber}]` : ''}`,
+      date: input.dateStr,
+    });
+
+    const entries: PurchaseAllocationEntry[] = [];
+    if (stockQty > 0) {
+      entries.push({
+        id: `alloc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        destinationType: 'stock',
+        storeName: 'Main Stock',
+        quantityInUnit: stockQty,
+        baseUnits: toBaseUnits(stockQty, conv),
+        date: input.dateStr,
+        notes: input.notes || `${input.purchaseRefLabel} intake to Main Stock`,
+        createdAt: nowIso,
+      });
+    }
+
+    const stores = this.getStores();
+    for (const sp of cleanStores) {
+      const targetStore = stores.find((s) => s.id === sp.storeId);
+      if (targetStore) {
+        this.createStockTransfer({
+          productId: prod.id,
+          unitName: input.unitName,
+          quantityInUnit: sp.quantityInUnit,
+          conversionToBase: conv,
+          fromStoreName: 'Main Stock',
+          toStoreId: targetStore.id,
+          toStoreName: targetStore.name,
+          status: 'Completed',
+          date: input.dateStr,
+          notes: `${input.purchaseRefLabel} allocation (${sp.quantityInUnit} ${input.unitName}) to ${targetStore.name}`,
+        });
+      }
+      entries.push({
+        id: `alloc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        destinationType: 'store',
+        storeId: sp.storeId,
+        storeName: targetStore?.name || sp.storeName,
+        quantityInUnit: sp.quantityInUnit,
+        baseUnits: toBaseUnits(sp.quantityInUnit, conv),
+        date: input.dateStr,
+        notes: input.notes || `${input.purchaseRefLabel} allocation to ${targetStore?.name || sp.storeName}`,
+        createdAt: nowIso,
+      });
+    }
+
+    this.checkAndNotifyBatchExpiries([prod]);
+    return { allocatedBase: baseUnitsAdded, entries };
+  },
+
+  recordMultiItemPurchase(input: {
+    supplierId?: string;
+    supplierName?: string;
+    date?: string;
+    status?: PurchaseStatus;
+    paymentMethod?: PaymentMethod;
+    amountPaid?: number;
+    attachments?: PurchaseAttachment[];
+    notes?: string;
+    items: Array<{
+      productId?: string;
+      isNewProduct?: boolean;
+      name: string;
+      itemId?: string;
+      barcode?: string;
+      category?: string;
+      description?: string;
+      color?: string;
+      sizes?: string[];
+      unitId?: string;
+      unitName: string;
+      quantityInUnit: number;
+      conversionToBase: number;
+      unitCost: number;
+      sellingPrice?: number;
+      taxPercent?: number;
+      batchNumber?: string;
+      manufacturingDate?: string;
+      expiryDate?: string;
+      doesNotExpire?: boolean;
+      multiUnitEnabled?: boolean;
+      mainUnitName?: string;
+      baseUnit?: string;
+      unitConfigs?: ProductUnitConfig[];
+      allowNegativeStock?: boolean;
+      lowStockLevel?: number;
+      maxStockLevel?: number;
+      minRetailPrice?: number;
+      maxRetailPrice?: number;
+      minWholesalePrice?: number;
+      maxWholesalePrice?: number;
+      destinationType: 'stock' | 'store' | 'split' | 'unallocated';
+      storeId?: string;
+      storeName?: string;
+      stockQuantityInUnit?: number;
+      storeSplits?: Array<{ storeId: string; storeName: string; quantityInUnit: number }>;
+    }>;
+  }): { success: boolean; purchase?: StockPurchase; error?: string } {
+    if (!Array.isArray(input.items) || input.items.length === 0) {
+      return { success: false, error: 'Add at least one product before saving the purchase.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const dateStr = input.date || nowIso.slice(0, 10);
+    const status: PurchaseStatus = input.status || 'Completed';
+    const paymentMethod: PaymentMethod = input.paymentMethod || 'Cash';
+    const purchaseId = `purch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const referenceNumber = `PUR-${String(Date.now()).slice(-6)}`;
+
+    // Validate all item rows first before mutating products or stores
+    for (let i = 0; i < input.items.length; i++) {
+      const it = input.items[i];
+      if (!it.name || !it.name.trim()) {
+        return { success: false, error: `Item #${i + 1} is missing a product name.` };
+      }
+      const qty = Number(it.quantityInUnit);
+      const conv = Number(it.conversionToBase);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        return { success: false, error: `Quantity for "${it.name}" must be greater than 0.` };
+      }
+      if (!Number.isFinite(conv) || conv <= 0) {
+        return { success: false, error: `Unit conversion for "${it.name}" must be greater than 0.` };
+      }
+      if (it.destinationType === 'store' && !it.storeId) {
+        return { success: false, error: `Select a destination store for "${it.name}".` };
+      }
+      if (it.destinationType === 'split') {
+        const stockPart = Math.max(0, Number(it.stockQuantityInUnit) || 0);
+        const storePart = (it.storeSplits || []).reduce((s, sp) => s + Math.max(0, Number(sp.quantityInUnit) || 0), 0);
+        const totalAllocated = roundStockQty(stockPart + storePart);
+        if (totalAllocated > roundStockQty(qty) + 1e-6) {
+          return {
+            success: false,
+            error: `Allocated quantity (${totalAllocated}) for "${it.name}" exceeds purchased quantity (${qty}).`,
+          };
+        }
+        for (const sp of it.storeSplits || []) {
+          if (Number(sp.quantityInUnit) > 0 && !sp.storeId) {
+            return { success: false, error: `Select a store for every store split row on "${it.name}".` };
+          }
+        }
+      }
+    }
+
+    const builtItems: StockPurchaseItem[] = [];
+    let grandTotal = 0;
+    let totalBaseAdded = 0;
+    let totalQuantityUnits = 0;
+
+    for (const it of input.items) {
+      const qty = roundStockQty(Number(it.quantityInUnit));
+      const conv = Math.max(0.0001, Number(it.conversionToBase) || 1);
+      const unitCost = Math.max(0, Number(it.unitCost) || 0);
+      const taxRate = Math.max(0, Number(it.taxPercent) || 0);
+      const baseLineCost = roundCurrency(qty * unitCost);
+      const itemTotalCost = taxRate > 0 ? roundCurrency(baseLineCost * (1 + taxRate / 100)) : baseLineCost;
+      const baseUnitsTotal = toBaseUnits(qty, conv);
+
+      // Resolve or create product ONCE without duplicates
+      const currentProducts = this.getInventoryProducts();
+      const trimmedName = it.name.trim();
+      const trimmedCode = (it.barcode || it.itemId || '').trim().toLowerCase();
+      let resolvedProd =
+        (it.productId ? currentProducts.find((p) => p.id === it.productId) : undefined) ||
+        (trimmedCode
+          ? currentProducts.find(
+              (p) =>
+                (p.barcode && p.barcode.trim().toLowerCase() === trimmedCode) ||
+                (p.itemId && p.itemId.trim().toLowerCase() === trimmedCode)
+            )
+          : undefined) ||
+        currentProducts.find((p) => p.name.trim().toLowerCase() === trimmedName.toLowerCase());
+
+      const costPerBase = roundUnitCost(unitCost / conv);
+      const sellPerBase =
+        it.sellingPrice !== undefined && Number(it.sellingPrice) >= 0
+          ? roundCurrency(Number(it.sellingPrice) / conv)
+          : resolvedProd?.sellingPrice || 0;
+
+      if (!resolvedProd) {
+        const newProdId = `prod-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const resolvedBaseUnit = (it.baseUnit || it.unitName || 'pcs').trim();
+        const normalizedUnitConfigs =
+          Array.isArray(it.unitConfigs) && it.unitConfigs.length > 0
+            ? it.unitConfigs
+            : [
+                {
+                  id: `uc-${Date.now()}`,
+                  unitName: it.unitName.trim() || resolvedBaseUnit,
+                  conversionToBase: conv,
+                  purchasePrice: unitCost,
+                  sellingPrice: Math.max(0, Number(it.sellingPrice) || 0),
+                  isBase: conv === 1,
+                  isSellable: true,
+                },
+              ];
+
+        resolvedProd = {
+          id: newProdId,
+          itemId: it.itemId?.trim() || it.barcode?.trim() || `SKU-${Date.now().toString().slice(-5)}`,
+          barcode: it.barcode?.trim() || undefined,
+          name: trimmedName,
+          category: it.category?.trim() || undefined,
+          description: it.description?.trim() || undefined,
+          color: it.color?.trim() || undefined,
+          sizes: it.sizes && it.sizes.length > 0 ? it.sizes : undefined,
+          quantity: 0,
+          unit: resolvedBaseUnit,
+          baseUnit: resolvedBaseUnit,
+          purchaseUnit: it.mainUnitName?.trim() || it.unitName.trim() || resolvedBaseUnit,
+          purchaseConversion: conv,
+          purchaseUnitCost: unitCost,
+          costPrice: costPerBase,
+          sellingPrice: sellPerBase,
+          taxPercent: taxRate,
+          multiUnitEnabled: Boolean(it.multiUnitEnabled || normalizedUnitConfigs.length > 1),
+          unitConfigs: normalizedUnitConfigs,
+          allowNegativeStock: Boolean(it.allowNegativeStock),
+          lowStockLevel: it.lowStockLevel,
+          maxStockLevel: it.maxStockLevel,
+          minRetailPrice: it.minRetailPrice,
+          maxRetailPrice: it.maxRetailPrice,
+          minWholesalePrice: it.minWholesalePrice,
+          maxWholesalePrice: it.maxWholesalePrice,
+          batches: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        this.saveInventoryProduct(resolvedProd);
+      } else {
+        // Carry over newly configured unit/batch/advanced product details safely without duplicating
+        const patched: InventoryProduct = {
+          ...resolvedProd,
+          category: resolvedProd.category || it.category?.trim() || undefined,
+          description: resolvedProd.description || it.description?.trim() || undefined,
+          color: resolvedProd.color || it.color?.trim() || undefined,
+          sizes: resolvedProd.sizes && resolvedProd.sizes.length > 0 ? resolvedProd.sizes : it.sizes,
+          taxPercent: taxRate > 0 ? taxRate : resolvedProd.taxPercent,
+          sellingPrice: sellPerBase > 0 && resolvedProd.sellingPrice <= 0 ? sellPerBase : resolvedProd.sellingPrice,
+          unitConfigs:
+            it.multiUnitEnabled && it.unitConfigs && it.unitConfigs.length > 1 && !resolvedProd.multiUnitEnabled
+              ? it.unitConfigs
+              : resolvedProd.unitConfigs,
+          multiUnitEnabled:
+            resolvedProd.multiUnitEnabled || Boolean(it.multiUnitEnabled && it.unitConfigs && it.unitConfigs.length > 1),
+          baseUnit:
+            it.multiUnitEnabled && it.baseUnit && !resolvedProd.multiUnitEnabled ? it.baseUnit : resolvedProd.baseUnit,
+          purchaseUnit:
+            it.multiUnitEnabled && it.mainUnitName && !resolvedProd.multiUnitEnabled
+              ? it.mainUnitName
+              : resolvedProd.purchaseUnit,
+          lowStockLevel: it.lowStockLevel !== undefined ? it.lowStockLevel : resolvedProd.lowStockLevel,
+          maxStockLevel: it.maxStockLevel !== undefined ? it.maxStockLevel : resolvedProd.maxStockLevel,
+          minRetailPrice: it.minRetailPrice !== undefined ? it.minRetailPrice : resolvedProd.minRetailPrice,
+          maxRetailPrice: it.maxRetailPrice !== undefined ? it.maxRetailPrice : resolvedProd.maxRetailPrice,
+          minWholesalePrice: it.minWholesalePrice !== undefined ? it.minWholesalePrice : resolvedProd.minWholesalePrice,
+          maxWholesalePrice: it.maxWholesalePrice !== undefined ? it.maxWholesalePrice : resolvedProd.maxWholesalePrice,
+          allowNegativeStock:
+            it.allowNegativeStock !== undefined ? it.allowNegativeStock : resolvedProd.allowNegativeStock,
+          updatedAt: nowIso,
+        };
+        this.saveInventoryProduct(patched);
+        resolvedProd = patched;
+      }
+
+      // Compute immediate allocation (skipped if status is Cancelled or destinationType is unallocated)
+      let allocStock = 0;
+      let allocStores: StockPurchaseStoreSplit[] = [];
+      let effectiveDest: 'stock' | 'store' | 'split' | 'unallocated' = it.destinationType;
+
+      if (status === 'Cancelled' || it.destinationType === 'unallocated') {
+        effectiveDest = 'unallocated';
+        allocStock = 0;
+        allocStores = [];
+      } else if (it.destinationType === 'stock') {
+        allocStock = qty;
+      } else if (it.destinationType === 'store' && it.storeId) {
+        const stName =
+          it.storeName || this.getStores().find((s) => s.id === it.storeId)?.name || 'Store';
+        allocStores = [{ storeId: it.storeId, storeName: stName, quantityInUnit: qty, baseUnits: baseUnitsTotal }];
+      } else if (it.destinationType === 'split') {
+        allocStock = Math.max(0, roundStockQty(Number(it.stockQuantityInUnit) || 0));
+        allocStores = (it.storeSplits || [])
+          .filter((sp) => sp.storeId && Number(sp.quantityInUnit) > 0)
+          .map((sp) => {
+            const stName =
+              sp.storeName || this.getStores().find((s) => s.id === sp.storeId)?.name || 'Store';
+            const q = roundStockQty(Number(sp.quantityInUnit));
+            return { storeId: sp.storeId, storeName: stName, quantityInUnit: q, baseUnits: toBaseUnits(q, conv) };
+          });
+        if (allocStock === 0 && allocStores.length === 0) {
+          effectiveDest = 'unallocated';
+        }
+      }
+
+      const intake = this._applyAllocatedPurchaseStockIntake({
+        productId: resolvedProd.id,
+        allocatedStockInUnit: allocStock,
+        allocatedStores: allocStores,
+        unitName: it.unitName,
+        conversionToBase: conv,
+        unitCost,
+        sellingPrice: it.sellingPrice,
+        taxPercent: taxRate,
+        batchNumber: it.batchNumber,
+        manufacturingDate: it.manufacturingDate,
+        expiryDate: it.doesNotExpire ? undefined : it.expiryDate,
+        supplierId: input.supplierId,
+        supplierName: input.supplierName,
+        dateStr,
+        notes: input.notes,
+        purchaseRefId: purchaseId,
+        purchaseRefLabel: referenceNumber,
+      });
+
+      const allocatedInUnit = roundStockQty(
+        allocStock + allocStores.reduce((s, sp) => s + sp.quantityInUnit, 0)
+      );
+      const unallocatedInUnit = Math.max(0, roundStockQty(qty - allocatedInUnit));
+
+      builtItems.push({
+        id: `pitem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        productId: resolvedProd.id,
+        isNewProduct: Boolean(it.isNewProduct),
+        productName: resolvedProd.name,
+        itemId: resolvedProd.itemId,
+        barcode: resolvedProd.barcode,
+        category: resolvedProd.category,
+        description: resolvedProd.description,
+        color: resolvedProd.color,
+        sizes: resolvedProd.sizes,
+        unitId: it.unitId,
+        unitName: it.unitName,
+        quantityInUnit: qty,
+        conversionToBase: conv,
+        baseUnitsTotal,
+        unitCost,
+        sellingPrice: it.sellingPrice,
+        taxPercent: taxRate,
+        totalCost: itemTotalCost,
+        batchNumber: it.batchNumber?.trim() || undefined,
+        manufacturingDate: it.manufacturingDate?.trim() || undefined,
+        expiryDate: it.doesNotExpire ? undefined : it.expiryDate?.trim() || undefined,
+        doesNotExpire: Boolean(it.doesNotExpire),
+        multiUnitEnabled: resolvedProd.multiUnitEnabled,
+        mainUnitName: resolvedProd.purchaseUnit,
+        baseUnit: resolvedProd.baseUnit,
+        unitConfigs: resolvedProd.unitConfigs,
+        allowNegativeStock: resolvedProd.allowNegativeStock,
+        lowStockLevel: resolvedProd.lowStockLevel,
+        maxStockLevel: resolvedProd.maxStockLevel,
+        minRetailPrice: resolvedProd.minRetailPrice,
+        maxRetailPrice: resolvedProd.maxRetailPrice,
+        minWholesalePrice: resolvedProd.minWholesalePrice,
+        maxWholesalePrice: resolvedProd.maxWholesalePrice,
+        destinationType: effectiveDest,
+        allocatedToStockInUnit: allocStock,
+        allocatedToStores: allocStores,
+        allocatedQuantityInUnit: allocatedInUnit,
+        unallocatedQuantityInUnit: unallocatedInUnit,
+        allocationHistory: intake.entries,
+      });
+
+      grandTotal = roundCurrency(grandTotal + itemTotalCost);
+      totalBaseAdded = roundStockQty(totalBaseAdded + intake.allocatedBase);
+      totalQuantityUnits = roundStockQty(totalQuantityUnits + qty);
+    }
+
+    const paid = Math.max(0, Math.min(grandTotal, roundCurrency(Number(input.amountPaid ?? grandTotal) || 0)));
+    const balanceDue = Math.max(0, roundCurrency(grandTotal - paid));
+    const firstItem = builtItems[0];
+    const destSet = new Set(builtItems.map((i) => i.destinationType));
+    const topDest: StockPurchase['destinationType'] =
+      destSet.size === 1 ? builtItems[0].destinationType : 'mixed';
+
+    const purchase: StockPurchase = {
+      id: purchaseId,
+      referenceNumber,
+      productId: firstItem.productId,
+      productName:
+        builtItems.length === 1
+          ? firstItem.productName
+          : `${firstItem.productName} + ${builtItems.length - 1} more`,
+      supplierId: input.supplierId,
+      supplierName: input.supplierName,
+      destinationType: topDest,
+      storeId:
+        builtItems.length === 1 && firstItem.allocatedToStores.length === 1 && firstItem.allocatedToStockInUnit === 0
+          ? firstItem.allocatedToStores[0].storeId
+          : undefined,
+      storeName:
+        builtItems.length === 1 && firstItem.allocatedToStores.length === 1 && firstItem.allocatedToStockInUnit === 0
+          ? firstItem.allocatedToStores[0].storeName
+          : undefined,
+      stockQuantityInUnit: builtItems.reduce((s, i) => s + i.allocatedToStockInUnit, 0),
+      storeSplits: builtItems.flatMap((i) => i.allocatedToStores),
+      unitId: firstItem.unitId,
+      unitName: builtItems.length === 1 ? firstItem.unitName : 'items',
+      quantityInUnit: totalQuantityUnits,
+      conversionToBase: builtItems.length === 1 ? firstItem.conversionToBase : 1,
+      baseUnitsAdded: totalBaseAdded,
+      unitCost: builtItems.length === 1 ? firstItem.unitCost : grandTotal,
+      totalCost: grandTotal,
+      batchNumber: builtItems.length === 1 ? firstItem.batchNumber : undefined,
+      manufacturingDate: builtItems.length === 1 ? firstItem.manufacturingDate : undefined,
+      expiryDate: builtItems.length === 1 ? firstItem.expiryDate : undefined,
+      date: dateStr,
+      status,
+      paymentMethod,
+      amountPaid: paid,
+      balanceDue,
+      items: builtItems,
+      attachments: input.attachments && input.attachments.length > 0 ? input.attachments : undefined,
+      notes: input.notes?.trim() || undefined,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const purchases = this.getStockPurchases();
+    purchases.unshift(purchase);
+    writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, purchases);
+
+    this.logActivity({
+      module: 'Purchases',
+      action: 'added',
+      summary: `Recorded purchase ${referenceNumber} (${builtItems.length} ${builtItems.length === 1 ? 'item' : 'items'}) totaling ${grandTotal}`,
+    });
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+
+    return { success: true, purchase };
+  },
+
+  allocatePurchaseItemDestination(input: {
+    purchaseId: string;
+    itemId: string;
+    stockQuantityInUnit: number;
+    storeSplits: Array<{ storeId: string; storeName: string; quantityInUnit: number }>;
+    date?: string;
+    notes?: string;
+  }): { success: boolean; purchase?: StockPurchase; error?: string } {
+    const purchases = this.getStockPurchases();
+    const pIdx = purchases.findIndex((p) => p.id === input.purchaseId);
+    if (pIdx < 0) return { success: false, error: 'Purchase record not found.' };
+    const origPurchase = purchases[pIdx];
+    if (origPurchase.status === 'Cancelled') {
+      return { success: false, error: 'Cannot allocate stock on a cancelled purchase.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const dateStr = input.date || origPurchase.date || nowIso.slice(0, 10);
+
+    // Upgrade legacy purchase transparently without losing existing history
+    const normalizedItems: StockPurchaseItem[] =
+      Array.isArray(origPurchase.items) && origPurchase.items.length > 0
+        ? origPurchase.items.map((it) => ({ ...it }))
+        : [
+            {
+              id: `${origPurchase.id}-item-0`,
+              productId: origPurchase.productId,
+              productName: origPurchase.productName,
+              unitId: origPurchase.unitId,
+              unitName: origPurchase.unitName,
+              quantityInUnit: origPurchase.quantityInUnit,
+              conversionToBase: origPurchase.conversionToBase,
+              baseUnitsTotal: toBaseUnits(origPurchase.quantityInUnit, origPurchase.conversionToBase),
+              unitCost: origPurchase.unitCost,
+              totalCost: origPurchase.totalCost,
+              batchNumber: origPurchase.batchNumber,
+              manufacturingDate: origPurchase.manufacturingDate,
+              expiryDate: origPurchase.expiryDate,
+              destinationType: origPurchase.destinationType === 'mixed' ? 'split' : (origPurchase.destinationType || 'stock'),
+              allocatedToStockInUnit:
+                origPurchase.destinationType === 'store'
+                  ? 0
+                  : origPurchase.destinationType === 'split'
+                  ? Number(origPurchase.stockQuantityInUnit || 0)
+                  : origPurchase.quantityInUnit,
+              allocatedToStores: origPurchase.storeSplits
+                ? [...origPurchase.storeSplits]
+                : origPurchase.storeId
+                ? [
+                    {
+                      storeId: origPurchase.storeId,
+                      storeName: origPurchase.storeName || 'Store',
+                      quantityInUnit: origPurchase.quantityInUnit,
+                    },
+                  ]
+                : [],
+              allocatedQuantityInUnit: origPurchase.quantityInUnit,
+              unallocatedQuantityInUnit: 0,
+              allocationHistory: [],
+            },
+          ];
+
+    const iIdx = normalizedItems.findIndex((it) => it.id === input.itemId);
+    if (iIdx < 0) return { success: false, error: 'Purchase product item not found.' };
+    const item = normalizedItems[iIdx];
+
+    const addStockQty = Math.max(0, roundStockQty(Number(input.stockQuantityInUnit) || 0));
+    const addStores = (input.storeSplits || [])
+      .map((s) => ({
+        storeId: s.storeId,
+        storeName: s.storeName || this.getStores().find((st) => st.id === s.storeId)?.name || 'Store',
+        quantityInUnit: Math.max(0, roundStockQty(Number(s.quantityInUnit) || 0)),
+      }))
+      .filter((s) => s.storeId && s.quantityInUnit > 0);
+
+    const requestedTotal = roundStockQty(addStockQty + addStores.reduce((s, sp) => s + sp.quantityInUnit, 0));
+    if (requestedTotal <= 0) {
+      return { success: false, error: 'Enter at least one quantity to allocate to Main Stock or a Store.' };
+    }
+    if (requestedTotal > roundStockQty(item.unallocatedQuantityInUnit) + 1e-6) {
+      return {
+        success: false,
+        error: `Cannot allocate ${requestedTotal} ${item.unitName}. Only ${item.unallocatedQuantityInUnit} ${item.unitName} remain unallocated.`,
+      };
+    }
+
+    const intake = this._applyAllocatedPurchaseStockIntake({
+      productId: item.productId,
+      allocatedStockInUnit: addStockQty,
+      allocatedStores: addStores,
+      unitName: item.unitName,
+      conversionToBase: item.conversionToBase,
+      unitCost: item.unitCost,
+      sellingPrice: item.sellingPrice,
+      taxPercent: item.taxPercent,
+      batchNumber: item.batchNumber,
+      manufacturingDate: item.manufacturingDate,
+      expiryDate: item.expiryDate,
+      supplierId: origPurchase.supplierId,
+      supplierName: origPurchase.supplierName,
+      dateStr,
+      notes: input.notes,
+      purchaseRefId: origPurchase.id,
+      purchaseRefLabel: origPurchase.referenceNumber || origPurchase.id,
+    });
+
+    if (intake.allocatedBase <= 0) {
+      return { success: false, error: 'Could not find linked product in stock to allocate.' };
+    }
+
+    const mergedStores: StockPurchaseStoreSplit[] = [...(item.allocatedToStores || [])];
+    for (const sp of addStores) {
+      const existingIdx = mergedStores.findIndex((m) => m.storeId === sp.storeId);
+      if (existingIdx >= 0) {
+        const nextQty = roundStockQty(mergedStores[existingIdx].quantityInUnit + sp.quantityInUnit);
+        mergedStores[existingIdx] = {
+          ...mergedStores[existingIdx],
+          quantityInUnit: nextQty,
+          baseUnits: toBaseUnits(nextQty, item.conversionToBase),
+        };
+      } else {
+        mergedStores.push({
+          storeId: sp.storeId,
+          storeName: sp.storeName,
+          quantityInUnit: sp.quantityInUnit,
+          baseUnits: toBaseUnits(sp.quantityInUnit, item.conversionToBase),
+        });
+      }
+    }
+
+    const nextStockAlloc = roundStockQty((item.allocatedToStockInUnit || 0) + addStockQty);
+    const nextTotalAlloc = roundStockQty((item.allocatedQuantityInUnit || 0) + requestedTotal);
+    const nextUnalloc = Math.max(0, roundStockQty(item.quantityInUnit - nextTotalAlloc));
+
+    const nextItemDest: StockPurchaseItem['destinationType'] =
+      nextTotalAlloc <= 0
+        ? 'unallocated'
+        : nextStockAlloc > 0 && mergedStores.length === 0
+        ? 'stock'
+        : nextStockAlloc === 0 && mergedStores.length === 1
+        ? 'store'
+        : 'split';
+
+    normalizedItems[iIdx] = {
+      ...item,
+      destinationType: nextItemDest,
+      allocatedToStockInUnit: nextStockAlloc,
+      allocatedToStores: mergedStores,
+      allocatedQuantityInUnit: nextTotalAlloc,
+      unallocatedQuantityInUnit: nextUnalloc,
+      allocationHistory: [...(item.allocationHistory || []), ...intake.entries],
+    };
+
+    const destSet = new Set(normalizedItems.map((i) => i.destinationType));
+    const topDest: StockPurchase['destinationType'] =
+      destSet.size === 1 ? normalizedItems[0].destinationType : 'mixed';
+
+    const updatedPurchase: StockPurchase = {
+      ...origPurchase,
+      items: normalizedItems,
+      destinationType: topDest,
+      baseUnitsAdded: roundStockQty((origPurchase.baseUnitsAdded || 0) + intake.allocatedBase),
+      stockQuantityInUnit: normalizedItems.reduce((s, i) => s + i.allocatedToStockInUnit, 0),
+      storeSplits: normalizedItems.flatMap((i) => i.allocatedToStores),
+      updatedAt: nowIso,
+    };
+
+    purchases[pIdx] = updatedPurchase;
+    writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, purchases);
+
+    this.logActivity({
+      module: 'Purchases',
+      action: 'edited',
+      summary: `Allocated ${requestedTotal} ${item.unitName} of ${item.productName} under ${origPurchase.referenceNumber || origPurchase.id}`,
+    });
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+
+    return { success: true, purchase: updatedPurchase };
+  },
+
+  updatePurchasePaymentOrStatus(
+    purchaseId: string,
+    patch: {
+      status?: PurchaseStatus;
+      additionalPayment?: number;
+      paymentMethod?: PaymentMethod;
+      notes?: string;
+      attachments?: PurchaseAttachment[];
+    }
+  ): { success: boolean; purchase?: StockPurchase } {
+    const purchases = this.getStockPurchases();
+    const idx = purchases.findIndex((p) => p.id === purchaseId);
+    if (idx < 0) return { success: false };
+
+    const curr = purchases[idx];
+    const total = Math.max(0, Number(curr.totalCost || 0));
+    const prevPaid = curr.amountPaid !== undefined ? Number(curr.amountPaid) : total;
+    const added = Math.max(0, Number(patch.additionalPayment || 0));
+    const nextPaid = Math.min(total, roundCurrency(prevPaid + added));
+    const nextBalance = Math.max(0, roundCurrency(total - nextPaid));
+
+    const updated: StockPurchase = {
+      ...curr,
+      status: patch.status !== undefined ? patch.status : curr.status,
+      paymentMethod: patch.paymentMethod !== undefined ? patch.paymentMethod : curr.paymentMethod,
+      amountPaid: added > 0 || curr.amountPaid !== undefined ? nextPaid : curr.amountPaid,
+      balanceDue: added > 0 || curr.balanceDue !== undefined ? nextBalance : curr.balanceDue,
+      notes: patch.notes !== undefined ? patch.notes : curr.notes,
+      attachments: patch.attachments !== undefined ? patch.attachments : curr.attachments,
+      updatedAt: new Date().toISOString(),
+    };
+
+    purchases[idx] = updated;
+    writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, purchases);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return { success: true, purchase: updated };
+  },
+
+  deleteStockPurchase(id: string): boolean {
+    const target = this.getStockPurchases().find((p) => p.id === id);
+    const next = this.getStockPurchases().filter((p) => p.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, next);
+    if (ok) {
+      if (target) {
+        this.logActivity({
+          module: 'Purchases',
+          action: 'deleted',
+          summary: `Deleted purchase ${target.referenceNumber || target.productName}`,
+        });
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+      }
+    }
+    return ok;
   },
 
   recordStockAdjustment(input: {
@@ -6721,6 +7643,7 @@ export const StorageService = {
 
   getActiveActorContext(): {
     isOwner: boolean;
+    isAssignedAdmin?: boolean;
     actorId: string;
     actorName: string;
     actorRole: string;
@@ -6731,9 +7654,63 @@ export const StorageService = {
     allowedPages: WorkerAllowedPages;
     qrPermissions: StaffQrPermissions;
     worker?: BusinessWorker;
+    adminPermissions?: AdminCrudPermissions;
   } {
     const authUser = this.getAuthUser();
     const profile = this.getProfile();
+    const adminAccess = this.getActiveAdminAccess();
+
+    if (adminAccess.isAssignedAdmin) {
+      const active = adminAccess.adminMember?.isActive !== false;
+      const effectivePerms: AdminCrudPermissions = active
+        ? adminAccess.permissions
+        : { view: false, add: false, edit: false, delete: false };
+      return {
+        isOwner: false,
+        isAssignedAdmin: true,
+        actorId:
+          adminAccess.adminMember?.staffWorkerId ||
+          adminAccess.adminMember?.id ||
+          authUser?.workerId ||
+          authUser?.id ||
+          authUser?.email ||
+          'admin',
+        actorName:
+          adminAccess.adminMember?.name ||
+          authUser?.name ||
+          authUser?.email ||
+          'Admin',
+        actorRole:
+          adminAccess.adminMember?.adminRoleName ||
+          adminAccess.adminRole?.name ||
+          authUser?.workerRole ||
+          'Admin',
+        branchId: authUser?.branchId || 'all',
+        branchName: authUser?.branchName,
+        departmentIds: authUser?.departmentIds || [],
+        permissions: buildAdminOrderPermissions(effectivePerms),
+        allowedPages: effectivePerms.view
+          ? { ...FULL_OWNER_ALLOWED_PAGES }
+          : {
+              orders: false,
+              services: false,
+              sales: false,
+              stock: false,
+              qrHosting: false,
+              receipts: false,
+              customers: false,
+              expense: false,
+              debts: false,
+              report: false,
+              shoppingList: false,
+              workers: false,
+              sectorWorkspace: false,
+            },
+        qrPermissions: buildAdminQrPermissions(effectivePerms),
+        adminPermissions: effectivePerms,
+      };
+    }
+
     if (authUser?.isWorkerSession && authUser.workerId) {
       const liveWorker = this.getWorkers().find((w) => w.id === authUser.workerId);
       const hasLivePerms = Boolean(
@@ -6755,6 +7732,7 @@ export const StorageService = {
       const qrPermissions = resolveWorkerQrPermissions(liveWorker, authUser);
       return {
         isOwner: false,
+        isAssignedAdmin: false,
         actorId: authUser.workerId,
         actorName: liveWorker?.name || authUser.name || authUser.email,
         actorRole: liveWorker?.role || authUser.workerRole || 'Staff',
@@ -6769,6 +7747,7 @@ export const StorageService = {
     }
     return {
       isOwner: true,
+      isAssignedAdmin: false,
       actorId: 'owner',
       actorName: authUser?.name || profile?.name || 'Owner / Admin',
       actorRole: 'Owner',
@@ -6777,12 +7756,19 @@ export const StorageService = {
       permissions: { ...FULL_OWNER_ORDER_PERMISSIONS },
       allowedPages: { ...FULL_OWNER_ALLOWED_PAGES },
       qrPermissions: { ...FULL_QR_ACCESS_PERMISSIONS },
+      adminPermissions: { view: true, add: true, edit: true, delete: true },
     };
   },
 
   hasCurrentActorPermission(permission: OrderPermissionKey): boolean {
     const ctx = this.getActiveActorContext();
     if (ctx.isOwner) return true;
+    if (ctx.isAssignedAdmin) {
+      if (permission.startsWith('delete')) {
+        return Boolean(ctx.adminPermissions?.delete);
+      }
+      return Boolean(ctx.permissions[permission]);
+    }
     if (ctx.worker && ctx.worker.isActive === false) return false;
     return Boolean(ctx.permissions[permission]);
   },
@@ -6790,6 +7776,9 @@ export const StorageService = {
   canCurrentWorkerAccessPage(page: WorkerPageKey): boolean {
     const ctx = this.getActiveActorContext();
     if (ctx.isOwner) return true;
+    if (ctx.isAssignedAdmin) {
+      return Boolean(ctx.adminPermissions?.view);
+    }
     if (ctx.worker && ctx.worker.isActive === false) return false;
     return Boolean(ctx.allowedPages[page]);
   },
@@ -6797,6 +7786,9 @@ export const StorageService = {
   hasCurrentActorQrPermission(permission: QrPermissionKey): boolean {
     const ctx = this.getActiveActorContext();
     if (ctx.isOwner) return true;
+    if (ctx.isAssignedAdmin) {
+      return Boolean(ctx.qrPermissions[permission]);
+    }
     if (ctx.worker && ctx.worker.isActive === false) return false;
     if (!ctx.allowedPages.qrHosting) return false;
     return Boolean(ctx.qrPermissions[permission]);
@@ -7017,10 +8009,70 @@ export const StorageService = {
       writeRawToStorage(STORAGE_KEYS.PRICE_OVERRIDES, pagesData.priceOverrides);
       updated = true;
     }
+    if (Array.isArray(pagesData.businessStores)) {
+      writeRawToStorage(STORAGE_KEYS.BUSINESS_STORES, pagesData.businessStores);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.stockTransfers)) {
+      writeRawToStorage(STORAGE_KEYS.STOCK_TRANSFERS, pagesData.stockTransfers);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.returnedItems)) {
+      writeRawToStorage(STORAGE_KEYS.RETURNED_ITEMS, pagesData.returnedItems);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.cashRegisterSessions)) {
+      writeRawToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, pagesData.cashRegisterSessions);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.salesLeads)) {
+      writeRawToStorage(STORAGE_KEYS.SALES_LEADS, pagesData.salesLeads);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.moneyTransactions)) {
+      writeRawToStorage(STORAGE_KEYS.MONEY_TRANSACTIONS, pagesData.moneyTransactions);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.financialYears)) {
+      writeRawToStorage(STORAGE_KEYS.FINANCIAL_YEARS, pagesData.financialYears);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.activityLogs)) {
+      writeRawToStorage(STORAGE_KEYS.ACTIVITY_LOGS, pagesData.activityLogs);
+      updated = true;
+    }
+    if (Array.isArray(pagesData.deletedAdminRoleIds)) {
+      writeRawToStorage(STORAGE_KEYS.DELETED_ADMIN_ROLES, pagesData.deletedAdminRoleIds);
+    }
+    if (Array.isArray(pagesData.deletedAdminMemberIds)) {
+      writeRawToStorage(STORAGE_KEYS.DELETED_ADMIN_MEMBERS, pagesData.deletedAdminMemberIds);
+    }
+    if (Array.isArray(pagesData.adminRoles)) {
+      const delRoles = new Set(this.getDeletedAdminRoleIds().map((s) => String(s).trim().toLowerCase()));
+      writeRawToStorage(
+        STORAGE_KEYS.ADMIN_ROLES,
+        pagesData.adminRoles.filter((r: any) => r && r.id && !delRoles.has(String(r.id).trim().toLowerCase()))
+      );
+      updated = true;
+    }
+    if (Array.isArray(pagesData.adminMembers)) {
+      const delMembers = new Set(this.getDeletedAdminMemberIds().map((s) => String(s).trim().toLowerCase()));
+      writeRawToStorage(
+        STORAGE_KEYS.ADMIN_MEMBERS,
+        pagesData.adminMembers
+          .filter((m: any) => m && m.id && !delMembers.has(String(m.id).trim().toLowerCase()))
+          .map((m: any) => {
+            const { pin: _p, password: _pw, pinHash: _ph, passwordHash: _pwh, ...safe } = m;
+            return safe;
+          })
+      );
+      updated = true;
+    }
     if (updated && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
       window.dispatchEvent(new CustomEvent('brivu_receipts_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
       if (sectorUpdated) {
         window.dispatchEvent(new CustomEvent('brivu_sector_records_changed'));
       }
@@ -7040,9 +8092,15 @@ export const StorageService = {
     if (allowedPages.stock) {
       payload.suppliers = readFromStorage(STORAGE_KEYS.SUPPLIERS, []);
       payload.stockPurchases = readFromStorage(STORAGE_KEYS.STOCK_PURCHASES, []);
+      payload.businessStores = readFromStorage(STORAGE_KEYS.BUSINESS_STORES, []);
+      payload.stockTransfers = readFromStorage(STORAGE_KEYS.STOCK_TRANSFERS, []);
+      payload.returnedItems = readFromStorage(STORAGE_KEYS.RETURNED_ITEMS, []);
     }
     if (allowedPages.sales || allowedPages.report) {
       payload.inventorySales = readFromStorage(STORAGE_KEYS.INVENTORY_SALES, []);
+      payload.cashRegisterSessions = readFromStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
+      payload.moneyTransactions = readFromStorage(STORAGE_KEYS.MONEY_TRANSACTIONS, []);
+      payload.financialYears = readFromStorage(STORAGE_KEYS.FINANCIAL_YEARS, []);
     }
     if (allowedPages.expense || allowedPages.report) {
       payload.inventoryExpenses = readFromStorage(STORAGE_KEYS.INVENTORY_EXPENSES, []);
@@ -7067,6 +8125,7 @@ export const StorageService = {
     }
     if (allowedPages.customers) {
       payload.customerPayments = readFromStorage(STORAGE_KEYS.CUSTOMER_PAYMENTS, []);
+      payload.salesLeads = readFromStorage(STORAGE_KEYS.SALES_LEADS, []);
       payload.agents = readFromStorage(STORAGE_KEYS.AGENTS, []);
       payload.agentLedger = readFromStorage(STORAGE_KEYS.AGENT_LEDGER, []);
       payload.guestAmenities = readFromStorage(STORAGE_KEYS.GUEST_AMENITIES, []);
@@ -7089,6 +8148,7 @@ export const StorageService = {
       payload.staffIncidents = readFromStorage(STORAGE_KEYS.STAFF_INCIDENTS, []);
       payload.staffDuties = readFromStorage(STORAGE_KEYS.STAFF_DUTIES, []);
       payload.staffSalaryPayments = readFromStorage(STORAGE_KEYS.STAFF_SALARY_PAYMENTS, []);
+      payload.activityLogs = readFromStorage(STORAGE_KEYS.ACTIVITY_LOGS, []);
     }
     if (allowedPages.qrHosting) {
       payload.qrHostedPages = readFromStorage(STORAGE_KEYS.QR_HOSTED_PAGES, []);
@@ -7096,6 +8156,12 @@ export const StorageService = {
       payload.roomsQrItems = readFromStorage(STORAGE_KEYS.ROOMS_QR, []);
       payload.websitesQrItems = readFromStorage(STORAGE_KEYS.WEBSITES_QR, []);
       payload.socialsQrItems = readFromStorage(STORAGE_KEYS.SOCIALS_QR, []);
+    }
+    if (this.getActiveAdminAccess().isAssignedAdmin) {
+      payload.adminRoles = readFromStorage(STORAGE_KEYS.ADMIN_ROLES, []);
+      payload.deletedAdminRoleIds = readFromStorage(STORAGE_KEYS.DELETED_ADMIN_ROLES, []);
+      payload.adminMembers = readFromStorage(STORAGE_KEYS.ADMIN_MEMBERS, []);
+      payload.deletedAdminMemberIds = readFromStorage(STORAGE_KEYS.DELETED_ADMIN_MEMBERS, []);
     }
     return payload;
   },
@@ -9015,6 +10081,11 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.DELETED_FACILITIES, []);
     writeToStorage(STORAGE_KEYS.FACILITY_USAGES, []);
     writeToStorage(STORAGE_KEYS.DELETED_FACILITY_USAGES, []);
+    writeToStorage(STORAGE_KEYS.ADMIN_ROLES, []);
+    writeToStorage(STORAGE_KEYS.DELETED_ADMIN_ROLES, []);
+    writeToStorage(STORAGE_KEYS.ADMIN_MEMBERS, []);
+    writeToStorage(STORAGE_KEYS.DELETED_ADMIN_MEMBERS, []);
+    writeToStorage(STORAGE_KEYS.ACTIVITY_LOGS, []);
   },
 
   /**
@@ -10680,8 +11751,37 @@ export const StorageService = {
     return saved;
   },
 
+  getDeletedAdminRoleIds(): string[] {
+    const raw = readFromStorage<string[]>(STORAGE_KEYS.DELETED_ADMIN_ROLES, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  recordDeletedAdminRoleId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedAdminRoleIds().map((x) => String(x).trim().toLowerCase());
+    if (!current.includes(clean)) {
+      writeRawToStorage(STORAGE_KEYS.DELETED_ADMIN_ROLES, [...current, clean].slice(-500));
+    }
+  },
+
+  getDeletedAdminMemberIds(): string[] {
+    const raw = readFromStorage<string[]>(STORAGE_KEYS.DELETED_ADMIN_MEMBERS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  recordDeletedAdminMemberId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedAdminMemberIds().map((x) => String(x).trim().toLowerCase());
+    if (!current.includes(clean)) {
+      writeRawToStorage(STORAGE_KEYS.DELETED_ADMIN_MEMBERS, [...current, clean].slice(-500));
+    }
+  },
+
   deleteAdminRole(id: string): boolean {
     const target = this.getAdminRoles().find((r) => r.id === id);
+    this.recordDeletedAdminRoleId(id);
     const next = this.getAdminRoles().filter((r) => r.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.ADMIN_ROLES, next);
     if (ok) {
@@ -10700,12 +11800,25 @@ export const StorageService = {
     const now = new Date().toISOString();
     const list = this.getAdminMembers();
     const cleanEmail = String(input.email || '').trim().toLowerCase();
+    const {
+      pin: _pin,
+      password: _pw,
+      pinHash: _pinHash,
+      passwordHash: _pwHash,
+      ...safeInput
+    } = input as any;
     let saved: BusinessAdminMember;
-    if (input.id && list.some((m) => m.id === input.id)) {
+    const existingById = safeInput.id ? list.find((m) => m.id === safeInput.id) : undefined;
+    const existingByEmail = !existingById && cleanEmail
+      ? list.find((m) => String(m.email || '').trim().toLowerCase() === cleanEmail)
+      : undefined;
+    const existingTarget = existingById || existingByEmail;
+
+    if (existingTarget) {
       saved = {
-        ...list.find((m) => m.id === input.id)!,
-        ...input,
-        id: input.id,
+        ...existingTarget,
+        ...safeInput,
+        id: existingTarget.id,
         email: cleanEmail,
         updatedAt: now,
       };
@@ -10717,10 +11830,10 @@ export const StorageService = {
       });
     } else {
       saved = {
-        ...input,
-        id: input.id || `admin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ...safeInput,
+        id: safeInput.id || `admin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         email: cleanEmail,
-        assignedBy: input.assignedBy || this.getActiveActorContext().actorName,
+        assignedBy: safeInput.assignedBy || this.getActiveActorContext().actorName,
         createdAt: now,
         updatedAt: now,
       };
@@ -10737,6 +11850,7 @@ export const StorageService = {
 
   deleteAdminMember(id: string): boolean {
     const target = this.getAdminMembers().find((m) => m.id === id);
+    this.recordDeletedAdminMemberId(id);
     const next = this.getAdminMembers().filter((m) => m.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.ADMIN_MEMBERS, next);
     if (ok) {
@@ -10757,9 +11871,14 @@ export const StorageService = {
     const members = this.getAdminMembers();
     const roles = this.getAdminRoles();
     const userEmail = String(authUser?.email || '').trim().toLowerCase();
+    const ownerEmail = String(authUser?.businessOwnerEmail || '').trim().toLowerCase();
+    const isSharedWorkspace = Boolean(
+      authUser?.isAssignedAdmin ||
+        authUser?.isWorkerSession ||
+        (ownerEmail && userEmail && ownerEmail !== userEmail)
+    );
 
-    if (!authUser?.isWorkerSession) {
-      // Account Owner — check if specifically constrained or default full owner access
+    if (!isSharedWorkspace) {
       return {
         isOwner: true,
         isAssignedAdmin: false,
@@ -10767,36 +11886,108 @@ export const StorageService = {
       };
     }
 
-    // Worker session: check if worker is matched in Management Admins by staffWorkerId or email
     const matched = members.find(
       (m) =>
-        m.isActive !== false &&
-        ((authUser.workerId && m.staffWorkerId === authUser.workerId) ||
-          (userEmail && m.email.trim().toLowerCase() === userEmail))
+        (authUser?.adminMember?.id && m.id === authUser.adminMember.id) ||
+        (authUser?.workerId && m.staffWorkerId === authUser.workerId) ||
+        (userEmail && String(m.email || '').trim().toLowerCase() === userEmail)
     );
 
-    if (!matched) {
+    if (matched) {
+      if (matched.isActive === false) {
+        return {
+          isOwner: false,
+          isAssignedAdmin: true,
+          adminMember: matched,
+          permissions: { view: false, add: false, edit: false, delete: false },
+        };
+      }
+      const role = roles.find((r) => r.id === matched.adminRoleId) || authUser?.adminRole;
+      const permissions: AdminCrudPermissions = matched.customPermissions
+        ? { ...matched.customPermissions }
+        : role?.permissions
+        ? { ...role.permissions }
+        : authUser?.adminPermissions
+        ? { ...authUser.adminPermissions }
+        : { view: true, add: false, edit: false, delete: false };
+
       return {
         isOwner: false,
-        isAssignedAdmin: false,
-        permissions: { view: false, add: false, edit: false, delete: false },
+        isAssignedAdmin: true,
+        adminMember: matched,
+        adminRole: role,
+        permissions,
       };
     }
 
-    const role = roles.find((r) => r.id === matched.adminRoleId);
-    const permissions: AdminCrudPermissions = matched.customPermissions
-      ? { ...matched.customPermissions }
-      : role
-      ? { ...role.permissions }
-      : { view: true, add: false, edit: false, delete: false };
+    if (authUser?.isAssignedAdmin) {
+      const serverMember = authUser.adminMember;
+      if (serverMember && serverMember.isActive === false) {
+        return {
+          isOwner: false,
+          isAssignedAdmin: true,
+          adminMember: serverMember,
+          adminRole: authUser.adminRole,
+          permissions: { view: false, add: false, edit: false, delete: false },
+        };
+      }
+      const permissions: AdminCrudPermissions = authUser.adminPermissions
+        ? { ...authUser.adminPermissions }
+        : serverMember?.customPermissions
+        ? { ...serverMember.customPermissions }
+        : authUser.adminRole?.permissions
+        ? { ...authUser.adminRole.permissions }
+        : { view: true, add: false, edit: false, delete: false };
+      return {
+        isOwner: false,
+        isAssignedAdmin: true,
+        adminMember: serverMember,
+        adminRole: authUser.adminRole,
+        permissions,
+      };
+    }
 
     return {
       isOwner: false,
-      isAssignedAdmin: true,
-      adminMember: matched,
-      adminRole: role,
-      permissions,
+      isAssignedAdmin: false,
+      permissions: { view: false, add: false, edit: false, delete: false },
     };
+  },
+
+  canAdminView(): boolean {
+    const access = this.getActiveAdminAccess();
+    if (access.isOwner) return true;
+    if (access.isAssignedAdmin) return Boolean(access.permissions.view);
+    return true;
+  },
+
+  canAdminAdd(): boolean {
+    const access = this.getActiveAdminAccess();
+    if (access.isOwner) return true;
+    if (access.isAssignedAdmin) return Boolean(access.permissions.add);
+    return true;
+  },
+
+  canAdminEdit(): boolean {
+    const access = this.getActiveAdminAccess();
+    if (access.isOwner) return true;
+    if (access.isAssignedAdmin) return Boolean(access.permissions.edit);
+    return true;
+  },
+
+  canAdminDelete(): boolean {
+    const access = this.getActiveAdminAccess();
+    if (access.isOwner) return true;
+    if (access.isAssignedAdmin) return Boolean(access.permissions.delete);
+    return true;
+  },
+
+  canDeleteRecord(workerPermKey?: OrderPermissionKey): boolean {
+    const access = this.getActiveAdminAccess();
+    if (access.isAssignedAdmin) return Boolean(access.permissions.delete);
+    if (access.isOwner) return true;
+    if (workerPermKey) return this.hasCurrentActorPermission(workerPermKey);
+    return false;
   },
 
   // Customer Payments & Balances

@@ -316,7 +316,13 @@ export const AgentManageModal: React.FC<AgentManageModalProps> = ({
     setShowAddRecord(true);
   };
 
+  const canDeleteAgentRecords = StorageService.canAdminDelete();
+
   const handleDeleteRecord = (id: string) => {
+    if (!StorageService.canAdminDelete()) {
+      showToast('Permission required to delete records');
+      return;
+    }
     if (confirm('Are you sure you want to delete this agent ledger entry?')) {
       StorageService.deleteAgentLedgerRecord(id);
       showToast('Record deleted');
@@ -1378,14 +1384,16 @@ export const AgentManageModal: React.FC<AgentManageModalProps> = ({
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteRecord(rec.id)}
-                          className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                          title="Delete record"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDeleteAgentRecords && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRecord(rec.id)}
+                            className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                            title="Delete record"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
 

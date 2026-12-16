@@ -210,12 +210,20 @@ export function App() {
     if (isCustomerPathFromUrl()) {
       return 'qr-customer-view';
     }
-    if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+    const initUser = BrivuAuthService.getCurrentUser();
+    if (initUser?.isWorkerSession && !initUser?.isAssignedAdmin) {
       const ctx = StorageService.getActiveActorContext();
       if (countEnabledWorkerPages(ctx.allowedPages) > 1) {
         return 'home';
       }
       return getFirstAllowedWorkerTarget(ctx.allowedPages).screen;
+    }
+    if (initUser?.isAssignedAdmin) {
+      const savedAdminStart = StorageService.getDefaultStartPage();
+      if (savedAdminStart?.screen && !['inventory', 'upgrade', 'app-lock-setup', 'onboarding-business-type', 'onboarding-preferences'].includes(savedAdminStart.screen)) {
+        return savedAdminStart.screen;
+      }
+      return 'home';
     }
     if (!StorageService.hasSelectedBusinessType()) {
       return 'onboarding-business-type';
@@ -235,7 +243,8 @@ export function App() {
   const [previousScreen, setPreviousScreen] = useState<ActiveScreen>('home');
   const [appLockInitialMode, setAppLockInitialMode] = useState<'view' | 'form'>('view');
   const [inventoryInitialTab, setInventoryInitialTab] = useState<InventoryTab>(() => {
-    if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+    const initUser = BrivuAuthService.getCurrentUser();
+    if (initUser?.isWorkerSession && !initUser?.isAssignedAdmin) {
       const target = getFirstAllowedWorkerTarget(StorageService.getActiveActorContext().allowedPages);
       return (target.tab as InventoryTab) || 'orders';
     }
@@ -245,7 +254,8 @@ export function App() {
   });
   const [inventoryShowAddInline, setInventoryShowAddInline] = useState<boolean>(false);
   const [inventoryInitialCategory, setInventoryInitialCategory] = useState<'products' | 'money' | 'people' | null>(() => {
-    if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+    const initUser = BrivuAuthService.getCurrentUser();
+    if (initUser?.isWorkerSession && !initUser?.isAssignedAdmin) {
       const target = getFirstAllowedWorkerTarget(StorageService.getActiveActorContext().allowedPages);
       return target.category || 'products';
     }
@@ -254,7 +264,8 @@ export function App() {
       : null;
   });
   const [inventoryCategory, setInventoryCategory] = useState<'products' | 'money' | 'people' | null>(() => {
-    if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+    const initUser = BrivuAuthService.getCurrentUser();
+    if (initUser?.isWorkerSession && !initUser?.isAssignedAdmin) {
       const target = getFirstAllowedWorkerTarget(StorageService.getActiveActorContext().allowedPages);
       return target.category || 'products';
     }
@@ -1350,7 +1361,8 @@ export function App() {
       if (isPublic) return;
 
       // If user has not yet filled their business details (owners only), show business profile page on every open/reopen
-      if (!BrivuAuthService.getCurrentUser()?.isWorkerSession && !StorageService.hasFilledBusinessDetails()) {
+      const curAuthUser = BrivuAuthService.getCurrentUser();
+      if (!curAuthUser?.isWorkerSession && !curAuthUser?.isAssignedAdmin && !StorageService.hasFilledBusinessDetails()) {
         if (!StorageService.consumeSystemActionActive() && !StorageService.isSystemActionActive()) {
           setActiveScreen('profile');
         }
@@ -1404,17 +1416,20 @@ export function App() {
     }
 
     const initialAuthUser = BrivuAuthService.getCurrentUser();
-    const wasWorkerSessionRef = { current: Boolean(initialAuthUser?.isWorkerSession) };
+    const wasWorkerSessionRef = {
+      current: Boolean(initialAuthUser?.isWorkerSession && !initialAuthUser?.isAssignedAdmin),
+    };
     const prevWorkerIdentityRef = {
-      current: initialAuthUser?.isWorkerSession
-        ? `${initialAuthUser.id || initialAuthUser.email || ''}::${initialAuthUser.workerId || ''}`
-        : null,
+      current:
+        initialAuthUser?.isWorkerSession && !initialAuthUser?.isAssignedAdmin
+          ? `${initialAuthUser.id || initialAuthUser.email || ''}::${initialAuthUser.workerId || ''}`
+          : null,
     };
 
     const handleUserUpdatedSync = (e?: Event) => {
       refreshData();
       const detail = (e as CustomEvent<any>)?.detail;
-      if (detail?.isWorkerSession) {
+      if (detail?.isWorkerSession && !detail?.isAssignedAdmin) {
         wasWorkerSessionRef.current = true;
         const nextWorkerIdentity = `${detail.id || detail.email || ''}::${detail.workerId || ''}`;
         const isFreshWorkerLogin =
@@ -1479,6 +1494,13 @@ export function App() {
       } else if (detail) {
         wasWorkerSessionRef.current = false;
         prevWorkerIdentityRef.current = null;
+        if (
+          detail.isAssignedAdmin &&
+          e?.type === 'brivu_auth_changed' &&
+          ['onboarding-business-type', 'onboarding-preferences', 'profile', 'upgrade', 'app-lock-setup'].includes(activeScreenRef.current)
+        ) {
+          setActiveScreen('home');
+        }
       }
     };
     window.addEventListener('brivu_auth_changed', handleUserUpdatedSync);
@@ -1569,7 +1591,8 @@ export function App() {
     let backListenerHandle: any = null;
     try {
       CapApp.addListener('backButton', () => {
-        if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+        const curBackUser = BrivuAuthService.getCurrentUser();
+        if (curBackUser?.isWorkerSession && !curBackUser?.isAssignedAdmin) {
           const ctx = StorageService.getActiveActorContext();
           if (countEnabledWorkerPages(ctx.allowedPages) > 1 && activeScreen !== 'home') {
             handleNavigate('home');
@@ -1627,7 +1650,9 @@ export function App() {
 
   // Handler to navigate
   const handleNavigate = (screen: ActiveScreen) => {
-    const isWorker = Boolean(BrivuAuthService.getCurrentUser()?.isWorkerSession);
+    const curUser = BrivuAuthService.getCurrentUser();
+    const isWorker = Boolean(curUser?.isWorkerSession && !curUser?.isAssignedAdmin);
+    const isAssignedAdmin = Boolean(curUser?.isAssignedAdmin);
     const ownerOnlyScreens: ActiveScreen[] = [
       'profile',
       'templates',
@@ -1641,6 +1666,16 @@ export function App() {
       'hotel-menu',
       'sector-workspace',
     ];
+    if (isAssignedAdmin && screen !== 'qr-customer-view') {
+      if (
+        !StorageService.canAdminView() ||
+        ['upgrade', 'app-lock-setup', 'onboarding-business-type', 'onboarding-preferences'].includes(screen)
+      ) {
+        setActiveScreen('home');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    }
     if (isWorker && screen !== 'qr-customer-view') {
       const ctx = StorageService.getActiveActorContext();
       const ap = ctx.allowedPages;
@@ -1718,7 +1753,13 @@ export function App() {
   ) => {
     let targetTab = tab;
     let targetCategory = explicitCategory;
-    if (BrivuAuthService.getCurrentUser()?.isWorkerSession) {
+    const curUser = BrivuAuthService.getCurrentUser();
+    if (curUser?.isAssignedAdmin && !StorageService.canAdminView()) {
+      setActiveScreen('home');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (curUser?.isWorkerSession && !curUser?.isAssignedAdmin) {
       const ctx = StorageService.getActiveActorContext();
       const tabToPageMap: Partial<Record<InventoryTab, WorkerPageKey>> = {
         orders: 'orders',
@@ -1870,6 +1911,9 @@ export function App() {
 
   // Delete receipt or invoice permanently from local & cloud
   const handleDeleteReceipt = async (id: string) => {
+    if (!StorageService.canDeleteRecord('deleteReceipts')) {
+      return;
+    }
     // 1. Delete locally & immediately update UI state
     StorageService.deleteReceipt(id);
     refreshData();

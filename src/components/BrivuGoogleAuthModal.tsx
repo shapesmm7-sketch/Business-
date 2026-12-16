@@ -15,7 +15,7 @@ import {
   EyeOff,
   KeyRound,
   Smartphone,
-  Trash2,
+  Building2,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { ActiveScreen, BrivuUser, BrivuActiveSessionInfo } from '../types';
@@ -72,11 +72,12 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
   const [isLoadingDevices, setIsLoadingDevices] = useState(false);
   const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
 
-  // Worker Login state
+  // Worker & Admin Workspace Login state
   const [workerAuthMethod, setWorkerAuthMethod] = useState<'password' | 'pin'>('password');
   const [workerPin, setWorkerPin] = useState('');
   const [workerWorkspaces, setWorkerWorkspaces] = useState<Array<{ businessEmail: string; workerName: string; role: string }>>([]);
   const [selectedBusinessEmail, setSelectedBusinessEmail] = useState('');
+  const [switchingWorkspaceEmail, setSwitchingWorkspaceEmail] = useState<string | null>(null);
 
   // Forgot Password / Brevo Reset Code state
   const [forgotPasswordMode, setForgotPasswordMode] = useState<'none' | 'request' | 'verify'>('none');
@@ -431,12 +432,14 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
     setIsSyncing(true);
     setError(null);
     setStatusMessage(
-      user.isWorkerSession
+      user.isAssignedAdmin
+        ? `Syncing business files & records for ${user.businessOwnerEmail || user.email}...`
+        : user.isWorkerSession
         ? 'Refreshing Worker Mode orders, menu, rooms & permissions...'
         : 'Syncing user profile, email & data online...'
     );
     try {
-      if (user.isWorkerSession) {
+      if (user.isWorkerSession && !user.isAssignedAdmin) {
         await BrivuAuthService.hydrateWorkerWorkspace();
         setStatusMessage('Worker workspace synced with latest live orders.');
         return;
@@ -454,6 +457,25 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
       setError(err?.message || 'Sync error');
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  const handleSwitchWorkspace = async (targetBusinessEmail: string) => {
+    if (!user || isBusy || switchingWorkspaceEmail) return;
+    setSwitchingWorkspaceEmail(targetBusinessEmail);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const res = await BrivuAuthService.switchWorkspace(targetBusinessEmail);
+      if (res.success && res.user) {
+        setUser(res.user);
+        onUserChange(res.user);
+        setStatusMessage(res.message || `Switched to ${targetBusinessEmail}`);
+      } else {
+        setError(res.message || 'Unable to switch workspace.');
+      }
+    } finally {
+      setSwitchingWorkspaceEmail(null);
     }
   };
 
@@ -540,13 +562,15 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
               <h3 className="text-sm font-black tracking-tight">Brivu Account</h3>
               <p className="text-[11px] text-slate-300 font-medium">
                 {user
-                  ? user.isWorkerSession
+                  ? user.isAssignedAdmin
+                    ? `Admin Access · ${user.businessOwnerEmail || user.email}`
+                    : user.isWorkerSession
                     ? 'Worker Mode Session'
                     : 'Account & Cloud Backup'
                   : authTab === 'signup'
                   ? 'Create account or link Google email'
                   : authTab === 'worker'
-                  ? 'Staff Device Sign-In'
+                  ? 'Staff & Admin Device Sign-In'
                   : 'Sign in with Email or Google'}
               </p>
             </div>
@@ -621,7 +645,9 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                     <span className="truncate">{user.email}</span>
                   </div>
                   <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold mt-1">
-                    {user.isWorkerSession
+                    {user.isAssignedAdmin
+                      ? `Admin (${user.adminRole?.name || 'Admin'}) · Managing ${user.businessOwnerEmail || user.email}`
+                      : user.isWorkerSession
                       ? `Worker Mode · ${user.workerRole || 'Staff'}${user.branchName ? ` · ${user.branchName}` : ''}`
                       : user.hasPassword && user.hasGoogleLinked
                       ? 'Google & Password access linked'
@@ -631,6 +657,45 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {Array.isArray(user.availableAdminWorkspaces) && user.availableAdminWorkspaces.length > 1 && (
+                <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-black text-slate-800 dark:text-slate-100">
+                    <Building2 className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400" />
+                    <span>Switch Business Workspace</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {user.availableAdminWorkspaces.map((ws) => {
+                      const activeOwner = String(user.businessOwnerEmail || user.email || '').trim().toLowerCase();
+                      const isCurrent = activeOwner === String(ws.businessEmail || '').trim().toLowerCase();
+                      return (
+                        <button
+                          key={ws.businessEmail}
+                          type="button"
+                          disabled={isCurrent || switchingWorkspaceEmail !== null}
+                          onClick={() => handleSwitchWorkspace(ws.businessEmail)}
+                          className={`w-full px-3 py-2 rounded-xl border text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
+                            isCurrent
+                              ? 'bg-white dark:bg-slate-900 border-[#0E6A33] text-[#0E6A33] dark:text-emerald-300 font-extrabold'
+                              : 'bg-white/80 dark:bg-slate-900/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-400 font-bold'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {ws.businessEmail} · {ws.adminRoleName || 'Admin'}
+                          </span>
+                          <span className="text-[10px] shrink-0">
+                            {switchingWorkspaceEmail === ws.businessEmail
+                              ? 'Switching...'
+                              : isCurrent
+                              ? 'Active'
+                              : 'Switch'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Optional Backup Password Manager (Owner only) */}
               {!user.isWorkerSession && (isSettingBackupPassword ? (
@@ -753,7 +818,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                                 aria-label={`Sign out ${sess.deviceLabel}`}
                                 className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1 shrink-0 transition cursor-pointer disabled:opacity-50"
                               >
-                                <Trash2 className="w-3 h-3" />
+                                <LogOut className="w-3 h-3" />
                                 <span>{revokingSessionId === sess.id ? '...' : 'Sign out'}</span>
                               </button>
                             )}
@@ -788,6 +853,8 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                   <span>
                     {isSyncing
                       ? 'Syncing online...'
+                      : user.isAssignedAdmin
+                      ? 'Sync Business Files & Data'
                       : user.isWorkerSession
                       ? 'Refresh Workspace Orders & Rooms'
                       : 'Sync Profile & Data Online'}
@@ -953,7 +1020,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                 {authTab === 'worker' ? (
                   <form onSubmit={handleWorkerLoginSubmit} className="space-y-3">
                     <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/50 text-[11px] text-emerald-900 dark:text-emerald-200 leading-relaxed">
-                      Staff sign in with their assigned work email and Password or Quick PIN to enter simplified <strong>Worker Mode</strong>.
+                      Staff or email-assigned Admins can sign in with their work email and Password or Quick PIN.
                     </div>
 
                     <div>

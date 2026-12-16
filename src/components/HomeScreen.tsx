@@ -248,7 +248,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     ...peopleButtons,
   ];
 
-  const isWorkerSession = Boolean(StorageService.getAuthUser()?.isWorkerSession);
+  const authUser = StorageService.getAuthUser();
+  const isAssignedAdmin = Boolean(authUser?.isAssignedAdmin);
+  const adminAccess = StorageService.getActiveAdminAccess();
+  if (isAssignedAdmin && !adminAccess.permissions.view) {
+    return (
+      <div className="space-y-4 pt-6 pb-28 animate-fadeIn max-w-xl mx-auto">
+        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-rose-200 dark:border-rose-900/60 p-6 text-center space-y-2 shadow-xs">
+          <div className="text-sm font-black text-rose-700 dark:text-rose-300">
+            Admin View Access Restricted
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Your assigned admin role ({authUser?.adminRole?.name || 'Admin'}) does not currently permit viewing records or files for {authUser?.businessOwnerEmail}. Contact the business owner to enable View access.
+          </p>
+        </div>
+      </div>
+    );
+  }
+  const isWorkerSession = Boolean(authUser?.isWorkerSession && !isAssignedAdmin);
   if (isWorkerSession) {
     const actorCtx = StorageService.getActiveActorContext();
     const ap = actorCtx.allowedPages;

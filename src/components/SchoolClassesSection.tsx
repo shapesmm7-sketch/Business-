@@ -464,7 +464,13 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
     showToast(editingTeacherSlot ? 'Teacher updated' : 'Teacher added to class');
   };
 
+  const canDeleteSchoolRecords = StorageService.canAdminDelete();
+
   const handleRemoveTeacherSlot = (classRec: SectorRecord, slotId: string) => {
+    if (!StorageService.canAdminDelete()) {
+      showToast('Permission required to remove teacher');
+      return;
+    }
     const existing = Array.isArray(classRec.classTeachers) ? classRec.classTeachers : [];
     const updated: SectorRecord = {
       ...classRec,
@@ -552,7 +558,10 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
   };
 
   const handleConfirmDeleteClass = () => {
-    if (!pendingDeleteClass) return;
+    if (!pendingDeleteClass || !StorageService.canAdminDelete()) {
+      setPendingDeleteClass(null);
+      return;
+    }
     const deletedId = pendingDeleteClass.id;
     StorageService.deleteSectorRecord(deletedId);
     if (managingClassId === deletedId) setManagingClassId(null);
@@ -565,7 +574,10 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
   };
 
   const handleConfirmDeleteLog = () => {
-    if (!pendingDeleteLog) return;
+    if (!pendingDeleteLog || !StorageService.canAdminDelete()) {
+      setPendingDeleteLog(null);
+      return;
+    }
     const { classRec, log } = pendingDeleteLog;
     const existingLogs = Array.isArray(classRec.teacherLessonLogs) ? classRec.teacherLessonLogs : [];
     const updated: SectorRecord = {
@@ -802,14 +814,16 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveTeacherSlot(rec, teacher.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                            title="Remove teacher from class"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteSchoolRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveTeacherSlot(rec, teacher.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              title="Remove teacher from class"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -929,14 +943,16 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setPendingDeleteLog({ classRec: rec, log })}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                          title="Delete log"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDeleteSchoolRecords && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteLog({ classRec: rec, log })}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                            title="Delete log"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -1167,14 +1183,16 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setPendingDeleteClass(rec)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                              title="Delete class"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canDeleteSchoolRecords && (
+                              <button
+                                type="button"
+                                onClick={() => setPendingDeleteClass(rec)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                                title="Delete class"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
 

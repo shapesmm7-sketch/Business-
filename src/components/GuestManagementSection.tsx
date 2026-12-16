@@ -929,9 +929,10 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
     CloudflareService.syncAllToCloudflare().catch(() => {});
   };
 
+  const canDeleteGuestRecords = StorageService.canDeleteRecord('deleteGuests');
+
   const handleDeleteGuest = (cust: Customer) => {
-    const actor = StorageService.getActiveActorContext();
-    if (!actor.isOwner && !StorageService.hasCurrentActorPermission('deleteGuests')) {
+    if (!StorageService.canDeleteRecord('deleteGuests')) {
       showToast('Permission required: Delete Guests Records');
       return;
     }
@@ -2798,24 +2799,30 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              showConfirm(
-                                'Delete Request?',
-                                `Remove "${req.title}"?`,
-                                () => {
-                                  StorageService.deleteGuestRequest(req.id);
-                                  reloadGuestCollections();
-                                  showToast('Request deleted');
+                          {canDeleteGuestRecords && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!StorageService.canDeleteRecord('deleteGuests')) {
+                                  showToast('Permission required: Delete Guests Records');
+                                  return;
                                 }
-                              )
-                            }
-                            className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 text-slate-600 dark:text-slate-300"
-                            title="Delete Request"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                                showConfirm(
+                                  'Delete Request?',
+                                  `Remove "${req.title}"?`,
+                                  () => {
+                                    StorageService.deleteGuestRequest(req.id);
+                                    reloadGuestCollections();
+                                    showToast('Request deleted');
+                                  }
+                                );
+                              }}
+                              className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 text-slate-600 dark:text-slate-300"
+                              title="Delete Request"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </>
                       ) : (
                         <span className="text-xs font-bold text-slate-600">{req.status}</span>
@@ -3092,14 +3099,16 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                             <Edit3 className="w-3 h-3 text-sky-600" />
                             <span>Edit</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteGuest(cust)}
-                            className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 text-slate-600 dark:text-slate-300 transition"
-                            title="Delete Guest"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteGuestRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteGuest(cust)}
+                              className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 text-slate-600 dark:text-slate-300 transition"
+                              title="Delete Guest"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </>
                       )}
                     </div>

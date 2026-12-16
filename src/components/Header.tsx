@@ -128,7 +128,7 @@ export const Header: React.FC<HeaderProps> = ({
     (() => {
       const initial = BrivuAuthService.getCurrentUser();
       if (!initial) return null;
-      return `${initial.id || initial.email || ''}::${initial.isWorkerSession ? `worker:${initial.workerId || ''}` : 'owner'}`;
+      return `${initial.id || initial.email || ''}::${initial.isAssignedAdmin ? `admin:${initial.businessOwnerEmail || ''}` : initial.isWorkerSession ? `worker:${initial.workerId || ''}` : 'owner'}`;
     })()
   );
 
@@ -136,7 +136,7 @@ export const Header: React.FC<HeaderProps> = ({
     const handleUserUpdate = (e: any) => {
       const detail = e?.detail;
       if (detail) {
-        const nextSig = `${detail.id || detail.email || ''}::${detail.isWorkerSession ? `worker:${detail.workerId || ''}` : 'owner'}`;
+        const nextSig = `${detail.id || detail.email || ''}::${detail.isAssignedAdmin ? `admin:${detail.businessOwnerEmail || ''}` : detail.isWorkerSession ? `worker:${detail.workerId || ''}` : 'owner'}`;
         const isNewSignIn = prevAuthSignatureRef.current !== nextSig;
         prevAuthSignatureRef.current = nextSig;
         setAuthUser(detail);
@@ -326,7 +326,8 @@ export const Header: React.FC<HeaderProps> = ({
 
   const displayBrandName = business.name || 'Brivu';
   const brandInitial = displayBrandName.trim().charAt(0).toUpperCase() || 'B';
-  const isWorkerSession = Boolean(authUser?.isWorkerSession);
+  const isAssignedAdmin = Boolean(authUser?.isAssignedAdmin);
+  const isWorkerSession = Boolean(authUser?.isWorkerSession && !isAssignedAdmin);
   const actorCtx = StorageService.getActiveActorContext();
   const workerAllowedPages = actorCtx.allowedPages;
   const workerHasMultiplePages = isWorkerSession && countEnabledWorkerPages(workerAllowedPages) > 1;
@@ -368,7 +369,16 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="text-[18px] sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-none truncate max-w-[130px] sm:max-w-[230px]">
                   {displayBrandName}
                 </span>
-                {isWorkerSession ? (
+                {isAssignedAdmin ? (
+                  <span
+                    id="header-admin-badge"
+                    title={`Admin (${authUser?.adminRole?.name || 'Admin'}) · Managing ${authUser?.businessOwnerEmail || ''}`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-100 dark:bg-emerald-900/70 text-[#0E6A33] dark:text-emerald-200 shrink-0 ring-1 ring-emerald-300/60 dark:ring-emerald-700/60 max-w-[115px] truncate"
+                  >
+                    <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">ADMIN · {authUser?.adminRole?.name || 'Admin'}</span>
+                  </span>
+                ) : isWorkerSession ? (
                   <span
                     id="header-worker-badge"
                     title={`Worker Mode (${authUser?.workerRole || 'Staff'})`}
@@ -444,7 +454,7 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
 
             {/* Quick Upgrade Button in Header Bar (Owner only) */}
-            {!isWorkerSession && (
+            {!isWorkerSession && !isAssignedAdmin && (
             <button
               id="btn-header-upgrade"
               type="button"
@@ -593,7 +603,7 @@ export const Header: React.FC<HeaderProps> = ({
               </div>
 
               {/* TOP OF APPS MENU: UPGRADE CARD (Owner only) */}
-              {!isWorkerSession && (
+              {!isWorkerSession && !isAssignedAdmin && (
               <div className="p-3.5 rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 dark:from-black dark:via-indigo-950 dark:to-slate-950 border border-amber-500/30 text-white shadow-xl relative overflow-hidden">
                 {/* Visual Ambient Glows */}
                 <div className="absolute -right-4 -top-4 w-28 h-28 bg-amber-500/20 rounded-full blur-xl pointer-events-none" />
@@ -700,7 +710,8 @@ export const Header: React.FC<HeaderProps> = ({
                 );
               })}
 
-              {/* APPS MENU: PIN / APP LOCK SECTION */}
+              {/* APPS MENU: PIN / APP LOCK SECTION (Owner only) */}
+              {!isAssignedAdmin && (
               <div className="pt-1">
                 {lockConfig && lockConfig.isEnabled ? (
                   <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-800/40 p-2.5 space-y-2">
@@ -794,6 +805,7 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 )}
               </div>
+              )}
               </>
               )}
 

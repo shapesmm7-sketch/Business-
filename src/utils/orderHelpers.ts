@@ -252,6 +252,82 @@ export function getFirstAllowedWorkerTarget(
   return { screen: 'inventory', tab: isHotel ? 'orders' : 'sales', category: 'products' };
 }
 
+export function buildAdminOrderPermissions(perms: {
+  view?: boolean;
+  add?: boolean;
+  edit?: boolean;
+  delete?: boolean;
+}): StaffOrderPermissions {
+  const canView = Boolean(perms.view);
+  const canAdd = Boolean(perms.add);
+  const canEdit = Boolean(perms.edit);
+  const canDelete = Boolean(perms.delete);
+  return {
+    createOrders: canAdd,
+    viewOrders: canView,
+    viewOwnOrders: canView,
+    viewAssignedOrders: canView,
+    viewDepartmentOrders: canView,
+    viewAllOrders: canView,
+    acceptOrders: canEdit,
+    prepareItems: canEdit,
+    updateOrderStatus: canEdit,
+    forwardOrders: canEdit,
+    recordPayments: canAdd || canEdit,
+    completePayments: canEdit,
+    confirmPaymentVerification: canEdit,
+    applyDiscounts: canEdit,
+    overridePrices: canEdit,
+    cancelOrders: canEdit || canDelete,
+    refundOrders: canEdit,
+    manageMenus: canAdd || canEdit,
+    manageRooms: canAdd || canEdit,
+    manageWorkers: canAdd || canEdit,
+    manageDepartments: canAdd || canEdit,
+    printTicketsAndReceipts: canView,
+    viewReports: canView,
+    viewDepartments: canView,
+    viewWorkers: canView,
+    viewPerformance: canView,
+    viewActivityLog: canView,
+    deleteOrders: canDelete,
+    deleteStock: canDelete,
+    deleteStaff: canDelete,
+    deleteGuests: canDelete,
+    deleteSales: canDelete,
+    deleteDebts: canDelete,
+    viewFacilities: canView,
+    manageFacilities: canAdd || canEdit,
+    recordFacilityUsage: canAdd || canEdit,
+    editFacilityPayments: canEdit,
+    deleteFacilities: canDelete,
+    manageStock: canAdd || canEdit,
+    createSales: canAdd,
+    editSales: canEdit,
+    createReceipts: canAdd,
+    editReceipts: canEdit,
+    deleteReceipts: canDelete,
+    manageExpenses: canAdd || canEdit,
+    manageDebts: canAdd || canEdit,
+    manageCustomers: canAdd || canEdit,
+    manageShoppingList: canAdd || canEdit,
+  };
+}
+
+export function buildAdminQrPermissions(perms: {
+  view?: boolean;
+  add?: boolean;
+  edit?: boolean;
+  delete?: boolean;
+}): StaffQrPermissions {
+  return {
+    viewQrSection: Boolean(perms.view),
+    uploadQrPhotosAndItems: Boolean(perms.add),
+    editQrPhotosAndItems: Boolean(perms.edit),
+    deleteQrPhotosAndItems: Boolean(perms.delete),
+  };
+}
+
 export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
   createOrders: true,
   viewOrders: true,

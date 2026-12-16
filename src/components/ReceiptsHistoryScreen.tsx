@@ -492,7 +492,13 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
     }
   };
 
+  const canDeleteDocuments = StorageService.canDeleteRecord('deleteReceipts');
+
   const confirmDelete = () => {
+    if (!StorageService.canDeleteRecord('deleteReceipts')) {
+      setDeletingReceipt(null);
+      return;
+    }
     if (deletingReceipt) {
       onDeleteReceipt(deletingReceipt.id);
       setDeletingReceipt(null);
@@ -1204,15 +1210,17 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
                           <span className="truncate">Duplicate</span>
                         </button>
 
-                        <button
-                          id={`btn-delete-doc-${receipt.id}`}
-                          onClick={() => setDeletingReceipt(receipt)}
-                          className="flex items-center justify-center gap-1 py-1.5 px-1 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50 border border-rose-200/60 dark:border-rose-900/60 text-[11px] font-semibold transition active:scale-95 min-w-0"
-                          title={isQuotationMode ? 'Delete Quotation' : isInvoiceMode ? 'Delete Invoice' : 'Delete Receipt'}
-                        >
-                          <Trash2 className="w-3 h-3 shrink-0" />
-                          <span className="truncate">Delete</span>
-                        </button>
+                        {canDeleteDocuments && (
+                          <button
+                            id={`btn-delete-doc-${receipt.id}`}
+                            onClick={() => setDeletingReceipt(receipt)}
+                            className="flex items-center justify-center gap-1 py-1.5 px-1 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50 border border-rose-200/60 dark:border-rose-900/60 text-[11px] font-semibold transition active:scale-95 min-w-0"
+                            title={isQuotationMode ? 'Delete Quotation' : isInvoiceMode ? 'Delete Invoice' : 'Delete Receipt'}
+                          >
+                            <Trash2 className="w-3 h-3 shrink-0" />
+                            <span className="truncate">Delete</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>

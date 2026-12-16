@@ -378,8 +378,13 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
     showToast(`${activeSpec.singularLabel} ${editingRecord ? 'updated' : 'added'}`);
   };
 
+  const canDeleteSectorRecords = StorageService.canAdminDelete();
+
   const handleConfirmDelete = () => {
-    if (!pendingDelete) return;
+    if (!pendingDelete || !StorageService.canAdminDelete()) {
+      setPendingDelete(null);
+      return;
+    }
     StorageService.deleteSectorRecord(pendingDelete.id);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
@@ -865,14 +870,16 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
                             <Edit3 className="w-3 h-3" />
                             <span>Edit</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setPendingDelete(rec)}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 text-[11px] font-bold hover:bg-rose-100 flex items-center gap-1 transition cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Delete</span>
-                          </button>
+                          {canDeleteSectorRecords && (
+                            <button
+                              type="button"
+                              onClick={() => setPendingDelete(rec)}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 text-[11px] font-bold hover:bg-rose-100 flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>

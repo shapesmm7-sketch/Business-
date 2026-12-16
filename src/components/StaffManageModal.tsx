@@ -821,7 +821,13 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
     loadStaffData();
   };
 
+  const canDeleteStaffRecords = StorageService.canDeleteRecord('deleteStaff');
+
   const handleDeleteDuty = (id: string) => {
+    if (!StorageService.canDeleteRecord('deleteStaff')) {
+      showToast('Permission required: Delete Staff Records');
+      return;
+    }
     showConfirmDelete(
       'Delete Class / Duty',
       'Remove this assigned class or duty?',
@@ -876,6 +882,10 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   };
 
   const handleDeleteSalaryPayment = (id: string) => {
+    if (!StorageService.canDeleteRecord('deleteStaff')) {
+      showToast('Permission required: Delete Staff Records');
+      return;
+    }
     showConfirmDelete(
       'Delete Payment Record',
       'Remove this salary payment record?',
@@ -1225,6 +1235,10 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   };
 
   const handleDeleteAttendance = (id: string) => {
+    if (!StorageService.canDeleteRecord('deleteStaff')) {
+      showToast('Permission required: Delete Staff Records');
+      return;
+    }
     showConfirmDelete(
       'Delete Attendance Record',
       'Are you sure you want to delete this attendance record?',
@@ -1293,6 +1307,10 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   };
 
   const handleDeleteSale = (id: string) => {
+    if (!StorageService.canDeleteRecord('deleteStaff')) {
+      showToast('Permission required: Delete Staff Records');
+      return;
+    }
     showConfirmDelete(
       'Delete Sale Record',
       'Are you sure you want to delete this staff sale record?',
@@ -1354,6 +1372,10 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   };
 
   const handleDeleteLoss = (id: string) => {
+    if (!StorageService.canDeleteRecord('deleteStaff')) {
+      showToast('Permission required: Delete Staff Records');
+      return;
+    }
     showConfirmDelete(
       'Delete Loss Record',
       'Are you sure you want to delete this loss record?',
@@ -1434,6 +1456,10 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   };
 
   const handleDeleteIncident = (id: string) => {
+    if (!StorageService.canDeleteRecord('deleteStaff')) {
+      showToast('Permission required: Delete Staff Records');
+      return;
+    }
     showConfirmDelete(
       'Delete Incident Record',
       'Are you sure you want to delete this incident record?',
@@ -3271,14 +3297,16 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteAttendance(att.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteStaffRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteAttendance(att.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -3540,14 +3568,16 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSale(sale.id)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          title="Delete"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDeleteStaffRecords && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSale(sale.id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            title="Delete"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -3773,14 +3803,16 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteLoss(loss.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteStaffRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteLoss(loss.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -3986,14 +4018,16 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteDuty(d.id)}
-                          className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400"
-                          title="Delete assignment"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDeleteStaffRecords && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteDuty(d.id)}
+                            className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400"
+                            title="Delete assignment"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -4242,14 +4276,16 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteIncident(inc.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteStaffRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteIncident(inc.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -4541,14 +4577,16 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                             >
                               {p.type === 'allowance' ? '+' : '-'}{currency} {p.amount.toLocaleString()}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteSalaryPayment(p.id)}
-                              className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg"
-                              title="Delete payment"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canDeleteStaffRecords && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSalaryPayment(p.id)}
+                                className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg"
+                                title="Delete payment"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       ))}

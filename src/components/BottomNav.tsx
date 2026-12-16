@@ -18,7 +18,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   onNavigate,
   lang,
 }) => {
-  const isWorkerSession = Boolean(BrivuAuthService.getCurrentUser()?.isWorkerSession);
+  const currentAuthUser = BrivuAuthService.getCurrentUser();
+  const isWorkerSession = Boolean(currentAuthUser?.isWorkerSession && !currentAuthUser?.isAssignedAdmin);
   const actorCtx = StorageService.getActiveActorContext();
   const workerEnabledCount = countEnabledWorkerPages(actorCtx.allowedPages);
   const canWorkerSeeQr = Boolean(actorCtx.allowedPages.qrHosting);

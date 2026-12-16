@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Edit3,
+  KeyRound,
   Mail,
   Plus,
   Shield,
@@ -20,6 +21,7 @@ import {
   BusinessWorker,
 } from '../types';
 import { StorageService } from '../services/storage';
+import { CloudflareService } from '../services/cloudflareService';
 
 interface MoreFeaturesManagementPanelProps {
   adminPerms: AdminCrudPermissions;
@@ -42,8 +44,8 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
   const [subTab, setSubTab] = useState<'admins' | 'roles'>('admins');
   const [admins, setAdmins] = useState<BusinessAdminMember[]>(() => StorageService.getAdminMembers());
   const [roles, setRoles] = useState<AdminRole[]>(() => StorageService.getAdminRoles());
-  const [workers] = useState<BusinessWorker[]>(() => StorageService.getWorkers());
-  const [branches] = useState<BusinessBranch[]>(() => StorageService.getBranches());
+  const [workers, setWorkers] = useState<BusinessWorker[]>(() => StorageService.getWorkers());
+  const [branches, setBranches] = useState<BusinessBranch[]>(() => StorageService.getBranches());
 
   // Admin Member Form
   const [showAdminForm, setShowAdminForm] = useState(false);
@@ -52,6 +54,9 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
   const [selectedStaffId, setSelectedStaffId] = useState('');
   const [adminName, setAdminName] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [adminPin, setAdminPin] = useState('');
+  const [isSavingAdmin, setIsSavingAdmin] = useState(false);
   const [selectedRoleId, setSelectedRoleId] = useState<string>(() => StorageService.getAdminRoles()[0]?.id || '');
   const [branchId, setBranchId] = useState('');
   const [isActive, setIsActive] = useState(true);
@@ -76,6 +81,23 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
     delete: false,
   });
 
+  useEffect(() => {
+    const syncState = () => {
+      setAdmins(StorageService.getAdminMembers());
+      setRoles(StorageService.getAdminRoles());
+      setWorkers(StorageService.getWorkers());
+      setBranches(StorageService.getBranches());
+    };
+    window.addEventListener('brivu_more_features_changed', syncState);
+    window.addEventListener('brivu_data_refreshed', syncState);
+    window.addEventListener('brivu_auth_changed', syncState);
+    return () => {
+      window.removeEventListener('brivu_more_features_changed', syncState);
+      window.removeEventListener('brivu_data_refreshed', syncState);
+      window.removeEventListener('brivu_auth_changed', syncState);
+    };
+  }, []);
+
   const reloadLocal = () => {
     setAdmins(StorageService.getAdminMembers());
     setRoles(StorageService.getAdminRoles());
@@ -98,6 +120,8 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
     setSelectedStaffId('');
     setAdminName('');
     setAdminEmail('');
+    setAdminPassword('');
+    setAdminPin('');
     const firstRole = roles[0];
     setSelectedRoleId(firstRole?.id || '');
     setBranchId('');
@@ -114,6 +138,8 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
     setSelectedStaffId(member.staffWorkerId || '');
     setAdminName(member.name);
     setAdminEmail(member.email);
+    setAdminPassword('');
+    setAdminPin('');
     setSelectedRoleId(member.adminRoleId);
     setBranchId(member.branchId || '');
     setIsActive(member.isActive !== false);
@@ -139,8 +165,9 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
     }
   };
 
-  const handleSaveAdmin = (e: React.FormEvent) => {
+  const handleSaveAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingAdmin) return;
     if (editingAdminId ? !adminPerms.edit : !adminPerms.add) {
       showToast('Your admin role does not permit this action.');
       return;
@@ -155,8 +182,16 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
       showToast('Admin name is required.');
       return;
     }
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       showToast('Please enter a valid admin email address.');
+      return;
+    }
+    if (adminPassword && adminPassword.length < 6) {
+      showToast('Optional Staff Login password must be at least 6 characters.');
+      return;
+    }
+    if (adminPin.trim() && !/^\d{4,8}$/.test(adminPin.trim())) {
+      showToast('Optional Staff Quick PIN must be 4-8 digits.');
       return;
     }
     const chosenRole = roles.find((r) => r.id === selectedRoleId);
@@ -166,47 +201,105 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
     }
     const branchObj = branches.find((b) => b.id === branchId);
 
-    StorageService.saveAdminMember({
-      id: editingAdminId || undefined,
-      name: cleanName,
-      email: cleanEmail,
-      source: sourceMode,
-      staffWorkerId: sourceMode === 'staff' ? (selectedStaffId || undefined) : undefined,
-      staffRoleSnapshot: sourceMode === 'staff' ? selectedStaff?.role : undefined,
-      adminRoleId: chosenRole.id,
-      adminRoleName: chosenRole.name,
-      customPermissions: useCustomPerms ? { ...customPerms } : undefined,
-      branchId: branchObj?.id || undefined,
-      branchName: branchObj?.name || undefined,
-      isActive,
-      notes: notes.trim() || undefined,
-    });
+    setIsSavingAdmin(true);
+    try {
+      const saved = StorageService.saveAdminMember({
+        id: editingAdminId || undefined,
+        name: cleanName,
+        email: cleanEmail,
+        source: sourceMode,
+        staffWorkerId: sourceMode === 'staff' ? (selectedStaffId || undefined) : undefined,
+        staffRoleSnapshot: sourceMode === 'staff' ? selectedStaff?.role : undefined,
+        adminRoleId: chosenRole.id,
+        adminRoleName: chosenRole.name,
+        customPermissions: useCustomPerms ? { ...customPerms } : undefined,
+        branchId: branchObj?.id || undefined,
+        branchName: branchObj?.name || undefined,
+        isActive,
+        notes: notes.trim() || undefined,
+      });
 
-    setShowAdminForm(false);
-    setEditingAdminId(null);
-    reloadLocal();
-    showToast(editingAdminId ? 'Admin updated.' : 'Admin assigned successfully.');
+      const hasSession = Boolean(StorageService.getAuthSession()?.sessionToken);
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+      let syncWarning: string | null = null;
+
+      if (hasSession && isOnline) {
+        const d1Res = await CloudflareService.saveAdminMemberToD1(
+          {
+            ...saved,
+            customPermissions: saved.customPermissions || chosenRole.permissions,
+          },
+          {
+            password: adminPassword || undefined,
+            pin: adminPin.trim() || undefined,
+          }
+        );
+        if (d1Res.success && d1Res.member) {
+          StorageService.saveAdminMember(d1Res.member);
+        } else if (d1Res.message) {
+          syncWarning = d1Res.message;
+        }
+        await CloudflareService.syncAllToCloudflare(undefined, { immediate: true }).catch(() => {});
+      }
+
+      setShowAdminForm(false);
+      setEditingAdminId(null);
+      setAdminPassword('');
+      setAdminPin('');
+      reloadLocal();
+      showToast(
+        syncWarning
+          ? `Saved locally, cloud sync note: ${syncWarning}`
+          : editingAdminId
+          ? 'Admin updated and synced for immediate access.'
+          : 'Admin assigned! They can now sign in with their email to manage this account.'
+      );
+    } finally {
+      setIsSavingAdmin(false);
+    }
   };
 
-  const handleToggleAdminActive = (member: BusinessAdminMember) => {
+  const handleToggleAdminActive = async (member: BusinessAdminMember) => {
     if (!adminPerms.edit) {
       showToast('Your admin role does not allow editing admins.');
       return;
     }
-    StorageService.saveAdminMember({
+    const activeAccess = StorageService.getActiveAdminAccess();
+    if (activeAccess.isAssignedAdmin && activeAccess.adminMember?.id === member.id) {
+      showToast('You cannot pause your own active admin access.');
+      return;
+    }
+    const updated = StorageService.saveAdminMember({
       ...member,
       isActive: !(member.isActive !== false),
     });
     reloadLocal();
+    if (StorageService.getAuthSession()?.sessionToken && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      const roleObj = roles.find((r) => r.id === updated.adminRoleId);
+      await CloudflareService.saveAdminMemberToD1({
+        ...updated,
+        customPermissions: updated.customPermissions || roleObj?.permissions,
+      }).catch(() => {});
+      await CloudflareService.syncAllToCloudflare(undefined, { immediate: true }).catch(() => {});
+    }
   };
 
-  const handleDeleteAdmin = (member: BusinessAdminMember) => {
+  const handleDeleteAdmin = async (member: BusinessAdminMember) => {
     if (!adminPerms.delete) {
       showToast('Your admin role does not allow deleting admins.');
       return;
     }
+    const activeAccess = StorageService.getActiveAdminAccess();
+    if (activeAccess.isAssignedAdmin && activeAccess.adminMember?.id === member.id) {
+      showToast('You cannot remove your own active admin account.');
+      return;
+    }
     StorageService.deleteAdminMember(member.id);
     reloadLocal();
+    if (StorageService.getAuthSession()?.sessionToken && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      await CloudflareService.deleteAdminMemberFromD1(member.id).catch(() => {});
+      await CloudflareService.syncAllToCloudflare(undefined, { immediate: true }).catch(() => {});
+    }
     showToast(`Removed admin "${member.name}".`);
   };
 
@@ -237,7 +330,7 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
       showToast('Role name is required.');
       return;
     }
-    StorageService.saveAdminRole({
+    const savedRole = StorageService.saveAdminRole({
       id: editingRoleId || undefined,
       name: roleName.trim(),
       description: roleDesc.trim() || undefined,
@@ -246,6 +339,15 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
     setShowRoleForm(false);
     setEditingRoleId(null);
     reloadLocal();
+    if (StorageService.getAuthSession()?.sessionToken && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      const affectedAdmins = StorageService.getAdminMembers().filter((a) => a.adminRoleId === savedRole.id);
+      for (const a of affectedAdmins) {
+        if (!a.customPermissions) {
+          CloudflareService.saveAdminMemberToD1({ ...a, customPermissions: savedRole.permissions }).catch(() => {});
+        }
+      }
+      CloudflareService.syncAllToCloudflare(undefined, { immediate: true }).catch(() => {});
+    }
     showToast(editingRoleId ? 'Admin role updated.' : 'Admin role created.');
   };
 
@@ -261,6 +363,9 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
     }
     StorageService.deleteAdminRole(role.id);
     reloadLocal();
+    if (StorageService.getAuthSession()?.sessionToken && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      CloudflareService.syncAllToCloudflare(undefined, { immediate: true }).catch(() => {});
+    }
     showToast(`Deleted admin role "${role.name}".`);
   };
 
@@ -553,6 +658,53 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
                 )}
               </div>
 
+              {/* Optional Quick Staff Login PIN / Password */}
+              <div className="bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 rounded-xl p-3 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <KeyRound className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                      Instant Sign-In Access (Google, Email &amp; Password, or Staff Login)
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                      The email above can sign in right away using <strong>Google</strong> or <strong>Email &amp; Password</strong>. You may also set an optional Staff Login Password or Quick PIN below.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Staff Login Password (Optional)
+                    </label>
+                    <input
+                      type="password"
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                      placeholder={editingAdminId ? 'Leave blank to keep existing' : 'Min 6 characters'}
+                      minLength={6}
+                      maxLength={128}
+                      autoComplete="new-password"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Staff Quick PIN (Optional)
+                    </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      value={adminPin}
+                      onChange={(e) => setAdminPin(e.target.value.replace(/[^0-9]/g, '').slice(0, 8))}
+                      placeholder={editingAdminId ? 'Leave blank to keep PIN' : '4-8 digits'}
+                      maxLength={8}
+                      autoComplete="off"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono tracking-widest text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
                 <input
                   type="text"
@@ -576,15 +728,17 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
                 <button
                   type="button"
                   onClick={() => setShowAdminForm(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                  disabled={isSavingAdmin}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-60"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold cursor-pointer"
+                  disabled={isSavingAdmin}
+                  className="px-5 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
                 >
-                  {editingAdminId ? 'Save Changes' : 'Assign Admin'}
+                  {isSavingAdmin ? 'Saving & Syncing...' : editingAdminId ? 'Save Changes' : 'Assign Admin'}
                 </button>
               </div>
             </form>
@@ -634,6 +788,11 @@ export const MoreFeaturesManagementPanel: React.FC<MoreFeaturesManagementPanelPr
                           {member.isActive === false && (
                             <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300">
                               Paused
+                            </span>
+                          )}
+                          {(member.hasPinConfigured || member.passwordConfigured) && (
+                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
+                              Staff Login Ready
                             </span>
                           )}
                         </div>

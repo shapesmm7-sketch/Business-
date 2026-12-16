@@ -345,9 +345,11 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
     }
   };
 
+  const canDeleteRooms = canManageRooms && StorageService.canAdminDelete();
+
   const confirmDeleteRoom = async () => {
     const room = pendingDeleteRoom;
-    if (!room || !canManageRooms || isDeletingRoom) return;
+    if (!room || !canDeleteRooms || isDeletingRoom) return;
     setIsDeletingRoom(true);
     try {
       if (Array.isArray(room.photos)) {
@@ -908,14 +910,16 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setPendingDeleteRoom(rm)}
-                            aria-label={`Delete ${rm.name}`}
-                            className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-500 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteRooms && (
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteRoom(rm)}
+                              aria-label={`Delete ${rm.name}`}
+                              className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-500 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>

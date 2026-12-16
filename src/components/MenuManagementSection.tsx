@@ -209,8 +209,10 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     }
   };
 
+  const canDeleteMenu = canManageMenus && StorageService.canAdminDelete();
+
   const handleDeleteCategory = async (cat: MenuCategory) => {
-    if (!canManageMenus) return;
+    if (!canDeleteMenu) return;
     const executeDelete = async () => {
       StorageService.deleteMenuCategory(cat.id);
       if (StorageService.getAuthSession()?.sessionToken) {
@@ -672,7 +674,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
   };
 
   const handleDeleteItem = async (item: MenuItem) => {
-    if (!canManageMenus) return;
+    if (!canDeleteMenu) return;
     const executeDelete = async () => {
       StorageService.deleteMenuItem(item.id);
       if (StorageService.getAuthSession()?.sessionToken) {
@@ -1528,7 +1530,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
             >
               {cat.name}
             </button>
-            {canManageMenus && !BUILTIN_DEFAULT_CATEGORY_IDS.includes(cat.id) && (
+            {canDeleteMenu && !BUILTIN_DEFAULT_CATEGORY_IDS.includes(cat.id) && (
               <button
                 type="button"
                 onClick={() => handleDeleteCategory(cat)}
@@ -1643,14 +1645,16 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteItem(item)}
-                        className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 cursor-pointer"
-                        title="Delete menu item"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canDeleteMenu && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteItem(item)}
+                          className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 cursor-pointer"
+                          title="Delete menu item"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}

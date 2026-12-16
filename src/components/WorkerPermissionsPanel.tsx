@@ -126,7 +126,10 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
   };
 
   const handleDeleteBranch = async (b: BusinessBranch) => {
-    if (!canManageWorkers) return;
+    if (!canManageWorkers || !StorageService.canDeleteRecord('deleteStaff')) {
+      showToast('Permission required: Delete branches or staff');
+      return;
+    }
     StorageService.deleteBranch(b.id);
     if (StorageService.getAuthSession()?.sessionToken) {
       await CloudflareService.deleteBranchInD1(b.id);
@@ -292,8 +295,7 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
     showToast(attName ? `${w.name} → Designated Attendant: ${attName}` : `Cleared attendant for ${w.name}`);
   };
 
-  const actorCtx = StorageService.getActiveActorContext();
-  const canDeleteWorkers = actorCtx.isOwner || StorageService.hasCurrentActorPermission('deleteStaff');
+  const canDeleteWorkers = StorageService.canDeleteRecord('deleteStaff');
 
   const handleDeleteWorker = async (w: BusinessWorker) => {
     if (!canManageWorkers || !canDeleteWorkers) {
@@ -390,13 +392,15 @@ export const WorkerPermissionsPanel: React.FC<WorkerPermissionsPanelProps> = ({
                     {b.name}
                     {b.location ? ` (${b.location})` : ''}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteBranch(b)}
-                    className="text-rose-500 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                  {canDeleteWorkers && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteBranch(b)}
+                      className="text-rose-500 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </span>
               ))}
             </div>

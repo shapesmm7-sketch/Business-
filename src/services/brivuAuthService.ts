@@ -363,7 +363,12 @@ export const BrivuAuthService = {
       };
     }
 
+    if (authRes.user.isAssignedAdmin && (authRes.ownerSubscription || authRes.ownerTrialInfo)) {
+      StorageService.applyOwnerSubscriptionForWorker(authRes.ownerSubscription, authRes.ownerTrialInfo);
+    }
+
     const hasAccess =
+      Boolean(authRes.user.isAssignedAdmin) ||
       isAdminLifetimeEmail(authRes.user.email) ||
       Boolean(authRes.user.trialInfo?.isSubscribed) ||
       (await this.hasAuthAccess(authRes.user.email));
@@ -381,11 +386,17 @@ export const BrivuAuthService = {
       userEmail: authRes.user.email,
     };
 
-    const user = await this.saveAndSyncUser(authRes.user, session);
+    const user = await this.saveAndSyncUser(authRes.user, session, {
+      ownerSubscription: authRes.ownerSubscription,
+      ownerTrialInfo: authRes.ownerTrialInfo,
+      businessProfile: authRes.businessProfile,
+    });
     return {
       success: true,
       user,
-      message: `Signed in as ${user.name || user.email}`,
+      message: authRes.user.isAssignedAdmin
+        ? `Signed in as Admin (${authRes.user.adminRole?.name || 'Admin'})`
+        : `Signed in as ${user.name || user.email}`,
     };
   },
 
@@ -397,19 +408,28 @@ export const BrivuAuthService = {
     password: string,
     name?: string
   ): Promise<BrivuSignInResult> {
-    if (!(await this.hasAuthAccess(email))) {
-      return {
-        success: false,
-        message: 'Your 7-day free trial has ended. Subscribe to Basic to sign in and sync with Cloudflare.',
-      };
-    }
-
     const res = await CloudflareService.registerWithEmailPassword(email, password, name);
     if (!res.success || !res.user || !res.sessionToken) {
       return {
         success: false,
         alreadyExists: res.alreadyExists,
         message: res.message || 'Could not create account.',
+      };
+    }
+
+    if (res.user.isAssignedAdmin && (res.ownerSubscription || res.ownerTrialInfo)) {
+      StorageService.applyOwnerSubscriptionForWorker(res.ownerSubscription, res.ownerTrialInfo);
+    }
+
+    const hasAccess =
+      Boolean(res.user.isAssignedAdmin) ||
+      isAdminLifetimeEmail(res.user.email) ||
+      Boolean(res.user.trialInfo?.isSubscribed) ||
+      (await this.hasAuthAccess(res.user.email));
+    if (!hasAccess) {
+      return {
+        success: false,
+        message: 'Your 7-day free trial has ended. Subscribe to Basic to sign in and sync with Cloudflare.',
       };
     }
 
@@ -420,7 +440,11 @@ export const BrivuAuthService = {
       userEmail: res.user.email,
     };
 
-    const user = await this.saveAndSyncUser(res.user, session);
+    const user = await this.saveAndSyncUser(res.user, session, {
+      ownerSubscription: res.ownerSubscription,
+      ownerTrialInfo: res.ownerTrialInfo,
+      businessProfile: res.businessProfile,
+    });
     return {
       success: true,
       user,
@@ -459,7 +483,7 @@ export const BrivuAuthService = {
       userEmail: res.user.email,
     };
 
-    if (res.user.isWorkerSession) {
+    if (res.user.isWorkerSession && !res.user.isAssignedAdmin) {
       const workerUser: BrivuUser = {
         ...res.user,
         isWorkerSession: true,
@@ -501,18 +525,33 @@ export const BrivuAuthService = {
       };
     }
 
-    if (!(await this.hasAuthAccess(res.user.email))) {
+    if (res.user.isAssignedAdmin && (res.ownerSubscription || res.ownerTrialInfo)) {
+      StorageService.applyOwnerSubscriptionForWorker(res.ownerSubscription, res.ownerTrialInfo);
+    }
+
+    const hasAccess =
+      Boolean(res.user.isAssignedAdmin) ||
+      isAdminLifetimeEmail(res.user.email) ||
+      Boolean(res.user.trialInfo?.isSubscribed) ||
+      (await this.hasAuthAccess(res.user.email));
+    if (!hasAccess) {
       return {
         success: false,
         message: 'Your 7-day free trial has ended. Subscribe to Basic to sign in and sync with Cloudflare.',
       };
     }
 
-    const user = await this.saveAndSyncUser(res.user, session);
+    const user = await this.saveAndSyncUser(res.user, session, {
+      ownerSubscription: res.ownerSubscription,
+      ownerTrialInfo: res.ownerTrialInfo,
+      businessProfile: res.businessProfile,
+    });
     return {
       success: true,
       user,
-      message: `Signed in as ${user.name || user.email}`,
+      message: res.user.isAssignedAdmin
+        ? `Signed in as Admin (${res.user.adminRole?.name || 'Admin'})`
+        : `Signed in as ${user.name || user.email}`,
     };
   },
 
@@ -596,6 +635,11 @@ export const BrivuAuthService = {
       syncedToCloudflare: true,
     };
 
+    const storageOwner = (workerUser.businessOwnerEmail || workerUser.email || '').toLowerCase().trim();
+    if (workerUser.isAssignedAdmin && storageOwner) {
+      StorageService.switchUserSession(storageOwner);
+    }
+
     StorageService.saveAuthUser(workerUser);
     StorageService.saveAuthSession(session);
     if (res.worker && res.worker.id) {
@@ -617,13 +661,22 @@ export const BrivuAuthService = {
       });
     }
 
-    await this.hydrateWorkerWorkspace().catch(() => {});
+    if (workerUser.isAssignedAdmin && storageOwner) {
+      await Promise.allSettled([
+        CloudflareService.pullFromCloudflare(storageOwner),
+        this.hydrateWorkerWorkspace(),
+      ]);
+    } else {
+      await this.hydrateWorkerWorkspace().catch(() => {});
+    }
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: StorageService.getAuthUser() || workerUser }));
       window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
     }
 
     return {
@@ -764,17 +817,27 @@ export const BrivuAuthService = {
     }
   },
 
-  async saveAndSyncUser(user: BrivuUser, session?: BrivuAuthSession): Promise<BrivuUser> {
+  async saveAndSyncUser(
+    user: BrivuUser,
+    session?: BrivuAuthSession,
+    meta?: { ownerSubscription?: any; ownerTrialInfo?: any; businessProfile?: any }
+  ): Promise<BrivuUser> {
     const cleanEmail = (user.email || '').toLowerCase().trim();
+    const isAssignedAdmin = Boolean(user.isAssignedAdmin && user.businessOwnerEmail);
+    const storageOwnerEmail = isAssignedAdmin
+      ? String(user.businessOwnerEmail || '').toLowerCase().trim()
+      : cleanEmail;
+
     const cleanUser: BrivuUser = {
       ...user,
       email: cleanEmail,
       id: user.id || cleanEmail,
       provider: user.provider || 'google',
+      ...(storageOwnerEmail && isAssignedAdmin ? { businessOwnerEmail: storageOwnerEmail } : {}),
     };
 
-    if (cleanEmail) {
-      StorageService.switchUserSession(cleanEmail);
+    if (storageOwnerEmail) {
+      StorageService.switchUserSession(storageOwnerEmail);
     }
 
     StorageService.saveAuthUser(cleanUser);
@@ -783,162 +846,201 @@ export const BrivuAuthService = {
       lastSessionCheckAt = Date.now();
     }
 
-    if (cleanEmail) {
+    if (isAssignedAdmin && (meta?.ownerSubscription || meta?.ownerTrialInfo)) {
+      StorageService.applyOwnerSubscriptionForWorker(meta?.ownerSubscription, meta?.ownerTrialInfo);
+    }
+
+    if (meta?.businessProfile) {
+      const currentProf = StorageService.getProfile();
+      StorageService.saveProfile({
+        ...currentProf,
+        businessType: meta.businessProfile.business_type || currentProf.businessType,
+        name: meta.businessProfile.business_name || currentProf.name || cleanUser.name || '',
+        phone: meta.businessProfile.phone || currentProf.phone || '',
+        address: meta.businessProfile.address || currentProf.address || '',
+        currency: meta.businessProfile.currency || currentProf.currency || 'UGX',
+        email: storageOwnerEmail || currentProf.email || cleanEmail,
+        logo: meta.businessProfile.logo_url || currentProf.logo,
+      });
+    } else if (storageOwnerEmail) {
       const profile = StorageService.getProfile();
-      if (!profile.email || profile.email !== cleanEmail) {
+      if (!profile.email || profile.email !== storageOwnerEmail) {
         StorageService.saveProfile({
           ...profile,
-          email: cleanEmail,
-          name: profile.name || cleanUser.name || cleanEmail.split('@')[0],
+          email: storageOwnerEmail,
+          name: profile.name || cleanUser.name || storageOwnerEmail.split('@')[0],
         });
       }
     }
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: cleanUser }));
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
       window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
       window.dispatchEvent(new CustomEvent('brivu_data_restored'));
     }
 
-    // Run Play Billing + Cloudflare subscription verification BEFORE cloud restore/purge on login
-    if (cleanEmail) {
-      setTimeout(() => {
-        void (async () => {
-          const playCheck = await PlayBillingService.verifyAndSyncSubscriptionSilently(true).catch(() => ({
-            active: StorageService.isSubscribed(),
-            verifiedFromPlay: false,
-          }));
-          const syncSubRes = await CloudflareService.syncSubscriptionStatusToCloud({
-            playVerifiedNoPurchase: playCheck.verifiedFromPlay && !playCheck.active,
-          }).catch(() => null);
+    // Run cloud hydration on login
+    if (storageOwnerEmail) {
+      const hydrateOwnerBackupAndLiveTables = async () => {
+        try {
+          const pullRes = await CloudflareService.pullFromCloudflare(storageOwnerEmail);
+          if (StorageService.getAuthSession()?.sessionToken) {
+            const [menuRes, roomsRes, branchRes, deptRes, facRes, facUsageRes, workersRes, ordersRes] = await Promise.all([
+              CloudflareService.fetchMenu().catch(() => ({ success: false as const })),
+              CloudflareService.fetchRooms().catch(() => ({ success: false as const })),
+              CloudflareService.fetchBranches().catch(() => ({ success: false as const })),
+              CloudflareService.fetchDepartments().catch(() => ({ success: false as const })),
+              CloudflareService.fetchFacilitiesFromD1().catch(() => ({ success: false as const })),
+              CloudflareService.fetchFacilityUsagesFromD1().catch(() => ({ success: false as const })),
+              isAssignedAdmin ? CloudflareService.fetchWorkers().catch(() => ({ success: false as const })) : Promise.resolve({ success: false as const }),
+              isAssignedAdmin ? CloudflareService.fetchOrdersFromD1().catch(() => ({ success: false as const })) : Promise.resolve({ success: false as const }),
+            ]);
+            const deletedCatSet = new Set(
+              StorageService.getDeletedMenuCategoryIds().map((x) => String(x || '').trim().toLowerCase())
+            );
+            const deletedItemSet = new Set(
+              StorageService.getDeletedMenuItemIds().map((x) => String(x || '').trim().toLowerCase())
+            );
+            const deletedRoomSet = new Set(
+              StorageService.getDeletedRoomIds().map((x) => String(x || '').trim().toLowerCase())
+            );
+            const deletedFacSet = new Set(
+              StorageService.getDeletedFacilityIds().map((x) => String(x || '').trim().toLowerCase())
+            );
+            const deletedFacUsageSet = new Set(
+              StorageService.getDeletedFacilityUsageIds().map((x) => String(x || '').trim().toLowerCase())
+            );
 
-          const latestTrial = StorageService.getTrialStatus();
-          const confirmedSubscribed = Boolean(
-            playCheck.active ||
-              latestTrial.subscribed ||
-              syncSubRes?.isSubscribed ||
-              syncSubRes?.trialInfo?.isSubscribed
-          );
-
-          const isGraceOver = Boolean(
-            !confirmedSubscribed &&
-              syncSubRes?.success === true &&
-              syncSubRes?.gracePeriodExpired === true
-          );
-
-          if (isGraceOver) {
-            await StorageService.purgeAllCloudData().catch(() => {});
-            return;
-          }
-
-          try {
-            const pullRes = await CloudflareService.pullFromCloudflare(cleanEmail);
-            if (StorageService.getAuthSession()?.sessionToken) {
-              const [menuRes, roomsRes, branchRes, deptRes, facRes, facUsageRes] = await Promise.all([
-                CloudflareService.fetchMenu().catch(() => ({ success: false as const })),
-                CloudflareService.fetchRooms().catch(() => ({ success: false as const })),
-                CloudflareService.fetchBranches().catch(() => ({ success: false as const })),
-                CloudflareService.fetchDepartments().catch(() => ({ success: false as const })),
-                CloudflareService.fetchFacilitiesFromD1().catch(() => ({ success: false as const })),
-                CloudflareService.fetchFacilityUsagesFromD1().catch(() => ({ success: false as const })),
-              ]);
-              const deletedCatSet = new Set(
-                StorageService.getDeletedMenuCategoryIds().map((x) => String(x || '').trim().toLowerCase())
-              );
-              const deletedItemSet = new Set(
-                StorageService.getDeletedMenuItemIds().map((x) => String(x || '').trim().toLowerCase())
-              );
-              const deletedRoomSet = new Set(
-                StorageService.getDeletedRoomIds().map((x) => String(x || '').trim().toLowerCase())
-              );
-              const deletedFacSet = new Set(
-                StorageService.getDeletedFacilityIds().map((x) => String(x || '').trim().toLowerCase())
-              );
-              const deletedFacUsageSet = new Set(
-                StorageService.getDeletedFacilityUsageIds().map((x) => String(x || '').trim().toLowerCase())
-              );
-
-              if (menuRes.success) {
-                if (Array.isArray(menuRes.categories) && menuRes.categories.length > 0) {
-                  StorageService.saveMenuCategories(
-                    menuRes.categories.filter((c: any) => c && c.id && !deletedCatSet.has(String(c.id).trim().toLowerCase()))
-                  );
-                }
-                if (Array.isArray(menuRes.items) && menuRes.items.length > 0) {
-                  StorageService.saveMenuItems(
-                    menuRes.items.filter((m: any) => m && m.id && !deletedItemSet.has(String(m.id).trim().toLowerCase()))
-                  );
-                }
-              }
-              if (roomsRes.success && Array.isArray(roomsRes.rooms) && roomsRes.rooms.length > 0) {
-                StorageService.saveBusinessRooms(
-                  roomsRes.rooms.filter((r: any) => r && r.id && !deletedRoomSet.has(String(r.id).trim().toLowerCase()))
+            if (menuRes.success) {
+              if (Array.isArray(menuRes.categories) && menuRes.categories.length > 0) {
+                StorageService.saveMenuCategories(
+                  menuRes.categories.filter((c: any) => c && c.id && !deletedCatSet.has(String(c.id).trim().toLowerCase()))
                 );
               }
-              if (branchRes.success && Array.isArray(branchRes.branches) && branchRes.branches.length > 0) {
-                StorageService.saveBranches(branchRes.branches);
-              }
-              if (deptRes.success && Array.isArray(deptRes.departments) && deptRes.departments.length > 0) {
-                StorageService.saveDepartments(deptRes.departments);
-              }
-              if (facRes.success && Array.isArray(facRes.facilities)) {
-                const facMap = new Map(
-                  StorageService.getHotelFacilities()
-                    .filter((f) => f && f.id && !deletedFacSet.has(String(f.id).trim().toLowerCase()))
-                    .map((f) => [f.id, f])
+              if (Array.isArray(menuRes.items) && menuRes.items.length > 0) {
+                StorageService.saveMenuItems(
+                  menuRes.items.filter((m: any) => m && m.id && !deletedItemSet.has(String(m.id).trim().toLowerCase()))
                 );
-                for (const f of facRes.facilities) {
-                  if (!f || !f.id || deletedFacSet.has(String(f.id).trim().toLowerCase())) continue;
-                  const prev = facMap.get(f.id);
-                  const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : -1;
-                  const incTs = f?.updatedAt ? new Date(f.updatedAt).getTime() : 0;
-                  if (!prev || incTs >= prevTs) facMap.set(f.id, f);
-                }
-                StorageService.saveHotelFacilities(Array.from(facMap.values()));
-              }
-              if (facUsageRes.success && Array.isArray(facUsageRes.usages)) {
-                const uMap = new Map(
-                  StorageService.getFacilityUsages()
-                    .filter((u) => u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()))
-                    .map((u) => [u.id, u])
-                );
-                for (const u of facUsageRes.usages) {
-                  if (!u || !u.id || deletedFacUsageSet.has(String(u.id).trim().toLowerCase())) continue;
-                  const prev = uMap.get(u.id);
-                  const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : -1;
-                  const incTs = u?.updatedAt ? new Date(u.updatedAt).getTime() : 0;
-                  if (!prev || incTs >= prevTs) uMap.set(u.id, u);
-                }
-                StorageService.saveFacilityUsages(Array.from(uMap.values()));
               }
             }
-            if ((pullRes.success || StorageService.getMenuItems().length > 0) && typeof window !== 'undefined') {
-              window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
-              window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
-              window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
-              window.dispatchEvent(new CustomEvent('brivu_data_refreshed_menu'));
-              window.dispatchEvent(new CustomEvent('brivu_data_restored'));
+            if (roomsRes.success && Array.isArray(roomsRes.rooms) && roomsRes.rooms.length > 0) {
+              StorageService.saveBusinessRooms(
+                roomsRes.rooms.filter((r: any) => r && r.id && !deletedRoomSet.has(String(r.id).trim().toLowerCase()))
+              );
             }
-          } catch (pullErr) {
-            console.warn('Background cloud restore note on login:', pullErr);
-          }
-
-          if (!latestTrial.isExpired || confirmedSubscribed) {
-            try {
-              const syncRes = await CloudflareService.syncUserProfile(cleanUser, StorageService.getProfile());
-              if (syncRes.success) {
-                const finalUser: BrivuUser = {
-                  ...cleanUser,
-                  syncedToCloudflare: true,
-                  cloudflareStoredAt: new Date().toISOString(),
-                };
-                StorageService.saveAuthUser(finalUser);
-                CloudflareService.syncAllToCloudflare().catch(() => {});
+            if (branchRes.success && Array.isArray(branchRes.branches) && branchRes.branches.length > 0) {
+              StorageService.saveBranches(branchRes.branches);
+            }
+            if (deptRes.success && Array.isArray(deptRes.departments) && deptRes.departments.length > 0) {
+              StorageService.saveDepartments(deptRes.departments);
+            }
+            if (workersRes.success && Array.isArray((workersRes as any).workers)) {
+              StorageService.saveWorkers((workersRes as any).workers);
+            }
+            if (ordersRes.success && Array.isArray((ordersRes as any).orders)) {
+              const delOrderSet = new Set(StorageService.getDeletedOrderIds().map((x) => String(x || '').trim().toLowerCase()));
+              StorageService.saveOrders(
+                (ordersRes as any).orders.filter((o: any) => o && o.id && !delOrderSet.has(String(o.id).trim().toLowerCase()))
+              );
+            }
+            if (facRes.success && Array.isArray(facRes.facilities)) {
+              const facMap = new Map(
+                StorageService.getHotelFacilities()
+                  .filter((f) => f && f.id && !deletedFacSet.has(String(f.id).trim().toLowerCase()))
+                  .map((f) => [f.id, f])
+              );
+              for (const f of facRes.facilities) {
+                if (!f || !f.id || deletedFacSet.has(String(f.id).trim().toLowerCase())) continue;
+                const prev = facMap.get(f.id);
+                const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : -1;
+                const incTs = f?.updatedAt ? new Date(f.updatedAt).getTime() : 0;
+                if (!prev || incTs >= prevTs) facMap.set(f.id, f);
               }
-            } catch {}
+              StorageService.saveHotelFacilities(Array.from(facMap.values()));
+            }
+            if (facUsageRes.success && Array.isArray(facUsageRes.usages)) {
+              const uMap = new Map(
+                StorageService.getFacilityUsages()
+                  .filter((u) => u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()))
+                  .map((u) => [u.id, u])
+              );
+              for (const u of facUsageRes.usages) {
+                if (!u || !u.id || deletedFacUsageSet.has(String(u.id).trim().toLowerCase())) continue;
+                const prev = uMap.get(u.id);
+                const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : -1;
+                const incTs = u?.updatedAt ? new Date(u.updatedAt).getTime() : 0;
+                if (!prev || incTs >= prevTs) uMap.set(u.id, u);
+              }
+              StorageService.saveFacilityUsages(Array.from(uMap.values()));
+            }
           }
-        })();
-      }, 50);
+          if ((pullRes.success || StorageService.getMenuItems().length > 0) && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+            window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+            window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+            window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+            window.dispatchEvent(new CustomEvent('brivu_receipts_changed'));
+            window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+            window.dispatchEvent(new CustomEvent('brivu_data_refreshed_menu'));
+            window.dispatchEvent(new CustomEvent('brivu_data_restored'));
+          }
+        } catch (pullErr) {
+          console.warn('Background cloud restore note on login:', pullErr);
+        }
+      };
+
+      if (isAssignedAdmin) {
+        await hydrateOwnerBackupAndLiveTables();
+      } else {
+        setTimeout(() => {
+          void (async () => {
+            const playCheck = await PlayBillingService.verifyAndSyncSubscriptionSilently(true).catch(() => ({
+              active: StorageService.isSubscribed(),
+              verifiedFromPlay: false,
+            }));
+            const syncSubRes = await CloudflareService.syncSubscriptionStatusToCloud({
+              playVerifiedNoPurchase: playCheck.verifiedFromPlay && !playCheck.active,
+            }).catch(() => null);
+
+            const latestTrial = StorageService.getTrialStatus();
+            const confirmedSubscribed = Boolean(
+              playCheck.active ||
+                latestTrial.subscribed ||
+                syncSubRes?.isSubscribed ||
+                syncSubRes?.trialInfo?.isSubscribed
+            );
+
+            const isGraceOver = Boolean(
+              !confirmedSubscribed &&
+                syncSubRes?.success === true &&
+                syncSubRes?.gracePeriodExpired === true
+            );
+
+            if (isGraceOver) {
+              await StorageService.purgeAllCloudData().catch(() => {});
+              return;
+            }
+
+            await hydrateOwnerBackupAndLiveTables();
+
+            if (!latestTrial.isExpired || confirmedSubscribed) {
+              try {
+                const syncRes = await CloudflareService.syncUserProfile(cleanUser, StorageService.getProfile());
+                if (syncRes.success) {
+                  const finalUser: BrivuUser = {
+                    ...cleanUser,
+                    syncedToCloudflare: true,
+                    cloudflareStoredAt: new Date().toISOString(),
+                  };
+                  StorageService.saveAuthUser(finalUser);
+                  CloudflareService.syncAllToCloudflare().catch(() => {});
+                }
+              } catch {}
+            }
+          })();
+        }, 50);
+      }
     }
 
     return cleanUser;
@@ -1005,13 +1107,16 @@ export const BrivuAuthService = {
           expiresAt: remote.expiresAt || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
           userEmail: mergedUser.email,
         });
-        if (mergedUser.isWorkerSession) {
+        if (mergedUser.isWorkerSession || mergedUser.isAssignedAdmin) {
           if (remote.worker && remote.worker.id) {
             StorageService.saveWorkers([remote.worker]);
           }
-          StorageService.applyOwnerSubscriptionForWorker(remote.ownerSubscription, remote.ownerTrialInfo);
+          if (remote.ownerSubscription || remote.ownerTrialInfo) {
+            StorageService.applyOwnerSubscriptionForWorker(remote.ownerSubscription, remote.ownerTrialInfo);
+          }
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('brivu_auth_changed', { detail: mergedUser }));
+            window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
             window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
           }
         }
@@ -1085,16 +1190,60 @@ export const BrivuAuthService = {
     };
   },
 
+  async switchWorkspace(businessEmail: string): Promise<BrivuSignInResult> {
+    const res = await CloudflareService.switchAdminWorkspace(businessEmail);
+    if (!res.success || !res.user || !res.sessionToken) {
+      return {
+        success: false,
+        message: res.message || 'Unable to switch workspace.',
+      };
+    }
+
+    const session: BrivuAuthSession = {
+      sessionToken: res.sessionToken,
+      sessionId: res.sessionId,
+      expiresAt: res.expiresAt || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
+      userEmail: res.user.email,
+    };
+
+    const user = await this.saveAndSyncUser(res.user, session, {
+      ownerSubscription: res.ownerSubscription,
+      ownerTrialInfo: res.ownerTrialInfo,
+      businessProfile: res.businessProfile,
+    });
+    return {
+      success: true,
+      user,
+      message: res.message || `Switched workspace to ${businessEmail}`,
+    };
+  },
+
   async syncUserData(): Promise<{ success: boolean; message: string }> {
     const user = this.getCurrentUser();
     if (!user) {
       return { success: false, message: 'No signed-in user to sync' };
     }
-    if (user.isWorkerSession) {
+    if (user.isWorkerSession && !user.isAssignedAdmin) {
       await this.hydrateWorkerWorkspace();
       return {
         success: true,
         message: 'Worker workspace & orders refreshed from server!',
+      };
+    }
+    if (user.isAssignedAdmin && user.businessOwnerEmail) {
+      const pullRes = await CloudflareService.pullFromCloudflare(user.businessOwnerEmail);
+      const dataRes = StorageService.canAdminAdd() || StorageService.canAdminEdit() || StorageService.canAdminDelete()
+        ? await CloudflareService.syncAllToCloudflare(undefined, { immediate: true })
+        : { success: true, message: 'Refreshed owner workspace records.' };
+      if (pullRes.success || dataRes.success) {
+        return {
+          success: true,
+          message: 'Admin workspace synced with business account!',
+        };
+      }
+      return {
+        success: false,
+        message: dataRes.message || pullRes.message || 'Cloud sync encountered an issue',
       };
     }
     if (!(await this.hasAuthAccess())) {

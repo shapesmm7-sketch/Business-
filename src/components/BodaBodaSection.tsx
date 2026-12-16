@@ -279,8 +279,13 @@ export const BodaBodaSection: React.FC<BodaBodaSectionProps> = ({
     showToast(editingBike ? 'Boda Boda updated' : 'Boda Boda added');
   };
 
+  const canDeleteBoda = StorageService.canAdminDelete();
+
   const handleConfirmDeleteBike = () => {
-    if (!pendingDeleteBike) return;
+    if (!pendingDeleteBike || !StorageService.canAdminDelete()) {
+      setPendingDeleteBike(null);
+      return;
+    }
     const deletedId = pendingDeleteBike.id;
     StorageService.deleteSectorRecord(deletedId);
     if (typeof window !== 'undefined') {
@@ -403,6 +408,10 @@ export const BodaBodaSection: React.FC<BodaBodaSectionProps> = ({
   };
 
   const handleDeleteLogEntry = (bike: SectorRecord, logId: string) => {
+    if (!StorageService.canAdminDelete()) {
+      showToast('Permission required to delete entries');
+      return;
+    }
     const existingLogs = Array.isArray(bike.bodaLogs) ? bike.bodaLogs : [];
     const updatedLogs = existingLogs.filter((entry) => entry.id !== logId);
     StorageService.saveSectorRecord({
@@ -504,14 +513,16 @@ export const BodaBodaSection: React.FC<BodaBodaSectionProps> = ({
                 Mark Resolved
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => handleDeleteLogEntry(bike, entry.id)}
-              className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-              title="Delete entry"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            {canDeleteBoda && (
+              <button
+                type="button"
+                onClick={() => handleDeleteLogEntry(bike, entry.id)}
+                className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                title="Delete entry"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -558,14 +569,16 @@ export const BodaBodaSection: React.FC<BodaBodaSectionProps> = ({
               <Edit3 className="w-3.5 h-3.5" />
               <span>Edit</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setPendingDeleteBike(bike)}
-              className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200/80 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-100 inline-flex items-center gap-1 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Delete</span>
-            </button>
+            {canDeleteBoda && (
+              <button
+                type="button"
+                onClick={() => setPendingDeleteBike(bike)}
+                className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200/80 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-100 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
+              </button>
+            )}
           </div>
         </div>
 

@@ -478,13 +478,80 @@ export interface StockPurchaseStoreSplit {
   baseUnits?: number;
 }
 
+export type PurchaseStatus = 'Completed' | 'Pending' | 'Shipping' | 'Cancelled';
+
+export interface PurchaseAllocationEntry {
+  id: string;
+  destinationType: 'stock' | 'store';
+  storeId?: string;
+  storeName?: string;
+  quantityInUnit: number;
+  baseUnits: number;
+  date: string; // YYYY-MM-DD
+  notes?: string;
+  createdAt: string;
+}
+
+export interface PurchaseAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  dataUrl: string;
+  uploadedAt: string;
+}
+
+export interface StockPurchaseItem {
+  id: string;
+  productId: string;
+  isNewProduct?: boolean;
+  productName: string;
+  itemId?: string;
+  barcode?: string;
+  category?: string;
+  description?: string;
+  color?: string;
+  sizes?: string[];
+  unitId?: string;
+  unitName: string;
+  quantityInUnit: number;
+  conversionToBase: number;
+  baseUnitsTotal: number;
+  unitCost: number;
+  sellingPrice?: number;
+  taxPercent?: number;
+  totalCost: number;
+  batchNumber?: string;
+  manufacturingDate?: string;
+  expiryDate?: string;
+  doesNotExpire?: boolean;
+  multiUnitEnabled?: boolean;
+  mainUnitName?: string;
+  baseUnit?: string;
+  unitConfigs?: ProductUnitConfig[];
+  allowNegativeStock?: boolean;
+  lowStockLevel?: number;
+  maxStockLevel?: number;
+  minRetailPrice?: number;
+  maxRetailPrice?: number;
+  minWholesalePrice?: number;
+  maxWholesalePrice?: number;
+  destinationType: 'stock' | 'store' | 'split' | 'unallocated';
+  allocatedToStockInUnit: number;
+  allocatedToStores: StockPurchaseStoreSplit[];
+  allocatedQuantityInUnit: number;
+  unallocatedQuantityInUnit: number;
+  allocationHistory?: PurchaseAllocationEntry[];
+}
+
 export interface StockPurchase {
   id: string;
+  referenceNumber?: string;
   productId: string;
   productName: string;
   supplierId?: string;
   supplierName?: string;
-  destinationType?: 'stock' | 'store' | 'split';
+  destinationType?: 'stock' | 'store' | 'split' | 'unallocated' | 'mixed';
   storeId?: string;
   storeName?: string;
   stockQuantityInUnit?: number;
@@ -500,8 +567,15 @@ export interface StockPurchase {
   manufacturingDate?: string;
   expiryDate?: string;
   date: string; // YYYY-MM-DD
+  status?: PurchaseStatus;
+  paymentMethod?: PaymentMethod;
+  amountPaid?: number;
+  balanceDue?: number;
+  items?: StockPurchaseItem[];
+  attachments?: PurchaseAttachment[];
   notes?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export type StockMovementType =
@@ -2060,6 +2134,17 @@ export interface BrivuUser {
   syncedToCloudflare?: boolean;
   cloudflareStoredAt?: string;
   isWorkerSession?: boolean;
+  isAssignedAdmin?: boolean;
+  adminMember?: BusinessAdminMember;
+  adminRole?: AdminRole;
+  adminPermissions?: AdminCrudPermissions;
+  availableAdminWorkspaces?: Array<{
+    businessEmail: string;
+    businessName?: string;
+    adminName?: string;
+    adminRoleName?: string;
+    permissions?: AdminCrudPermissions;
+  }>;
   workerId?: string;
   businessOwnerEmail?: string;
   workerRole?: string;
@@ -2081,6 +2166,7 @@ export interface BrivuAuthSession {
   userEmail: string;
   sessionId?: string;
   isWorkerSession?: boolean;
+  isAssignedAdmin?: boolean;
   workerId?: string;
   businessOwnerEmail?: string;
 }
@@ -2297,6 +2383,8 @@ export interface BusinessAdminMember {
   customPermissions?: AdminCrudPermissions;
   branchId?: string;
   branchName?: string;
+  hasPinConfigured?: boolean;
+  passwordConfigured?: boolean;
   isActive: boolean;
   notes?: string;
   assignedBy?: string;

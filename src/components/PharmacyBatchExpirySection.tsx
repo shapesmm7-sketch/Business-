@@ -580,18 +580,21 @@ export const PharmacyBatchExpirySection: React.FC<PharmacyBatchExpirySectionProp
                   >
                     Link to Stock
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      StorageService.deleteSectorRecord(rec.id);
-                      onRecordsChanged();
-                      showToast('Legacy record removed.');
-                    }}
-                    className="p-1 text-slate-400 hover:text-rose-500"
-                    title="Dismiss record"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {StorageService.canAdminDelete() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!StorageService.canAdminDelete()) return;
+                        StorageService.deleteSectorRecord(rec.id);
+                        onRecordsChanged();
+                        showToast('Legacy record removed.');
+                      }}
+                      className="p-1 text-slate-400 hover:text-rose-500"
+                      title="Dismiss record"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

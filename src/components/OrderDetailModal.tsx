@@ -226,12 +226,14 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     (isAdminActor || canDo('cancelOrders'));
 
   const canDeleteOrder =
-    isAdminActor ||
-    (!lockedByPreparing &&
-      order.status !== 'Completed' &&
-      order.status !== 'Checked Out' &&
-      !order.salesRecorded &&
-      canDo('deleteOrders'));
+    !activeOperator && actorCtx.isAssignedAdmin
+      ? StorageService.canAdminDelete()
+      : isAdminActor ||
+        (!lockedByPreparing &&
+          order.status !== 'Completed' &&
+          order.status !== 'Checked Out' &&
+          !order.salesRecorded &&
+          canDo('deleteOrders'));
 
   const canForward =
     !['Completed', 'Cancelled', 'Checked Out'].includes(order.status) && canDo('forwardOrders');

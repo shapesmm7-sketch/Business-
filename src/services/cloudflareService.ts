@@ -25,6 +25,7 @@ import {
   BrivuAuthConfig,
   BrivuActiveSessionInfo,
   WorkerAllowedPages,
+  BusinessAdminMember,
 } from '../types';
 import { StorageService } from './storage';
 import { optimizeImageForR2 } from '../utils/imageCompressor';
@@ -233,8 +234,11 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
     stockMovements: syncInventoryDetails ? (data.stockMovements || []) : [],
     shoppingListItems: syncInventoryDetails ? (data.shoppingListItems || []) : [],
     shoppingCategories: syncInventoryDetails ? (data.shoppingCategories || []) : [],
+    shoppingFolders: syncInventoryDetails ? ((data as any).shoppingFolders || []) : [],
     productCategories: syncInventoryDetails ? (data.productCategories || []) : [],
     customers: syncInventoryDetails ? stripPeoplePhotosForCloudSync(data.customers || []) : [],
+    customerPayments: syncInventoryDetails ? ((data as any).customerPayments || []) : [],
+    priceOverrides: syncInventoryDetails ? ((data as any).priceOverrides || []) : [],
     agents: syncInventoryDetails ? stripPeoplePhotosForCloudSync(data.agents || []) : [],
     agentLedger: syncInventoryDetails ? ((data as any).agentLedger || []) : [],
     workers: syncInventoryDetails ? stripPeoplePhotosForCloudSync(data.workers || []) : [],
@@ -264,6 +268,22 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
     deletedFacilityIds: Array.isArray((data as any).deletedFacilityIds) ? (data as any).deletedFacilityIds : [],
     facilityUsages: syncInventoryDetails ? (data.facilityUsages || []) : [],
     deletedFacilityUsageIds: Array.isArray((data as any).deletedFacilityUsageIds) ? (data as any).deletedFacilityUsageIds : [],
+    businessStores: syncInventoryDetails ? ((data as any).businessStores || []) : [],
+    stockTransfers: syncInventoryDetails ? ((data as any).stockTransfers || []) : [],
+    returnedItems: syncInventoryDetails ? ((data as any).returnedItems || []) : [],
+    cashRegisterSessions: syncInventoryDetails ? ((data as any).cashRegisterSessions || []) : [],
+    salesLeads: syncInventoryDetails ? ((data as any).salesLeads || []) : [],
+    moneyTransactions: syncInventoryDetails ? ((data as any).moneyTransactions || []) : [],
+    financialYears: syncInventoryDetails ? ((data as any).financialYears || []) : [],
+    activityLogs: syncInventoryDetails ? ((data as any).activityLogs || []).slice(0, 500) : [],
+
+    adminMembers: Array.isArray((data as any).adminMembers)
+      ? (data as any).adminMembers.map((m: any) => {
+          if (!m || typeof m !== 'object') return m;
+          const { pin: _p, password: _pw, pinHash: _ph, passwordHash: _pwh, ...restMember } = m;
+          return restMember;
+        })
+      : [],
     // Keep QR Code hosted pages, websites, socials, events, and QR gallery/menu photos synced as-is
     qrHostedPages: (data.qrHostedPages || []).map((page) => ({
       ...page,
@@ -419,7 +439,11 @@ export const CloudflareService = {
 
   getStorageOwnerEmail(): string {
     const authUser = StorageService.getAuthUser();
-    if (authUser?.isWorkerSession && authUser.businessOwnerEmail && authUser.businessOwnerEmail.includes('@')) {
+    if (
+      (authUser?.isWorkerSession || authUser?.isAssignedAdmin) &&
+      authUser.businessOwnerEmail &&
+      authUser.businessOwnerEmail.includes('@')
+    ) {
       return authUser.businessOwnerEmail.toLowerCase().trim();
     }
     return this.getUserEmail();
@@ -823,7 +847,8 @@ export const CloudflareService = {
     customBackup?: AppBackupData,
     options?: { immediate?: boolean }
   ): Promise<CloudflareSyncResponse> {
-    if (StorageService.getAuthUser()?.isWorkerSession) {
+    const authUser = StorageService.getAuthUser();
+    if (authUser?.isWorkerSession && !authUser?.isAssignedAdmin) {
       if (!StorageService.getAuthSession()?.sessionToken) {
         return { success: false, message: 'Worker session not authenticated.' };
       }
@@ -892,7 +917,14 @@ export const CloudflareService = {
       };
     }
 
-    const userEmail = this.getUserEmail();
+    if (authUser?.isAssignedAdmin && !StorageService.canAdminAdd() && !StorageService.canAdminEdit() && !StorageService.canAdminDelete()) {
+      return {
+        success: false,
+        message: 'Your admin role is view-only and cannot modify cloud workspace data.',
+      };
+    }
+
+    const userEmail = this.getStorageOwnerEmail();
     if (!userEmail) {
       return {
         success: false,
@@ -947,7 +979,7 @@ export const CloudflareService = {
     }
 
     const run = async (): Promise<CloudflareSyncResponse> => {
-      const userEmail = this.getUserEmail();
+      const userEmail = this.getStorageOwnerEmail();
       const config = this.getConfig();
       if (!userEmail || !this.isConfigured()) {
         return { success: false, message: 'Cloudflare sync skipped' };
@@ -1056,7 +1088,8 @@ export const CloudflareService = {
    */
   async saveReceipt(receipt: Receipt): Promise<{ success: boolean; message: string }> {
     const res = await this.saveSingleReceipt(receipt);
-    if (!StorageService.getAuthUser()?.isWorkerSession && this.shouldAutoSyncData()) {
+    const authUser = StorageService.getAuthUser();
+    if ((!authUser?.isWorkerSession || authUser?.isAssignedAdmin) && this.shouldAutoSyncData()) {
       this.syncAllToCloudflare().catch(() => {});
     }
     return res;
@@ -1071,7 +1104,8 @@ export const CloudflareService = {
     if (!this.isConfigured() || !ownerEmail) {
       return { success: true };
     }
-    if (!StorageService.getAuthUser()?.isWorkerSession && this.shouldAutoSyncData()) {
+    const authUser = StorageService.getAuthUser();
+    if ((!authUser?.isWorkerSession || authUser?.isAssignedAdmin) && this.shouldAutoSyncData()) {
       this.syncAllToCloudflare().catch(() => {});
     }
     try {
@@ -1121,7 +1155,8 @@ export const CloudflareService = {
     count?: number;
     data?: AppBackupData;
   }> {
-    if (StorageService.getAuthUser()?.isWorkerSession) {
+    const authUser = StorageService.getAuthUser();
+    if (authUser?.isWorkerSession && !authUser?.isAssignedAdmin) {
       return {
         success: true,
         message: 'Worker Mode syncs live workspace orders, menu, rooms, and departments.',
@@ -1136,7 +1171,7 @@ export const CloudflareService = {
       };
     }
 
-    const email = (emailOverride || this.getUserEmail() || '').toLowerCase().trim();
+    const email = (emailOverride || this.getStorageOwnerEmail() || '').toLowerCase().trim();
     if (!email) {
       return {
         success: false,
@@ -1240,8 +1275,11 @@ export const CloudflareService = {
         stockMovements: syncInventoryDetails ? rawBackupData.stockMovements : undefined,
         shoppingListItems: syncInventoryDetails ? rawBackupData.shoppingListItems : (undefined as any),
         shoppingCategories: syncInventoryDetails ? rawBackupData.shoppingCategories : undefined,
+        shoppingFolders: syncInventoryDetails ? (rawBackupData as any).shoppingFolders : undefined,
         productCategories: syncInventoryDetails ? rawBackupData.productCategories : undefined,
         customers: syncInventoryDetails ? stripPeoplePhotosForCloudSync(rawBackupData.customers || []) : undefined,
+        customerPayments: syncInventoryDetails ? (rawBackupData as any).customerPayments : undefined,
+        priceOverrides: syncInventoryDetails ? (rawBackupData as any).priceOverrides : undefined,
         agents: syncInventoryDetails ? stripPeoplePhotosForCloudSync(rawBackupData.agents || []) : undefined,
         agentLedger: syncInventoryDetails ? (rawBackupData as any).agentLedger : undefined,
         workers: syncInventoryDetails ? stripPeoplePhotosForCloudSync(rawBackupData.workers || []) : undefined,
@@ -1271,6 +1309,16 @@ export const CloudflareService = {
         deletedFacilityIds: Array.isArray((rawBackupData as any).deletedFacilityIds) ? (rawBackupData as any).deletedFacilityIds : undefined,
         facilityUsages: syncInventoryDetails ? rawBackupData.facilityUsages : undefined,
         deletedFacilityUsageIds: Array.isArray((rawBackupData as any).deletedFacilityUsageIds) ? (rawBackupData as any).deletedFacilityUsageIds : undefined,
+        businessStores: syncInventoryDetails ? (rawBackupData as any).businessStores : undefined,
+        stockTransfers: syncInventoryDetails ? (rawBackupData as any).stockTransfers : undefined,
+        returnedItems: syncInventoryDetails ? (rawBackupData as any).returnedItems : undefined,
+        cashRegisterSessions: syncInventoryDetails ? (rawBackupData as any).cashRegisterSessions : undefined,
+        salesLeads: syncInventoryDetails ? (rawBackupData as any).salesLeads : undefined,
+        moneyTransactions: syncInventoryDetails ? (rawBackupData as any).moneyTransactions : undefined,
+        financialYears: syncInventoryDetails ? (rawBackupData as any).financialYears : undefined,
+        activityLogs: syncInventoryDetails ? (rawBackupData as any).activityLogs : undefined,
+        adminRoles: Array.isArray((rawBackupData as any).adminRoles) ? (rawBackupData as any).adminRoles : undefined,
+        adminMembers: Array.isArray((rawBackupData as any).adminMembers) ? (rawBackupData as any).adminMembers : undefined,
         qrHostedPages: blockExpiredQrRestore ? undefined : rawBackupData.qrHostedPages,
         websitesQrItems: blockExpiredQrRestore ? undefined : rawBackupData.websitesQrItems,
         socialsQrItems: blockExpiredQrRestore ? undefined : rawBackupData.socialsQrItems,
@@ -1283,6 +1331,11 @@ export const CloudflareService = {
 
       const importResult = StorageService.importBackup(qrOnlyBackup, false);
       if (importResult.success) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+          window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+          window.dispatchEvent(new CustomEvent('brivu_receipts_changed'));
+        }
         // Recover QR gallery photos from Cloud storage only when no business QR page exists in the cloud backup
         const incomingBizPages = Array.isArray(qrOnlyBackup.qrHostedPages)
           ? qrOnlyBackup.qrHostedPages.filter(
@@ -1448,7 +1501,7 @@ export const CloudflareService = {
     emailOverride?: string,
     forceMergeMissing = false
   ): Promise<{ recoveredCount: number; updated: boolean }> {
-    const email = (emailOverride || this.getUserEmail() || '').toLowerCase().trim();
+    const email = (emailOverride || this.getStorageOwnerEmail() || '').toLowerCase().trim();
     if (!email || !this.isConfigured()) {
       return { recoveredCount: 0, updated: false };
     }
@@ -1870,10 +1923,10 @@ export const CloudflareService = {
       return { success: false, message: 'Cloudflare Worker is not configured' };
     }
 
-    const authEmail = StorageService.getAuthenticatedEmail();
+    const ownerEmail = this.getStorageOwnerEmail();
     const userEmail = (
-      authEmail && authEmail.includes('@')
-        ? authEmail
+      ownerEmail && ownerEmail.includes('@')
+        ? ownerEmail
         : (emailOverride || page?.userEmail || page?.email || '')
     ).toLowerCase().trim();
 
@@ -1932,10 +1985,10 @@ export const CloudflareService = {
     }
 
     try {
-      const authEmail = StorageService.getAuthenticatedEmail();
+      const ownerEmail = this.getStorageOwnerEmail();
       const userEmail = (
-        authEmail && authEmail.includes('@')
-          ? authEmail
+        ownerEmail && ownerEmail.includes('@')
+          ? ownerEmail
           : (emailOverride || page?.userEmail || page?.email || '')
       ).toLowerCase().trim();
 
@@ -2287,6 +2340,9 @@ export const CloudflareService = {
   async authenticateWithGoogleIdToken(idToken: string): Promise<{
     success: boolean;
     user?: BrivuUser;
+    ownerSubscription?: any;
+    ownerTrialInfo?: any;
+    businessProfile?: any;
     sessionToken?: string;
     sessionId?: string;
     expiresAt?: number;
@@ -2321,6 +2377,9 @@ export const CloudflareService = {
         return {
           success: true,
           user: parsed.data.user as BrivuUser,
+          ownerSubscription: parsed.data.ownerSubscription,
+          ownerTrialInfo: parsed.data.ownerTrialInfo,
+          businessProfile: parsed.data.businessProfile,
           sessionToken: String(parsed.data.sessionToken),
           sessionId: parsed.data.sessionId ? String(parsed.data.sessionId) : undefined,
           expiresAt: Number(parsed.data.expiresAt) || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
@@ -2352,6 +2411,9 @@ export const CloudflareService = {
   ): Promise<{
     success: boolean;
     user?: BrivuUser;
+    ownerSubscription?: any;
+    ownerTrialInfo?: any;
+    businessProfile?: any;
     sessionToken?: string;
     sessionId?: string;
     expiresAt?: number;
@@ -2388,6 +2450,9 @@ export const CloudflareService = {
         return {
           success: true,
           user: parsed.data.user as BrivuUser,
+          ownerSubscription: parsed.data.ownerSubscription,
+          ownerTrialInfo: parsed.data.ownerTrialInfo,
+          businessProfile: parsed.data.businessProfile,
           sessionToken: String(parsed.data.sessionToken),
           sessionId: parsed.data.sessionId ? String(parsed.data.sessionId) : undefined,
           expiresAt: Number(parsed.data.expiresAt) || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
@@ -2972,6 +3037,91 @@ export const CloudflareService = {
         return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
       }
       return { success: true };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async saveAdminMemberToD1(
+    member: Partial<BusinessAdminMember> & { name: string; email: string },
+    credentials?: { password?: string; pin?: string }
+  ): Promise<{ success: boolean; member?: BusinessAdminMember; message?: string }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/management/admins`, {
+        method: 'POST',
+        headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          member,
+          ...(credentials?.password ? { password: credentials.password } : {}),
+          ...(credentials?.pin ? { pin: credentials.pin } : {}),
+        }),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true, member: parsed.data.member as BusinessAdminMember };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async deleteAdminMemberFromD1(memberId: string): Promise<{ success: boolean; message?: string }> {
+    if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/management/admins/${encodeURIComponent(memberId)}`, {
+        method: 'DELETE',
+        headers: this.getAuthHeaders(),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network unavailable' };
+    }
+  },
+
+  async switchAdminWorkspace(businessEmail: string): Promise<{
+    success: boolean;
+    user?: BrivuUser;
+    ownerSubscription?: any;
+    ownerTrialInfo?: any;
+    businessProfile?: any;
+    sessionToken?: string;
+    sessionId?: string;
+    expiresAt?: number;
+    message?: string;
+  }> {
+    if (!StorageService.getAuthSession()?.sessionToken) {
+      return { success: false, message: 'Sign in first to switch business workspaces.' };
+    }
+    try {
+      const res = await fetch(`${this.getHospitalityBaseUrl()}/api/auth/switch-workspace`, {
+        method: 'POST',
+        headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ businessEmail }),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      if (!res.ok || !parsed.data?.ok || !parsed.data?.user || !parsed.data?.sessionToken) {
+        emitSessionExpiredIfUnauthorized(res.status, parsed.data);
+        return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };
+      }
+      return {
+        success: true,
+        user: parsed.data.user as BrivuUser,
+        ownerSubscription: parsed.data.ownerSubscription,
+        ownerTrialInfo: parsed.data.ownerTrialInfo,
+        businessProfile: parsed.data.businessProfile,
+        sessionToken: String(parsed.data.sessionToken),
+        sessionId: parsed.data.sessionId ? String(parsed.data.sessionId) : undefined,
+        expiresAt: Number(parsed.data.expiresAt) || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
+        message: parsed.data.message,
+      };
     } catch (err: any) {
       return { success: false, message: err?.message || 'Network unavailable' };
     }

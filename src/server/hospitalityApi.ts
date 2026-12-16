@@ -1,4 +1,7 @@
 import {
+  AdminCrudPermissions,
+  AdminRole,
+  BusinessAdminMember,
   BusinessBranch,
   BusinessDepartment,
   BusinessOrder,
@@ -101,6 +104,10 @@ export interface ActorContext {
   sessionId: string;
   ownerEmail: string;
   isOwner: boolean;
+  isAssignedAdmin?: boolean;
+  adminMember?: BusinessAdminMember;
+  adminRole?: AdminRole;
+  adminPermissions?: AdminCrudPermissions;
   actorId: string;
   actorName: string;
   actorRole: string;
@@ -346,6 +353,31 @@ export async function ensureHospitalityD1Tables(db: any, executeD1Batch: Hospita
         `),
         db.prepare(`CREATE INDEX IF NOT EXISTS idx_facility_usages_user_date ON facility_usages(user_email, usage_date)`),
         db.prepare(`CREATE INDEX IF NOT EXISTS idx_facility_usages_fac ON facility_usages(user_email, facility_id)`),
+        db.prepare(`
+          CREATE TABLE IF NOT EXISTS admin_members (
+            id TEXT PRIMARY KEY,
+            user_email TEXT NOT NULL,
+            email TEXT NOT NULL,
+            name TEXT,
+            source TEXT DEFAULT 'email',
+            staff_worker_id TEXT,
+            admin_role_id TEXT,
+            admin_role_name TEXT,
+            custom_permissions_json TEXT,
+            branch_id TEXT,
+            branch_name TEXT,
+            password_hash TEXT,
+            password_salt TEXT,
+            pin_hash TEXT,
+            pin_salt TEXT,
+            is_active INTEGER DEFAULT 1,
+            admin_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_admin_members_owner ON admin_members(user_email)`),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_admin_members_email ON admin_members(email)`),
       ];
 
       await executeD1Batch(db, statements, 25);
@@ -355,6 +387,8 @@ export async function ensureHospitalityD1Tables(db: any, executeD1Batch: Hospita
         `ALTER TABLE brivu_sessions ADD COLUMN business_owner_email TEXT`,
         `ALTER TABLE brivu_sessions ADD COLUMN branch_id TEXT`,
         `ALTER TABLE brivu_sessions ADD COLUMN is_worker_session INTEGER DEFAULT 0`,
+        `ALTER TABLE brivu_sessions ADD COLUMN is_assigned_admin INTEGER DEFAULT 0`,
+        `ALTER TABLE brivu_sessions ADD COLUMN admin_member_id TEXT`,
         `ALTER TABLE staff_directory ADD COLUMN password_hash TEXT`,
         `ALTER TABLE staff_directory ADD COLUMN password_salt TEXT`,
         `ALTER TABLE staff_directory ADD COLUMN pin_hash TEXT`,
@@ -900,8 +934,204 @@ async function syncHotelOrderIntoOwnerBackup(
   } catch {}
 }
 
+export function buildAdminOrderPermissions(perms: AdminCrudPermissions): StaffOrderPermissions {
+  const canView = Boolean(perms.view);
+  const canAdd = Boolean(perms.add);
+  const canEdit = Boolean(perms.edit);
+  const canAddOrEdit = canAdd || canEdit;
+  const canDel = Boolean(perms.delete);
+  return {
+    createOrders: canAddOrEdit,
+    viewOrders: canView,
+    viewAllOrders: canView,
+    acceptOrders: canAddOrEdit,
+    updateOrderStatus: canAddOrEdit,
+    recordPayments: canAddOrEdit,
+    completePayments: canAddOrEdit,
+    confirmPaymentVerification: canEdit,
+    overridePrices: canEdit,
+    cancelOrders: canAddOrEdit,
+    printTicketsAndReceipts: canView,
+    deleteOrders: canDel,
+    createReceipts: canAdd,
+    editReceipts: canEdit,
+    deleteReceipts: canDel,
+    createSales: canAdd,
+    editSales: canEdit,
+    deleteSales: canDel,
+    manageStock: canAddOrEdit,
+    deleteStock: canDel,
+    manageMenus: canAddOrEdit,
+    manageRooms: canAddOrEdit,
+    manageDepartments: canAddOrEdit,
+    manageWorkers: canAddOrEdit,
+    manageCustomers: canAddOrEdit,
+    deleteGuests: canDel,
+    viewReports: canView,
+    manageExpenses: canAddOrEdit,
+    deleteExpenses: canDel,
+    manageDebts: canAddOrEdit,
+    deleteDebts: canDel,
+    manageShoppingList: canAddOrEdit,
+    deleteShoppingList: canDel,
+    viewFacilities: canView,
+    recordFacilityUsage: canAddOrEdit,
+    manageFacilities: canAddOrEdit,
+    editFacilityPayments: canEdit,
+    deleteFacilities: canDel,
+    manageSectorRecords: canAddOrEdit,
+    deleteSectorRecords: canDel,
+    deleteStaff: canDel,
+  };
+}
+
+export function buildAdminAllowedPages(perms: AdminCrudPermissions): WorkerAllowedPages {
+  if (!perms.view) {
+    return { ...DEFAULT_WORKER_ALLOWED_PAGES, orders: false, receipts: false };
+  }
+  return { ...FULL_OWNER_ALLOWED_PAGES };
+}
+
+export function buildAdminQrPermissions(perms: AdminCrudPermissions): StaffQrPermissions {
+  return {
+    viewQrSection: Boolean(perms.view),
+    uploadQrPhotosAndItems: Boolean(perms.add),
+    editQrPhotosAndItems: Boolean(perms.edit),
+    deleteQrPhotosAndItems: Boolean(perms.delete),
+  };
+}
+
+export function parseAdminMemberRow(row: any): BusinessAdminMember {
+  const embedded = safeParseJson<Partial<BusinessAdminMember>>(row?.admin_json, {});
+  const customPerms = safeParseJson<AdminCrudPermissions | undefined>(row?.custom_permissions_json, embedded.customPermissions);
+  const isActive =
+    row?.is_active !== undefined && row?.is_active !== null
+      ? Number(row.is_active) !== 0
+      : embedded.isActive !== false;
+  return {
+    ...embedded,
+    id: String(row?.id || embedded.id || ''),
+    name: String(row?.name || embedded.name || 'Admin'),
+    email: String(row?.email || embedded.email || '').toLowerCase().trim(),
+    source: (row?.source === 'staff' || embedded.source === 'staff') ? 'staff' : 'email',
+    staffWorkerId: row?.staff_worker_id || embedded.staffWorkerId || undefined,
+    staffRoleSnapshot: embedded.staffRoleSnapshot || undefined,
+    adminRoleId: String(row?.admin_role_id || embedded.adminRoleId || ''),
+    adminRoleName: String(row?.admin_role_name || embedded.adminRoleName || 'Admin'),
+    customPermissions: customPerms
+      ? {
+          view: Boolean(customPerms.view),
+          add: Boolean(customPerms.add),
+          edit: Boolean(customPerms.edit),
+          delete: Boolean(customPerms.delete),
+        }
+      : undefined,
+    branchId: row?.branch_id || embedded.branchId || undefined,
+    branchName: row?.branch_name || embedded.branchName || undefined,
+    hasPinConfigured: Boolean(row?.pin_hash || embedded.hasPinConfigured),
+    passwordConfigured: Boolean(row?.password_hash || embedded.passwordConfigured),
+    isActive,
+    notes: embedded.notes || undefined,
+    assignedBy: embedded.assignedBy || undefined,
+    createdAt: String(row?.created_at || embedded.createdAt || new Date().toISOString()),
+    updatedAt: String(row?.updated_at || embedded.updatedAt || new Date().toISOString()),
+  };
+}
+
+export async function resolveAdminAssignmentForOwner(
+  db: any,
+  ownerEmail: string,
+  actorEmail: string,
+  staffWorkerId?: string
+): Promise<{
+  found: boolean;
+  deactivated?: boolean;
+  member?: BusinessAdminMember;
+  role?: AdminRole;
+  permissions?: AdminCrudPermissions;
+}> {
+  const cleanOwner = String(ownerEmail || '').toLowerCase().trim();
+  const cleanActor = String(actorEmail || '').toLowerCase().trim();
+  if (!db || !cleanOwner || (!cleanActor && !staffWorkerId)) return { found: false };
+
+  let matchedMember: BusinessAdminMember | null = null;
+  const rowsRes: any = await db
+    .prepare('SELECT * FROM admin_members WHERE LOWER(user_email) = ? ORDER BY updated_at DESC')
+    .bind(cleanOwner)
+    .all()
+    .catch(() => ({ results: [] }));
+  const parsedRows = (rowsRes?.results || []).map((r: any) => parseAdminMemberRow(r));
+  matchedMember =
+    parsedRows.find(
+      (m: BusinessAdminMember) =>
+        (staffWorkerId && m.staffWorkerId === staffWorkerId) ||
+        (cleanActor && m.email === cleanActor)
+    ) || null;
+
+  const backupRow: any = await db
+    .prepare('SELECT backup_data FROM backups WHERE id = ? OR LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+    .bind(`user_${cleanOwner}`, cleanOwner)
+    .first()
+    .catch(() => null);
+  const backup = safeParseJson<Record<string, any>>(backupRow?.backup_data, {});
+  const backupRoles = Array.isArray(backup.adminRoles) ? (backup.adminRoles as AdminRole[]) : [];
+  const backupMembers = Array.isArray(backup.adminMembers) ? (backup.adminMembers as BusinessAdminMember[]) : [];
+
+  if (!matchedMember) {
+    matchedMember =
+      backupMembers.find(
+        (m) =>
+          m &&
+          ((staffWorkerId && m.staffWorkerId === staffWorkerId) ||
+            (cleanActor && String(m.email || '').toLowerCase().trim() === cleanActor))
+      ) || null;
+  }
+
+  if (!matchedMember) return { found: false };
+  if (matchedMember.isActive === false) {
+    return { found: true, deactivated: true, member: matchedMember };
+  }
+
+  const matchedRole = backupRoles.find((r) => r && r.id === matchedMember!.adminRoleId);
+  const rawPerms = matchedMember.customPermissions || matchedRole?.permissions;
+  const permissions: AdminCrudPermissions = rawPerms
+    ? {
+        view: Boolean(rawPerms.view),
+        add: Boolean(rawPerms.add),
+        edit: Boolean(rawPerms.edit),
+        delete: Boolean(rawPerms.delete),
+      }
+    : { view: true, add: false, edit: false, delete: false };
+
+  return {
+    found: true,
+    deactivated: false,
+    member: matchedMember,
+    role: matchedRole,
+    permissions,
+  };
+}
+
 export function hasActorPerm(actor: ActorContext, key: OrderPermissionKey): boolean {
   if (actor.isOwner) return true;
+  if (actor.isAssignedAdmin && actor.adminPermissions) {
+    const deleteKeys = new Set<OrderPermissionKey>([
+      'deleteOrders',
+      'deleteReceipts',
+      'deleteSales',
+      'deleteStock',
+      'deleteGuests',
+      'deleteExpenses',
+      'deleteDebts',
+      'deleteShoppingList',
+      'deleteFacilities',
+      'deleteSectorRecords',
+      'deleteStaff',
+    ]);
+    if (deleteKeys.has(key)) {
+      return Boolean(actor.adminPermissions.delete);
+    }
+  }
   if (key === 'viewOrders') {
     return Boolean(actor.permissions.viewOrders || actor.permissions.viewAllOrders);
   }
@@ -910,6 +1140,13 @@ export function hasActorPerm(actor: ActorContext, key: OrderPermissionKey): bool
 
 export function hasActorGuestPerm(actor: ActorContext, key: GuestPermissionKey): boolean {
   if (actor.isOwner) return true;
+  if (actor.isAssignedAdmin && actor.adminPermissions) {
+    if (key === 'viewGuestRecords') return Boolean(actor.adminPermissions.view);
+    if (key === 'registerGuests' || key === 'manageAmenities' || key === 'manageRequests') {
+      return Boolean(actor.adminPermissions.add || actor.adminPermissions.edit);
+    }
+    return Boolean(actor.adminPermissions.edit || actor.adminPermissions.add);
+  }
   if (!actor.worker?.guestPermissions) return true;
   return Boolean(actor.worker.guestPermissions[key]);
 }
@@ -994,7 +1231,7 @@ export async function resolveActorContext(
   const tokenHash = await deps.sha256Hex(rawToken);
   const sess: any = await db
     .prepare(
-      `SELECT id, user_id, user_email, worker_id, business_owner_email, branch_id, is_worker_session, created_at, expires_at, last_seen_at, revoked_at
+      `SELECT id, user_id, user_email, worker_id, business_owner_email, branch_id, is_worker_session, is_assigned_admin, admin_member_id, created_at, expires_at, last_seen_at, revoked_at
        FROM brivu_sessions WHERE token_hash = ? LIMIT 1`
     )
     .bind(tokenHash)
@@ -1008,10 +1245,16 @@ export async function resolveActorContext(
   const nowMs = Date.now();
   const createdAt = Number(sess.created_at) || nowMs;
   const expiresAt = Number(sess.expires_at) || 0;
+  const sessionUserEmail = String(sess.user_email || sess.user_id || '').toLowerCase().trim();
+  const sessionOwnerEmail = String(sess.business_owner_email || '').toLowerCase().trim();
   const isWorkerSession = Number(sess.is_worker_session) === 1 || Boolean(sess.worker_id);
+  const isAssignedAdminSession =
+    Number(sess.is_assigned_admin) === 1 ||
+    Boolean(sess.admin_member_id) ||
+    Boolean(sessionOwnerEmail && sessionOwnerEmail.includes('@') && sessionOwnerEmail !== sessionUserEmail);
 
   if (isWorkerSession) {
-    const ownerEmail = String(sess.business_owner_email || '').toLowerCase().trim();
+    const ownerEmail = sessionOwnerEmail;
     const workerId = String(sess.worker_id || '').trim();
     if (!ownerEmail || !workerId) {
       return { ok: false, status: 401, expired: true, error: 'Invalid worker session context.' };
@@ -1042,12 +1285,44 @@ export async function resolveActorContext(
       return { ok: false, status: 401, expired: true, error: 'Session expired. Please sign in again.' };
     }
 
+    const adminRes = await resolveAdminAssignmentForOwner(db, ownerEmail, sessionUserEmail, worker.id);
+    if (isAssignedAdminSession && (!adminRes.found || adminRes.deactivated)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Your admin access has been deactivated or removed by the business owner.',
+      };
+    }
+
     const touch = db
       .prepare('UPDATE brivu_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?')
       .bind(nowMs, Math.min(nowMs + deps.sessionInactivityMs, createdAt + deps.sessionMaxAgeMs), sess.id)
       .run()
       .catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(touch);
+
+    if (adminRes.found && !adminRes.deactivated && adminRes.permissions) {
+      return {
+        ok: true,
+        sessionId: String(sess.id),
+        ownerEmail,
+        isOwner: false,
+        isAssignedAdmin: true,
+        adminMember: adminRes.member,
+        adminRole: adminRes.role,
+        adminPermissions: adminRes.permissions,
+        actorId: worker.id,
+        actorName: worker.name,
+        actorRole: adminRes.member?.adminRoleName || worker.role || 'Admin',
+        branchId: adminRes.member?.branchId || 'all',
+        branchName: adminRes.member?.branchName || worker.branchName,
+        departmentIds: Array.isArray(worker.departmentIds) ? worker.departmentIds : [],
+        permissions: buildAdminOrderPermissions(adminRes.permissions),
+        allowedPages: buildAdminAllowedPages(adminRes.permissions),
+        qrPermissions: buildAdminQrPermissions(adminRes.permissions),
+        worker,
+      };
+    }
 
     return {
       ok: true,
@@ -1071,6 +1346,43 @@ export async function resolveActorContext(
     return { ok: false, status: 401, expired: true, error: 'Session expired. Please sign in again.' };
   }
 
+  if (isAssignedAdminSession && sessionOwnerEmail) {
+    const adminRes = await resolveAdminAssignmentForOwner(db, sessionOwnerEmail, sessionUserEmail);
+    if (!adminRes.found || adminRes.deactivated || !adminRes.permissions || !adminRes.member) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Your admin access has been deactivated or removed by the business owner.',
+      };
+    }
+    const touch = db
+      .prepare('UPDATE brivu_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?')
+      .bind(nowMs, Math.min(nowMs + deps.sessionInactivityMs, createdAt + deps.sessionMaxAgeMs), sess.id)
+      .run()
+      .catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(touch);
+
+    return {
+      ok: true,
+      sessionId: String(sess.id),
+      ownerEmail: sessionOwnerEmail,
+      isOwner: false,
+      isAssignedAdmin: true,
+      adminMember: adminRes.member,
+      adminRole: adminRes.role,
+      adminPermissions: adminRes.permissions,
+      actorId: adminRes.member.id,
+      actorName: adminRes.member.name,
+      actorRole: adminRes.member.adminRoleName || 'Admin',
+      branchId: adminRes.member.branchId || 'all',
+      branchName: adminRes.member.branchName,
+      departmentIds: [],
+      permissions: buildAdminOrderPermissions(adminRes.permissions),
+      allowedPages: buildAdminAllowedPages(adminRes.permissions),
+      qrPermissions: buildAdminQrPermissions(adminRes.permissions),
+    };
+  }
+
   const touch = db
     .prepare('UPDATE brivu_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?')
     .bind(nowMs, Math.min(nowMs + deps.sessionInactivityMs, createdAt + deps.sessionMaxAgeMs), sess.id)
@@ -1078,7 +1390,7 @@ export async function resolveActorContext(
     .catch(() => {});
   if (ctx?.waitUntil) ctx.waitUntil(touch);
 
-  const ownerEmail = String(sess.user_email || sess.user_id || '').toLowerCase().trim();
+  const ownerEmail = sessionUserEmail;
   const userRow: any = await db
     .prepare('SELECT name, email FROM users WHERE LOWER(email) = ? OR id = ? LIMIT 1')
     .bind(ownerEmail, sess.user_id)
@@ -3047,7 +3359,7 @@ export async function handleHospitalityApiRequest(
     );
   }
 
-  // 1. Worker Login (Email + Password or PIN)
+  // 1. Worker & Assigned Admin Login (Email + Password or PIN)
   if (path === '/api/worker/login' && method === 'POST') {
     if (!db) return jsonResp({ ok: false, error: 'Database not bound on server.' }, 503, cors);
     await ensureHospitalityD1Tables(db, deps.executeD1Batch);
@@ -3058,56 +3370,142 @@ export async function handleHospitalityApiRequest(
     const businessEmail = String(body?.businessEmail || '').toLowerCase().trim();
 
     if (!email || !email.includes('@')) {
-      return jsonResp({ ok: false, error: 'Please enter a valid worker email address.' }, 400, cors);
+      return jsonResp({ ok: false, error: 'Please enter a valid worker or admin email address.' }, 400, cors);
     }
     if (!password && !pin) {
       return jsonResp({ ok: false, error: 'Password or access PIN is required.' }, 400, cors);
     }
 
-    let query = `SELECT * FROM staff_directory WHERE LOWER(email) = ?`;
-    const binds: any[] = [email];
+    let staffQuery = `SELECT * FROM staff_directory WHERE LOWER(email) = ?`;
+    const staffBinds: any[] = [email];
     if (businessEmail) {
-      query += ` AND LOWER(user_email) = ?`;
-      binds.push(businessEmail);
+      staffQuery += ` AND LOWER(user_email) = ?`;
+      staffBinds.push(businessEmail);
     }
-    const rowsRes: any = await db.prepare(query).bind(...binds).all().catch(() => ({ results: [] }));
-    const matches = rowsRes?.results || [];
-    if (matches.length === 0) {
-      return jsonResp({ ok: false, error: 'Worker account not found for this email.' }, 401, cors);
+    let adminQuery = `SELECT * FROM admin_members WHERE LOWER(email) = ?`;
+    const adminBinds: any[] = [email];
+    if (businessEmail) {
+      adminQuery += ` AND LOWER(user_email) = ?`;
+      adminBinds.push(businessEmail);
     }
-    if (matches.length > 1 && !businessEmail) {
+
+    const [staffRowsRes, adminRowsRes, personalUserRow]: any[] = await Promise.all([
+      db.prepare(staffQuery).bind(...staffBinds).all().catch(() => ({ results: [] })),
+      db.prepare(adminQuery).bind(...adminBinds).all().catch(() => ({ results: [] })),
+      db.prepare('SELECT id, email, name, password_hash, password_salt FROM users WHERE LOWER(email) = ? LIMIT 1').bind(email).first().catch(() => null),
+    ]);
+
+    const staffMatches = staffRowsRes?.results || [];
+    const adminMatches = (adminRowsRes?.results || []).filter(
+      (r: any) => String(r?.user_email || '').toLowerCase().trim() !== email
+    );
+
+    if (staffMatches.length === 0 && adminMatches.length === 0) {
+      return jsonResp({ ok: false, error: 'No staff or admin account found for this email.' }, 401, cors);
+    }
+
+    const workspaceMap = new Map<string, { businessEmail: string; workerName: string; role: string; staffRow?: any; adminRow?: any }>();
+    for (const sr of staffMatches) {
+      const owner = String(sr.user_email || '').toLowerCase().trim();
+      if (!owner) continue;
+      workspaceMap.set(owner, {
+        businessEmail: owner,
+        workerName: String(sr.name || 'Staff'),
+        role: String(sr.role || 'Worker'),
+        staffRow: sr,
+      });
+    }
+    for (const ar of adminMatches) {
+      const owner = String(ar.user_email || '').toLowerCase().trim();
+      if (!owner) continue;
+      const existing = workspaceMap.get(owner);
+      if (existing) {
+        existing.adminRow = ar;
+      } else {
+        workspaceMap.set(owner, {
+          businessEmail: owner,
+          workerName: String(ar.name || 'Admin'),
+          role: String(ar.admin_role_name || 'Admin'),
+          adminRow: ar,
+        });
+      }
+    }
+
+    const uniqueWorkspaces = Array.from(workspaceMap.values());
+    if (uniqueWorkspaces.length > 1 && !businessEmail) {
       return jsonResp(
         {
           ok: false,
           multipleWorkspaces: true,
-          workspaces: matches.map((m: any) => ({ businessEmail: m.user_email, workerName: m.name, role: m.role })),
-          error: 'Multiple businesses found for this worker email. Please enter your business email.',
+          workspaces: uniqueWorkspaces.map((w) => ({ businessEmail: w.businessEmail, workerName: w.workerName, role: w.role })),
+          error: 'Multiple businesses found for this email. Please enter your business email.',
         },
         409,
         cors
       );
     }
 
-    const row = matches[0];
-    const worker = parseWorkerRow(row);
-    if (worker.isActive === false) {
+    const chosen = uniqueWorkspaces[0];
+    const ownerEmail = chosen.businessEmail;
+    const staffRow = chosen.staffRow;
+    const adminRow = chosen.adminRow;
+
+    const worker = staffRow ? parseWorkerRow(staffRow) : null;
+    if (worker && worker.isActive === false && !adminRow) {
       return jsonResp({ ok: false, error: 'Your worker account is deactivated. Contact your owner or manager.' }, 403, cors);
     }
 
+    const adminRes = await resolveAdminAssignmentForOwner(db, ownerEmail, email, worker?.id);
+    if (adminRow && adminRes.deactivated) {
+      return jsonResp({ ok: false, error: 'Your admin access is deactivated. Contact your business owner.' }, 403, cors);
+    }
+
+    const secretInput = password || pin;
     let credentialOk = false;
-    if (password && row.password_hash && row.password_salt) {
-      credentialOk = await deps.verifyPasswordPBKDF2(password, String(row.password_hash), String(row.password_salt));
-    } else if (pin && row.pin_hash && row.pin_salt) {
-      credentialOk = await deps.verifyPasswordPBKDF2(pin, String(row.pin_hash), String(row.pin_salt));
-    } else if (password && row.pin_hash && row.pin_salt) {
-      credentialOk = await deps.verifyPasswordPBKDF2(password, String(row.pin_hash), String(row.pin_salt));
+    if (staffRow) {
+      if (password && staffRow.password_hash && staffRow.password_salt) {
+        credentialOk = await deps.verifyPasswordPBKDF2(password, String(staffRow.password_hash), String(staffRow.password_salt));
+      } else if (pin && staffRow.pin_hash && staffRow.pin_salt) {
+        credentialOk = await deps.verifyPasswordPBKDF2(pin, String(staffRow.pin_hash), String(staffRow.pin_salt));
+      } else if (password && staffRow.pin_hash && staffRow.pin_salt) {
+        credentialOk = await deps.verifyPasswordPBKDF2(password, String(staffRow.pin_hash), String(staffRow.pin_salt));
+      }
+    }
+    if (!credentialOk && adminRow) {
+      if (password && adminRow.password_hash && adminRow.password_salt) {
+        credentialOk = await deps.verifyPasswordPBKDF2(password, String(adminRow.password_hash), String(adminRow.password_salt));
+      } else if (pin && adminRow.pin_hash && adminRow.pin_salt) {
+        credentialOk = await deps.verifyPasswordPBKDF2(pin, String(adminRow.pin_hash), String(adminRow.pin_salt));
+      } else if (secretInput && adminRow.pin_hash && adminRow.pin_salt) {
+        credentialOk = await deps.verifyPasswordPBKDF2(secretInput, String(adminRow.pin_hash), String(adminRow.pin_salt));
+      } else if (secretInput && adminRow.password_hash && adminRow.password_salt) {
+        credentialOk = await deps.verifyPasswordPBKDF2(secretInput, String(adminRow.password_hash), String(adminRow.password_salt));
+      }
+    }
+    // If invited admin by email has no separate staff PIN/password configured yet, allow authenticating with their verified personal Brivu account password
+    if (!credentialOk && adminRes.found && !adminRes.deactivated && personalUserRow?.password_hash && personalUserRow?.password_salt && secretInput) {
+      credentialOk = await deps.verifyPasswordPBKDF2(
+        secretInput,
+        String(personalUserRow.password_hash),
+        String(personalUserRow.password_salt)
+      );
     }
 
     if (!credentialOk) {
-      return jsonResp({ ok: false, error: 'Invalid email or worker password/PIN.' }, 401, cors);
+      if (adminRes.found && !adminRes.deactivated && !adminRow?.pin_hash && !adminRow?.password_hash && !staffRow?.password_hash && !staffRow?.pin_hash && !personalUserRow?.password_hash) {
+        return jsonResp(
+          {
+            ok: false,
+            error: 'No Staff PIN or account password is set for this admin email yet. Sign in with Google or Create Account using this email, or ask the business owner to set a Staff Login PIN/Password.',
+          },
+          401,
+          cors
+        );
+      }
+      return jsonResp({ ok: false, error: 'Invalid email or password/PIN.' }, 401, cors);
     }
 
-    const ownerEmail = String(row.user_email || '').toLowerCase().trim();
+    const isAssignedAdmin = Boolean(adminRes.found && !adminRes.deactivated && adminRes.permissions && adminRes.member);
     const rawSessionToken = deps.generateSecureToken(32);
     const tokenHash = await deps.sha256Hex(rawSessionToken);
     const nowMs = Date.now();
@@ -3119,18 +3517,22 @@ export async function handleHospitalityApiRequest(
     await db
       .prepare(`
         INSERT INTO brivu_sessions (
-          id, token_hash, user_id, user_email, worker_id, business_owner_email, branch_id, is_worker_session,
+          id, token_hash, user_id, user_email, worker_id, business_owner_email, branch_id,
+          is_worker_session, is_assigned_admin, admin_member_id,
           device_label, created_at, expires_at, last_seen_at, revoked_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, NULL)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
       `)
       .bind(
         sessionId,
         tokenHash,
         email,
         email,
-        worker.id,
+        worker?.id || null,
         ownerEmail,
-        worker.branchId || null,
+        (isAssignedAdmin ? adminRes.member?.branchId : worker?.branchId) || null,
+        worker ? 1 : 0,
+        isAssignedAdmin ? 1 : 0,
+        isAssignedAdmin ? adminRes.member!.id : null,
         deviceLabel,
         nowMs,
         expiresAt,
@@ -3138,11 +3540,13 @@ export async function handleHospitalityApiRequest(
       )
       .run();
 
-    await db
-      .prepare(`UPDATE staff_directory SET last_login_at = ?, invite_status = 'active', updated_at = ? WHERE id = ? AND LOWER(user_email) = ?`)
-      .bind(nowIso, nowIso, worker.id, ownerEmail)
-      .run()
-      .catch(() => {});
+    if (worker) {
+      await db
+        .prepare(`UPDATE staff_directory SET last_login_at = ?, invite_status = 'active', updated_at = ? WHERE id = ? AND LOWER(user_email) = ?`)
+        .bind(nowIso, nowIso, worker.id, ownerEmail)
+        .run()
+        .catch(() => {});
+    }
 
     const bizRow: any = await db
       .prepare('SELECT * FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
@@ -3154,42 +3558,80 @@ export async function handleHospitalityApiRequest(
       ? await deps.getOwnerSubscription(ownerEmail).catch(() => null)
       : null;
 
-    const userPayload = {
-      id: `worker:${worker.id}`,
-      email,
-      name: worker.name,
-      provider: 'worker',
-      emailVerified: true,
-      syncedToCloudflare: true,
-      isWorkerSession: true,
-      workerId: worker.id,
-      businessOwnerEmail: ownerEmail,
-      workerRole: worker.role || 'Waiter',
-      branchId: worker.branchId,
-      branchName: worker.branchName,
-      departmentIds: worker.departmentIds || [],
-      defaultAttendantId: worker.defaultAttendantId,
-      defaultAttendantName: worker.defaultAttendantName,
-      workerPermissions: worker.orderPermissions,
-      guestPermissions: worker.guestPermissions,
-      allowedPages: worker.allowedPages || DEFAULT_WORKER_ALLOWED_PAGES,
-      qrPermissions: worker.qrPermissions || resolveWorkerQrPermissions(worker),
-      isActive: true,
-    };
+    const userPayload = isAssignedAdmin
+      ? {
+          id: worker ? `worker:${worker.id}` : `admin:${adminRes.member!.id}`,
+          email,
+          name: adminRes.member!.name || worker?.name || email.split('@')[0],
+          provider: worker ? 'worker' : 'admin',
+          emailVerified: true,
+          syncedToCloudflare: true,
+          isWorkerSession: Boolean(worker),
+          isAssignedAdmin: true,
+          adminMember: adminRes.member,
+          adminRole: adminRes.role,
+          adminPermissions: adminRes.permissions,
+          workerId: worker?.id,
+          businessOwnerEmail: ownerEmail,
+          workerRole: worker?.role || adminRes.member!.adminRoleName || 'Admin',
+          branchId: adminRes.member?.branchId || worker?.branchId || 'all',
+          branchName: adminRes.member?.branchName || worker?.branchName,
+          departmentIds: worker?.departmentIds || [],
+          defaultAttendantId: worker?.defaultAttendantId,
+          defaultAttendantName: worker?.defaultAttendantName,
+          workerPermissions: buildAdminOrderPermissions(adminRes.permissions!),
+          guestPermissions: worker?.guestPermissions,
+          allowedPages: buildAdminAllowedPages(adminRes.permissions!),
+          qrPermissions: buildAdminQrPermissions(adminRes.permissions!),
+          subscriptionStatus: ownerSubPayload?.ownerSubscription?.status,
+          subscriptionTier: ownerSubPayload?.ownerSubscription?.tier,
+          subscriptionExpiresAt: ownerSubPayload?.ownerSubscription?.expiresAt,
+          trialInfo: ownerSubPayload?.ownerTrialInfo || undefined,
+          isActive: true,
+        }
+      : {
+          id: `worker:${worker!.id}`,
+          email,
+          name: worker!.name,
+          provider: 'worker',
+          emailVerified: true,
+          syncedToCloudflare: true,
+          isWorkerSession: true,
+          isAssignedAdmin: false,
+          workerId: worker!.id,
+          businessOwnerEmail: ownerEmail,
+          workerRole: worker!.role || 'Waiter',
+          branchId: worker!.branchId,
+          branchName: worker!.branchName,
+          departmentIds: worker!.departmentIds || [],
+          defaultAttendantId: worker!.defaultAttendantId,
+          defaultAttendantName: worker!.defaultAttendantName,
+          workerPermissions: worker!.orderPermissions,
+          guestPermissions: worker!.guestPermissions,
+          allowedPages: worker!.allowedPages || DEFAULT_WORKER_ALLOWED_PAGES,
+          qrPermissions: worker!.qrPermissions || resolveWorkerQrPermissions(worker!),
+          subscriptionStatus: ownerSubPayload?.ownerSubscription?.status,
+          subscriptionTier: ownerSubPayload?.ownerSubscription?.tier,
+          subscriptionExpiresAt: ownerSubPayload?.ownerSubscription?.expiresAt,
+          trialInfo: ownerSubPayload?.ownerTrialInfo || undefined,
+          isActive: true,
+        };
 
     return jsonResp(
       {
         ok: true,
         success: true,
         user: userPayload,
-        worker,
+        worker: worker || undefined,
         sessionToken: rawSessionToken,
         sessionId,
         expiresAt,
         businessProfile: bizRow || null,
         ownerSubscription: ownerSubPayload?.ownerSubscription || null,
         ownerTrialInfo: ownerSubPayload?.ownerTrialInfo || null,
-        message: `Signed in as ${worker.name} (${worker.role || 'Worker'}).`,
+        message: isAssignedAdmin
+          ? `Signed in as ${userPayload.name} (${adminRes.member!.adminRoleName}).`
+          : `Signed in as ${worker!.name} (${worker!.role || 'Worker'}).`,
       },
       200,
       cors
@@ -3529,6 +3971,9 @@ export async function handleHospitalityApiRequest(
 
     const branchId = decodeURIComponent(path.replace('/api/branches/', '').trim());
     if (branchId && method === 'DELETE') {
+      if (actor.isAssignedAdmin && !actor.adminPermissions?.delete) {
+        return jsonResp({ ok: false, error: 'Permission denied: admin Delete permission required to delete branches.' }, 403, cors);
+      }
       await db.prepare('DELETE FROM branches WHERE id = ? AND LOWER(user_email) = ?').bind(branchId, actor.ownerEmail).run();
       return jsonResp({ ok: true, success: true, deletedId: branchId }, 200, cors);
     }
@@ -3692,6 +4137,9 @@ export async function handleHospitalityApiRequest(
 
     const deptId = decodeURIComponent(path.replace('/api/departments/', '').trim());
     if (deptId && method === 'DELETE') {
+      if (actor.isAssignedAdmin && !actor.adminPermissions?.delete) {
+        return jsonResp({ ok: false, error: 'Permission denied: admin Delete permission required to delete departments.' }, 403, cors);
+      }
       await ensureOwnerDepartmentsSeeded();
       const ownerRowsRes: any = await db
         .prepare('SELECT id, department_json FROM departments WHERE LOWER(user_email) = ?')
@@ -3917,6 +4365,9 @@ export async function handleHospitalityApiRequest(
     }
 
     if (path.startsWith('/api/menu/categories/') && method === 'DELETE') {
+      if (actor.isAssignedAdmin && !actor.adminPermissions?.delete) {
+        return jsonResp({ ok: false, error: 'Permission denied: admin Delete permission required to delete categories.' }, 403, cors);
+      }
       const cid = decodeURIComponent(path.replace('/api/menu/categories/', '').trim());
       await ensureOwnerMenuCategoriesSeeded();
       const ownerRowsRes: any = await db
@@ -3951,6 +4402,9 @@ export async function handleHospitalityApiRequest(
     }
 
     if (path.startsWith('/api/menu/items/') && method === 'DELETE') {
+      if (actor.isAssignedAdmin && !actor.adminPermissions?.delete) {
+        return jsonResp({ ok: false, error: 'Permission denied: admin Delete permission required to delete menu items.' }, 403, cors);
+      }
       const iid = decodeURIComponent(path.replace('/api/menu/items/', '').trim());
       const existingItemRow: any = await db
         .prepare('SELECT item_json FROM menu_items WHERE id = ? AND LOWER(user_email) = ?')
@@ -4078,6 +4532,9 @@ export async function handleHospitalityApiRequest(
 
     const roomId = decodeURIComponent(path.replace('/api/rooms/', '').trim());
     if (roomId && method === 'DELETE') {
+      if (actor.isAssignedAdmin && !actor.adminPermissions?.delete) {
+        return jsonResp({ ok: false, error: 'Permission denied: admin Delete permission required to delete rooms.' }, 403, cors);
+      }
       const relatedRaw = url.searchParams.get('relatedIds') || '';
       const targetIds = new Set<string>(
         [roomId, ...relatedRaw.split(',').map((s) => s.trim()).filter(Boolean)].map((x) => x.toLowerCase())
@@ -5559,15 +6016,17 @@ export async function handleHospitalityApiRequest(
         if (!hasActorPerm(actor, 'deleteOrders')) {
           return jsonResp({ ok: false, error: 'Permission denied: deleteOrders required to delete orders.' }, 403, cors);
         }
-        if (['Completed', 'Checked Out'].includes(currentOrder.status) || currentOrder.salesRecorded) {
-          return jsonResp({ ok: false, error: 'Workers cannot delete completed orders. Only an admin or owner can delete them.' }, 403, cors);
-        }
-        if (isOrderPreparingOrLater(currentOrder.status)) {
-          return jsonResp(
-            { ok: false, error: 'Once an order is marked Preparing or later, only an admin or owner can delete it.' },
-            403,
-            cors
-          );
+        if (!(actor.isAssignedAdmin && actor.adminPermissions?.delete)) {
+          if (['Completed', 'Checked Out'].includes(currentOrder.status) || currentOrder.salesRecorded) {
+            return jsonResp({ ok: false, error: 'Workers cannot delete completed orders. Only an admin or owner can delete them.' }, 403, cors);
+          }
+          if (isOrderPreparingOrLater(currentOrder.status)) {
+            return jsonResp(
+              { ok: false, error: 'Once an order is marked Preparing or later, only an admin or owner can delete it.' },
+              403,
+              cors
+            );
+          }
         }
       }
 
@@ -6354,6 +6813,7 @@ export async function handleHospitalityApiRequest(
     if (allowed.shoppingList) {
       pagesData.shoppingListItems = Array.isArray(backup.shoppingListItems) ? backup.shoppingListItems : [];
       pagesData.shoppingCategories = Array.isArray(backup.shoppingCategories) ? backup.shoppingCategories : [];
+      pagesData.shoppingFolders = Array.isArray(backup.shoppingFolders) ? backup.shoppingFolders : [];
     }
     if (allowed.receipts) {
       pagesData.deletedReceiptIds = Array.from(delRecSet);
@@ -6366,6 +6826,7 @@ export async function handleHospitalityApiRequest(
     }
     if (allowed.customers || allowed.services || allowed.orders) {
       pagesData.customers = Array.isArray(backup.customers) ? backup.customers : [];
+      pagesData.customerPayments = Array.isArray(backup.customerPayments) ? backup.customerPayments : [];
       pagesData.guestVisits = Array.isArray(backup.guestVisits) ? backup.guestVisits : [];
       pagesData.guestRoomAssignments = Array.isArray(backup.guestRoomAssignments) ? backup.guestRoomAssignments : [];
     }
@@ -6387,6 +6848,19 @@ export async function handleHospitalityApiRequest(
       pagesData.staffIncidents = Array.isArray(backup.staffIncidents) ? backup.staffIncidents : [];
       pagesData.staffDuties = Array.isArray(backup.staffDuties) ? backup.staffDuties : [];
       pagesData.staffSalaryPayments = Array.isArray(backup.staffSalaryPayments) ? backup.staffSalaryPayments : [];
+    }
+    if (actor.isOwner || actor.isAssignedAdmin) {
+      pagesData.businessStores = Array.isArray(backup.businessStores) ? backup.businessStores : [];
+      pagesData.stockTransfers = Array.isArray(backup.stockTransfers) ? backup.stockTransfers : [];
+      pagesData.returnedItems = Array.isArray(backup.returnedItems) ? backup.returnedItems : [];
+      pagesData.cashRegisterSessions = Array.isArray(backup.cashRegisterSessions) ? backup.cashRegisterSessions : [];
+      pagesData.salesLeads = Array.isArray(backup.salesLeads) ? backup.salesLeads : [];
+      pagesData.moneyTransactions = Array.isArray(backup.moneyTransactions) ? backup.moneyTransactions : [];
+      pagesData.financialYears = Array.isArray(backup.financialYears) ? backup.financialYears : [];
+      pagesData.activityLogs = Array.isArray(backup.activityLogs) ? backup.activityLogs : [];
+      pagesData.priceOverrides = Array.isArray(backup.priceOverrides) ? backup.priceOverrides : [];
+      pagesData.adminRoles = Array.isArray(backup.adminRoles) ? backup.adminRoles : [];
+      pagesData.adminMembers = Array.isArray(backup.adminMembers) ? backup.adminMembers : [];
     }
     if (allowed.services || allowed.report) {
       const [d1Facs, d1Usages] = await Promise.all([
@@ -6751,6 +7225,55 @@ export async function handleHospitalityApiRequest(
       }
       if (Array.isArray(incoming.staffSalaryPayments)) {
         backup.staffSalaryPayments = reconcileAuthorizedArray(backup.staffSalaryPayments, incoming.staffSalaryPayments, { allowAdd: canManageWorkers, allowEdit: canManageWorkers, allowDelete: canDelStaff });
+      }
+    }
+    if (Array.isArray(incoming.shoppingFolders) && allowed.shoppingList) {
+      backup.shoppingFolders = reconcileAuthorizedArray(backup.shoppingFolders, incoming.shoppingFolders, {
+        allowAdd: hasActorPerm(actor, 'manageShoppingList'),
+        allowEdit: hasActorPerm(actor, 'manageShoppingList'),
+        allowDelete: hasActorPerm(actor, 'deleteShoppingList'),
+      });
+    }
+    if (actor.isOwner || actor.isAssignedAdmin) {
+      const canAddMore = actor.isOwner || Boolean(actor.adminPermissions?.add);
+      const canEditMore = actor.isOwner || Boolean(actor.adminPermissions?.edit);
+      const canDelMore = actor.isOwner || Boolean(actor.adminPermissions?.delete);
+      const moreRules = { allowAdd: canAddMore, allowEdit: canEditMore, allowDelete: canDelMore };
+      if (Array.isArray(incoming.customerPayments)) {
+        backup.customerPayments = reconcileAuthorizedArray(backup.customerPayments, incoming.customerPayments, moreRules);
+      }
+      if (Array.isArray(incoming.priceOverrides)) {
+        backup.priceOverrides = reconcileAuthorizedArray(backup.priceOverrides, incoming.priceOverrides, moreRules);
+      }
+      if (Array.isArray(incoming.businessStores)) {
+        backup.businessStores = reconcileAuthorizedArray(backup.businessStores, incoming.businessStores, moreRules);
+      }
+      if (Array.isArray(incoming.stockTransfers)) {
+        backup.stockTransfers = reconcileAuthorizedArray(backup.stockTransfers, incoming.stockTransfers, moreRules);
+      }
+      if (Array.isArray(incoming.returnedItems)) {
+        backup.returnedItems = reconcileAuthorizedArray(backup.returnedItems, incoming.returnedItems, moreRules);
+      }
+      if (Array.isArray(incoming.cashRegisterSessions)) {
+        backup.cashRegisterSessions = reconcileAuthorizedArray(backup.cashRegisterSessions, incoming.cashRegisterSessions, moreRules);
+      }
+      if (Array.isArray(incoming.salesLeads)) {
+        backup.salesLeads = reconcileAuthorizedArray(backup.salesLeads, incoming.salesLeads, moreRules);
+      }
+      if (Array.isArray(incoming.moneyTransactions)) {
+        backup.moneyTransactions = reconcileAuthorizedArray(backup.moneyTransactions, incoming.moneyTransactions, moreRules);
+      }
+      if (Array.isArray(incoming.financialYears)) {
+        backup.financialYears = reconcileAuthorizedArray(backup.financialYears, incoming.financialYears, moreRules);
+      }
+      if (Array.isArray(incoming.activityLogs)) {
+        backup.activityLogs = reconcileAuthorizedArray(backup.activityLogs, incoming.activityLogs, moreRules);
+      }
+      if (Array.isArray(incoming.adminRoles)) {
+        backup.adminRoles = reconcileAuthorizedArray(backup.adminRoles, incoming.adminRoles, moreRules);
+      }
+      if (Array.isArray(incoming.adminMembers)) {
+        backup.adminMembers = reconcileAuthorizedArray(backup.adminMembers, incoming.adminMembers, moreRules);
       }
     }
     if (allowed.qrHosting && actor.qrPermissions?.viewQrSection) {

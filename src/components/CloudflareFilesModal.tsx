@@ -76,12 +76,24 @@ export const CloudflareFilesModal: React.FC<CloudflareFilesModalProps> = ({ isOp
     }
   };
 
+  const canDeleteFiles = StorageService.canAdminDelete();
+  const canAddFiles = StorageService.canAdminAdd();
+
   const handleDelete = (file: CloudflareFileRecord) => {
+    if (!StorageService.canAdminDelete()) {
+      showToast('You do not have permission to delete files');
+      return;
+    }
     setFileToDelete(file);
   };
 
   const handleConfirmDelete = async () => {
     if (!fileToDelete) return;
+    if (!StorageService.canAdminDelete()) {
+      setFileToDelete(null);
+      showToast('You do not have permission to delete files');
+      return;
+    }
     const key = fileToDelete.key;
     setFileToDelete(null);
     try {
@@ -100,6 +112,11 @@ export const CloudflareFilesModal: React.FC<CloudflareFilesModalProps> = ({ isOp
   };
 
   const handleDirectUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!StorageService.canAdminAdd()) {
+      showToast('You do not have permission to upload files');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -274,34 +291,38 @@ export const CloudflareFilesModal: React.FC<CloudflareFilesModalProps> = ({ isOp
             Saved Cloud Photos
           </span>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            onChange={handleDirectUpload}
-            className="hidden"
-            id="input-cf-upload-file"
-          />
-          <button
-            type="button"
-            disabled={uploading || Boolean(quota?.isExceeded)}
-            onClick={() => {
-              if (quota?.isExceeded) {
-                showToast(limitReachedWarning);
-                return;
-              }
-              fileInputRef.current?.click();
-            }}
-            className={`px-3 py-1.5 rounded-xl text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer disabled:opacity-50 ${
-              quota?.isExceeded
-                ? 'bg-slate-400 dark:bg-slate-600 cursor-not-allowed'
-                : 'bg-orange-600 hover:bg-orange-500'
-            }`}
-            title={quota?.isExceeded ? limitReachedWarning : undefined}
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>{uploading ? 'Uploading...' : 'Upload Photo'}</span>
-          </button>
+          {canAddFiles && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleDirectUpload}
+                className="hidden"
+                id="input-cf-upload-file"
+              />
+              <button
+                type="button"
+                disabled={uploading || Boolean(quota?.isExceeded)}
+                onClick={() => {
+                  if (quota?.isExceeded) {
+                    showToast(limitReachedWarning);
+                    return;
+                  }
+                  fileInputRef.current?.click();
+                }}
+                className={`px-3 py-1.5 rounded-xl text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer disabled:opacity-50 ${
+                  quota?.isExceeded
+                    ? 'bg-slate-400 dark:bg-slate-600 cursor-not-allowed'
+                    : 'bg-orange-600 hover:bg-orange-500'
+                }`}
+                title={quota?.isExceeded ? limitReachedWarning : undefined}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{uploading ? 'Uploading...' : 'Upload Photo'}</span>
+              </button>
+            </>
+          )}
         </div>
 
         {/* Toast */}
@@ -330,13 +351,15 @@ export const CloudflareFilesModal: React.FC<CloudflareFilesModalProps> = ({ isOp
                   Only uploaded photos (menu images, business logo, signatures, event &amp; QR photos) are stored here. Receipts, invoices, quotations, reports, and QR PNG/PDF downloads are generated on demand locally.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="mt-2 px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition"
-              >
-                Upload Photo
-              </button>
+              {canAddFiles && (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="mt-2 px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition"
+                >
+                  Upload Photo
+                </button>
+              )}
             </div>
           ) : (
             files
@@ -397,14 +420,16 @@ export const CloudflareFilesModal: React.FC<CloudflareFilesModalProps> = ({ isOp
                   </a>
 
                   {/* Delete */}
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(file)}
-                    title="Delete File"
-                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {canDeleteFiles && (
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(file)}
+                      title="Delete File"
+                      className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))

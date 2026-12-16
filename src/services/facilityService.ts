@@ -342,9 +342,7 @@ export const FacilityService = {
   },
 
   canDeleteFacilityOrUsage(): boolean {
-    const actor = StorageService.getActiveActorContext();
-    if (actor.isOwner) return true;
-    return Boolean(actor.permissions.deleteFacilities);
+    return StorageService.canDeleteRecord('deleteFacilities');
   },
 
   async saveFacility(
