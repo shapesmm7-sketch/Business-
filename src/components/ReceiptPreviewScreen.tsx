@@ -422,7 +422,12 @@ export const ReceiptPreviewScreen: React.FC<ReceiptPreviewScreenProps> = ({
             documentType: receipt.documentType || (isQuotation ? 'quotation' : isInvoice ? 'invoice' : 'receipt'),
             dueDate: receipt.dueDate,
             paymentTerms: receipt.paymentTerms,
-            paymentMethod: receipt.paymentMethod,
+            paymentMethod:
+              receipt.paymentSplits && receipt.paymentSplits.length > 1
+                ? receipt.paymentSplits
+                    .map((s) => `${s.method}: ${formatCurrency(s.amount, currency)}`)
+                    .join(' | ')
+                : receipt.paymentMethod,
             paymentStatus: receipt.paymentStatus,
             items: receipt.items || [],
             subtotal: receipt.subtotal,

@@ -6802,6 +6802,7 @@ export async function handleHospitalityApiRequest(
     }
     if (allowed.sales || allowed.report) {
       pagesData.inventorySales = Array.isArray(backup.inventorySales) ? backup.inventorySales : [];
+      pagesData.posDrafts = Array.isArray(backup.posDrafts) ? backup.posDrafts : [];
     }
     if (allowed.expense || allowed.report) {
       pagesData.inventoryExpenses = Array.isArray(backup.inventoryExpenses) ? backup.inventoryExpenses : [];
@@ -7061,6 +7062,13 @@ export async function handleHospitalityApiRequest(
         allowAdd: hasActorPerm(actor, 'createSales'),
         allowEdit: hasActorPerm(actor, 'editSales'),
         allowDelete: hasActorPerm(actor, 'deleteSales'),
+      });
+    }
+    if (Array.isArray(incoming.posDrafts) && allowed.sales) {
+      backup.posDrafts = reconcileAuthorizedArray(backup.posDrafts, incoming.posDrafts, {
+        allowAdd: hasActorPerm(actor, 'createSales'),
+        allowEdit: true,
+        allowDelete: true,
       });
     }
     if (Array.isArray(incoming.inventoryExpenses) && allowed.expense) {

@@ -79,6 +79,11 @@ import {
   KeyRound,
   Crown,
   LogOut,
+  CreditCard,
+  Banknote,
+  Smartphone,
+  Split,
+  Percent,
 } from 'lucide-react';
 import {
   BusinessProfile,
@@ -119,6 +124,8 @@ import {
   FacilityUsageRecord,
   PriceOverrideInfo,
   SalePriceTier,
+  PaymentMethod,
+  PaymentSplitEntry,
 } from '../types';
 import { GUEST_PERMISSION_OPTIONS, DEFAULT_STAFF_GUEST_PERMISSIONS } from '../utils/guestHelpers';
 import {
@@ -163,6 +170,8 @@ import { jsPDF } from 'jspdf';
 import { BluetoothPrinterService } from '../services/bluetoothPrinterService';
 import { ThermalPrinterSetupModal } from './BluetoothPrinterSettings';
 import { PdfGenerator } from '../services/pdfGenerator';
+import { PosModeScreen } from './PosModeScreen';
+import { ReceiptLayoutRenderer } from './ReceiptLayoutRenderer';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { CategoryPhotoIcon, CategoryPhotoKind } from './CategoryPhotoIcon';
 import { getBusinessTypeConfig } from '../utils/businessTypeConfig';
@@ -226,10 +235,41 @@ interface InventoryScreenProps {
   resetTick?: number;
   onNavigateHome: () => void;
   onCategoryChange?: (category: 'products' | 'money' | 'people' | null) => void;
+  onPosModeChange?: (active: boolean) => void;
   onCreateReceiptWithItem?: (item: { name: string; unitPrice: number; quantity: number }) => void;
   onCreateInvoiceWithItem?: (item: { name: string; unitPrice: number; quantity: number }) => void;
   onNavigateUpgrade?: () => void;
 }
+
+interface SaleOrderCartItem {
+  lineId: string;
+  productId?: string;
+  itemId?: string;
+  productName: string;
+  unitId?: string;
+  unitName?: string;
+  conversionToBase: number;
+  quantity: number;
+  unitSellingPrice: number;
+  totalSold: number;
+  size?: string;
+  color?: string;
+  categoryId?: string;
+  preferredBatchId?: string;
+  priceTier: SalePriceTier;
+  overrideReason?: string;
+}
+
+const SALES_PAYMENT_METHODS: PaymentMethod[] = [
+  'Cash',
+  'Mobile Money',
+  'Momo Pay',
+  'Airtel Pay',
+  'Card',
+  'Bank',
+  'Check',
+  'Other',
+];
 
 const COMMON_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', '3XL', '4XL'];
 
@@ -242,6 +282,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   resetTick = 0,
   onNavigateHome,
   onCategoryChange,
+  onPosModeChange,
   onCreateReceiptWithItem,
   onCreateInvoiceWithItem,
   onNavigateUpgrade,
@@ -628,8 +669,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [editSaleOverrideReason, setEditSaleOverrideReason] = useState<string>('');
 
   const convertSaleToReceipt = (sale: InventorySale): Receipt => {
+    if (sale.receiptId) {
+      const savedReceipt = StorageService.getReceipts().find((r) => r.id === sale.receiptId);
+      if (savedReceipt) return savedReceipt;
+    }
     const currency = business?.currency || 'UGX';
-    const receiptNumber = sale.itemId ? (sale.itemId.startsWith('#') ? sale.itemId : `#${sale.itemId}`) : `#${sale.id.slice(-5)}`;
+    const receiptNumber =
+      sale.receiptNumber ||
+      (sale.itemId ? (sale.itemId.startsWith('#') ? sale.itemId : `#${sale.itemId}`) : `#${sale.id.slice(-5)}`);
     return {
       id: sale.id,
       documentType: 'receipt',
@@ -653,7 +700,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       amountPaid: sale.totalPrice,
       balance: 0,
       paymentStatus: 'paid',
-      paymentMethod: 'Cash',
+      paymentMethod: sale.paymentMethod || 'Cash',
+      paymentSplits: sale.paymentSplits,
       discount: 0,
       discountType: 'fixed',
       discountAmount: 0,
@@ -2487,6 +2535,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           ? (image ? 'Product details saved to Cloud & photo updated on Google Drive!' : 'Product details updated!')
           : (image ? 'Product details saved to Cloud & photo backed up to Google Drive!' : 'Product saved to inventory!')
       );
+      if (stockYearFilter !== 'all' && !matchesYearFilter(stockYearFilter, product.createdAt, product.updatedAt)) {
+        handleGlobalYearChange('all');
+      }
       AdMobService.showInterstitial('product_saved');
     } else {
       showToast(`Could not save: Product with ID "${targetItemId}" already exists.`);
@@ -2933,6 +2984,53 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [saleSelectedYear, setSaleSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
   const [saleCustomFilterDate, setSaleCustomFilterDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [showSaleForm, setShowSaleForm] = useState<boolean>(false);
+  const [isPosModeOpen, setIsPosModeOpen] = useState<boolean>(false);
+  const [saleOrderItems, setSaleOrderItems] = useState<SaleOrderCartItem[]>([]);
+  const [salePaymentMethod, setSalePaymentMethod] = useState<PaymentMethod>(
+    () => StorageService.getSettings().defaultPaymentMethod || 'Cash'
+  );
+  const [saleSplitPaymentEnabled, setSaleSplitPaymentEnabled] = useState<boolean>(false);
+  const [salePaymentSplits, setSalePaymentSplits] = useState<PaymentSplitEntry[]>([
+    { method: 'Cash', amount: 0 },
+    { method: 'Mobile Money', amount: 0 },
+  ]);
+  const [showSalePaymentPicker, setShowSalePaymentPicker] = useState<boolean>(false);
+  const [hasPickedSalePayment, setHasPickedSalePayment] = useState<boolean>(false);
+  const [showSaleDiscountInput, setShowSaleDiscountInput] = useState<boolean>(false);
+  const [saleDiscountType, setSaleDiscountType] = useState<'fixed' | 'percentage'>('fixed');
+  const [saleDiscountValue, setSaleDiscountValue] = useState<string>('');
+  const [saleCompletedReceiptModal, setSaleCompletedReceiptModal] = useState<{
+    open: boolean;
+    receipt?: Receipt;
+    thermalPrinted?: boolean;
+    thermalMessage?: string;
+  }>({ open: false });
+
+  useEffect(() => {
+    const posActive = Boolean(
+      isPosModeOpen &&
+      currentCategory === 'products' &&
+      activeTab === 'sales' &&
+      isTabAllowedForActor('sales')
+    );
+    onPosModeChange?.(posActive);
+  }, [isPosModeOpen, currentCategory, activeTab, isWorkerMode, onPosModeChange]);
+
+  useEffect(() => {
+    if (activeTab !== 'sales' && isPosModeOpen) {
+      setIsPosModeOpen(false);
+    }
+  }, [activeTab, isPosModeOpen]);
+
+  useEffect(() => {
+    setIsPosModeOpen(false);
+  }, [resetTick]);
+
+  useEffect(() => {
+    return () => {
+      onPosModeChange?.(false);
+    };
+  }, [onPosModeChange]);
 
   /* -------------------------------------------------------------------------- */
   /* TAB 4: EXPENSES FORM & FILTER STATE                                        */
@@ -3429,8 +3527,159 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }
   };
 
-  const handleRecordSale = (e: React.FormEvent) => {
-    e.preventDefault();
+  const clearCurrentSaleProductInputs = () => {
+    setSelectedProductForSale(null);
+    resetSaleUnitState();
+    setSaleSelectedBatchId('');
+    setSaleItemId('');
+    setSaleSearchQuery('');
+    setSaleSelectedSize('');
+    setSaleSelectedColor('');
+    setSaleQuantity(1);
+    setSaleSoldPrice('0.0');
+    setSalePriceTier(defaultPriceTier);
+    setSaleOverrideReason('');
+    setSaleCategoryId('');
+    setShowSaleCategoryInput(false);
+    setSaleQuickCategoryName('');
+  };
+
+  const resetFullSaleForm = () => {
+    clearCurrentSaleProductInputs();
+    setSaleOrderItems([]);
+    setCustomerName('');
+    setSaleServedByWorkerId('');
+    setShowAddCustomer(false);
+    setSalePaymentMethod(appSettings.defaultPaymentMethod || 'Cash');
+    setSaleSplitPaymentEnabled(false);
+    setSalePaymentSplits([
+      { method: appSettings.defaultPaymentMethod || 'Cash', amount: 0 },
+      { method: 'Mobile Money', amount: 0 },
+    ]);
+    setShowSalePaymentPicker(false);
+    setHasPickedSalePayment(false);
+    setShowSaleDiscountInput(false);
+    setSaleDiscountType('fixed');
+    setSaleDiscountValue('');
+    setShowSaleForm(false);
+  };
+
+  const buildValidatedSaleItemFromCurrentInputs = ():
+    | { ok: true; item: SaleOrderCartItem }
+    | { ok: false; error: string } => {
+    const totalSold = parseFloat(saleSoldPrice) || 0;
+    if (totalSold <= 0 && !selectedProductForSale && !saleSearchQuery.trim()) {
+      return { ok: false, error: 'Please select a product or enter a sale description' };
+    }
+    if (!Number.isFinite(saleQuantity) || saleQuantity <= 0) {
+      return { ok: false, error: 'Sale quantity must be greater than 0.' };
+    }
+
+    const conv =
+      activeSaleUnit?.conversionToBase && activeSaleUnit.conversionToBase > 0
+        ? activeSaleUnit.conversionToBase
+        : 1;
+    const unitName =
+      activeSaleUnit?.unitName ||
+      (selectedProductForSale ? getProductBaseUnit(selectedProductForSale) : saleBaseUnit.trim() || undefined);
+
+    if (selectedProductForSale) {
+      const alreadyQueuedBase = saleOrderItems
+        .filter((item) => item.productId === selectedProductForSale.id)
+        .reduce((sum, item) => sum + toBaseUnits(item.quantity, item.conversionToBase), 0);
+      const totalNeededBase = roundStockQty(alreadyQueuedBase + toBaseUnits(saleQuantity, conv));
+      const avail = StorageService.validateSaleStockAvailability(
+        selectedProductForSale.id,
+        totalNeededBase,
+        1,
+        0,
+        saleSelectedBatchId || undefined
+      );
+      if (!avail.ok) {
+        return { ok: false, error: avail.error || 'Insufficient unexpired stock!' };
+      }
+
+      const enteredUnitPrice = roundCurrency(totalSold / saleQuantity);
+      const priceCheck = validateProductSellingPrice({
+        product: selectedProductForSale,
+        enteredUnitPrice,
+        priceTier: salePriceTier,
+        conversionToBase: conv,
+        canOverride: canOverrideSellingPrice,
+        currency,
+        unitName: unitName || getProductBaseUnit(selectedProductForSale),
+      });
+      if (!priceCheck.ok) {
+        return { ok: false, error: priceCheck.error || 'Selling price is outside configured limits.' };
+      }
+    }
+
+    const sizeNote = saleSelectedSize ? ` (Size: ${saleSelectedSize})` : '';
+    const baseProdName = selectedProductForSale?.name || saleSearchQuery.trim() || 'General Sale';
+    const prodName = `${baseProdName}${sizeNote}`;
+
+    return {
+      ok: true,
+      item: {
+        lineId: `sale-line-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        productId: selectedProductForSale?.id,
+        itemId: saleItemId.trim() || selectedProductForSale?.itemId,
+        productName: prodName,
+        unitId: activeSaleUnit?.id,
+        unitName,
+        conversionToBase: conv,
+        quantity: saleQuantity,
+        unitSellingPrice: roundCurrency(totalSold / saleQuantity),
+        totalSold: roundCurrency(totalSold),
+        size: saleSelectedSize.trim() || undefined,
+        color: saleSelectedColor.trim() || undefined,
+        categoryId: saleCategoryId || selectedProductForSale?.categoryId || undefined,
+        preferredBatchId: canSelectSpecificBatch ? saleSelectedBatchId || undefined : undefined,
+        priceTier: salePriceTier,
+        overrideReason: saleOverrideReason.trim() || undefined,
+      },
+    };
+  };
+
+  const handleAddItemToSaleOrder = () => {
+    const res = buildValidatedSaleItemFromCurrentInputs();
+    if ('error' in res) {
+      showToast(res.error);
+      return;
+    }
+    setSaleOrderItems((prev) => [...prev, res.item]);
+    clearCurrentSaleProductInputs();
+    showToast(`Added "${res.item.productName}" to order (${saleOrderItems.length + 1} items)`);
+  };
+
+  const resolveSaleOrderPayment = (grandTotal: number):
+    | { ok: true; primaryPaymentMethod: PaymentMethod; activeSplits?: PaymentSplitEntry[] }
+    | { ok: false; error: string } => {
+    if (!saleSplitPaymentEnabled) {
+      return { ok: true, primaryPaymentMethod: salePaymentMethod };
+    }
+    const nonZero = salePaymentSplits
+      .filter((s) => Number(s.amount) > 0)
+      .map((s) => ({ method: s.method, amount: roundCurrency(Number(s.amount)) }));
+    if (nonZero.length === 0) {
+      return { ok: false, error: 'Enter split payment amounts or switch off Split Payment.' };
+    }
+    const paidSum = roundCurrency(nonZero.reduce((sum, s) => sum + s.amount, 0));
+    if (paidSum + 0.01 < grandTotal) {
+      return {
+        ok: false,
+        error: `Split payment total (${currency} ${paidSum.toLocaleString()}) is less than order total (${currency} ${grandTotal.toLocaleString()}).`,
+      };
+    }
+    const primaryPaymentMethod: PaymentMethod = nonZero.length === 1 ? nonZero[0].method : nonZero[0].method;
+    return {
+      ok: true,
+      primaryPaymentMethod,
+      activeSplits: nonZero,
+    };
+  };
+
+  const submitSaleOrder = async (printAfterSave: boolean) => {
     if (isTransportMode || isServicesMode) {
       const fare = parseFloat(saleFareInput) || 0;
       if (!saleRouteInput.trim()) {
@@ -3449,10 +3698,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         );
         return;
       }
+      const payRes = resolveSaleOrderPayment(roundCurrency(fare));
+      if ('error' in payRes) {
+        showToast(payRes.error);
+        return;
+      }
       const servedWorker = saleServedByWorkerId
         ? workers.find((w) => w.id === saleServedByWorkerId)
         : undefined;
-      StorageService.recordInventorySale({
+      const receiptId = `REC-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      const receiptNumber = `#S-${Date.now().toString().slice(-6)}`;
+      const savedAltSale = StorageService.recordInventorySale({
         productName: saleRouteInput.trim(),
         quantity: 1,
         costPrice: 0,
@@ -3464,196 +3720,321 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         customerName: customerName.trim() || undefined,
         servedByWorkerId: servedWorker?.id || undefined,
         servedByName: servedWorker?.name || undefined,
+        paymentMethod: payRes.primaryPaymentMethod,
+        paymentSplits: payRes.activeSplits,
+        receiptId,
+        receiptNumber,
         date: saleDate,
       });
+
+      const altReceipt = convertSaleToReceipt(savedAltSale);
+      StorageService.saveReceipt(altReceipt, { skipStockDeduction: true });
+
       refreshData();
       showToast(isTransportMode ? 'Trip income recorded successfully!' : 'Service income recorded successfully!');
       AdMobService.showInterstitial(isTransportMode ? 'trip_income_recorded' : 'service_income_recorded');
+
+      if (printAfterSave) {
+        const rawPrinter = StorageService.getSavedThermalPrinter();
+        const savedPrinter = rawPrinter && rawPrinter.id && rawPrinter.id !== 'system-default' ? rawPrinter : undefined;
+        let thermalPrinted = false;
+        let thermalMessage = '';
+        if (savedPrinter) {
+          try {
+            const pRes = await BluetoothPrinterService.printReceipt(savedPrinter, altReceipt);
+            thermalPrinted = pRes.success;
+            thermalMessage = pRes.message || '';
+          } catch {
+            thermalPrinted = false;
+          }
+        }
+        setSaleCompletedReceiptModal({
+          open: true,
+          receipt: altReceipt,
+          thermalPrinted,
+          thermalMessage,
+        });
+      }
+
       setSaleRouteInput('');
       setSaleVehicleInput('');
       setSaleWaybillInput('');
       setSaleFareInput('');
-      setCustomerName('');
-      setSaleServedByWorkerId('');
-      setShowSaleForm(false);
-      return;
-    }
-    const totalSold = parseFloat(saleSoldPrice) || 0;
-    if (totalSold <= 0 && !selectedProductForSale && !saleSearchQuery.trim()) {
-      showToast('Please select a product or enter a sale description');
-      return;
-    }
-    if (!Number.isFinite(saleQuantity) || saleQuantity <= 0) {
-      showToast('Sale quantity must be greater than 0.');
+      resetFullSaleForm();
       return;
     }
 
-    const conv = activeSaleUnit?.conversionToBase && activeSaleUnit.conversionToBase > 0 ? activeSaleUnit.conversionToBase : 1;
-    const unitName =
-      activeSaleUnit?.unitName ||
-      (selectedProductForSale ? getProductBaseUnit(selectedProductForSale) : saleBaseUnit.trim() || undefined);
-    const baseUnitsDeducted = toBaseUnits(saleQuantity, conv);
+    const itemsToProcess: SaleOrderCartItem[] = [...saleOrderItems];
+    const hasCurrentInputs = Boolean(
+      selectedProductForSale || saleSearchQuery.trim() || (parseFloat(saleSoldPrice) || 0) > 0
+    );
+    if (itemsToProcess.length === 0 || hasCurrentInputs) {
+      const currentRes = buildValidatedSaleItemFromCurrentInputs();
+      if ('error' in currentRes) {
+        showToast(currentRes.error);
+        return;
+      }
+      itemsToProcess.push(currentRes.item);
+    }
 
-    if (selectedProductForSale) {
-      const avail = StorageService.validateSaleStockAvailability(
-        selectedProductForSale.id,
-        saleQuantity,
-        conv,
-        0,
-        saleSelectedBatchId || undefined
+    if (itemsToProcess.length === 0) {
+      showToast('Please add at least one product to complete this sale.');
+      return;
+    }
+
+    // Validate combined stock per product across all items
+    const groupedBaseByProduct = new Map<string, number>();
+    for (const item of itemsToProcess) {
+      if (!item.productId) continue;
+      groupedBaseByProduct.set(
+        item.productId,
+        roundStockQty((groupedBaseByProduct.get(item.productId) || 0) + toBaseUnits(item.quantity, item.conversionToBase))
       );
+    }
+    for (const [productId, totalBaseNeeded] of groupedBaseByProduct.entries()) {
+      const avail = StorageService.validateSaleStockAvailability(productId, totalBaseNeeded, 1, 0);
       if (!avail.ok) {
-        showToast(avail.error || 'Insufficient unexpired stock!');
+        showToast(avail.error || 'Insufficient unexpired stock for one or more order items.');
         return;
       }
     }
 
-    const sizeNote = saleSelectedSize ? ` (Size: ${saleSelectedSize})` : '';
-    const baseProdName = selectedProductForSale?.name || saleSearchQuery.trim() || 'General Sale';
-    const prodName = `${baseProdName}${sizeNote}`;
-    const costPerBaseUnit = selectedProductForSale ? getCostPerBaseUnit(selectedProductForSale) : 0;
-    const hasBatches = Boolean(selectedProductForSale && Array.isArray(selectedProductForSale.batches) && selectedProductForSale.batches.length > 0);
+    const rawSubtotal = roundCurrency(itemsToProcess.reduce((sum, item) => sum + item.totalSold, 0));
+    const parsedDisc = Math.max(0, parseFloat(saleDiscountValue) || 0);
+    const discountAmount =
+      parsedDisc > 0
+        ? saleDiscountType === 'percentage'
+          ? roundCurrency((rawSubtotal * Math.min(100, parsedDisc)) / 100)
+          : Math.min(rawSubtotal, roundCurrency(parsedDisc))
+        : 0;
+    const grandTotal = Math.max(0, roundCurrency(rawSubtotal - discountAmount));
+    const payRes = resolveSaleOrderPayment(grandTotal);
+    if ('error' in payRes) {
+      showToast(payRes.error);
+      return;
+    }
+
+    const discountRatio = rawSubtotal > 0 ? grandTotal / rawSubtotal : 1;
+
     const warnDays = appSettings.expiryWarningDays ?? 90;
     const critDays = appSettings.expiryCriticalDays ?? 30;
-    const fefoPreview =
-      selectedProductForSale && hasBatches
-        ? allocateStockFEFO(
-            selectedProductForSale,
-            baseUnitsDeducted,
-            baseUnitsDeducted > 0 ? roundCurrency(totalSold / baseUnitsDeducted) : 0,
-            canSelectSpecificBatch ? (saleSelectedBatchId || undefined) : undefined,
-            warnDays,
-            critDays
-          )
-        : null;
-    const fefoAllocatedBase = fefoPreview ? fefoPreview.allocations.reduce((s, a) => s + a.quantityBase, 0) : 0;
-    const fefoBatchCost = fefoPreview ? roundCurrency(fefoPreview.allocations.reduce((s, a) => s + a.totalCost, 0)) : 0;
-    const fallbackUnbatchedBase = Math.max(0, roundStockQty(baseUnitsDeducted - fefoAllocatedBase));
-    const totalCost =
-      hasBatches && fefoPreview && fefoPreview.allocations.length > 0
-        ? roundCurrency(fefoBatchCost + fallbackUnbatchedBase * costPerBaseUnit)
-        : roundCurrency(costPerBaseUnit * baseUnitsDeducted);
-    const effectiveCostPerBase = baseUnitsDeducted > 0 ? roundCurrency(totalCost / baseUnitsDeducted) : costPerBaseUnit;
-    const profit = roundCurrency(totalSold - totalCost);
-
-    const remainingStockAfterSale = selectedProductForSale
-      ? roundStockQty(selectedProductForSale.quantity - baseUnitsDeducted)
-      : undefined;
-
-    const enteredUnitPrice = roundCurrency(totalSold / saleQuantity);
-    let salePriceOverride: PriceOverrideInfo | undefined = undefined;
-    if (selectedProductForSale) {
-      const priceCheck = validateProductSellingPrice({
-        product: selectedProductForSale,
-        enteredUnitPrice,
-        priceTier: salePriceTier,
-        conversionToBase: conv,
-        canOverride: canOverrideSellingPrice,
-        currency,
-        unitName: unitName || getProductBaseUnit(selectedProductForSale),
-      });
-      if (!priceCheck.ok) {
-        showToast(priceCheck.error || 'Selling price is outside configured limits.');
-        return;
-      }
-      if (priceCheck.isOverride) {
-        salePriceOverride = {
-          overridden: true,
-          priceTier: salePriceTier,
-          minAllowed: priceCheck.min,
-          maxAllowed: priceCheck.max,
-          officialPrice: getActiveSaleUnitPrice(activeSaleUnit),
-          overriddenById: actorCtx.actorId,
-          overriddenByName: actorCtx.actorName,
-          overriddenAt: new Date().toISOString(),
-          reason: saleOverrideReason.trim() || undefined,
-        };
-      }
-    }
-
     const servedWorker = saleServedByWorkerId
       ? workers.find((w) => w.id === saleServedByWorkerId)
       : undefined;
 
-    const savedSale = StorageService.recordInventorySale({
-      productId: selectedProductForSale?.id,
-      itemId: saleItemId.trim() || selectedProductForSale?.itemId,
-      productName: prodName,
-      quantity: saleQuantity,
-      unitId: activeSaleUnit?.id,
-      unitName,
-      conversionToBase: conv,
-      baseUnitsDeducted,
-      costPerBaseUnit: effectiveCostPerBase,
-      size: saleSelectedSize.trim() || undefined,
-      color: saleSelectedColor.trim() || undefined,
-      costPrice: roundCurrency(effectiveCostPerBase * conv),
-      sellingPrice: enteredUnitPrice,
-      totalPrice: roundCurrency(totalSold),
-      profit,
-      priceTier: selectedProductForSale ? salePriceTier : undefined,
-      priceOverride: salePriceOverride,
-      customerName: customerName.trim() || undefined,
-      servedByWorkerId: servedWorker?.id || undefined,
-      servedByName: servedWorker?.name || undefined,
-      categoryId: saleCategoryId || selectedProductForSale?.categoryId || undefined,
-      date: saleDate,
-      remainingStock: remainingStockAfterSale,
-      preferredBatchId: canSelectSpecificBatch ? (saleSelectedBatchId || undefined) : undefined,
-    });
+    const receiptId = `REC-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const receiptNumber = `#S-${Date.now().toString().slice(-6)}`;
+    let lastRemainingLabel = '';
 
-    if (salePriceOverride && selectedProductForSale) {
-      StorageService.recordPriceOverride({
-        source: 'sale',
-        referenceId: savedSale.id,
-        productId: selectedProductForSale.id,
-        productName: selectedProductForSale.name,
-        unitName,
-        conversionToBase: conv,
-        quantity: saleQuantity,
-        priceTier: salePriceTier,
-        enteredUnitPrice,
-        minAllowed: salePriceOverride.minAllowed,
-        maxAllowed: salePriceOverride.maxAllowed,
-        officialPrice: salePriceOverride.officialPrice,
-        actorId: actorCtx.actorId,
-        actorName: actorCtx.actorName,
-        actorRole: actorCtx.actorRole,
-        isOwner: actorCtx.isOwner,
-        reason: salePriceOverride.reason,
+    for (const item of itemsToProcess) {
+      const liveProd = item.productId
+        ? StorageService.getInventoryProducts().find((p) => p.id === item.productId)
+        : undefined;
+      const discountedLineTotal = roundCurrency(item.totalSold * discountRatio);
+      const discountedUnitSellingPrice =
+        item.quantity > 0 ? roundCurrency(discountedLineTotal / item.quantity) : item.unitSellingPrice;
+      const baseUnitsDeducted = toBaseUnits(item.quantity, item.conversionToBase);
+      const costPerBaseUnit = liveProd ? getCostPerBaseUnit(liveProd) : 0;
+      const hasBatches = Boolean(liveProd && Array.isArray(liveProd.batches) && liveProd.batches.length > 0);
+      const fefoPreview =
+        liveProd && hasBatches
+          ? allocateStockFEFO(
+              liveProd,
+              baseUnitsDeducted,
+              baseUnitsDeducted > 0 ? roundCurrency(discountedLineTotal / baseUnitsDeducted) : 0,
+              canSelectSpecificBatch ? item.preferredBatchId : undefined,
+              warnDays,
+              critDays
+            )
+          : null;
+      const fefoAllocatedBase = fefoPreview ? fefoPreview.allocations.reduce((s, a) => s + a.quantityBase, 0) : 0;
+      const fefoBatchCost = fefoPreview ? roundCurrency(fefoPreview.allocations.reduce((s, a) => s + a.totalCost, 0)) : 0;
+      const fallbackUnbatchedBase = Math.max(0, roundStockQty(baseUnitsDeducted - fefoAllocatedBase));
+      const totalCost =
+        hasBatches && fefoPreview && fefoPreview.allocations.length > 0
+          ? roundCurrency(fefoBatchCost + fallbackUnbatchedBase * costPerBaseUnit)
+          : roundCurrency(costPerBaseUnit * baseUnitsDeducted);
+      const effectiveCostPerBase =
+        baseUnitsDeducted > 0 ? roundCurrency(totalCost / baseUnitsDeducted) : costPerBaseUnit;
+      const profit = roundCurrency(discountedLineTotal - totalCost);
+      const remainingStockAfterSale = liveProd
+        ? roundStockQty(liveProd.quantity - baseUnitsDeducted)
+        : undefined;
+
+      let salePriceOverride: PriceOverrideInfo | undefined = undefined;
+      if (liveProd) {
+        const priceCheck = validateProductSellingPrice({
+          product: liveProd,
+          enteredUnitPrice: item.unitSellingPrice,
+          priceTier: item.priceTier,
+          conversionToBase: item.conversionToBase,
+          canOverride: canOverrideSellingPrice,
+          currency,
+          unitName: item.unitName || getProductBaseUnit(liveProd),
+        });
+        if (priceCheck.isOverride) {
+          const officialUnit =
+            normalizeProductUnits(liveProd).unitConfigs.find((u) => u.id === item.unitId) ||
+            getDefaultSellingUnit(liveProd);
+          salePriceOverride = {
+            overridden: true,
+            priceTier: item.priceTier,
+            minAllowed: priceCheck.min,
+            maxAllowed: priceCheck.max,
+            officialPrice: getUnitSellingPrice(liveProd, officialUnit),
+            overriddenById: actorCtx.actorId,
+            overriddenByName: actorCtx.actorName,
+            overriddenAt: new Date().toISOString(),
+            reason: item.overrideReason,
+          };
+        }
+      }
+
+      const savedSale = StorageService.recordInventorySale({
+        productId: item.productId,
+        itemId: item.itemId,
+        productName: item.productName,
+        quantity: item.quantity,
+        unitId: item.unitId,
+        unitName: item.unitName,
+        conversionToBase: item.conversionToBase,
+        baseUnitsDeducted,
+        costPerBaseUnit: effectiveCostPerBase,
+        size: item.size,
+        color: item.color,
+        costPrice: roundCurrency(effectiveCostPerBase * item.conversionToBase),
+        sellingPrice: discountedUnitSellingPrice,
+        totalPrice: discountedLineTotal,
+        profit,
+        priceTier: item.productId ? item.priceTier : undefined,
+        priceOverride: salePriceOverride,
+        customerName: customerName.trim() || undefined,
+        servedByWorkerId: servedWorker?.id || undefined,
+        servedByName: servedWorker?.name || undefined,
+        categoryId: item.categoryId,
+        paymentMethod: payRes.primaryPaymentMethod,
+        paymentSplits: payRes.activeSplits,
+        receiptId,
+        receiptNumber,
+        date: saleDate,
+        remainingStock: remainingStockAfterSale,
+        preferredBatchId: canSelectSpecificBatch ? item.preferredBatchId : undefined,
       });
+
+      if (salePriceOverride && liveProd) {
+        StorageService.recordPriceOverride({
+          source: 'sale',
+          referenceId: savedSale.id,
+          productId: liveProd.id,
+          productName: liveProd.name,
+          unitName: item.unitName,
+          conversionToBase: item.conversionToBase,
+          quantity: item.quantity,
+          priceTier: item.priceTier,
+          enteredUnitPrice: item.unitSellingPrice,
+          minAllowed: salePriceOverride.minAllowed,
+          maxAllowed: salePriceOverride.maxAllowed,
+          officialPrice: salePriceOverride.officialPrice,
+          actorId: actorCtx.actorId,
+          actorName: actorCtx.actorName,
+          actorRole: actorCtx.actorRole,
+          isOwner: actorCtx.isOwner,
+          reason: salePriceOverride.reason,
+        });
+      }
+
+      if (liveProd && itemsToProcess.length === 1) {
+        lastRemainingLabel = formatInventoryStockLabel(liveProd, stockDisplayMode, remainingStockAfterSale);
+      }
     }
 
+    const totalPaid =
+      payRes.activeSplits && payRes.activeSplits.length > 0
+        ? roundCurrency(payRes.activeSplits.reduce((s, p) => s + p.amount, 0))
+        : grandTotal;
+    const changeAmt = Math.max(0, roundCurrency(totalPaid - grandTotal));
+
+    const combinedReceipt: Receipt = {
+      id: receiptId,
+      documentType: 'receipt',
+      receiptNumber,
+      createdAt: `${saleDate}T${new Date().toTimeString().slice(0, 8)}`,
+      customerName: customerName.trim() || undefined,
+      items: itemsToProcess.map((it) => ({
+        id: it.lineId,
+        name: it.productName,
+        quantity: it.quantity,
+        unitPrice: it.unitSellingPrice,
+        subtotal: it.totalSold,
+        unitName: it.unitName,
+        conversionToBase: it.conversionToBase,
+        baseUnitsDeducted: toBaseUnits(it.quantity, it.conversionToBase),
+      })),
+      subtotal: rawSubtotal,
+      discount: parsedDisc,
+      discountType: saleDiscountType,
+      discountAmount,
+      total: grandTotal,
+      amountPaid: totalPaid,
+      balance: changeAmt,
+      paymentStatus: 'paid',
+      paymentMethod: payRes.primaryPaymentMethod,
+      paymentSplits: payRes.activeSplits,
+      template: appSettings.defaultTemplate || 'modern',
+      servedByName: servedWorker?.name || undefined,
+      servedByWorkerId: servedWorker?.id || undefined,
+      businessSnapshot: {
+        name: business?.name || 'Brivu Business',
+        phone: business?.phone || '',
+        email: business?.email || '',
+        address: business?.address || '',
+        currency,
+      },
+    };
+    StorageService.saveReceipt(combinedReceipt, { skipStockDeduction: true });
+
     refreshData();
-    if (selectedProductForSale) {
-      const remLabel = formatInventoryStockLabel(selectedProductForSale, stockDisplayMode, remainingStockAfterSale);
+    if (itemsToProcess.length === 1 && lastRemainingLabel) {
+      const single = itemsToProcess[0];
       showToast(
-        `Sale recorded! ${formatQtyNumber(saleQuantity)} ${unitName || 'unit'} sold • Remaining: ${remLabel}`
+        `Sale recorded! ${formatQtyNumber(single.quantity)} ${single.unitName || 'unit'} sold • Remaining: ${lastRemainingLabel}`
       );
     } else {
-      showToast('Sale recorded & saved!');
+      showToast(
+        `Order recorded! ${itemsToProcess.length} product${itemsToProcess.length > 1 ? 's' : ''} · ${currency} ${grandTotal.toLocaleString()}`
+      );
     }
     AdMobService.showInterstitial('sale_recorded');
 
-    // Reset sale form
-    setSelectedProductForSale(null);
-    resetSaleUnitState();
-    setSaleSelectedBatchId('');
-    setSaleItemId('');
-    setSaleSearchQuery('');
-    setSaleSelectedSize('');
-    setSaleSelectedColor('');
-    setSaleQuantity(1);
-    setSaleSoldPrice('0.0');
-    setSalePriceTier(defaultPriceTier);
-    setSaleOverrideReason('');
-    setSaleCategoryId('');
-    setShowSaleCategoryInput(false);
-    setSaleQuickCategoryName('');
-    setCustomerName('');
-    setSaleServedByWorkerId('');
-    setShowAddCustomer(false);
-    setShowSaleForm(false);
+    if (printAfterSave) {
+      const rawPrinter = StorageService.getSavedThermalPrinter();
+      const savedPrinter =
+        rawPrinter && rawPrinter.id && rawPrinter.id !== 'system-default' ? rawPrinter : undefined;
+      let thermalPrinted = false;
+      let thermalMessage = '';
+      if (savedPrinter) {
+        try {
+          const pRes = await BluetoothPrinterService.printReceipt(savedPrinter, combinedReceipt);
+          thermalPrinted = pRes.success;
+          thermalMessage = pRes.message || '';
+        } catch {
+          thermalPrinted = false;
+        }
+      }
+      setSaleCompletedReceiptModal({
+        open: true,
+        receipt: combinedReceipt,
+        thermalPrinted,
+        thermalMessage,
+      });
+    }
+
+    resetFullSaleForm();
+  };
+
+  const handleRecordSale = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitSaleOrder(false);
   };
 
   const handleRecordExpense = (e: React.FormEvent) => {
@@ -9597,6 +9978,31 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     );
   };
 
+  if (isPosModeOpen && currentCategory === 'products' && activeTab === 'sales' && isTabAllowedForActor('sales')) {
+    return (
+      <PosModeScreen
+        business={activeBusiness}
+        products={products}
+        productCategories={productCategories}
+        customers={customers}
+        workers={workers}
+        appSettings={appSettings}
+        stockDisplayMode={stockDisplayMode}
+        canOverrideSellingPrice={canOverrideSellingPrice}
+        canSelectSpecificBatch={canSelectSpecificBatch}
+        defaultPriceTier={defaultPriceTier}
+        actorCtx={{
+          actorId: actorCtx.actorId,
+          actorName: actorCtx.actorName,
+          actorRole: actorCtx.actorRole,
+          isOwner: actorCtx.isOwner,
+        }}
+        onExitPos={() => setIsPosModeOpen(false)}
+        onSaleCompleted={refreshData}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#F7F9F7] dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-36 sm:pb-40 flex flex-col transition-colors">
       {/* Toast alert (Centered prominently in screen) */}
@@ -10244,37 +10650,56 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {/* ==================================================================== */}
         {currentCategory === 'products' && activeTab === 'sales' && isTabAllowedForActor('sales') && (
           <div className="space-y-3 animate-fadeIn">
-            {/* Top of Sales / Trip Income Page: Add Button */}
-            <button
-              id="btn-add-sale"
-              type="button"
-              onClick={() => setShowSaleForm((prev) => !prev)}
-              className={`w-full py-3 px-4 rounded-2xl font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm transition active:scale-[0.99] cursor-pointer ${
-                showSaleForm
-                  ? 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50'
-                  : 'bg-[#0E6A33] hover:bg-[#0B592B] text-white'
-              }`}
-            >
-              {showSaleForm ? (
-                <>
-                  <X className="w-4 h-4" />{' '}
-                  {isTransportMode
-                    ? 'Close Trip Income Form'
-                    : isServicesMode
-                    ? 'Close Service Income Form'
-                    : t('close_sale_form', business?.language)}
-                </>
-              ) : (
-                <>
-                  <Plus className="w-4 h-4 text-white" />{' '}
-                  {isTransportMode
-                    ? 'Add Trip Income'
-                    : isServicesMode
-                    ? 'Add Service Income'
-                    : t('add_sale', business?.language)}
-                </>
-              )}
-            </button>
+            {/* Top of Sales Page: Two Primary Action Buttons — Add Sale & POS Page */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                id="btn-add-sale"
+                type="button"
+                onClick={() => setShowSaleForm((prev) => !prev)}
+                className={`w-full py-3 px-3 sm:px-4 rounded-2xl font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition active:scale-[0.99] cursor-pointer ${
+                  showSaleForm
+                    ? 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50'
+                    : 'bg-[#0E6A33] hover:bg-[#0B592B] text-white'
+                }`}
+              >
+                {showSaleForm ? (
+                  <>
+                    <X className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      {isTransportMode
+                        ? 'Close Trip Form'
+                        : isServicesMode
+                        ? 'Close Service Form'
+                        : t('close_sale_form', business?.language)}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-4 h-4 text-white shrink-0" />
+                    <span className="truncate">
+                      {isTransportMode
+                        ? 'Add Trip Income'
+                        : isServicesMode
+                        ? 'Add Service Income'
+                        : t('add_sale', business?.language)}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              <button
+                id="btn-open-pos-mode"
+                type="button"
+                onClick={() => {
+                  setShowSaleForm(false);
+                  setIsPosModeOpen(true);
+                }}
+                className="w-full py-3 px-3 sm:px-4 rounded-2xl font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white transition active:scale-[0.99] cursor-pointer"
+              >
+                <ShoppingCart className="w-4 h-4 shrink-0" />
+                <span className="truncate">POS Page</span>
+              </button>
+            </div>
 
             {/* Collapsible Sold Details / Trip Income / Service Income Form Card */}
             {showSaleForm && (
@@ -10442,13 +10867,68 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         </select>
                       </div>
 
-                      <button
-                        id="btn-record-sold"
-                        type="submit"
-                        className="w-full py-4 rounded-2xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold text-sm uppercase tracking-wider shadow-lg shadow-emerald-900/15 active:scale-[0.99] transition"
-                      >
-                        {isTransportMode ? 'Record Trip Income' : 'Record Service Income'}
-                      </button>
+                      <div className="space-y-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setShowSalePaymentPicker((v) => !v)}
+                          className={`w-full py-2.5 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-between gap-2 transition cursor-pointer ${
+                            hasPickedSalePayment || showSalePaymentPicker
+                              ? 'bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <Wallet className="w-3.5 h-3.5" />
+                            <span>{hasPickedSalePayment ? `Payment: ${salePaymentMethod}` : '+ Add Payment Method'}</span>
+                          </span>
+                          <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showSalePaymentPicker ? 'rotate-180' : ''}`} />
+                        </button>
+                        {showSalePaymentPicker && (
+                          <div className="flex flex-wrap gap-1.5 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 animate-fadeIn">
+                            {SALES_PAYMENT_METHODS.map((method) => {
+                              const active = hasPickedSalePayment && salePaymentMethod === method && !saleSplitPaymentEnabled;
+                              return (
+                                <button
+                                  key={method}
+                                  type="button"
+                                  onClick={() => {
+                                    setSalePaymentMethod(method);
+                                    setSaleSplitPaymentEnabled(false);
+                                    setHasPickedSalePayment(true);
+                                    setShowSalePaymentPicker(false);
+                                  }}
+                                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
+                                    active
+                                      ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-2xs'
+                                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                                  }`}
+                                >
+                                  {method}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          id="btn-record-sold"
+                          type="submit"
+                          className="w-full py-3.5 rounded-2xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold text-sm uppercase tracking-wider shadow-lg shadow-emerald-900/15 active:scale-[0.99] transition cursor-pointer"
+                        >
+                          {isTransportMode ? 'Record Trip Income' : 'Record Service Income'}
+                        </button>
+                        <button
+                          id="btn-record-sold-and-print"
+                          type="button"
+                          onClick={() => void submitSaleOrder(true)}
+                          className="w-full py-3.5 rounded-2xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition cursor-pointer"
+                        >
+                          <Printer className="w-4 h-4" />
+                          <span>Save &amp; Print Receipt</span>
+                        </button>
+                      </div>
                     </>
                   ) : (
                     <>
@@ -10532,7 +11012,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         }}
                         placeholder={t('enter_product_name', business?.language)}
                         className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none"
-                        required
+                        required={saleOrderItems.length === 0}
                       />
                     </div>
 
@@ -11615,7 +12095,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               onChange={(e) => setSaleSoldPrice(e.target.value)}
                               placeholder="Sold at (Total Price)"
                               className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none pr-14"
-                              required
+                              required={saleOrderItems.length === 0}
                             />
                             <span className="absolute right-3 text-xs font-bold text-slate-400 pointer-events-none">
                               {currency}
@@ -11710,6 +12190,157 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     );
                   })()}
 
+                  {/* + ADD PRODUCT TO ORDER BUTTON (Multi-item sales support) */}
+                  <button
+                    id="btn-add-item-to-sale-order"
+                    type="button"
+                    onClick={handleAddItemToSaleOrder}
+                    className="w-full py-3 px-4 rounded-2xl border-2 border-dashed border-emerald-400 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 text-[#0E6A33] dark:text-emerald-300 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-[0.99] cursor-pointer"
+                  >
+                    <PlusCircle className="w-4 h-4 shrink-0" />
+                    <span>Add Another Product to This Sale ({saleOrderItems.length} added)</span>
+                  </button>
+
+                  {/* QUEUED ORDER ITEMS LIST */}
+                  {saleOrderItems.length > 0 && (
+                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2.5 animate-fadeIn">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <ShoppingCart className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400" />
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                            Sale Order Items ({saleOrderItems.length})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSaleOrderItems([])}
+                          className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                        >
+                          Clear Items
+                        </button>
+                      </div>
+
+                      <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
+                        {saleOrderItems.map((item, idx) => (
+                          <div
+                            key={item.lineId}
+                            className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                                {idx + 1}. {item.productName}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
+                                <span>
+                                  {formatQtyNumber(item.quantity)} {item.unitName || 'pcs'} × {currency}{' '}
+                                  {item.unitSellingPrice.toLocaleString()}
+                                </span>
+                                {item.color && <span>• {item.color}</span>}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSaleOrderItems((prev) =>
+                                    prev.map((row) => {
+                                      if (row.lineId !== item.lineId) return row;
+                                      const nextQty = Math.max(1, roundStockQty(row.quantity - 1));
+                                      return {
+                                        ...row,
+                                        quantity: nextQty,
+                                        totalSold: roundCurrency(row.unitSellingPrice * nextQty),
+                                      };
+                                    })
+                                  );
+                                }}
+                                className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center font-bold cursor-pointer"
+                                title="Decrease quantity"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="text-xs font-extrabold font-mono min-w-[20px] text-center">
+                                {formatQtyNumber(item.quantity)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (item.productId) {
+                                    const nextQty = roundStockQty(item.quantity + 1);
+                                    const otherBase = saleOrderItems
+                                      .filter((r) => r.productId === item.productId && r.lineId !== item.lineId)
+                                      .reduce((s, r) => s + toBaseUnits(r.quantity, r.conversionToBase), 0);
+                                    const totalBase = roundStockQty(
+                                      otherBase + toBaseUnits(nextQty, item.conversionToBase)
+                                    );
+                                    const chk = StorageService.validateSaleStockAvailability(
+                                      item.productId,
+                                      totalBase,
+                                      1,
+                                      0
+                                    );
+                                    if (!chk.ok) {
+                                      showToast(chk.error || 'Exceeds available stock');
+                                      return;
+                                    }
+                                  }
+                                  setSaleOrderItems((prev) =>
+                                    prev.map((row) => {
+                                      if (row.lineId !== item.lineId) return row;
+                                      const nextQty = roundStockQty(row.quantity + 1);
+                                      return {
+                                        ...row,
+                                        quantity: nextQty,
+                                        totalSold: roundCurrency(row.unitSellingPrice * nextQty),
+                                      };
+                                    })
+                                  );
+                                }}
+                                className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center font-bold cursor-pointer"
+                                title="Increase quantity"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="font-mono font-extrabold text-xs text-emerald-700 dark:text-emerald-400 ml-1">
+                                {currency} {item.totalSold.toLocaleString()}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSaleOrderItems((prev) => prev.filter((row) => row.lineId !== item.lineId))
+                                }
+                                className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                                title="Remove item"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {(() => {
+                        const queuedSum = roundCurrency(saleOrderItems.reduce((s, r) => s + r.totalSold, 0));
+                        const currentDraftAmt =
+                          selectedProductForSale || saleSearchQuery.trim()
+                            ? Math.max(0, parseFloat(saleSoldPrice) || 0)
+                            : 0;
+                        const combinedTotal = roundCurrency(queuedSum + currentDraftAmt);
+                        return (
+                          <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
+                            <span className="font-bold text-slate-600 dark:text-slate-300">
+                              Order Total{currentDraftAmt > 0 ? ' (incl. current item)' : ''}:
+                            </span>
+                            <span className="font-mono font-extrabold text-sm text-[#0E6A33] dark:text-emerald-400">
+                              {currency} {combinedTotal.toLocaleString()}
+                            </span>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+
                   {/* + Add customer name */}
                   <div className="pt-0.5">
                     {!showAddCustomer ? (
@@ -11757,14 +12388,309 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </select>
                   </div>
 
-                  {/* SOLD BUTTON */}
-                  <button
-                    id="btn-record-sold"
-                    type="submit"
-                    className="w-full py-4 rounded-2xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold text-sm uppercase tracking-wider shadow-lg shadow-emerald-900/15 active:scale-[0.99] transition"
-                  >
-                    SOLD
-                  </button>
+                  {/* DISCOUNT & PAYMENT METHOD TRIGGERS (Clean expandable buttons) */}
+                  {(() => {
+                    const queuedTotal = roundCurrency(saleOrderItems.reduce((s, r) => s + r.totalSold, 0));
+                    const activeDraftTotal =
+                      selectedProductForSale || saleSearchQuery.trim() || saleOrderItems.length === 0
+                        ? Math.max(0, parseFloat(saleSoldPrice) || 0)
+                        : 0;
+                    const formSubtotal = roundCurrency(queuedTotal + activeDraftTotal);
+                    const parsedSaleDisc = Math.max(0, parseFloat(saleDiscountValue) || 0);
+                    const formDiscountAmount =
+                      parsedSaleDisc > 0
+                        ? saleDiscountType === 'percentage'
+                          ? roundCurrency((formSubtotal * Math.min(100, parsedSaleDisc)) / 100)
+                          : Math.min(formSubtotal, roundCurrency(parsedSaleDisc))
+                        : 0;
+                    const formOrderTotal = Math.max(0, roundCurrency(formSubtotal - formDiscountAmount));
+                    const splitPaidTotal = roundCurrency(
+                      salePaymentSplits.reduce((s, r) => s + Math.max(0, Number(r.amount) || 0), 0)
+                    );
+                    const splitRemaining = roundCurrency(formOrderTotal - splitPaidTotal);
+                    return (
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            id="btn-sale-toggle-discount"
+                            type="button"
+                            onClick={() => setShowSaleDiscountInput((v) => !v)}
+                            className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                              formDiscountAmount > 0 || showSaleDiscountInput
+                                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-amber-400'
+                            }`}
+                          >
+                            <Percent className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">
+                              {formDiscountAmount > 0
+                                ? `Discount (-${currency} ${formDiscountAmount.toLocaleString()})`
+                                : '+ Add Discount'}
+                            </span>
+                          </button>
+
+                          <button
+                            id="btn-sale-add-payment-method"
+                            type="button"
+                            onClick={() => setShowSalePaymentPicker((v) => !v)}
+                            className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                              hasPickedSalePayment || saleSplitPaymentEnabled || showSalePaymentPicker
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                            }`}
+                          >
+                            <Wallet className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">
+                              {saleSplitPaymentEnabled
+                                ? `Split (${salePaymentSplits.filter((s) => Number(s.amount) > 0).length})`
+                                : hasPickedSalePayment
+                                ? salePaymentMethod
+                                : '+ Add Payment Method'}
+                            </span>
+                          </button>
+                        </div>
+
+                        {showSaleDiscountInput && (
+                          <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/70 space-y-2 animate-fadeIn">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-extrabold text-amber-800 dark:text-amber-300 uppercase tracking-wider">
+                                Order Discount
+                              </span>
+                              {saleDiscountValue && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSaleDiscountValue('');
+                                    setShowSaleDiscountInput(false);
+                                  }}
+                                  className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                                >
+                                  Remove
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                id="input-sale-discount-value"
+                                type="number"
+                                step="any"
+                                min="0"
+                                value={saleDiscountValue}
+                                onChange={(e) => setSaleDiscountValue(e.target.value)}
+                                placeholder={saleDiscountType === 'percentage' ? 'e.g. 10' : 'e.g. 2000'}
+                                className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold font-mono"
+                              />
+                              <div className="flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setSaleDiscountType('fixed')}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer ${
+                                    saleDiscountType === 'fixed'
+                                      ? 'bg-amber-600 text-white'
+                                      : 'text-slate-500'
+                                  }`}
+                                >
+                                  {currency}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSaleDiscountType('percentage')}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer ${
+                                    saleDiscountType === 'percentage'
+                                      ? 'bg-amber-600 text-white'
+                                      : 'text-slate-500'
+                                  }`}
+                                >
+                                  %
+                                </button>
+                              </div>
+                            </div>
+                            {formDiscountAmount > 0 && (
+                              <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-slate-200 pt-0.5">
+                                <span>Net Total After Discount:</span>
+                                <span className="font-mono font-extrabold text-[#0E6A33] dark:text-emerald-400">
+                                  {currency} {formOrderTotal.toLocaleString()}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {showSalePaymentPicker && (
+                          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5 animate-fadeIn">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                                <Wallet className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-400" />
+                                <span>Choose Payment Method</span>
+                              </label>
+                              <button
+                                id="btn-sale-toggle-split-payment"
+                                type="button"
+                                onClick={() => {
+                                  const next = !saleSplitPaymentEnabled;
+                                  setSaleSplitPaymentEnabled(next);
+                                  setHasPickedSalePayment(true);
+                                  if (next && formOrderTotal > 0 && salePaymentSplits.every((s) => !s.amount)) {
+                                    setSalePaymentSplits([
+                                      { method: salePaymentMethod || 'Cash', amount: formOrderTotal },
+                                      {
+                                        method: salePaymentMethod === 'Mobile Money' ? 'Cash' : 'Mobile Money',
+                                        amount: 0,
+                                      },
+                                    ]);
+                                  }
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border flex items-center gap-1 transition cursor-pointer ${
+                                  saleSplitPaymentEnabled
+                                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                                }`}
+                              >
+                                <Split className="w-3 h-3" />
+                                <span>{saleSplitPaymentEnabled ? 'Single Method' : 'Split Payment'}</span>
+                              </button>
+                            </div>
+
+                            {!saleSplitPaymentEnabled ? (
+                              <div className="flex flex-wrap gap-1.5">
+                                {SALES_PAYMENT_METHODS.map((method) => {
+                                  const active = hasPickedSalePayment && salePaymentMethod === method;
+                                  return (
+                                    <button
+                                      key={method}
+                                      type="button"
+                                      onClick={() => {
+                                        setSalePaymentMethod(method);
+                                        setHasPickedSalePayment(true);
+                                        setSaleSplitPaymentEnabled(false);
+                                        setShowSalePaymentPicker(false);
+                                      }}
+                                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
+                                        active
+                                          ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-2xs'
+                                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                                      }`}
+                                    >
+                                      {method}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div className="space-y-2 pt-1">
+                                {salePaymentSplits.map((sp, idx) => (
+                                  <div key={`sale-split-${idx}`} className="flex items-center gap-1.5">
+                                    <select
+                                      value={sp.method}
+                                      onChange={(e) => {
+                                        const nextMethod = e.target.value as PaymentMethod;
+                                        setSalePaymentSplits((prev) =>
+                                          prev.map((row, i) => (i === idx ? { ...row, method: nextMethod } : row))
+                                        );
+                                      }}
+                                      className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-white"
+                                    >
+                                      {SALES_PAYMENT_METHODS.map((m) => (
+                                        <option key={m} value={m}>
+                                          {m}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0"
+                                      value={sp.amount || ''}
+                                      onChange={(e) => {
+                                        const val = Math.max(0, parseFloat(e.target.value) || 0);
+                                        setSalePaymentSplits((prev) =>
+                                          prev.map((row, i) => (i === idx ? { ...row, amount: val } : row))
+                                        );
+                                      }}
+                                      placeholder="0"
+                                      className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-bold text-slate-900 dark:text-white"
+                                    />
+                                    {splitRemaining > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSalePaymentSplits((prev) =>
+                                            prev.map((row, i) =>
+                                              i === idx ? { ...row, amount: roundCurrency((row.amount || 0) + splitRemaining) } : row
+                                            )
+                                          );
+                                        }}
+                                        className="px-2 py-2 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold shrink-0 cursor-pointer"
+                                      >
+                                        Fill
+                                      </button>
+                                    )}
+                                    {salePaymentSplits.length > 2 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setSalePaymentSplits((prev) => prev.filter((_, i) => i !== idx))
+                                        }
+                                        className="p-1.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                                <div className="flex items-center justify-between text-[11px] pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSalePaymentSplits((prev) => [...prev, { method: 'Card', amount: 0 }])
+                                    }
+                                    className="text-sky-600 dark:text-sky-400 font-extrabold hover:underline cursor-pointer"
+                                  >
+                                    + Add Another Method
+                                  </button>
+                                  <span
+                                    className={`font-mono font-bold ${
+                                      splitRemaining > 0
+                                        ? 'text-rose-600 dark:text-rose-400'
+                                        : 'text-emerald-600 dark:text-emerald-400'
+                                    }`}
+                                  >
+                                    {splitRemaining > 0
+                                      ? `Remaining: ${currency} ${splitRemaining.toLocaleString()}`
+                                      : splitRemaining < 0
+                                      ? `Change: ${currency} ${Math.abs(splitRemaining).toLocaleString()}`
+                                      : 'Exact Total Paid'}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* SUBMIT SALE BUTTONS */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <button
+                      id="btn-record-sold"
+                      type="submit"
+                      className="w-full py-3.5 rounded-2xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold text-sm uppercase tracking-wider shadow-lg shadow-emerald-900/15 active:scale-[0.99] transition cursor-pointer"
+                    >
+                      {saleOrderItems.length > 0
+                        ? `SAVE ORDER (${saleOrderItems.length + (selectedProductForSale || saleSearchQuery.trim() ? 1 : 0)} ITEMS)`
+                        : 'SOLD'}
+                    </button>
+                    <button
+                      id="btn-record-sold-and-print"
+                      type="button"
+                      onClick={() => void submitSaleOrder(true)}
+                      className="w-full py-3.5 rounded-2xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>Save &amp; Print Receipt</span>
+                    </button>
+                  </div>
                     </>
                   )}
                 </form>
@@ -12046,6 +12972,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               </span>
                             )}
 
+                            {sale.paymentSplits && sale.paymentSplits.length > 1 ? (
+                              <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]">
+                                Split ({sale.paymentSplits.map((p) => p.method).join(' + ')})
+                              </span>
+                            ) : sale.paymentMethod ? (
+                              <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-[10px]">
+                                {sale.paymentMethod}
+                              </span>
+                            ) : null}
+
                           </div>
                           <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
                             {sale.customerName && <span>Client: <strong className="text-slate-600 dark:text-slate-300">{sale.customerName}</strong></span>}
@@ -12292,90 +13228,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </button>
                 </div>
               )
-            ) : yearFilteredProducts.length === 0 ? (
-              <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 text-center border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-2.5">
-                <div className="w-12 h-12 mx-auto rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
-                  <Package className="w-6 h-6" />
-                </div>
-                <h4 className="text-sm font-extrabold text-slate-800 dark:text-white">
-                  No products recorded in {stockYearFilter}
-                </h4>
-                <p className="text-xs text-slate-400">
-                  Switch to All Years or select another year to view your stock items.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setStockYearFilter('all')}
-                  className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold shadow-sm transition"
-                >
-                  Show All Years
-                </button>
-              </div>
             ) : (
-              /* Populated Stock Manager */
               <div className="space-y-2">
-                {/* Stock Analytics Overview */}
-                <div className="grid grid-cols-2 gap-2 mb-2">
-                  <div className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-sky-100 dark:border-slate-800 shadow-sm flex flex-col justify-center">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">{t('items_available', business?.language)}</span>
-                    <span className="text-lg font-black text-slate-800 dark:text-white">{formatQtyNumber(stockAnalytics.totalItems)}</span>
-                    <span className="text-[10px] text-slate-400 font-medium">Base units across {yearFilteredProducts.length} items</span>
-                  </div>
-                  <div className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-sky-100 dark:border-slate-800 shadow-sm flex flex-col justify-center">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">{t('total_stock_cost', business?.language)}</span>
-                    <span className="text-lg font-black text-sky-600 dark:text-sky-400">{currency} {stockAnalytics.totalCostValue.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</span>
-                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">Retail: {currency} {stockAnalytics.totalRetailValue.toLocaleString()}</span>
-                  </div>
-                </div>
-
-                {/* Multi-Unit Stock Display, History & Negative Stock Controls */}
-                <div className="flex flex-wrap items-center justify-between gap-1.5 bg-white dark:bg-slate-900 rounded-xl px-2.5 py-2 shadow-xs border border-slate-200/80 dark:border-slate-800">
-                  <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
-                    {([
-                      { id: 'breakdown', label: 'Units' },
-                      { id: 'base', label: 'Base' },
-                      { id: 'both', label: 'Both' },
-                    ] as const).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => handleChangeStockDisplayMode(m.id)}
-                        className={`px-2 py-1 rounded-md text-[10px] font-extrabold transition ${
-                          stockDisplayMode === m.id
-                            ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
-                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setShowHistoryHubModal(true)}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10.5px] font-extrabold flex items-center gap-1 transition"
-                    >
-                      <History className="w-3 h-3" />
-                      <span>History & Suppliers ({stockMovements.length})</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleToggleNegativeInventory}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition ${
-                        allowNegativeInventory
-                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300'
-                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
-                      }`}
-                      title="Toggle whether products can be sold below 0 stock"
-                    >
-                      {allowNegativeInventory ? 'Neg Stock: ON' : 'Neg Stock: OFF'}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Category Action Panel */}
+                {/* Category Action Panel (always visible even when date filter has 0 matches) */}
                 <div className="grid grid-cols-3 gap-2 bg-white dark:bg-slate-900 rounded-xl p-2.5 shadow-xs border border-sky-100 dark:border-slate-800">
                   <button
                     type="button"
@@ -12412,7 +13267,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     title="Receive stock / purchase batch into existing product"
                   >
                     <Truck className="w-3.5 h-3.5 mb-1 shrink-0" />
-                    <span className="leading-tight">New Stock</span>
+                    <span className="leading-tight">Restock</span>
                   </button>
 
                   <button
@@ -12531,6 +13386,88 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                   </div>
                 )}
+
+                {yearFilteredProducts.length === 0 ? (
+                  <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 text-center border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-2.5">
+                    <div className="w-12 h-12 mx-auto rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
+                      <Package className="w-6 h-6" />
+                    </div>
+                    <h4 className="text-sm font-extrabold text-slate-800 dark:text-white">
+                      No products recorded in {stockYearFilter}
+                    </h4>
+                    <p className="text-xs text-slate-400">
+                      Switch to All Years or select another year to view your stock items.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleGlobalYearChange('all')}
+                      className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold shadow-sm transition cursor-pointer"
+                    >
+                      Show All Years
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {/* Stock Analytics Overview */}
+                    <div className="grid grid-cols-2 gap-2 mb-2">
+                      <div className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-sky-100 dark:border-slate-800 shadow-sm flex flex-col justify-center">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">{t('items_available', business?.language)}</span>
+                        <span className="text-lg font-black text-slate-800 dark:text-white">{formatQtyNumber(stockAnalytics.totalItems)}</span>
+                        <span className="text-[10px] text-slate-400 font-medium">Base units across {yearFilteredProducts.length} items</span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-sky-100 dark:border-slate-800 shadow-sm flex flex-col justify-center">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">{t('total_stock_cost', business?.language)}</span>
+                        <span className="text-lg font-black text-sky-600 dark:text-sky-400">{currency} {stockAnalytics.totalCostValue.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</span>
+                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">Retail: {currency} {stockAnalytics.totalRetailValue.toLocaleString()}</span>
+                      </div>
+                    </div>
+
+                    {/* Multi-Unit Stock Display, History & Negative Stock Controls */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 bg-white dark:bg-slate-900 rounded-xl px-2.5 py-2 shadow-xs border border-slate-200/80 dark:border-slate-800">
+                      <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
+                        {([
+                          { id: 'breakdown', label: 'Units' },
+                          { id: 'base', label: 'Base' },
+                          { id: 'both', label: 'Both' },
+                        ] as const).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => handleChangeStockDisplayMode(m.id)}
+                            className={`px-2 py-1 rounded-md text-[10px] font-extrabold transition ${
+                              stockDisplayMode === m.id
+                                ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowHistoryHubModal(true)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10.5px] font-extrabold flex items-center gap-1 transition"
+                        >
+                          <History className="w-3 h-3" />
+                          <span>History & Suppliers ({stockMovements.length})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleNegativeInventory}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition ${
+                            allowNegativeInventory
+                              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300'
+                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                          }`}
+                          title="Toggle whether products can be sold below 0 stock"
+                        >
+                          {allowNegativeInventory ? 'Neg Stock: ON' : 'Neg Stock: OFF'}
+                        </button>
+                      </div>
+                    </div>
 
                 {/* Product Category Filter Pills */}
                 {productCategories.length > 0 && (
@@ -13459,6 +14396,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         </React.Fragment>
                       );
                     })}
+                  </div>
+                )}
                   </div>
                 )}
               </div>
@@ -23429,6 +24368,134 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     <span>{isDebtImporting ? 'Importing...' : 'Import Selected Debts'}</span>
                   </button>
                 </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {saleCompletedReceiptModal.open &&
+        saleCompletedReceiptModal.receipt &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[95] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                      Sale Completed · {saleCompletedReceiptModal.receipt.receiptNumber}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {saleCompletedReceiptModal.thermalPrinted
+                        ? saleCompletedReceiptModal.thermalMessage || 'Sent directly to thermal printer'
+                        : 'Customer receipt ready to print or share'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSaleCompletedReceiptModal({ open: false })}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 bg-slate-100 dark:bg-slate-950">
+                <ReceiptLayoutRenderer
+                  data={{
+                    storeName: business?.name || 'Brivu Business',
+                    businessDescription: business?.description,
+                    phone: business?.phone,
+                    email: business?.email,
+                    address: business?.address,
+                    taxNumber: business?.taxNumber,
+                    logo: business?.logo,
+                    signature: business?.signature,
+                    customFooter: business?.customFooter,
+                    receiptNumber: saleCompletedReceiptModal.receipt.receiptNumber,
+                    createdAt: saleCompletedReceiptModal.receipt.createdAt,
+                    customerName: saleCompletedReceiptModal.receipt.customerName,
+                    servedBy: saleCompletedReceiptModal.receipt.servedByName,
+                    documentType: 'receipt',
+                    paymentMethod:
+                      saleCompletedReceiptModal.receipt.paymentSplits &&
+                      saleCompletedReceiptModal.receipt.paymentSplits.length > 1
+                        ? saleCompletedReceiptModal.receipt.paymentSplits
+                            .map((s) => `${s.method}: ${currency} ${s.amount.toLocaleString()}`)
+                            .join(' | ')
+                        : saleCompletedReceiptModal.receipt.paymentMethod || 'Cash',
+                    paymentStatus: saleCompletedReceiptModal.receipt.paymentStatus,
+                    items: saleCompletedReceiptModal.receipt.items,
+                    subtotal: saleCompletedReceiptModal.receipt.subtotal,
+                    discountAmount: saleCompletedReceiptModal.receipt.discountAmount,
+                    total: saleCompletedReceiptModal.receipt.total,
+                    amountPaid: saleCompletedReceiptModal.receipt.amountPaid,
+                    balance: saleCompletedReceiptModal.receipt.balance,
+                    nonReturnable: saleCompletedReceiptModal.receipt.nonReturnable,
+                    currency: saleCompletedReceiptModal.receipt.currency || currency,
+                    template: saleCompletedReceiptModal.receipt.template,
+                    isSample: false,
+                  }}
+                />
+              </div>
+
+              <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const rec = saleCompletedReceiptModal.receipt;
+                    if (!rec) return;
+                    const rawPrinter = StorageService.getSavedThermalPrinter();
+                    const savedPrinter =
+                      rawPrinter && rawPrinter.id && rawPrinter.id !== 'system-default' ? rawPrinter : undefined;
+                    if (savedPrinter) {
+                      const res = await BluetoothPrinterService.printReceipt(savedPrinter, rec);
+                      if (res.success) {
+                        showToast(res.message || 'Printed to thermal printer!');
+                        return;
+                      }
+                    }
+                    await BluetoothPrinterService.printWithSystemDialog(rec);
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Print Receipt</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!saleCompletedReceiptModal.receipt) return;
+                    const res = await PdfGenerator.downloadPdf(saleCompletedReceiptModal.receipt);
+                    showToast(res.message);
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!saleCompletedReceiptModal.receipt) return;
+                    const res = await PdfGenerator.shareReceiptPdf(saleCompletedReceiptModal.receipt);
+                    if (!res.shared && res.message) showToast(res.message);
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 text-sky-700 dark:text-sky-300 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>Share</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSaleCompletedReceiptModal({ open: false })}
+                  className="py-2.5 px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-extrabold cursor-pointer"
+                >
+                  Done
+                </button>
               </div>
             </div>
           </div>,

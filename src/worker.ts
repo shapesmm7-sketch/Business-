@@ -1836,6 +1836,7 @@ export function hasRealUserContent(data: any): boolean {
   if (Array.isArray(backup.stockTransfers) && backup.stockTransfers.length > 0) return true;
   if (Array.isArray(backup.returnedItems) && backup.returnedItems.length > 0) return true;
   if (Array.isArray(backup.cashRegisterSessions) && backup.cashRegisterSessions.length > 0) return true;
+  if (Array.isArray(backup.posDrafts) && backup.posDrafts.length > 0) return true;
   if (Array.isArray(backup.salesLeads) && backup.salesLeads.length > 0) return true;
   if (Array.isArray(backup.moneyTransactions) && backup.moneyTransactions.length > 0) return true;
   if (Array.isArray(backup.financialYears) && backup.financialYears.length > 0) return true;
@@ -9677,7 +9678,7 @@ export default {
             const protectedArrayKeys = [
               'receipts', 'inventoryProducts', 'inventorySales', 'inventoryExpenses', 'inventoryDebts',
               'suppliers', 'stockPurchases', 'stockMovements', 'businessStores', 'stockTransfers',
-              'returnedItems', 'cashRegisterSessions', 'salesLeads', 'moneyTransactions', 'financialYears',
+              'returnedItems', 'cashRegisterSessions', 'posDrafts', 'salesLeads', 'moneyTransactions', 'financialYears',
               'customers', 'guestVisits', 'guestRoomAssignments', 'guestAmenities', 'guestRequests',
               'orders', 'menuCategories', 'menuItems', 'businessRooms', 'hotelFacilities', 'facilityUsages',
               'branches', 'departments', 'agents', 'agentLedger', 'workers', 'shoppingListItems',

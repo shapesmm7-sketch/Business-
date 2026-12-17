@@ -275,6 +275,12 @@ export function App() {
   });
   const [inventoryEntryOrigin, setInventoryEntryOrigin] = useState<'home' | 'inventory'>('home');
   const [inventoryNavKey, setInventoryNavKey] = useState<number>(0);
+  const [isPosModeActive, setIsPosModeActive] = useState<boolean>(false);
+  useEffect(() => {
+    if (activeScreen !== 'inventory' && isPosModeActive) {
+      setIsPosModeActive(false);
+    }
+  }, [activeScreen, isPosModeActive]);
   const activeScreenRef = React.useRef<ActiveScreen>(activeScreen);
   activeScreenRef.current = activeScreen;
   const inventoryTabRef = React.useRef<InventoryTab>(inventoryInitialTab);
@@ -2341,9 +2347,16 @@ export function App() {
             initialShowAddInline={inventoryShowAddInline}
             entryOrigin={inventoryEntryOrigin}
             resetTick={inventoryNavKey}
-            onNavigateHome={() => handleNavigate('home')}
-            onNavigateUpgrade={() => handleNavigate('upgrade')}
+            onNavigateHome={() => {
+              setIsPosModeActive(false);
+              handleNavigate('home');
+            }}
+            onNavigateUpgrade={() => {
+              setIsPosModeActive(false);
+              handleNavigate('upgrade');
+            }}
             onCategoryChange={setInventoryCategory}
+            onPosModeChange={setIsPosModeActive}
             onCreateReceiptWithItem={(item) => {
               const draftReceipt: Partial<Receipt> = {
                 items: [
@@ -2657,10 +2670,11 @@ export function App() {
 
 
       {/* Google AdMob Modal Overlays (Interstitial, Rewarded, App Open) */}
-      {activeScreen !== 'qr-customer-view' && <AdMobModalOverlay />}
+      {activeScreen !== 'qr-customer-view' && !isPosModeActive && <AdMobModalOverlay />}
 
-      {/* Android Bottom Navigation - Only displayed on primary tabs, hidden during creation/preview/customer view/onboarding/google-drive-sync */}
+      {/* Android Bottom Navigation - Only displayed on primary tabs, hidden during creation/preview/customer view/onboarding/google-drive-sync/POS mode */}
       {!(
+        isPosModeActive ||
         ['preview-receipt', 'qr-customer-view', 'app-lock-setup', 'onboarding-business-type', 'onboarding-preferences', 'google-drive-sync'].includes(activeScreen) ||
         ((activeScreen === 'create-receipt' || activeScreen === 'receipts') && receiptTab === 'create') ||
         ((activeScreen === 'create-invoice' || activeScreen === 'invoices') && invoiceTab === 'create') ||

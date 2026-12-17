@@ -1111,7 +1111,11 @@ export class BluetoothPrinterService {
 
         <div style="font-size: 11px; color: #475569; border-top: 1px dashed #cbd5e1; padding-top: 10px;">
           <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
-            <span>${receipt.documentType === 'invoice' || receipt.documentType === 'quotation' ? '' : `Payment Method: <strong>${escapeHtml(receipt.paymentMethod || 'Cash')}</strong>`}</span>
+            <span>${receipt.documentType === 'invoice' || receipt.documentType === 'quotation' ? '' : `Payment Method: <strong>${escapeHtml(
+              Array.isArray(receipt.paymentSplits) && receipt.paymentSplits.length > 1
+                ? receipt.paymentSplits.map((s) => `${s.method} (${currency} ${Number(s.amount || 0).toLocaleString()})`).join(' + ')
+                : receipt.paymentMethod || 'Cash'
+            )}</strong>`}</span>
             <span>Status: <strong style="text-transform: uppercase;">${escapeHtml(receipt.paymentStatus || 'paid')}</strong></span>
           </div>
           ${receipt.amountInWords ? `<div style="margin-top: 4px;"><strong>Amount in Words:</strong> ${escapeHtml(receipt.amountInWords)}</div>` : ''}
@@ -1242,6 +1246,11 @@ export class BluetoothPrinterService {
     pushBytes(0x1b, 0x61, 0x01);
     if (receipt.documentType === 'invoice' || receipt.documentType === 'quotation') {
       pushString(`Status: ${receipt.paymentStatus.toUpperCase()}\n`);
+    } else if (Array.isArray(receipt.paymentSplits) && receipt.paymentSplits.length > 1) {
+      pushString(`Payment: SPLIT (${receipt.paymentStatus.toUpperCase()})\n`);
+      receipt.paymentSplits.forEach((s) => {
+        pushString(`  ${s.method}: ${currency} ${Number(s.amount || 0).toLocaleString()}\n`);
+      });
     } else {
       pushString(`Payment: ${receipt.paymentMethod} (${receipt.paymentStatus.toUpperCase()})\n`);
     }

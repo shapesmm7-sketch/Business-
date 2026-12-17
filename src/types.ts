@@ -33,6 +33,11 @@ export type PaymentMethod =
   | 'Check'
   | 'Other';
 
+export interface PaymentSplitEntry {
+  method: PaymentMethod;
+  amount: number;
+}
+
 export type PaymentStatus = 'paid' | 'partial' | 'unpaid';
 
 export type ReceiptTemplateId =
@@ -242,6 +247,7 @@ export interface Receipt {
   balance: number; // positive = change to return, negative = balance due, 0 = paid exactly
   paymentStatus: PaymentStatus;
   paymentMethod: PaymentMethod;
+  paymentSplits?: PaymentSplitEntry[];
   amountInWords?: string;
   bankDetails?: string; // Payment instructions / bank details on invoice
   notes?: string;
@@ -458,6 +464,50 @@ export interface InventorySale {
   sourceFacilityName?: string;
   priceTier?: SalePriceTier;
   priceOverride?: PriceOverrideInfo;
+  paymentMethod?: PaymentMethod;
+  paymentSplits?: PaymentSplitEntry[];
+  receiptId?: string;
+  receiptNumber?: string;
+}
+
+export interface PosDraftItem {
+  id: string;
+  productId?: string;
+  itemId?: string;
+  productName: string;
+  quantity: number;
+  unitId?: string;
+  unitName?: string;
+  conversionToBase: number;
+  costPerBaseUnit: number;
+  sellingPrice: number;
+  totalPrice: number;
+  size?: string;
+  color?: string;
+  categoryId?: string;
+  priceTier?: SalePriceTier;
+  preferredBatchId?: string;
+  priceOverride?: PriceOverrideInfo;
+}
+
+export interface PosDraftOrder {
+  id: string;
+  title?: string;
+  items: PosDraftItem[];
+  customerName?: string;
+  customerPhone?: string;
+  customerId?: string;
+  servedByWorkerId?: string;
+  servedByName?: string;
+  discountType?: 'fixed' | 'percentage';
+  discountValue?: number;
+  notes?: string;
+  paymentMethod: PaymentMethod;
+  splitPaymentEnabled?: boolean;
+  paymentSplits?: PaymentSplitEntry[];
+  date: string; // YYYY-MM-DD
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Supplier {
@@ -1680,6 +1730,7 @@ export interface AppBackupData {
   stockTransfers?: StockTransferRecord[];
   returnedItems?: ReturnedItemRecord[];
   cashRegisterSessions?: CashRegisterSession[];
+  posDrafts?: PosDraftOrder[];
   salesLeads?: SalesLead[];
   moneyTransactions?: MoneyTransaction[];
   financialYears?: FinancialYearConfig[];

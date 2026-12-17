@@ -18,6 +18,7 @@ import {
   Customer,
   CustomerPaymentRecord,
   PaymentMethod,
+  PosDraftOrder,
   BusinessAgent,
   AgentLedgerRecord,
   BusinessWorker,
@@ -216,6 +217,7 @@ const STORAGE_KEYS = {
   STOCK_TRANSFERS: 'brivu_stock_transfers_v1',
   RETURNED_ITEMS: 'brivu_returned_items_v1',
   CASH_REGISTER_SESSIONS: 'brivu_cash_registers_v1',
+  POS_DRAFTS: 'brivu_pos_drafts_v1',
   SALES_LEADS: 'brivu_sales_leads_v1',
   MONEY_TRANSACTIONS: 'brivu_money_transactions_v1',
   FINANCIAL_YEARS: 'brivu_financial_years_v1',
@@ -420,6 +422,7 @@ const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.STOCK_TRANSFERS,
   STORAGE_KEYS.RETURNED_ITEMS,
   STORAGE_KEYS.CASH_REGISTER_SESSIONS,
+  STORAGE_KEYS.POS_DRAFTS,
   STORAGE_KEYS.SALES_LEADS,
   STORAGE_KEYS.MONEY_TRANSACTIONS,
   STORAGE_KEYS.FINANCIAL_YEARS,
@@ -1755,6 +1758,7 @@ export const StorageService = {
       stockTransfers: this.getStockTransfers(),
       returnedItems: this.getReturnedItems(),
       cashRegisterSessions: this.getCashRegisterSessions(),
+      posDrafts: this.getPosDrafts(),
       salesLeads: this.getSalesLeads(),
       moneyTransactions: this.getMoneyTransactions(),
       financialYears: this.getFinancialYears(),
@@ -3043,6 +3047,12 @@ export const StorageService = {
         writeToStorage(
           STORAGE_KEYS.CASH_REGISTER_SESSIONS,
           mergeByIdPreservingLocalNonMatching(this.getCashRegisterSessions(), backupData.cashRegisterSessions, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.posDrafts)) {
+        writeToStorage(
+          STORAGE_KEYS.POS_DRAFTS,
+          mergeByIdPreservingLocalNonMatching(this.getPosDrafts(), backupData.posDrafts, replaceExisting)
         );
       }
       if (Array.isArray(backupData.salesLeads)) {
@@ -8025,6 +8035,10 @@ export const StorageService = {
       writeRawToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, pagesData.cashRegisterSessions);
       updated = true;
     }
+    if (Array.isArray(pagesData.posDrafts)) {
+      writeRawToStorage(STORAGE_KEYS.POS_DRAFTS, pagesData.posDrafts);
+      updated = true;
+    }
     if (Array.isArray(pagesData.salesLeads)) {
       writeRawToStorage(STORAGE_KEYS.SALES_LEADS, pagesData.salesLeads);
       updated = true;
@@ -8098,6 +8112,7 @@ export const StorageService = {
     }
     if (allowedPages.sales || allowedPages.report) {
       payload.inventorySales = readFromStorage(STORAGE_KEYS.INVENTORY_SALES, []);
+      payload.posDrafts = readFromStorage(STORAGE_KEYS.POS_DRAFTS, []);
       payload.cashRegisterSessions = readFromStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
       payload.moneyTransactions = readFromStorage(STORAGE_KEYS.MONEY_TRANSACTIONS, []);
       payload.financialYears = readFromStorage(STORAGE_KEYS.FINANCIAL_YEARS, []);
@@ -12133,6 +12148,33 @@ export const StorageService = {
         window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
         window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
       }
+    }
+    return ok;
+  },
+
+  getPosDrafts(): PosDraftOrder[] {
+    const raw = readFromStorage<PosDraftOrder[]>(STORAGE_KEYS.POS_DRAFTS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  savePosDraft(draft: PosDraftOrder): boolean {
+    const list = this.getPosDrafts();
+    const idx = list.findIndex((d) => d.id === draft.id);
+    const next = idx >= 0
+      ? list.map((d, i) => (i === idx ? draft : d))
+      : [draft, ...list];
+    const ok = writeToStorage(STORAGE_KEYS.POS_DRAFTS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  deletePosDraft(id: string): boolean {
+    const next = this.getPosDrafts().filter((d) => d.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.POS_DRAFTS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
     }
     return ok;
   },
