@@ -194,6 +194,10 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     error?: string;
     pendingReceipt?: Receipt;
   }>({ open: false });
+  const [savedPrinterDevice, setSavedPrinterDevice] = useState<ThermalPrinterDevice | undefined>(() => {
+    const p = StorageService.getSavedThermalPrinter();
+    return p && p.id && p.id !== 'system-default' ? p : undefined;
+  });
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -829,7 +833,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     onSaleCompleted();
     AdMobService.showInterstitial('pos_sale_completed');
 
-    // 4. Print customer receipt immediately if thermal printer is connected, and open receipt sheet
+    // 4. Print customer receipt immediately using live thermal printer (Bluetooth / USB / Wi-Fi / LAN), never Android PDF dialog
     const rawPrinter = StorageService.getSavedThermalPrinter();
     const savedPrinter =
       rawPrinter && rawPrinter.id && rawPrinter.id !== 'system-default' ? rawPrinter : undefined;
@@ -838,18 +842,38 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     let thermalMessage: string | undefined;
 
     if (savedPrinter) {
+      showToast(`Sending receipt to ${savedPrinter.name}...`);
       try {
         const res = await BluetoothPrinterService.printReceipt(savedPrinter, receipt);
         thermalPrinted = Boolean(res.success);
         thermalMessage = res.message;
         if (res.success) {
           showToast(`Order completed & printed to ${savedPrinter.name}!`);
+        } else {
+          setPrinterSetupModal({
+            open: true,
+            error:
+              res.message ||
+              `Could not print to ${savedPrinter.name}. Check Bluetooth, USB cable, or Wi-Fi/LAN connection.`,
+            pendingReceipt: receipt,
+          });
         }
       } catch (err: any) {
-        thermalMessage = err?.message || 'Could not print directly to thermal printer.';
+        thermalMessage = err?.message || `Could not print directly to ${savedPrinter.name}.`;
+        setPrinterSetupModal({
+          open: true,
+          error: thermalMessage,
+          pendingReceipt: receipt,
+        });
       }
     } else {
-      showToast(`Order #${receiptNumber} completed!`);
+      thermalMessage = 'Connect a Bluetooth, USB cable, or Wi-Fi/LAN thermal printer to print immediately.';
+      showToast(`Order #${receiptNumber} completed! Connect your thermal printer to print.`);
+      setPrinterSetupModal({
+        open: true,
+        error: 'No thermal printer connected. Connect your Bluetooth, USB cable, or Wi-Fi/LAN thermal printer to print immediately.',
+        pendingReceipt: receipt,
+      });
     }
 
     setCompletedReceiptModal({
@@ -861,24 +885,46 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     resetPosOrder();
   };
 
-  const handlePrintFromCompletedModal = async (overridePrinter?: ThermalPrinterDevice) => {
-    const rec = completedReceiptModal.receipt;
+  const handlePrintFromCompletedModal = async (
+    overridePrinter?: ThermalPrinterDevice,
+    explicitReceipt?: Receipt
+  ) => {
+    const rec = explicitReceipt || completedReceiptModal.receipt;
     if (!rec) return;
     const rawPrinter = overridePrinter || StorageService.getSavedThermalPrinter();
     const savedPrinter =
       rawPrinter && rawPrinter.id && rawPrinter.id !== 'system-default' ? rawPrinter : undefined;
-    if (savedPrinter) {
-      const res = await BluetoothPrinterService.printReceipt(savedPrinter, rec);
-      if (res.success) {
-        showToast(res.message || `Printed to ${savedPrinter.name}`);
-        return;
-      }
-    }
-    const sysRes = await BluetoothPrinterService.printWithSystemDialog(rec);
-    if (!sysRes.success) {
+
+    if (!savedPrinter) {
       setPrinterSetupModal({
         open: true,
-        error: sysRes.message || 'Connect a thermal or system printer.',
+        error: 'No thermal printer connected. Connect a Bluetooth, USB cable, or Wi-Fi/LAN thermal printer to print.',
+        pendingReceipt: rec,
+      });
+      return;
+    }
+
+    showToast(`Sending receipt to ${savedPrinter.name}...`);
+    try {
+      const res = await BluetoothPrinterService.printReceipt(savedPrinter, rec);
+      if (res.success) {
+        showToast(res.message || `Printed to ${savedPrinter.name}!`);
+        setCompletedReceiptModal((prev) =>
+          prev.receipt?.id === rec.id
+            ? { ...prev, thermalPrinted: true, thermalMessage: res.message || `Printed to ${savedPrinter.name}` }
+            : prev
+        );
+        return;
+      }
+      setPrinterSetupModal({
+        open: true,
+        error: res.message || `Failed to print to ${savedPrinter.name}. Check Bluetooth, USB, or Wi-Fi/LAN connection.`,
+        pendingReceipt: rec,
+      });
+    } catch (err: any) {
+      setPrinterSetupModal({
+        open: true,
+        error: err?.message || `Failed to print to ${savedPrinter.name}. Check Bluetooth, USB, or Wi-Fi/LAN connection.`,
         pendingReceipt: rec,
       });
     }
@@ -923,6 +969,27 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            id="btn-pos-printer-setup"
+            type="button"
+            onClick={() => setPrinterSetupModal({ open: true })}
+            title={
+              savedPrinterDevice
+                ? `Connected: ${savedPrinterDevice.name} (Bluetooth / USB / Wi-Fi / LAN)`
+                : 'Connect Thermal Printer (Bluetooth / USB / Wi-Fi / LAN)'
+            }
+            className={`h-9 px-2.5 sm:px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
+              savedPrinterDevice
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Printer className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline max-w-[110px] truncate">
+              {savedPrinterDevice ? savedPrinterDevice.name : 'Printer'}
+            </span>
+          </button>
+
           <button
             id="btn-pos-open-drafts"
             type="button"
@@ -1116,7 +1183,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                               onError={() =>
                                 setBrokenImages((prev) => ({ ...prev, [imgKey]: true }))
                               }
-                              className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                              className="w-full h-full object-contain p-1 bg-slate-50 dark:bg-slate-800/80 group-hover:scale-[1.03] transition-transform duration-200"
                             />
                           ) : (
                             <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-100 to-slate-200/70 dark:from-slate-800 dark:to-slate-900 text-slate-400 dark:text-slate-500 p-3">
@@ -2055,12 +2122,19 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
       <ThermalPrinterSetupModal
         isOpen={printerSetupModal.open}
         initialError={printerSetupModal.error}
-        onClose={() => setPrinterSetupModal({ open: false })}
+        onClose={() => {
+          const p = StorageService.getSavedThermalPrinter();
+          setSavedPrinterDevice(p && p.id && p.id !== 'system-default' ? p : undefined);
+          setPrinterSetupModal({ open: false });
+        }}
         onPrinterConnected={async (printer) => {
           const rec = printerSetupModal.pendingReceipt;
+          setSavedPrinterDevice(printer);
           setPrinterSetupModal({ open: false });
           if (rec) {
-            await BluetoothPrinterService.printReceipt(printer, rec);
+            await handlePrintFromCompletedModal(printer, rec);
+          } else {
+            showToast(`Connected to ${printer.name}!`);
           }
         }}
       />

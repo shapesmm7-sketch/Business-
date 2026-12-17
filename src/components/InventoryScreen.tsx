@@ -722,6 +722,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     open: boolean;
     error?: string;
     pendingSale?: InventorySale;
+    pendingReceipt?: Receipt;
   }>({ open: false });
 
   const handlePrintSaleRecord = async (sale: InventorySale, overridePrinter?: ThermalPrinterDevice) => {
@@ -2969,7 +2970,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [saleSelectedSize, setSaleSelectedSize] = useState<string>('');
   const [saleSelectedColor, setSaleSelectedColor] = useState<string>('');
   const [saleQuantity, setSaleQuantity] = useState<number>(1);
-  const [saleSoldPrice, setSaleSoldPrice] = useState<string>('0.0');
+  const [saleSoldPrice, setSaleSoldPrice] = useState<string>('');
   const [salePriceTier, setSalePriceTier] = useState<SalePriceTier>(defaultPriceTier);
   const [saleOverrideReason, setSaleOverrideReason] = useState<string>('');
   const [saleCategoryId, setSaleCategoryId] = useState<string>('');
@@ -3316,9 +3317,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     if (prod.categoryId) {
       setSaleCategoryId(prod.categoryId);
     }
-    const qty = saleQuantity > 0 ? saleQuantity : 1;
     const unitPrice = getUnitSellingPrice(prod, unit);
-    setSaleSoldPrice(String(roundCurrency(unitPrice * qty)));
+    setSaleSoldPrice(String(roundCurrency(unitPrice)));
     setShowSaleForm(true);
   };
 
@@ -3493,10 +3493,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleSaleUnitChange = (newUnitId: string) => {
     setSaleUnitId(newUnitId);
     const unit = saleSellableUnits.find((u) => u.id === newUnitId) || activeSaleUnit;
-    const qty = saleQuantity > 0 ? saleQuantity : 1;
     const unitPrice = getActiveSaleUnitPrice(unit);
     if (unitPrice > 0 || selectedProductForSale) {
-      setSaleSoldPrice(String(roundCurrency(unitPrice * qty)));
+      setSaleSoldPrice(String(roundCurrency(unitPrice)));
     }
   };
 
@@ -3517,14 +3516,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }
   };
 
-  // Recalculate sold total when quantity changes (supports decimals like 2.5 kg)
+  // Update quantity without overwriting the per-unit (Each) selling price
   const handleSaleQuantityChange = (newQty: number) => {
     const validQty = Number.isFinite(newQty) && newQty > 0 ? roundStockQty(newQty) : 1;
     setSaleQuantity(validQty);
-    const unitPrice = getActiveSaleUnitPrice(activeSaleUnit);
-    if (selectedProductForSale || unitPrice > 0) {
-      setSaleSoldPrice(String(roundCurrency(unitPrice * validQty)));
-    }
   };
 
   const clearCurrentSaleProductInputs = () => {
@@ -3536,7 +3531,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSaleSelectedSize('');
     setSaleSelectedColor('');
     setSaleQuantity(1);
-    setSaleSoldPrice('0.0');
+    setSaleSoldPrice('');
     setSalePriceTier(defaultPriceTier);
     setSaleOverrideReason('');
     setSaleCategoryId('');
@@ -3567,13 +3562,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const buildValidatedSaleItemFromCurrentInputs = ():
     | { ok: true; item: SaleOrderCartItem }
     | { ok: false; error: string } => {
-    const totalSold = parseFloat(saleSoldPrice) || 0;
-    if (totalSold <= 0 && !selectedProductForSale && !saleSearchQuery.trim()) {
+    const enteredEachPrice = roundCurrency(parseFloat(saleSoldPrice) || 0);
+    if (enteredEachPrice <= 0 && !selectedProductForSale && !saleSearchQuery.trim()) {
       return { ok: false, error: 'Please select a product or enter a sale description' };
     }
     if (!Number.isFinite(saleQuantity) || saleQuantity <= 0) {
       return { ok: false, error: 'Sale quantity must be greater than 0.' };
     }
+    const totalSold = roundCurrency(enteredEachPrice * saleQuantity);
 
     const conv =
       activeSaleUnit?.conversionToBase && activeSaleUnit.conversionToBase > 0
@@ -3599,7 +3595,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         return { ok: false, error: avail.error || 'Insufficient unexpired stock!' };
       }
 
-      const enteredUnitPrice = roundCurrency(totalSold / saleQuantity);
+      const enteredUnitPrice = enteredEachPrice;
       const priceCheck = validateProductSellingPrice({
         product: selectedProductForSale,
         enteredUnitPrice,
@@ -3629,8 +3625,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         unitName,
         conversionToBase: conv,
         quantity: saleQuantity,
-        unitSellingPrice: roundCurrency(totalSold / saleQuantity),
-        totalSold: roundCurrency(totalSold),
+        unitSellingPrice: enteredEachPrice,
+        totalSold,
         size: saleSelectedSize.trim() || undefined,
         color: saleSelectedColor.trim() || undefined,
         categoryId: saleCategoryId || selectedProductForSale?.categoryId || undefined,
@@ -3740,13 +3736,35 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         let thermalPrinted = false;
         let thermalMessage = '';
         if (savedPrinter) {
+          showToast(`Sending to ${savedPrinter.name}...`);
           try {
             const pRes = await BluetoothPrinterService.printReceipt(savedPrinter, altReceipt);
             thermalPrinted = pRes.success;
             thermalMessage = pRes.message || '';
-          } catch {
+            if (pRes.success) {
+              showToast(pRes.message || `Printed to ${savedPrinter.name}!`);
+            } else {
+              setSalePrinterModal({
+                open: true,
+                error: pRes.message || `Failed to print to ${savedPrinter.name}.`,
+                pendingReceipt: altReceipt,
+              });
+            }
+          } catch (err: any) {
             thermalPrinted = false;
+            thermalMessage = err?.message || `Failed to print to ${savedPrinter.name}.`;
+            setSalePrinterModal({
+              open: true,
+              error: thermalMessage,
+              pendingReceipt: altReceipt,
+            });
           }
+        } else {
+          setSalePrinterModal({
+            open: true,
+            error: 'No thermal printer connected. Connect a Bluetooth, USB cable, or Wi-Fi/LAN printer to print.',
+            pendingReceipt: altReceipt,
+          });
         }
         setSaleCompletedReceiptModal({
           open: true,
@@ -4013,13 +4031,35 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       let thermalPrinted = false;
       let thermalMessage = '';
       if (savedPrinter) {
+        showToast(`Sending to ${savedPrinter.name}...`);
         try {
           const pRes = await BluetoothPrinterService.printReceipt(savedPrinter, combinedReceipt);
           thermalPrinted = pRes.success;
           thermalMessage = pRes.message || '';
-        } catch {
+          if (pRes.success) {
+            showToast(pRes.message || `Printed to ${savedPrinter.name}!`);
+          } else {
+            setSalePrinterModal({
+              open: true,
+              error: pRes.message || `Failed to print to ${savedPrinter.name}.`,
+              pendingReceipt: combinedReceipt,
+            });
+          }
+        } catch (err: any) {
           thermalPrinted = false;
+          thermalMessage = err?.message || `Failed to print to ${savedPrinter.name}.`;
+          setSalePrinterModal({
+            open: true,
+            error: thermalMessage,
+            pendingReceipt: combinedReceipt,
+          });
         }
+      } else {
+        setSalePrinterModal({
+          open: true,
+          error: 'No thermal printer connected. Connect a Bluetooth, USB cable, or Wi-Fi/LAN printer to print.',
+          pendingReceipt: combinedReceipt,
+        });
       }
       setSaleCompletedReceiptModal({
         open: true,
@@ -11423,8 +11463,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 setSaleBaseSellingPrice(valStr);
                                 const sp = parseFloat(valStr) || 0;
                                 setSaleUnitConfigs((prev) => recomputeSaleUnitConfigs(prev, { baseSell: sp }));
-                                if ((!activeSaleUnit || activeSaleUnit.isBase) && saleQuantity > 0 && sp >= 0) {
-                                  setSaleSoldPrice(String(roundCurrency(sp * saleQuantity)));
+                                if ((!activeSaleUnit || activeSaleUnit.isBase) && sp >= 0) {
+                                  setSaleSoldPrice(String(roundCurrency(sp)));
                                 }
                               }}
                               placeholder="0"
@@ -11654,8 +11694,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                             )
                                           )
                                         );
-                                        if (activeSaleUnit?.id === uc.id && saleQuantity > 0) {
-                                          setSaleSoldPrice(String(roundCurrency(sp * saleQuantity)));
+                                        if (activeSaleUnit?.id === uc.id) {
+                                          setSaleSoldPrice(String(roundCurrency(sp)));
                                         }
                                       }}
                                       className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
@@ -11774,8 +11814,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     const projectedBalance = selectedProductForSale
                       ? roundStockQty(unexpiredAvail - deductedBase)
                       : 0;
-                    const effectiveTotalEntered = parseFloat(saleSoldPrice);
-                    const actualRevenue = Number.isFinite(effectiveTotalEntered) && effectiveTotalEntered >= 0 ? effectiveTotalEntered : expectedTotal;
+                    const parsedEachEntered = parseFloat(saleSoldPrice);
+                    const enteredEachPrice =
+                      Number.isFinite(parsedEachEntered) && parsedEachEntered >= 0
+                        ? roundCurrency(parsedEachEntered)
+                        : unitSellingPrice;
+                    const actualRevenue = roundCurrency(enteredEachPrice * saleQuantity);
                     const fefoPreview =
                       selectedProductForSale && hasBatches && deductedBase > 0
                         ? allocateStockFEFO(
@@ -12043,14 +12087,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 <div className="flex justify-between items-center">
                                   <span className="text-slate-500">Price / {saleUnitName}:</span>
                                   <span className="font-bold font-mono text-slate-800 dark:text-slate-200">
-                                    {currency} {unitSellingPrice.toLocaleString()}
+                                    {currency} {enteredEachPrice.toLocaleString()}
                                   </span>
                                 </div>
                                 <div className="flex justify-between items-center">
                                   <span className="text-slate-500">Total Calculation:</span>
                                   <span className="font-bold text-sky-600 dark:text-sky-400">
-                                    {formatQtyNumber(saleQuantity)} × {currency} {unitSellingPrice.toLocaleString()} = {currency}{' '}
-                                    {expectedTotal.toLocaleString()}
+                                    {formatQtyNumber(saleQuantity)} × {currency} {enteredEachPrice.toLocaleString()} = {currency}{' '}
+                                    {actualRevenue.toLocaleString()}
                                   </span>
                                 </div>
                                 {effectiveTotalCost > 0 && (
@@ -12069,19 +12113,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           )}
                         </div>
 
-                        {/* Sold at (Total Price) */}
-                        <div className="space-y-1">
+                        {/* Sold Price (Each) + Auto-Calculated Total */}
+                        <div className="space-y-1.5">
                           <div className="flex items-center justify-between">
                             <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                              Sold At (Total Price)
+                              Sold Price (Each · per {saleUnitName})
                             </label>
-                            {selectedProductForSale && Math.abs((parseFloat(saleSoldPrice) || 0) - expectedTotal) > 0.01 && (
+                            {selectedProductForSale && Math.abs((parseFloat(saleSoldPrice) || 0) - unitSellingPrice) > 0.01 && (
                               <button
                                 type="button"
-                                onClick={() => setSaleSoldPrice(String(expectedTotal))}
+                                onClick={() => setSaleSoldPrice(String(unitSellingPrice))}
                                 className="text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:underline"
                               >
-                                ↺ Reset to {currency} {expectedTotal.toLocaleString()}
+                                ↺ Reset to {currency} {unitSellingPrice.toLocaleString()}
                               </button>
                             )}
                           </div>
@@ -12093,28 +12137,32 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               min="0"
                               value={saleSoldPrice}
                               onChange={(e) => setSaleSoldPrice(e.target.value)}
-                              placeholder="Sold at (Total Price)"
-                              className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none pr-14"
+                              placeholder={`Price per ${saleUnitName}`}
+                              className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none pr-20"
                               required={saleOrderItems.length === 0}
                             />
                             <span className="absolute right-3 text-xs font-bold text-slate-400 pointer-events-none">
-                              {currency}
+                              {currency} / {saleUnitName}
                             </span>
                           </div>
-                          {saleQuantity > 0 && parseFloat(saleSoldPrice) > 0 && (
-                            <div className="text-[11px] text-slate-400 px-1">
-                              Effective rate:{' '}
-                              <span className="font-bold text-slate-700 dark:text-slate-300">
-                                {currency} {((parseFloat(saleSoldPrice) || 0) / saleQuantity).toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                              </span>{' '}
-                              per {saleUnitName}
+                          {(saleQuantity > 0 || (parseFloat(saleSoldPrice) || 0) > 0) && (
+                            <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/70">
+                              <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                                Total ({formatQtyNumber(saleQuantity)} {saleUnitName} × {currency} {(parseFloat(saleSoldPrice) || 0).toLocaleString()}):
+                              </span>
+                              <span className="font-mono font-extrabold text-sm text-[#0E6A33] dark:text-emerald-400">
+                                {currency}{' '}
+                                {roundCurrency(
+                                  (parseFloat(saleSoldPrice) || 0) * (saleQuantity > 0 ? saleQuantity : 0)
+                                ).toLocaleString()}
+                              </span>
                             </div>
                           )}
 
                           {selectedProductForSale && (() => {
                             const showSaleTierToggle = hasProductWholesalePriceLimits(selectedProductForSale);
                             const saleBounds = getProductSellingPriceBounds(selectedProductForSale, salePriceTier, saleConv);
-                            const enteredUnit = saleQuantity > 0 ? roundCurrency((parseFloat(saleSoldPrice) || 0) / saleQuantity) : 0;
+                            const enteredUnit = roundCurrency(parseFloat(saleSoldPrice) || 0);
                             const salePriceCheck = validateProductSellingPrice({
                               product: selectedProductForSale,
                               enteredUnitPrice: enteredUnit,
@@ -12324,7 +12372,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         const queuedSum = roundCurrency(saleOrderItems.reduce((s, r) => s + r.totalSold, 0));
                         const currentDraftAmt =
                           selectedProductForSale || saleSearchQuery.trim()
-                            ? Math.max(0, parseFloat(saleSoldPrice) || 0)
+                            ? roundCurrency(Math.max(0, parseFloat(saleSoldPrice) || 0) * (saleQuantity > 0 ? saleQuantity : 0))
                             : 0;
                         const combinedTotal = roundCurrency(queuedSum + currentDraftAmt);
                         return (
@@ -12393,7 +12441,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     const queuedTotal = roundCurrency(saleOrderItems.reduce((s, r) => s + r.totalSold, 0));
                     const activeDraftTotal =
                       selectedProductForSale || saleSearchQuery.trim() || saleOrderItems.length === 0
-                        ? Math.max(0, parseFloat(saleSoldPrice) || 0)
+                        ? roundCurrency(Math.max(0, parseFloat(saleSoldPrice) || 0) * (saleQuantity > 0 ? saleQuantity : 0))
                         : 0;
                     const formSubtotal = roundCurrency(queuedTotal + activeDraftTotal);
                     const parsedSaleDisc = Math.max(0, parseFloat(saleDiscountValue) || 0);
@@ -24451,14 +24499,38 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     const rawPrinter = StorageService.getSavedThermalPrinter();
                     const savedPrinter =
                       rawPrinter && rawPrinter.id && rawPrinter.id !== 'system-default' ? rawPrinter : undefined;
-                    if (savedPrinter) {
+                    if (!savedPrinter) {
+                      setSalePrinterModal({
+                        open: true,
+                        error: 'No thermal printer connected. Connect a Bluetooth, USB cable, or Wi-Fi/LAN printer to print.',
+                        pendingReceipt: rec,
+                      });
+                      return;
+                    }
+                    showToast(`Sending to ${savedPrinter.name}...`);
+                    try {
                       const res = await BluetoothPrinterService.printReceipt(savedPrinter, rec);
                       if (res.success) {
-                        showToast(res.message || 'Printed to thermal printer!');
+                        showToast(res.message || `Printed to ${savedPrinter.name}!`);
+                        setSaleCompletedReceiptModal((prev) =>
+                          prev.receipt?.id === rec.id
+                            ? { ...prev, thermalPrinted: true, thermalMessage: res.message || `Printed to ${savedPrinter.name}` }
+                            : prev
+                        );
                         return;
                       }
+                      setSalePrinterModal({
+                        open: true,
+                        error: res.message || `Failed to print to ${savedPrinter.name}. Check Bluetooth, USB, or Wi-Fi/LAN connection.`,
+                        pendingReceipt: rec,
+                      });
+                    } catch (err: any) {
+                      setSalePrinterModal({
+                        open: true,
+                        error: err?.message || `Failed to print to ${savedPrinter.name}. Check Bluetooth, USB, or Wi-Fi/LAN connection.`,
+                        pendingReceipt: rec,
+                      });
                     }
-                    await BluetoothPrinterService.printWithSystemDialog(rec);
                   }}
                   className="py-2.5 px-3 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
@@ -24508,9 +24580,35 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         onClose={() => setSalePrinterModal({ open: false })}
         onPrinterConnected={async (connectedPrinter) => {
           const pendingSale = salePrinterModal.pendingSale;
+          const pendingReceipt = salePrinterModal.pendingReceipt;
           setSalePrinterModal({ open: false });
           if (pendingSale) {
             await handlePrintSaleRecord(pendingSale, connectedPrinter);
+          } else if (pendingReceipt) {
+            showToast(`Sending to ${connectedPrinter.name}...`);
+            try {
+              const res = await BluetoothPrinterService.printReceipt(connectedPrinter, pendingReceipt);
+              if (res.success) {
+                showToast(res.message || `Printed successfully to ${connectedPrinter.name}!`);
+                setSaleCompletedReceiptModal((prev) =>
+                  prev.receipt?.id === pendingReceipt.id
+                    ? { ...prev, thermalPrinted: true, thermalMessage: res.message || `Printed to ${connectedPrinter.name}` }
+                    : prev
+                );
+              } else {
+                setSalePrinterModal({
+                  open: true,
+                  error: res.message || `Failed to print to ${connectedPrinter.name}.`,
+                  pendingReceipt,
+                });
+              }
+            } catch (err: any) {
+              setSalePrinterModal({
+                open: true,
+                error: err?.message || `Failed to print to ${connectedPrinter.name}.`,
+                pendingReceipt,
+              });
+            }
           }
         }}
       />
