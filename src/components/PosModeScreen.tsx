@@ -833,54 +833,13 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     onSaleCompleted();
     AdMobService.showInterstitial('pos_sale_completed');
 
-    // 4. Print customer receipt immediately using live thermal printer (Bluetooth / USB / Wi-Fi / LAN), never Android PDF dialog
-    const rawPrinter = StorageService.getSavedThermalPrinter();
-    const savedPrinter =
-      rawPrinter && rawPrinter.id && rawPrinter.id !== 'system-default' ? rawPrinter : undefined;
-
-    let thermalPrinted = false;
-    let thermalMessage: string | undefined;
-
-    if (savedPrinter) {
-      showToast(`Sending receipt to ${savedPrinter.name}...`);
-      try {
-        const res = await BluetoothPrinterService.printReceipt(savedPrinter, receipt);
-        thermalPrinted = Boolean(res.success);
-        thermalMessage = res.message;
-        if (res.success) {
-          showToast(`Order completed & printed to ${savedPrinter.name}!`);
-        } else {
-          setPrinterSetupModal({
-            open: true,
-            error:
-              res.message ||
-              `Could not print to ${savedPrinter.name}. Check Bluetooth, USB cable, or Wi-Fi/LAN connection.`,
-            pendingReceipt: receipt,
-          });
-        }
-      } catch (err: any) {
-        thermalMessage = err?.message || `Could not print directly to ${savedPrinter.name}.`;
-        setPrinterSetupModal({
-          open: true,
-          error: thermalMessage,
-          pendingReceipt: receipt,
-        });
-      }
-    } else {
-      thermalMessage = 'Connect a Bluetooth, USB cable, or Wi-Fi/LAN thermal printer to print immediately.';
-      showToast(`Order #${receiptNumber} completed! Connect your thermal printer to print.`);
-      setPrinterSetupModal({
-        open: true,
-        error: 'No thermal printer connected. Connect your Bluetooth, USB cable, or Wi-Fi/LAN thermal printer to print immediately.',
-        pendingReceipt: receipt,
-      });
-    }
+    showToast(`Order #${receiptNumber} completed successfully!`);
 
     setCompletedReceiptModal({
       open: true,
       receipt,
-      thermalPrinted,
-      thermalMessage,
+      thermalPrinted: false,
+      thermalMessage: undefined,
     });
     resetPosOrder();
   };
