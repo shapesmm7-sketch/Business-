@@ -165,7 +165,7 @@ export class BluetoothPrinterService {
           success: false,
           devices: [],
           message:
-            'Please install the latest Brivu Android app update so live Bluetooth thermal printer discovery is enabled on this phone.',
+            'Please install the latest Briivu Android app update so live Bluetooth thermal printer discovery is enabled on this phone.',
         };
       }
       return {
@@ -325,7 +325,7 @@ export class BluetoothPrinterService {
     // 3. Browser without Web Bluetooth support (desktop Safari/Firefox, iOS WebView)
     return {
       success: false,
-      message: 'Direct Web Bluetooth is not supported in this browser. Open in Google Chrome or use the Brivu Android app for live Bluetooth printing.',
+      message: 'Direct Web Bluetooth is not supported in this browser. Open in Google Chrome or use the Briivu Android app for live Bluetooth printing.',
     };
   }
 
@@ -390,7 +390,7 @@ export class BluetoothPrinterService {
     return {
       success: false,
       devices: [],
-      message: 'Direct USB printing requires the Brivu Android app (USB OTG) or Chrome/Edge desktop WebUSB.',
+      message: 'Direct USB printing requires the Briivu Android app (USB OTG) or Chrome/Edge desktop WebUSB.',
     };
   }
 
@@ -499,7 +499,7 @@ export class BluetoothPrinterService {
       printer,
       message: this.isAndroidNative()
         ? `Connected & saved ${connType === 'ethernet' ? 'Ethernet LAN' : 'Wi-Fi'} printer "${label}"!`
-        : `Saved ${connType === 'ethernet' ? 'Ethernet LAN' : 'Wi-Fi'} printer "${label}" (${host}:${port}). Direct raw TCP printing runs natively in the Brivu Android app.`,
+        : `Saved ${connType === 'ethernet' ? 'Ethernet LAN' : 'Wi-Fi'} printer "${label}" (${host}:${port}). Direct raw TCP printing runs natively in the Briivu Android app.`,
     };
   }
 
@@ -633,7 +633,7 @@ export class BluetoothPrinterService {
       }
       return {
         success: false,
-        message: `Direct Wi-Fi / Ethernet LAN TCP printing (${host}:${port}) requires the Brivu Android app because web browsers block raw TCP port 9100 sockets.`,
+        message: `Direct Wi-Fi / Ethernet LAN TCP printing (${host}:${port}) requires the Briivu Android app because web browsers block raw TCP port 9100 sockets.`,
       };
     }
 
@@ -722,7 +722,7 @@ export class BluetoothPrinterService {
 
     return {
       success: false,
-      message: 'Direct Bluetooth thermal printing is not supported in this browser. Use Google Chrome or the Brivu Android app.',
+      message: 'Direct Bluetooth thermal printing is not supported in this browser. Use Google Chrome or the Briivu Android app.',
     };
   }
 
@@ -878,7 +878,7 @@ export class BluetoothPrinterService {
           success: false,
           unimplemented: isUnimplemented,
           message: isUnimplemented
-            ? 'No Bluetooth thermal printer connected. Please rebuild/update the Brivu Android app to enable the Android Print dialog, or pair a Bluetooth printer in Settings.'
+            ? 'No Bluetooth thermal printer connected. Please rebuild/update the Briivu Android app to enable the Android Print dialog, or pair a Bluetooth printer in Settings.'
             : msg || 'Could not open Android Print dialog.',
         };
       }
@@ -1258,7 +1258,7 @@ export class BluetoothPrinterService {
       pushString(`${receipt.notes}\n`);
     }
     pushString('\nThank you for your business!\n');
-    pushString('Powered by Brivu\n');
+    pushString('Powered by Briivu\n');
 
     // Feed lines & cut
     pushBytes(0x1b, 0x64, 0x04); // Feed 4 lines

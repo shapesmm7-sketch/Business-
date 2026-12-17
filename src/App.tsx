@@ -168,7 +168,7 @@ export function hasMeaningfulQrData(p: any): boolean {
     title &&
     !title.endsWith("'s Business") &&
     ![
-      'Brivu Business',
+      'Briivu Business',
       'My Business',
       'Business Page',
       'Official Website & App Links',
@@ -433,7 +433,7 @@ export function App() {
     const pages = StorageService.getHostedQRPages();
     return pages[0] || ({
       id: 'default',
-      title: 'Brivu Business',
+      title: 'Briivu Business',
       pageType: 'business_showcase',
       menuItems: [],
       menuCategories: [],
@@ -597,7 +597,7 @@ export function App() {
           const nowIso = new Date().toISOString();
           return {
             id: fetchId,
-            title: isCustomerOrders ? 'Customer Orders' : isRooms ? 'Rooms & Prices' : 'Brivu Business',
+            title: isCustomerOrders ? 'Customer Orders' : isRooms ? 'Rooms & Prices' : 'Briivu Business',
             tagline: isCustomerOrders ? 'Order menu items, book rooms & request services' : 'Welcome to our official business page',
             description: '',
             pageType: isCustomerOrders
@@ -883,7 +883,7 @@ export function App() {
           const nowIso = new Date().toISOString();
           const fallbackCleanPage: QRCodeHostedPage = {
             id: fetchId,
-            title: isCustomerOrders ? 'Customer Orders' : isRooms ? 'Rooms & Prices' : 'Brivu Business',
+            title: isCustomerOrders ? 'Customer Orders' : isRooms ? 'Rooms & Prices' : 'Briivu Business',
             tagline: isCustomerOrders ? 'Order menu items, book rooms & request services' : 'Welcome to our official business page',
             description: '',
             pageType: isCustomerOrders
@@ -1232,7 +1232,7 @@ export function App() {
             if (status.isFreeTrial) {
               const remaining = status.remainingTrialDays;
               const title = 'Free Trial Remaining';
-              const message = `Your Brivu 7-Day Free Trial is remaining with ${remaining} days! Subscribe to a paid plan to keep your automatic cloud backup and keep qr code and business info hosting working.`;
+              const message = `Your Briivu 7-Day Free Trial is remaining with ${remaining} days! Subscribe to a paid plan to keep your automatic cloud backup and keep qr code and business info hosting working.`;
 
               // Send native local notification alert to notification box only
               PushNotificationService.triggerBusinessAlert({
@@ -1899,7 +1899,7 @@ export function App() {
       setAppDownloadModal({
         isOpen: true,
         fileName: res.filename,
-        folderName: res.folder || 'Documents/Brivu',
+        folderName: res.folder || 'Documents/Briivu',
         documentType:
           receipt.documentType === 'quotation'
             ? 'quotation'
@@ -2105,7 +2105,7 @@ export function App() {
                 setAppDownloadModal({
                   isOpen: true,
                   fileName: res.filename,
-                  folderName: res.folder || 'Documents/Brivu',
+                  folderName: res.folder || 'Documents/Briivu',
                   documentType: 'receipt',
                   documentNumber: rcpt.receiptNumber,
                 });
@@ -2168,7 +2168,7 @@ export function App() {
                 setAppDownloadModal({
                   isOpen: true,
                   fileName: res.filename,
-                  folderName: res.folder || 'Documents/Brivu',
+                  folderName: res.folder || 'Documents/Briivu',
                   documentType: 'invoice',
                   documentNumber: inv.receiptNumber,
                 });
@@ -2230,7 +2230,7 @@ export function App() {
                 setAppDownloadModal({
                   isOpen: true,
                   fileName: res.filename,
-                  folderName: res.folder || 'Documents/Brivu',
+                  folderName: res.folder || 'Documents/Briivu',
                   documentType: 'quotation',
                   documentNumber: qtn.receiptNumber,
                 });

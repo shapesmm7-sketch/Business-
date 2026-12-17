@@ -112,7 +112,7 @@ export const ReceiptPreviewScreen: React.FC<ReceiptPreviewScreenProps> = ({
       setDownloadModalData({
         isOpen: true,
         fileName: res.filename,
-        folderName: res.folder || 'Documents/Brivu',
+        folderName: res.folder || 'Documents/Briivu',
         documentType: isQuotation ? 'quotation' : isInvoice ? 'invoice' : 'receipt',
         documentNumber: receipt.receiptNumber,
       });
@@ -134,7 +134,7 @@ export const ReceiptPreviewScreen: React.FC<ReceiptPreviewScreenProps> = ({
       setDownloadModalData({
         isOpen: true,
         fileName: res.filename,
-        folderName: res.folder || 'Pictures/Brivu',
+        folderName: res.folder || 'Pictures/Briivu',
         documentType: isQuotation ? 'quotation' : isInvoice ? 'invoice' : 'receipt',
         documentNumber: receipt.receiptNumber,
       });

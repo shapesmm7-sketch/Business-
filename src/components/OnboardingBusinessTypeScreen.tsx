@@ -99,7 +99,7 @@ export const OnboardingBusinessTypeScreen: React.FC<OnboardingBusinessTypeScreen
         </h1>
 
         <p className="text-xs sm:text-sm text-emerald-100 font-medium leading-relaxed">
-          Select your business category so Brivu tailors your stock, sales, QR tools, and workflows automatically.
+          Select your business category so Briivu tailors your stock, sales, QR tools, and workflows automatically.
         </p>
 
         <div className="pt-2 flex items-center gap-2 text-[11px] text-emerald-200 font-semibold border-t border-white/20">

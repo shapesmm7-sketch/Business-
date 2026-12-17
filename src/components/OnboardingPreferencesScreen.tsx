@@ -203,7 +203,7 @@ export const OnboardingPreferencesScreen: React.FC<OnboardingPreferencesScreenPr
               setProfile((prev) => ({ ...prev, name: val }));
               if (val.trim()) setNameError(null);
             }}
-            placeholder="e.g. Kampala Fresh Mart, Elite Boutique, Brivu Store"
+            placeholder="e.g. Kampala Fresh Mart, Elite Boutique, Briivu Store"
             className={`w-full p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border-2 text-sm font-bold text-slate-900 dark:text-white transition focus:outline-hidden ${
               nameError
                 ? 'border-rose-500 ring-2 ring-rose-500/30'

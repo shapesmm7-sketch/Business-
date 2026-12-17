@@ -709,7 +709,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       servedByName: sale.servedByName || undefined,
       servedByWorkerId: sale.servedByWorkerId || undefined,
       businessSnapshot: {
-        name: business?.name || 'Brivu Business',
+        name: business?.name || 'Briivu Business',
         phone: business?.phone || '',
         email: business?.email || '',
         address: business?.address || '',
@@ -1648,7 +1648,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           StorageService.updateWorker(savedRecord.id, d1Res.worker);
         }
       } else if (hasCredentialsToSave && !hasCloudSession) {
-        showToast('Saved locally. Sign in to your Brivu account first to enable Staff Device Login.');
+        showToast('Saved locally. Sign in to your Briivu account first to enable Staff Device Login.');
         refreshData();
         return;
       }
@@ -3984,7 +3984,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       servedByName: servedWorker?.name || undefined,
       servedByWorkerId: servedWorker?.id || undefined,
       businessSnapshot: {
-        name: business?.name || 'Brivu Business',
+        name: business?.name || 'Briivu Business',
         phone: business?.phone || '',
         email: business?.email || '',
         address: business?.address || '',
@@ -6863,7 +6863,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ctx.textAlign = 'center';
       ctx.fillStyle = '#94a3b8';
       ctx.font = '11px system-ui, -apple-system, sans-serif';
-      ctx.fillText('Powered by Brivu app', baseWidth / 2, curY);
+      ctx.fillText('Powered by Briivu app', baseWidth / 2, curY);
 
       // Save image
       const dataUrl = canvas.toDataURL('image/png', 1.0);
@@ -7247,7 +7247,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ctx.textAlign = 'center';
       ctx.fillStyle = '#94a3b8';
       ctx.font = '11px system-ui, -apple-system, sans-serif';
-      ctx.fillText('Powered by Brivu app', baseWidth / 2, curY);
+      ctx.fillText('Powered by Briivu app', baseWidth / 2, curY);
 
       const dataUrl = canvas.toDataURL('image/png', 1.0);
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -7293,7 +7293,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           pdfDoc.setFont('helvetica', 'normal');
           pdfDoc.setFontSize(8.5);
           pdfDoc.setTextColor(148, 163, 184);
-          pdfDoc.text('Powered by Brivu app', pageWidth / 2, 287, { align: 'center' });
+          pdfDoc.text('Powered by Briivu app', pageWidth / 2, 287, { align: 'center' });
         }
       };
 
@@ -19537,7 +19537,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     />
                   </div>
 
-                  {/* Brivu Access, Role Preset & Staff Login Credentials (All Business Types) */}
+                  {/* Briivu Access, Role Preset & Staff Login Credentials (All Business Types) */}
                   <div className="sm:col-span-2 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
@@ -19545,7 +19545,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         <span>
                           {isHotelMode
                             ? 'Worker Access, Branch & Attendant Routing'
-                            : 'Brivu Login & Staff Access Setup'}
+                            : 'Briivu Login & Staff Access Setup'}
                         </span>
                       </span>
                       <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
@@ -19723,7 +19723,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
                         <LayoutGrid className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Visible Brivu Pages After Login &amp; QR Code Access</span>
+                        <span>Visible Briivu Pages After Login &amp; QR Code Access</span>
                       </span>
                       <div className="flex items-center gap-2 text-[10px] font-bold">
                         <button
@@ -19927,7 +19927,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
                   )}
 
-                  {/* Orders Permissions (Hospitality) OR Brivu Record Permissions (All Other Businesses) */}
+                  {/* Orders Permissions (Hospitality) OR Briivu Record Permissions (All Other Businesses) */}
                   {isHotelMode ? (
                     <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -19991,7 +19991,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
                           <ClipboardList className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Brivu Record Permissions (Add, Edit &amp; Delete)</span>
+                          <span>Briivu Record Permissions (Add, Edit &amp; Delete)</span>
                         </span>
                         <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
                           <button
@@ -20285,7 +20285,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
                             {/* Quick Actions */}
                             <div className="flex items-center gap-1.5 ml-auto shrink-0">
-                              {/* Brivu Permissions & Login Quick Button */}
+                              {/* Briivu Permissions & Login Quick Button */}
                               {actorCtx.isOwner && (
                                 <button
                                   type="button"
@@ -20295,7 +20295,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     setManagedWorker(worker);
                                   }}
                                   className="p-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-[#0E6A33] dark:text-emerald-400 transition cursor-pointer"
-                                  title="Brivu Permissions & Staff Login"
+                                  title="Briivu Permissions & Staff Login"
                                 >
                                   <KeyRound className="w-3.5 h-3.5" />
                                 </button>
@@ -20420,7 +20420,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             </div>
                           )}
 
-                          {/* Action Bar: Manage Staff, Mark Paid & Brivu Permissions */}
+                          {/* Action Bar: Manage Staff, Mark Paid & Briivu Permissions */}
                           <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
                             <button
                               type="button"
@@ -23959,8 +23959,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
               <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 leading-relaxed space-y-1.5">
                 <p>
-                  Brivu saves your inventory product, client/guest, agent, and staff photos directly to your personal{' '}
-                  <strong className="text-slate-900 dark:text-white">Google Drive</strong> (not Brivu Cloud Storage), while keeping your inventory details synced to the cloud.
+                  Briivu saves your inventory product, client/guest, agent, and staff photos directly to your personal{' '}
+                  <strong className="text-slate-900 dark:text-white">Google Drive</strong> (not Briivu Cloud Storage), while keeping your inventory details synced to the cloud.
                 </p>
               </div>
 
@@ -24406,7 +24406,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <div className="flex-1 overflow-y-auto p-4 bg-slate-100 dark:bg-slate-950">
                 <ReceiptLayoutRenderer
                   data={{
-                    storeName: business?.name || 'Brivu Business',
+                    storeName: business?.name || 'Briivu Business',
                     businessDescription: business?.description,
                     phone: business?.phone,
                     email: business?.email,

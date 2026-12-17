@@ -50,9 +50,11 @@ const resolveOnlinePhotoUrl = (rawUrl?: string): string => {
   const trimmed = rawUrl.trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('/api/files/')) {
-    return `https://brivu.shapesmm.com${trimmed}`;
+    return `https://briivu.com${trimmed}`;
   }
-  return trimmed;
+  return trimmed
+    .replace(/^https?:\/\/brivu\.shapesmm7\.workers\.dev(?=\/|$)/i, 'https://briivu.com')
+    .replace(/^https?:\/\/brivu\.shapesmm\.com(?=\/|$)/i, 'https://briivu.com');
 };
 
 interface FacilitiesManagementSectionProps {
@@ -2606,8 +2608,8 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {uPaymentStatus === 'paid'
-                      ? 'Automatically records in Brivu Sales & Paid Users.'
-                      : `Outstanding ${formatCurrency(modalBalancePreview, currency)} automatically tracked in Brivu Debts.`}
+                      ? 'Automatically records in Briivu Sales & Paid Users.'
+                      : `Outstanding ${formatCurrency(modalBalancePreview, currency)} automatically tracked in Briivu Debts.`}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">

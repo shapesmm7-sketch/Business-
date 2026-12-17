@@ -493,7 +493,7 @@ export const AgentManageModal: React.FC<AgentManageModalProps> = ({
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8.5);
         doc.setTextColor(148, 163, 184);
-        doc.text('Powered by Brivu app', pWidth / 2, pHeight - 15, { align: 'center' });
+        doc.text('Powered by Briivu app', pWidth / 2, pHeight - 15, { align: 'center' });
       }
 
       const sanitizedName = agent.agentName.replace(/[^a-zA-Z0-9]/g, '_');
@@ -691,7 +691,7 @@ export const AgentManageModal: React.FC<AgentManageModalProps> = ({
       ctx.textAlign = 'center';
       ctx.fillStyle = '#94a3b8';
       ctx.font = '11px system-ui, -apple-system, sans-serif';
-      ctx.fillText('Powered by Brivu app', baseWidth / 2, curY);
+      ctx.fillText('Powered by Briivu app', baseWidth / 2, curY);
 
       const dataUrl = canvas.toDataURL('image/png', 1.0);
       const sanitizedName = agent.agentName.replace(/[^a-zA-Z0-9]/g, '_');

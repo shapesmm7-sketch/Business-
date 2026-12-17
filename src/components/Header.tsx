@@ -160,7 +160,7 @@ export const Header: React.FC<HeaderProps> = ({
     const handleAuthExpired = (e: any) => {
       prevAuthSignatureRef.current = null;
       setAuthUser(null);
-      setAuthModalNotice(e?.detail?.message || 'Your Brivu session expired. Please sign in again.');
+      setAuthModalNotice(e?.detail?.message || 'Your Briivu session expired. Please sign in again.');
       setToastMsg('Your session expired. Please sign in again.');
       setTimeout(() => setToastMsg(null), 4000);
     };
@@ -202,19 +202,19 @@ export const Header: React.FC<HeaderProps> = ({
 
   const handleShareApp = async () => {
     setIsMenuOpen(false);
-    const shareText = `Download Brivu - fast digital receipts, invoices, stock tracking & business manager for your business: ${playStoreUrl}`;
+    const shareText = `Download Briivu - fast digital receipts, invoices, stock tracking & business manager for your business: ${playStoreUrl}`;
 
     try {
       if (Capacitor.isNativePlatform()) {
         await Share.share({
-          title: 'Brivu - Digital Receipt & Business Manager',
+          title: 'Briivu - Digital Receipt & Business Manager',
           text: shareText,
           url: playStoreUrl,
-          dialogTitle: 'Share Brivu App',
+          dialogTitle: 'Share Briivu App',
         });
       } else if (typeof navigator !== 'undefined' && navigator.share) {
         await navigator.share({
-          title: 'Brivu - Digital Receipt & Business Manager',
+          title: 'Briivu - Digital Receipt & Business Manager',
           text: shareText,
           url: playStoreUrl,
         });
@@ -324,7 +324,7 @@ export const Header: React.FC<HeaderProps> = ({
     },
   ];
 
-  const displayBrandName = business.name || 'Brivu';
+  const displayBrandName = business.name || 'Briivu';
   const brandInitial = displayBrandName.trim().charAt(0).toUpperCase() || 'B';
   const isAssignedAdmin = Boolean(authUser?.isAssignedAdmin);
   const isWorkerSession = Boolean(authUser?.isWorkerSession && !isAssignedAdmin);
@@ -391,7 +391,7 @@ export const Header: React.FC<HeaderProps> = ({
                   currentSubscription && currentSubscription.status === 'active' && (
                     <span
                       id="header-pro-badge"
-                      title={`Brivu Account (${currentSubscription.planName})`}
+                      title={`Briivu Account (${currentSubscription.planName})`}
                       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-100 dark:bg-emerald-900/70 text-[#0E6A33] dark:text-emerald-300 shrink-0 ring-1 ring-emerald-300/60 dark:ring-emerald-700/60"
                     >
                       <Gem className="w-2.5 h-2.5 text-[#0E6A33] dark:text-emerald-300" />
@@ -618,8 +618,8 @@ export const Header: React.FC<HeaderProps> = ({
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-sm font-black text-white tracking-tight">
                           {currentSubscription && currentSubscription.status === 'active'
-                            ? `Brivu ${activeTierLabel} Member`
-                            : 'Brivu Subscription Plans'}
+                            ? `Briivu ${activeTierLabel} Member`
+                            : 'Briivu Subscription Plans'}
                         </span>
                       </div>
                       <p className="text-[11px] text-indigo-200/90 font-medium truncate mt-0.5">

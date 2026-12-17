@@ -1917,7 +1917,7 @@ async function upsertOrderNotificationsForOrder(
     .bind(ownerEmail)
     .first()
     .catch(() => null);
-  const businessName = String(bizRow?.business_name || 'Brivu Business').trim();
+  const businessName = String(bizRow?.business_name || 'Briivu Business').trim();
   const ownerName = String(bizRow?.owner_name || ownerEmail.split('@')[0] || 'Owner / Admin').trim();
   const branchObj = order.branchId ? cfg.branches.find((b) => b.id === order.branchId) : undefined;
   const branchName = order.branchName || branchObj?.name || undefined;
@@ -2704,7 +2704,7 @@ export async function handleHospitalityApiRequest(
       .filter((o: BusinessOrder | null): o is BusinessOrder => Boolean(o));
 
     const currency = String(mergedQrPage?.currency || bizRow?.currency || 'UGX');
-    const businessName = String(mergedQrPage?.title || bizRow?.business_name || 'Brivu Business');
+    const businessName = String(mergedQrPage?.title || bizRow?.business_name || 'Briivu Business');
     const venueType = normalizeVenueTypeFromProfile(bizRow?.business_type);
     const effectiveAllowOrdering = allowCustomerOrdering && mergedQrPage?.allowCustomerOrdering !== false;
 
@@ -5151,7 +5151,7 @@ export async function handleHospitalityApiRequest(
       .bind(actor.ownerEmail)
       .first()
       .catch(() => null);
-    const businessName = String(bizRow?.business_name || 'Brivu Business').trim();
+    const businessName = String(bizRow?.business_name || 'Briivu Business').trim();
 
     let sql = `SELECT * FROM order_notifications WHERE LOWER(user_email) = ?`;
     const binds: any[] = [actor.ownerEmail];
@@ -6933,7 +6933,7 @@ export async function handleHospitalityApiRequest(
     const backup: Record<string, any> = safeParseJson<Record<string, any>>(row?.backup_data, {
       version: 1,
       exportedAt: new Date().toISOString(),
-      profile: { name: 'Brivu Business', email: actor.ownerEmail },
+      profile: { name: 'Briivu Business', email: actor.ownerEmail },
       settings: {},
       receipts: [],
     });

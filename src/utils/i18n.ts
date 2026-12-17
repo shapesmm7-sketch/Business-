@@ -400,7 +400,7 @@ export const TRANSLATIONS: Record<string, TranslationDictionary> = {
     no_staff_registered: 'No Staff Registered Yet',
     no_staff_sub: 'Add your employees, sales team, cashiers and workshop workers.',
     add_first_staff: '+ Add First Staff Member',
-    welcome_to_brivu: 'Welcome to Brivu!',
+    welcome_to_brivu: 'Welcome to Briivu!',
     setup_business_details: 'Set Up Your Business Details',
     skip_for_now: 'Skip for Now',
     onboarding_desc: 'Please enter your business details below (Business Name, Phone, Address, Logo, Currency). These details will be printed on all your receipts, invoices, and hosted QR pages.',

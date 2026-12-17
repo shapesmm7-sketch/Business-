@@ -333,7 +333,7 @@ async function sendBrevoWelcomeOnFirstSignup(
       }
     }
 
-    const fullName = String(params.name || '').trim() || cleanEmail.split('@')[0] || 'Brivu User';
+    const fullName = String(params.name || '').trim() || cleanEmail.split('@')[0] || 'Briivu User';
     const parts = fullName.split(/\s+/);
     const firstName = String(params.firstName || parts[0] || '').trim();
     const lastName = String(params.lastName || parts.slice(1).join(' ') || '').trim();
@@ -388,7 +388,7 @@ async function sendBrevoWelcomeOnFirstSignup(
         },
         event_properties: {
           provider: params.provider,
-          app: 'Brivu',
+          app: 'Briivu',
         },
       }),
     }).catch(() => {});
@@ -476,9 +476,9 @@ async function sendBrevoOperationalAlert(
     }
 
     const nowIso = new Date().toISOString();
-    const senderEmail = String(env.BREVO_SENDER_EMAIL || '').trim() || 'noreply@brivu.app';
-    const senderName = String(env.BREVO_SENDER_NAME || '').trim() || 'Brivu';
-    const displayName = String(params.recipientName || '').trim() || cleanEmail.split('@')[0] || 'Brivu User';
+    const senderEmail = String(env.BREVO_SENDER_EMAIL || '').trim() || 'noreply@briivu.com';
+    const senderName = String(env.BREVO_SENDER_NAME || '').trim() || 'Briivu';
+    const displayName = String(params.recipientName || '').trim() || cleanEmail.split('@')[0] || 'Briivu User';
 
     // Fire Brevo automation event
     await fetch('https://api.brevo.com/v3/events', {
@@ -839,8 +839,8 @@ function hasAnySessionCredentialHeader(request: Request): boolean {
 
 function parseDeviceLabel(userAgentHeader?: string | null): string {
   const ua = String(userAgentHeader || '').trim();
-  if (!ua) return 'Brivu Device';
-  if (/Brivu|Capacitor|wv\)/i.test(ua) && /Android/i.test(ua)) return 'Brivu Android App';
+  if (!ua) return 'Briivu Device';
+  if (/Brii?vu|Capacitor|wv\)/i.test(ua) && /Android/i.test(ua)) return 'Briivu Android App';
   let os = 'Device';
   if (/iPhone/i.test(ua)) os = 'iPhone';
   else if (/iPad/i.test(ua)) os = 'iPad';
@@ -1265,7 +1265,7 @@ async function verifySessionIfHeaderPresent(
           ok: false,
           authenticated: false,
           expired: true,
-          error: 'Invalid Brivu session credential. Please sign in again.',
+          error: 'Invalid Briivu session credential. Please sign in again.',
         }),
         { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
       ),
@@ -1281,7 +1281,7 @@ async function verifySessionIfHeaderPresent(
           ok: false,
           authenticated: false,
           expired: true,
-          error: 'Your Brivu session has expired. Please sign in again.',
+          error: 'Your Briivu session has expired. Please sign in again.',
         }),
         { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
       ),
@@ -1602,7 +1602,7 @@ function mapDbRowToBrivuUser(row: any, nowIso?: string) {
     email: cleanEmail,
     firstName: row?.first_name || '',
     lastName: row?.last_name || '',
-    name: row?.name || (cleanEmail ? cleanEmail.split('@')[0] : 'Brivu User'),
+    name: row?.name || (cleanEmail ? cleanEmail.split('@')[0] : 'Briivu User'),
     profilePictureUrl: row?.profile_picture_url || '',
     emailVerified: Boolean(row?.google_sub) || provider === 'google',
     hasPassword: Boolean(row?.password_hash),
@@ -1808,6 +1808,7 @@ export function hasRealQrPageContent(page: any): boolean {
   const title = typeof page.title === 'string' ? page.title.trim() : '';
   const defaultTitles = new Set([
     '',
+    'Briivu Business',
     'Brivu Business',
     'My Business',
     'Our Events',
@@ -1898,7 +1899,7 @@ export function hasRealUserContent(data: any): boolean {
   const prof = backup.profile;
   if (prof && typeof prof === 'object') {
     if (prof.phone || prof.whatsapp || prof.address || prof.logo || prof.signature || prof.taxNumber || prof.bankName || prof.website || prof.description) return true;
-    if (prof.name && prof.name !== 'Brivu Business' && prof.name !== 'QuickReceipt' && prof.name !== 'My Business' && prof.name !== 'brivu' && prof.name.trim() !== '') return true;
+    if (prof.name && prof.name !== 'Briivu Business' && prof.name !== 'Brivu Business' && prof.name !== 'QuickReceipt' && prof.name !== 'My Business' && prof.name !== 'briivu' && prof.name !== 'brivu' && prof.name.trim() !== '') return true;
   }
   return false;
 }
@@ -3311,13 +3312,13 @@ async function runScheduledGracePurgeSweep(
           type: 'subscription_renewal_reminder',
           recipientEmail: state.userEmail,
           dedupeKey: `renewal:${state.userEmail}:${cycleKey}:${stage}`,
-          subject: `Brivu Plan Renewal Reminder (${daysUntilRenewal <= 1 ? 'Expires Tomorrow' : `${daysUntilRenewal} Days Left`})`,
+          subject: `Briivu Plan Renewal Reminder (${daysUntilRenewal <= 1 ? 'Expires Tomorrow' : `${daysUntilRenewal} Days Left`})`,
           htmlContent: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
-          <h2 style="color:#0E6A33;margin-top:0;">Brivu Subscription Renewal Reminder</h2>
+          <h2 style="color:#0E6A33;margin-top:0;">Briivu Subscription Renewal Reminder</h2>
           <p>Hello,</p>
-          <p>Your Brivu ${state.isSubscribed ? 'subscription' : 'trial'} plan has <strong>${daysUntilRenewal} day(s)</strong> remaining.</p>
-          <p>Renew your plan inside the Brivu app to keep uninterrupted access to cloud backup, QR hosting, and multi-device sync.</p>
-          <p style="color:#64748b;font-size:12px;">Brivu Business Management</p>
+          <p>Your Briivu ${state.isSubscribed ? 'subscription' : 'trial'} plan has <strong>${daysUntilRenewal} day(s)</strong> remaining.</p>
+          <p>Renew your plan inside the Briivu app to keep uninterrupted access to cloud backup, QR hosting, and multi-device sync.</p>
+          <p style="color:#64748b;font-size:12px;">Briivu Business Management</p>
         </div>`,
           eventProperties: {
             daysRemaining: daysUntilRenewal,
@@ -3727,7 +3728,7 @@ export function sanitizePublicQrPage(rawPage: any): any {
   return {
     id: String(rawPage.id || 'business'),
     pageType: rawPage.pageType || 'menu',
-    title: rawPage.title || rawPage.name || 'Brivu Business',
+    title: rawPage.title || rawPage.name || 'Briivu Business',
     tagline: rawPage.tagline || '',
     description: rawPage.description || '',
     accentColor: cleanAccent,
@@ -4749,7 +4750,7 @@ export async function resolveHostedQrPage(
                 .bind(userEmail, `users/${encodeURIComponent(userEmail)}/%`, `users/${userEmail}/%`)
                 .all();
               if (fileRows?.results && fileRows.results.length > 0) {
-                const recovered = recoverQrPhotosFromFileRecords(fileRows.results, 'https://brivu.shapesmm.com');
+                const recovered = recoverQrPhotosFromFileRecords(fileRows.results, 'https://briivu.com');
                 if (recovered.photos.length > 0) photos = recovered.photos;
                 if (!recoveredCover && recovered.coverImage) recoveredCover = recovered.coverImage;
                 if (!recoveredLogo && recovered.logo) recoveredLogo = recovered.logo;
@@ -4765,7 +4766,7 @@ export async function resolveHostedQrPage(
                   mime_type: obj.httpMetadata?.contentType || 'image/jpeg',
                   created_at: obj.uploaded ? new Date(obj.uploaded).toISOString() : '',
                 }));
-                const recovered = recoverQrPhotosFromFileRecords(r2Records, 'https://brivu.shapesmm.com');
+                const recovered = recoverQrPhotosFromFileRecords(r2Records, 'https://briivu.com');
                 if (recovered.photos.length > 0) photos = recovered.photos;
               }
             }
@@ -4781,7 +4782,7 @@ export async function resolveHostedQrPage(
           ...(hostedBiz || {}),
           id: `user_${userEmail}_business`,
           userEmail,
-          title: hostedBiz?.title || profile.name || (userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Brivu Business'),
+          title: hostedBiz?.title || profile.name || (userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business'),
           tagline: hostedBiz?.tagline || profile.description || 'Welcome to our official business page',
           description: hostedBiz?.description || profile.description || '',
           pageType: hostedBiz?.pageType || 'menu',
@@ -4810,7 +4811,7 @@ export async function resolveHostedQrPage(
   return {
     ...sanitizePublicQrPage({
       id: pageId || 'business',
-      title: userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Brivu Business',
+      title: userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business',
       tagline: 'Welcome to our official business page',
       pageType: isSingleRoom ? 'room' : isRooms ? 'rooms_hub' : isSingleEvent ? 'event' : isEvents ? 'events_hub' : isWebsites ? 'websites_hub' : isSocials ? 'socials_hub' : 'menu',
       email: userEmail,
@@ -5301,7 +5302,7 @@ export default {
           androidClientId: '97897075021-nm7g3g62r1hluqo2gc19k95fa32083k7.apps.googleusercontent.com',
           authProvider: 'brivu-google',
           message: googleWebClientId
-            ? 'Brivu native Google authentication ready'
+            ? 'Briivu native Google authentication ready'
             : 'GOOGLE_WEB_CLIENT_ID is not set yet on the Cloudflare Worker.',
         }),
         {
@@ -5323,7 +5324,7 @@ export default {
             JSON.stringify({
               ok: false,
               success: false,
-              error: 'Google Web Client ID (GOOGLE_WEB_CLIENT_ID) is not configured on the Brivu server. Add the Web application OAuth 2.0 Client ID from Google Cloud Project Brivu (97897075021) to Cloudflare Worker settings.',
+              error: 'Google Web Client ID (GOOGLE_WEB_CLIENT_ID) is not configured on the Briivu server. Add the Web application OAuth 2.0 Client ID from Google Cloud Project Briivu (97897075021) to Cloudflare Worker settings.',
             }),
             { status: 503, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
           );
@@ -5394,7 +5395,7 @@ export default {
             expiresAt,
             inactivityTimeoutMs: BRIVU_SESSION_INACTIVITY_MS,
             storedInCloudflare: Boolean(db),
-            message: 'Verified with Google and signed into Brivu.',
+            message: 'Verified with Google and signed into Briivu.',
           }),
           {
             status: 200,
@@ -5415,14 +5416,14 @@ export default {
         const db = getD1Database(env);
         if (!hasAnySessionCredentialHeader(request)) {
           return new Response(
-            JSON.stringify({ ok: false, authenticated: false, expired: false, error: 'Missing Brivu session token.' }),
+            JSON.stringify({ ok: false, authenticated: false, expired: false, error: 'Missing Briivu session token.' }),
             { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
           );
         }
         const rawToken = extractBrivuSessionToken(request);
         if (!rawToken) {
           return new Response(
-            JSON.stringify({ ok: false, authenticated: false, expired: true, error: 'Invalid Brivu session token format.' }),
+            JSON.stringify({ ok: false, authenticated: false, expired: true, error: 'Invalid Briivu session token format.' }),
             { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
           );
         }
@@ -5437,7 +5438,7 @@ export default {
         const session = await resolveAuthenticatedSession(request, db, ctx, { forceTouch: true });
         if (!session) {
           return new Response(
-            JSON.stringify({ ok: false, authenticated: false, expired: true, error: 'Your Brivu session has expired. Please sign in again.' }),
+            JSON.stringify({ ok: false, authenticated: false, expired: true, error: 'Your Briivu session has expired. Please sign in again.' }),
             { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
           );
         }
@@ -5869,7 +5870,7 @@ export default {
 
         const sessions = (rows?.results || []).map((r: any) => ({
           id: String(r.id),
-          deviceLabel: String(r.device_label || 'Brivu Device'),
+          deviceLabel: String(r.device_label || 'Briivu Device'),
           createdAt: Number(r.created_at) || 0,
           lastSeenAt: Number(r.last_seen_at) || 0,
           expiresAt: Number(r.expires_at) || 0,
@@ -6029,7 +6030,7 @@ export default {
                 expiresAt,
                 inactivityTimeoutMs: BRIVU_SESSION_INACTIVITY_MS,
                 linkedExistingGoogleAccount: Boolean(existingRow.google_sub),
-                message: 'Signed into your existing Brivu account.',
+                message: 'Signed into your existing Briivu account.',
               }),
               { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
             );
@@ -6103,7 +6104,7 @@ export default {
 
         // Brand new email/password account
         const { hashHex, saltHex } = await hashPasswordPBKDF2(pwCheck.password);
-        const fallbackName = cleanName || cleanEmail.split('@')[0] || 'Brivu User';
+        const fallbackName = cleanName || cleanEmail.split('@')[0] || 'Briivu User';
         const nameParts = fallbackName.split(/\s+/);
         const firstName = nameParts[0] || '';
         const lastName = nameParts.slice(1).join(' ');
@@ -6183,7 +6184,7 @@ export default {
             expiresAt,
             inactivityTimeoutMs: BRIVU_SESSION_INACTIVITY_MS,
             linkedExistingGoogleAccount: false,
-            message: 'Account created and signed into Brivu.',
+            message: 'Account created and signed into Briivu.',
           }),
           { status: 201, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
         );
@@ -6284,7 +6285,7 @@ export default {
               sessionId,
               expiresAt,
               inactivityTimeoutMs: BRIVU_SESSION_INACTIVITY_MS,
-              message: 'Signed into Brivu.',
+              message: 'Signed into Briivu.',
             }),
             { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
           );
@@ -6632,11 +6633,11 @@ export default {
             type: 'password_reset_security',
             recipientEmail: targetEmail,
             recipientName: user?.name,
-            subject: 'Brivu Account Security: Password Updated',
+            subject: 'Briivu Account Security: Password Updated',
             htmlContent: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
               <h2 style="color:#0E6A33;margin-top:0;">Password Updated</h2>
-              <p>Hello ${user?.name || 'Brivu User'},</p>
-              <p>Your Brivu account password was just updated on ${new Date().toUTCString()}.</p>
+              <p>Hello ${user?.name || 'Briivu User'},</p>
+              <p>Your Briivu account password was just updated on ${new Date().toUTCString()}.</p>
               <p>If you did not make this change, please reset your password immediately.</p>
             </div>`,
             eventProperties: { action: 'password_updated' },
@@ -6702,11 +6703,11 @@ export default {
             type: 'password_reset_security',
             recipientEmail: cleanEmail,
             recipientName: String(userRow.name || ''),
-            subject: `Brivu Password Reset Code: ${code}`,
+            subject: `Briivu Password Reset Code: ${code}`,
             htmlContent: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
               <h2 style="color:#0E6A33;margin-top:0;">Password Reset Code</h2>
-              <p>Hello ${String(userRow.name || 'Brivu User')},</p>
-              <p>Use the verification code below to reset your Brivu password (valid for 15 minutes):</p>
+              <p>Hello ${String(userRow.name || 'Briivu User')},</p>
+              <p>Use the verification code below to reset your Briivu password (valid for 15 minutes):</p>
               <div style="font-size:28px;font-weight:800;letter-spacing:6px;background:#f1f5f9;padding:16px;text-align:center;border-radius:10px;margin:16px 0;color:#0f172a;">${code}</div>
               <p style="color:#64748b;font-size:12px;">If you did not request a password reset, you can safely ignore this email.</p>
             </div>`,
@@ -6718,7 +6719,7 @@ export default {
           JSON.stringify({
             ok: true,
             success: true,
-            message: 'If this email is registered with Brivu, a 6-digit reset code has been sent.',
+            message: 'If this email is registered with Briivu, a 6-digit reset code has been sent.',
           }),
           { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
         );
@@ -6785,10 +6786,10 @@ export default {
           sendBrevoOperationalAlert(env, db, {
             type: 'password_reset_security',
             recipientEmail: cleanEmail,
-            subject: 'Brivu Account Security: Password Reset Successful',
+            subject: 'Briivu Account Security: Password Reset Successful',
             htmlContent: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
               <h2 style="color:#0E6A33;margin-top:0;">Password Reset Complete</h2>
-              <p>Your Brivu account password has been reset successfully.</p>
+              <p>Your Briivu account password has been reset successfully.</p>
               <p>If you did not perform this reset, please contact support immediately.</p>
             </div>`,
             eventProperties: { action: 'password_reset_completed' },
@@ -6833,7 +6834,7 @@ export default {
             { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
           );
         }
-        const title = String(body?.title || 'Brivu Inventory Alert').slice(0, 140);
+        const title = String(body?.title || 'Briivu Inventory Alert').slice(0, 140);
         const message = String(body?.message || '').slice(0, 1000);
         const itemKey = String(body?.itemKey || 'general').slice(0, 80);
         const dayStamp = new Date().toISOString().slice(0, 10);
@@ -6847,7 +6848,7 @@ export default {
           htmlContent: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
             <h2 style="color:${alertType === 'expiry_warning' ? '#b91c1c' : '#d97706'};margin-top:0;">${title}</h2>
             <p>${message}</p>
-            <p style="color:#64748b;font-size:12px;">Sent by Brivu Inventory &amp; Pharmacy Monitor</p>
+            <p style="color:#64748b;font-size:12px;">Sent by Briivu Inventory &amp; Pharmacy Monitor</p>
           </div>`,
           eventProperties: body?.meta && typeof body.meta === 'object' ? body.meta : {},
         });
@@ -7521,7 +7522,7 @@ export default {
           : isInvoice
           ? `Invoice #${receipt?.receiptNumber || receiptId}`
           : `Receipt #${receipt?.receiptNumber || receiptId}`;
-        const bizName = receipt?.businessSnapshot?.name || 'Brivu Business';
+        const bizName = receipt?.businessSnapshot?.name || 'Briivu Business';
         const currency = receipt?.businessSnapshot?.currency || 'UGX';
         const total = receipt?.total || 0;
         const amountPaid = receipt?.amountPaid || 0;
@@ -7618,7 +7619,7 @@ export default {
     ${receipt ? `
       <div class="header">
         ${receipt.businessSnapshot?.logo ? `<img src="${receipt.businessSnapshot.logo}" class="logo" alt="Logo">` : ''}
-        <div class="biz-name">${receipt.businessSnapshot?.name || 'Brivu Business'}</div>
+        <div class="biz-name">${receipt.businessSnapshot?.name || 'Briivu Business'}</div>
         <div class="biz-meta">
           ${receipt.businessSnapshot?.address ? `${receipt.businessSnapshot.address}<br>` : ''}
           ${receipt.businessSnapshot?.phone ? `Tel: ${receipt.businessSnapshot.phone}` : ''}
@@ -7724,7 +7725,7 @@ export default {
 
       <div class="footer-note">
         Receipt ID: ${receipt.id}<br>
-        🔒 Securely Verified & Synced via Brivu Cloud
+        🔒 Securely Verified & Synced via Briivu Cloud
       </div>
 
       <button class="btn" onclick="window.print()">Print / Save as PDF</button>
@@ -7732,7 +7733,7 @@ export default {
       <div class="empty-state">
         <h2>Receipt Not Found</h2>
         <p style="margin-top: 0.5rem; font-size: 0.85rem;">The requested receipt or invoice record could not be found or has not been synchronized to cloud storage yet.</p>
-        <a href="/" class="btn" style="margin-top: 1.5rem;">Return to Brivu</a>
+        <a href="/" class="btn" style="margin-top: 1.5rem;">Return to Briivu</a>
       </div>
     `}
   </div>
@@ -8888,7 +8889,7 @@ export default {
           email: page?.email || userEmail,
         };
         if (page?.preserveExistingIfEmpty && existingParsedPage && typeof existingParsedPage === 'object') {
-          const hasMeaningfulTitle = (t?: string) => Boolean(t && t.trim() && t.trim() !== 'Brivu Business' && t.trim() !== 'My Business' && !t.trim().endsWith("'s Business"));
+          const hasMeaningfulTitle = (t?: string) => Boolean(t && t.trim() && t.trim() !== 'Briivu Business' && t.trim() !== 'Brivu Business' && t.trim() !== 'My Business' && !t.trim().endsWith("'s Business"));
           pageToSanitize = {
             ...existingParsedPage,
             ...pageToSanitize,
@@ -10667,7 +10668,7 @@ export default {
 
           const bizPage = {
             ...(incomingBizPage || {}),
-            title: incomingBizPage?.title || profile.name || (userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Brivu Business'),
+            title: incomingBizPage?.title || profile.name || (userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business'),
             tagline: incomingBizPage?.tagline || profile.description || 'Welcome to our official business page',
             description: hasIncomingBizPage ? (incomingBizPage?.description ?? '') : (profile.description || ''),
             pageType: incomingBizPage?.pageType || 'menu',
@@ -10848,7 +10849,7 @@ export default {
             const mergeQrPagesPreservingRich = (a: any, b: any): any => {
               if (!a) return b;
               if (!b) return a;
-              const isGenericTitle = (t?: string) => !t || !t.trim() || t.trim() === 'Brivu Business' || t.trim() === 'My Business' || t.trim().endsWith("'s Business");
+              const isGenericTitle = (t?: string) => !t || !t.trim() || t.trim() === 'Briivu Business' || t.trim() === 'Brivu Business' || t.trim() === 'My Business' || t.trim().endsWith("'s Business");
               const pickNonEmptyArr = (primary: any, fallback: any) =>
                 Array.isArray(primary) && primary.length > 0 ? primary : (Array.isArray(fallback) ? fallback : []);
               const pickCats = (c1: any, c2: any) => {
@@ -11508,7 +11509,7 @@ export default {
               backupData.qrHostedPages = [
                 {
                   id: `qr-${Date.now().toString(36)}`,
-                  title: backupData?.profile?.name || 'Brivu Business',
+                  title: backupData?.profile?.name || 'Briivu Business',
                   tagline: backupData?.profile?.description || '',
                   description: '',
                   pageType: 'menu',
@@ -11994,7 +11995,7 @@ export default {
           html = `${scriptTag}${html}`;
         }
         if (preloadedPage.title) {
-          html = html.replace(/<title>.*?<\/title>/i, `<title>${escapeHtmlText(preloadedPage.title)} | Brivu</title>`);
+          html = html.replace(/<title>.*?<\/title>/i, `<title>${escapeHtmlText(preloadedPage.title)} | Briivu</title>`);
         }
       }
 

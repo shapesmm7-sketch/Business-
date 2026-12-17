@@ -686,7 +686,7 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
           setDownloadModalData({
             isOpen: true,
             fileName: res.filename,
-            folderName: res.folder || 'Documents/Brivu',
+            folderName: res.folder || 'Documents/Briivu',
             documentType: 'receipt',
             documentNumber: receipt.receiptNumber,
           });
@@ -700,7 +700,7 @@ export const CreateReceiptScreen: React.FC<CreateReceiptScreenProps> = ({
         setDownloadModalData({
           isOpen: true,
           fileName: res.filename,
-          folderName: res.folder || 'Pictures/Brivu',
+          folderName: res.folder || 'Pictures/Briivu',
           documentType: 'receipt',
           documentNumber: receipt.receiptNumber,
         });

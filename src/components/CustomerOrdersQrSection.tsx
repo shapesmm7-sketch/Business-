@@ -191,7 +191,7 @@ export const CustomerOrdersQrSection: React.FC<CustomerOrdersQrSectionProps> = (
   };
 
   const handleShareLink = async () => {
-    const bizTitle = business.name || activePage?.title || 'Brivu';
+    const bizTitle = business.name || activePage?.title || 'Briivu';
     await shareContent({
       title: `${bizTitle} — Customer Orders`,
       text: `Order food, book rooms & request services at ${bizTitle}: ${customerOrdersUrl}`,
@@ -241,7 +241,7 @@ export const CustomerOrdersQrSection: React.FC<CustomerOrdersQrSectionProps> = (
         calloutText: 'SCAN TO ORDER & BOOK',
         accentColor: colors.darkColor,
         filename: `${safeName}_Customer_Orders_Poster.pdf`,
-        documentTitle: `${bizName || 'Brivu'} — Customer Orders QR Poster`,
+        documentTitle: `${bizName || 'Briivu'} — Customer Orders QR Poster`,
       });
       if (res.success) {
         showToast('Customer Orders Poster (PDF) downloaded!');
@@ -368,7 +368,7 @@ export const CustomerOrdersQrSection: React.FC<CustomerOrdersQrSectionProps> = (
               Enable Customer Self-Ordering (Live Link)
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Customers scanning this QR can order Menu items, book Rooms, and request Facilities & Services directly into Brivu Orders.
+              Customers scanning this QR can order Menu items, book Rooms, and request Facilities & Services directly into Briivu Orders.
             </p>
           </div>
           <input

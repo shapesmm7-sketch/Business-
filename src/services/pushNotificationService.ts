@@ -168,7 +168,7 @@ export class PushNotificationService {
     try {
       await PushNotifications.createChannel({
         id: NOTIFICATION_CHANNEL_ID,
-        name: 'Brivu Notifications',
+        name: 'Briivu Notifications',
         description: 'Business receipts, sales, low stock alerts, and customer orders',
         importance: 4, // High importance (heads-up popup, sound, vibration)
         visibility: 1, // Public visibility
@@ -257,7 +257,7 @@ export class PushNotificationService {
         PushNotifications.addListener('pushNotificationReceived', (notification: PushNotificationSchema) => {
           console.log('[PushNotificationService] Foreground native notification received:', notification);
 
-          const title = notification.title || 'Brivu Alert';
+          const title = notification.title || 'Briivu Alert';
           const body = notification.body || '';
           const alertType = (notification.data?.type as any) || 'system';
           const actionUrl = notification.data?.actionUrl || notification.data?.url;
@@ -424,7 +424,7 @@ export class PushNotificationService {
       this.foregroundUnsub = onMessage(messaging, (payload) => {
         console.log('[PushNotificationService] Foreground message received:', payload);
 
-        const title = payload.notification?.title || payload.data?.title || 'Brivu Alert';
+        const title = payload.notification?.title || payload.data?.title || 'Briivu Alert';
         const body = payload.notification?.body || payload.data?.body || '';
         const orderId = payload.data?.orderId ? String(payload.data.orderId) : undefined;
         const tag =

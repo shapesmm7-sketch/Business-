@@ -171,7 +171,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
     setIsProcessing(false);
     if (result.success && result.subscription) {
       onSubscriptionChange(result.subscription);
-      setActionSuccessMessage(`Successfully subscribed to Brivu ${selectedTier.name} (${selectedPlan.name}) for ${selectedPlanLocal.formatted} via Google Play Billing!`);
+      setActionSuccessMessage(`Successfully subscribed to Briivu ${selectedTier.name} (${selectedPlan.name}) for ${selectedPlanLocal.formatted} via Google Play Billing!`);
       setPaymentStep('success');
     } else if (!result.userCancelled) {
       setRestoreFeedback({
@@ -263,7 +263,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-lg font-black tracking-tight text-white">Brivu Plans</h2>
+                <h2 className="text-lg font-black tracking-tight text-white">Briivu Plans</h2>
                 <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 tracking-wider">
                   Basic • Growth • Enterprise
                 </span>
@@ -306,7 +306,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
               </div>
               <div>
                 <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                  Welcome to Brivu {selectedTier.name}!
+                  Welcome to Briivu {selectedTier.name}!
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto mt-1">
                   {actionSuccessMessage || `Your ${selectedTier.name} subscription is now active. All cloud sync, QR hosting, and ad-free features are unlocked.`}

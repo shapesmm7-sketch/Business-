@@ -534,7 +534,7 @@ export const AppLockSetupScreen: React.FC<AppLockSetupScreenProps> = ({
                 Turn Off App Lock?
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                This will remove passcode protection. Anyone who opens Brivu on this device will have unrestricted access to all receipts, invoices, and settings.
+                This will remove passcode protection. Anyone who opens Briivu on this device will have unrestricted access to all receipts, invoices, and settings.
               </p>
             </div>
 

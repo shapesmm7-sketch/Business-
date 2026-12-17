@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Brivu",
-  "short_name": "Brivu",
-  "description": "Brivu is a free business app for business owners",
+  "name": "Briivu",
+  "short_name": "Briivu",
+  "description": "Briivu is a free business app for business owners",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

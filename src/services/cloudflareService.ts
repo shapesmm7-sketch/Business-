@@ -42,7 +42,7 @@ function emitSessionExpiredIfUnauthorized(status: number, parsedData: any): void
   ) {
     window.dispatchEvent(
       new CustomEvent('brivu_session_expired_remote', {
-        detail: { message: parsedData?.error || 'Your Brivu session expired. Please sign in again.' },
+        detail: { message: parsedData?.error || 'Your Briivu session expired. Please sign in again.' },
       })
     );
   }
@@ -102,7 +102,7 @@ export function isAllowedCloudflareR2Upload(
 }
 
 export const DEFAULT_CLOUDFLARE_CONFIG: CloudflareConfig = {
-  workerUrl: 'https://brivu.shapesmm.com',
+  workerUrl: 'https://briivu.com',
   apiKey: '',
   autoSaveFiles: true,
   autoSyncData: true,
@@ -111,9 +111,25 @@ export const DEFAULT_CLOUDFLARE_CONFIG: CloudflareConfig = {
 };
 
 function normalizeUrl(url: string): string {
-  if (!url || url.includes('localhost') || url.includes('127.0.0.1')) return 'https://brivu.shapesmm.com';
+  if (
+    !url ||
+    url.includes('localhost') ||
+    url.includes('127.0.0.1') ||
+    url.includes('brivu.shapesmm.com') ||
+    url.includes('brivu.shapesmm7.workers.dev')
+  ) {
+    return 'https://briivu.com';
+  }
   let trimmed = url.trim();
-  if (!trimmed || trimmed.includes('localhost') || trimmed.includes('127.0.0.1')) return 'https://brivu.shapesmm.com';
+  if (
+    !trimmed ||
+    trimmed.includes('localhost') ||
+    trimmed.includes('127.0.0.1') ||
+    trimmed.includes('brivu.shapesmm.com') ||
+    trimmed.includes('brivu.shapesmm7.workers.dev')
+  ) {
+    return 'https://briivu.com';
+  }
   // Strip trailing slash
   if (trimmed.endsWith('/')) {
     trimmed = trimmed.slice(0, -1);
@@ -126,7 +142,12 @@ function normalizeUrl(url: string): string {
 }
 
 function isWorkerHostOrigin(origin: string): boolean {
-  return Boolean(origin && (origin.includes('workers.dev') || origin.includes('brivu.shapesmm.com')));
+  return Boolean(
+    origin &&
+      (origin.includes('workers.dev') ||
+        origin.includes('briivu.com') ||
+        origin.includes('brivu.shapesmm.com'))
+  );
 }
 
 function parseWorkerResponse(rawText: string): { ok: boolean; data?: any; isStarter?: boolean; error?: string } {
@@ -144,7 +165,7 @@ function parseWorkerResponse(rawText: string): { ok: boolean; data?: any; isStar
       ok: false,
       isStarter,
       error: isStarter
-        ? 'Worker is running the starter template ("Hello from Brivu!"). The Brivu backend code has not been deployed yet.'
+        ? 'Worker is running the starter template ("Hello from Briivu!"). The Briivu backend code has not been deployed yet.'
         : `Worker returned non-JSON text: ${rawText.slice(0, 120)}`,
     };
   }
@@ -537,7 +558,7 @@ export const CloudflareService = {
         const starterMsg =
           'Worker URL reached! It is currently running Cloudflare\'s starter template ("' +
           rawText.trim() +
-          '"). The Brivu backend code has not been deployed to this worker yet.';
+          '"). The Briivu backend code has not been deployed to this worker yet.';
         this.saveConfig({
           lastStatus: 'error',
           lastErrorMessage: starterMsg,
@@ -1552,10 +1573,9 @@ export const CloudflareService = {
           continue;
         }
         if ((keyLower.includes('/menu/') || keyLower.startsWith('menu-public/')) && !seenMenuUrls.has(file.url)) {
-          const publicMenuUrl = String(file.url).replace(
-            /^https?:\/\/brivu\.shapesmm7\.workers\.dev(?=\/|$)/i,
-            'https://brivu.shapesmm.com'
-          );
+          const publicMenuUrl = String(file.url)
+            .replace(/^https?:\/\/brivu\.shapesmm7\.workers\.dev(?=\/|$)/i, 'https://briivu.com')
+            .replace(/^https?:\/\/brivu\.shapesmm\.com(?=\/|$)/i, 'https://briivu.com');
           if (!seenMenuUrls.has(publicMenuUrl)) {
             seenMenuUrls.add(file.url);
             seenMenuUrls.add(publicMenuUrl);
@@ -2162,10 +2182,10 @@ export const CloudflareService = {
         const serverTier = normalizeSubscriptionTier(data.trialInfo?.subscriptionTier);
         const serverPlanName =
           serverTier === 'enterprise'
-            ? 'Brivu Enterprise'
+            ? 'Briivu Enterprise'
             : serverTier === 'growth'
-            ? 'Brivu Growth'
-            : 'Brivu Basic';
+            ? 'Briivu Growth'
+            : 'Briivu Basic';
 
         // Restore active subscription status locally (prevents wipe after reinstall, new device, or cleared cache)
         if (!StorageService.isSubscribed()) {
@@ -2332,7 +2352,7 @@ export const CloudflareService = {
       androidClientId: '97897075021-nm7g3g62r1hluqo2gc19k95fa32083k7.apps.googleusercontent.com',
       authProvider: 'brivu-google',
       workerUrl: cleanUrl,
-      message: envWebClientId ? undefined : 'Could not reach Brivu server to load Google Web Client ID.',
+      message: envWebClientId ? undefined : 'Could not reach Briivu server to load Google Web Client ID.',
     };
   },
 
@@ -2385,7 +2405,7 @@ export const CloudflareService = {
           sessionToken: String(parsed.data.sessionToken),
           sessionId: parsed.data.sessionId ? String(parsed.data.sessionId) : undefined,
           expiresAt: Number(parsed.data.expiresAt) || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
-          message: parsed.data.message || 'Signed in to Brivu successfully.',
+          message: parsed.data.message || 'Signed in to Briivu successfully.',
         };
       }
 
@@ -2398,7 +2418,7 @@ export const CloudflareService = {
         success: false,
         message: err?.name === 'AbortError'
           ? 'Sign-in verification timed out. Check your internet connection and try again.'
-          : err?.message || 'Unable to verify Google sign-in with Brivu server.',
+          : err?.message || 'Unable to verify Google sign-in with Briivu server.',
       };
     }
   },
@@ -2459,7 +2479,7 @@ export const CloudflareService = {
           sessionId: parsed.data.sessionId ? String(parsed.data.sessionId) : undefined,
           expiresAt: Number(parsed.data.expiresAt) || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
           linkedExistingGoogleAccount: Boolean(parsed.data.linkedExistingGoogleAccount),
-          message: parsed.data.message || 'Account created and signed into Brivu.',
+          message: parsed.data.message || 'Account created and signed into Briivu.',
         };
       }
 
@@ -2474,7 +2494,7 @@ export const CloudflareService = {
         message:
           err?.name === 'AbortError'
             ? 'Account request timed out. Check your internet connection and try again.'
-            : err?.message || 'Unable to reach Brivu server.',
+            : err?.message || 'Unable to reach Briivu server.',
       };
     }
   },
@@ -2541,7 +2561,7 @@ export const CloudflareService = {
           sessionToken: String(parsed.data.sessionToken),
           sessionId: parsed.data.sessionId ? String(parsed.data.sessionId) : undefined,
           expiresAt: Number(parsed.data.expiresAt) || Date.now() + DEFAULT_SESSION_INACTIVITY_MS,
-          message: parsed.data.message || 'Signed into Brivu.',
+          message: parsed.data.message || 'Signed into Briivu.',
         };
       }
 
@@ -2558,7 +2578,7 @@ export const CloudflareService = {
         message:
           err?.name === 'AbortError'
             ? 'Login timed out. Check your internet connection and try again.'
-            : err?.message || 'Unable to sign in with Brivu server.',
+            : err?.message || 'Unable to sign in with Briivu server.',
       };
     }
   },
@@ -2690,7 +2710,7 @@ export const CloudflareService = {
         return {
           valid: false,
           expired: true,
-          message: parsed.data?.error || 'Your Brivu session has expired. Please sign in again.',
+          message: parsed.data?.error || 'Your Briivu session has expired. Please sign in again.',
         };
       }
 
@@ -2811,7 +2831,7 @@ export const CloudflareService = {
       return {
         success: false,
         sessions: [],
-        message: err?.message || 'Unable to reach Brivu server.',
+        message: err?.message || 'Unable to reach Briivu server.',
       };
     }
   },
@@ -2954,7 +2974,7 @@ export const CloudflareService = {
     } catch (err: any) {
       return {
         success: false,
-        message: err?.message || 'Unable to connect to Brivu server.',
+        message: err?.message || 'Unable to connect to Briivu server.',
       };
     }
   },

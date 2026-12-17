@@ -18,14 +18,14 @@ export const ReceiptQrCodeSection: React.FC<ReceiptQrCodeSectionProps> = ({
 }) => {
   return (
     <div className={`flex flex-col items-center justify-center shrink-0 ${className}`}>
-      {/* Powered by Brivu watermark on bottom */}
+      {/* Powered by Briivu watermark on bottom */}
       <div
         className={`text-center text-[11px] tracking-wide font-medium select-none ${
           darkBg ? 'text-slate-400/80' : 'text-slate-400 dark:text-slate-500'
         }`}
         style={textStyle}
       >
-        Powered by Brivu
+        Powered by Briivu
       </div>
     </div>
   );

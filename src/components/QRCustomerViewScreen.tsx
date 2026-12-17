@@ -2038,7 +2038,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
 
               {/* Footer */}
               <div className="pt-6 pb-4 text-center border-t border-slate-200 dark:border-slate-800">
-                <p className="text-xs text-slate-400 font-medium">Powered by Brivu</p>
+                <p className="text-xs text-slate-400 font-medium">Powered by Briivu</p>
               </div>
             </main>
           );
@@ -2257,7 +2257,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
               ) : (
                 <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-500/20 text-blue-200 text-xs font-bold backdrop-blur-md border border-blue-400/30">
                   <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
-                  <span>Powered by Brivu</span>
+                  <span>Powered by Briivu</span>
                 </div>
               )}
 
@@ -2488,7 +2488,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
 
           {/* Footer */}
           <div className="pt-6 pb-4 text-center border-t border-slate-200 dark:border-slate-800">
-            <p className="text-xs text-slate-400 font-medium">Powered by Brivu</p>
+            <p className="text-xs text-slate-400 font-medium">Powered by Briivu</p>
           </div>
         </main>
       </div>
@@ -2861,7 +2861,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
 
           {/* Footer */}
           <div className="pt-6 pb-4 text-center border-t border-slate-200 dark:border-slate-800">
-            <p className="text-xs text-slate-400 font-medium">Powered by Brivu</p>
+            <p className="text-xs text-slate-400 font-medium">Powered by Briivu</p>
           </div>
         </main>
       </div>

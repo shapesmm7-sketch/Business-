@@ -559,7 +559,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
               <ShieldCheck className="w-5 h-5 text-emerald-400" />
             </div>
             <div>
-              <h3 className="text-sm font-black tracking-tight">Brivu Account</h3>
+              <h3 className="text-sm font-black tracking-tight">Briivu Account</h3>
               <p className="text-[11px] text-slate-300 font-medium">
                 {user
                   ? user.isAssignedAdmin
@@ -638,7 +638,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                 )}
                 <div className="flex-1 min-w-0">
                   <div className="text-sm font-black text-slate-900 dark:text-white truncate">
-                    {user.name || user.email.split('@')[0] || 'Brivu User'}
+                    {user.name || user.email.split('@')[0] || 'Briivu User'}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5 truncate">
                     <Mail className="w-3.5 h-3.5 shrink-0" />
@@ -1183,7 +1183,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                       {forgotPasswordMode === 'request'
-                        ? 'Enter your Brivu email address and we will email you a 6-digit password reset code.'
+                        ? 'Enter your Briivu email address and we will email you a 6-digit password reset code.'
                         : `Enter the 6-digit code sent to ${email.trim().toLowerCase()} and choose your new password.`}
                     </p>
                     <div>

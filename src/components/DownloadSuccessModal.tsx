@@ -18,7 +18,7 @@ export const DownloadSuccessModal: React.FC<DownloadSuccessModalProps> = ({
   onClose,
   title,
   fileName,
-  folderName = 'Documents/Brivu',
+  folderName = 'Documents/Briivu',
   documentType = 'receipt',
   documentNumber,
   customMessage,

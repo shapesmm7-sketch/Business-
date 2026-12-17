@@ -133,7 +133,7 @@ export const SUBSCRIPTION_PLANS_BY_TIER: Record<SubscriptionTierId, PlanOption[]
       formattedPrice: '$15.99',
       periodLabel: '/ month',
       monthlyEquivalent: '$15.99/mo',
-      description: 'Brivu Growth monthly billing with expanded team capacity & live QR hosting.',
+      description: 'Briivu Growth monthly billing with expanded team capacity & live QR hosting.',
       monthsCount: 1,
     },
     {
@@ -173,7 +173,7 @@ export const SUBSCRIPTION_PLANS_BY_TIER: Record<SubscriptionTierId, PlanOption[]
       formattedPrice: '$120',
       periodLabel: '/ month',
       monthlyEquivalent: '$120/mo',
-      description: 'Brivu Enterprise monthly billing for large-scale business operations.',
+      description: 'Briivu Enterprise monthly billing for large-scale business operations.',
       monthsCount: 1,
     },
     {
@@ -321,7 +321,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
           onSubscriptionChange(result.subscription);
         }
         setIsSuccess(true);
-        setSuccessToast(`Subscribed to Brivu ${selectedTier.name} (${selectedPlan.name} — ${selectedPlanLocal.formatted}) via Google Play Billing!`);
+        setSuccessToast(`Subscribed to Briivu ${selectedTier.name} (${selectedPlan.name} — ${selectedPlanLocal.formatted}) via Google Play Billing!`);
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } else if (!result.userCancelled) {
         setRestoreFeedback({
@@ -405,7 +405,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
             </div>
             <div>
               <h2 className="text-base font-black text-emerald-950 dark:text-emerald-200">
-                Brivu {activeTierName} Active
+                Briivu {activeTierName} Active
               </h2>
               <p className="text-xs text-emerald-700 dark:text-emerald-300">
                 {selectedPlan.name} ({selectedPlanLocal.formatted}) activated via Google Play.
@@ -442,7 +442,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
                 <Crown className="w-4 h-4 fill-slate-950" />
               </div>
               <span className="text-xs font-black tracking-wider uppercase text-amber-400">
-                Brivu Plans
+                Briivu Plans
               </span>
             </div>
             <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white">

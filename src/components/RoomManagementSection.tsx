@@ -44,9 +44,11 @@ const resolveOnlinePhotoUrl = (rawUrl?: string): string => {
   const trimmed = rawUrl.trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('/api/files/')) {
-    return `https://brivu.shapesmm.com${trimmed}`;
+    return `https://briivu.com${trimmed}`;
   }
-  return trimmed;
+  return trimmed
+    .replace(/^https?:\/\/brivu\.shapesmm7\.workers\.dev(?=\/|$)/i, 'https://briivu.com')
+    .replace(/^https?:\/\/brivu\.shapesmm\.com(?=\/|$)/i, 'https://briivu.com');
 };
 
 export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({

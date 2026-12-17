@@ -377,10 +377,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   const fallbackPage = useMemo<QRCodeHostedPage>(() => {
-    const cleanBizName = (business.name || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
+    const cleanBizName = (business.name || 'briivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     return {
       id: `business-hub-${cleanBizName}`,
-      title: business.name || 'Brivu Business',
+      title: business.name || 'Briivu Business',
       tagline: business.description || '',
       description: '',
     pageType: 'menu',
@@ -3243,11 +3243,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               </div>
             </div>
 
-            {/* Customer Self-Ordering (Brivu Orders) Toggle */}
+            {/* Customer Self-Ordering (Briivu Orders) Toggle */}
             <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
               <div>
                 <p className="font-bold text-slate-800 dark:text-slate-200">
-                  Allow Customer Self-Ordering (Brivu Orders)
+                  Allow Customer Self-Ordering (Briivu Orders)
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Enables your dedicated Customer Orders QR link so guests can order menu items, book rooms &amp; request services live.

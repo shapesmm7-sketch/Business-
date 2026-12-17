@@ -47,7 +47,7 @@ export async function fetchExportableNotifications(params: {
       records: [],
       source: 'local',
       meta: {
-        businessName: StorageService.getProfile()?.name || 'Brivu Business',
+        businessName: StorageService.getProfile()?.name || 'Briivu Business',
         branchName: 'Restricted',
         fromDate: params.fromDate,
         toDate: params.toDate,
@@ -73,7 +73,7 @@ export async function fetchExportableNotifications(params: {
 
   const nowIso = new Date().toISOString();
   const baseMeta: NotificationExportMeta = {
-    businessName: profile?.name || 'Brivu Business',
+    businessName: profile?.name || 'Briivu Business',
     branchName,
     fromDate: params.fromDate,
     toDate: params.toDate,
@@ -148,7 +148,7 @@ export async function exportNotificationHistoryCsv(
     data: csvContent,
     filename,
     mimeType: 'text/csv;charset=utf-8',
-    title: 'Brivu Order Notification History (CSV)',
+    title: 'Briivu Order Notification History (CSV)',
     destination: 'documents',
   });
 }
@@ -169,7 +169,7 @@ export async function exportNotificationHistoryPdf(
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.text('Brivu — Order Notification History Report', marginX, 11);
+  doc.text('Briivu — Order Notification History Report', marginX, 11);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.text(
@@ -293,7 +293,7 @@ export async function exportNotificationHistoryPdf(
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `Brivu Order Notification History · ${meta.businessName} · Non-destructive audit export`,
+      `Briivu Order Notification History · ${meta.businessName} · Non-destructive audit export`,
       marginX,
       pageHeight - 7
     );
@@ -303,5 +303,5 @@ export async function exportNotificationHistoryPdf(
   const safeFrom = (meta.fromDate || 'start').replace(/[^0-9-]/g, '');
   const safeTo = (meta.toDate || 'today').replace(/[^0-9-]/g, '');
   const filename = `brivu-notification-history-${safeFrom}-to-${safeTo}.pdf`;
-  return saveJsPdf(doc, filename, 'Brivu Order Notification History (PDF)');
+  return saveJsPdf(doc, filename, 'Briivu Order Notification History (PDF)');
 }

@@ -83,13 +83,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       const backup = await StorageService.exportBackupWithEmbeddedPhotos();
       const jsonStr = JSON.stringify(backup, null, 2);
       const dateStr = new Date().toISOString().slice(0, 10);
-      const filename = `Brivu_Backup_${dateStr}.json`;
+      const filename = `Briivu_Backup_${dateStr}.json`;
       
       const res = await saveFile({
         data: jsonStr,
         filename,
         mimeType: 'application/json',
-        title: 'Brivu Data Backup',
+        title: 'Briivu Data Backup',
       });
 
       if (res.success) {
@@ -176,7 +176,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-black text-white">Brivu Subscription Plans</span>
+              <span className="text-sm font-black text-white">Briivu Subscription Plans</span>
               {subscription && subscription.status === 'active' ? (
                 <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-500 text-white">
                   Active ({subscription.planName})
@@ -390,7 +390,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 showToast('Opening Google Play Store to check for updates...');
                 await PlayUpdateService.openPlayStore();
               } else {
-                showToast(`Brivu v${appVersionLabel} is up to date!`);
+                showToast(`Briivu v${appVersionLabel} is up to date!`);
               }
             } finally {
               setIsCheckingUpdate(false);

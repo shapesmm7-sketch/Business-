@@ -5,7 +5,7 @@ import { saveJsPdf, SaveFileResult } from './fileSaver';
 import { CloudflareService } from './cloudflareService';
 import { StorageService } from './storage';
 
-const PUBLIC_QR_BASE_URL = 'https://brivu.shapesmm.com';
+const PUBLIC_QR_BASE_URL = 'https://briivu.com';
 
 export class QRHostingService {
   /**
@@ -15,7 +15,12 @@ export class QRHostingService {
     try {
       const config = CloudflareService.getConfig();
       const customPublic = (config.publicDomainUrl || '').trim();
-      if (customPublic && /^https?:\/\//i.test(customPublic) && !customPublic.includes('workers.dev')) {
+      if (
+        customPublic &&
+        /^https?:\/\//i.test(customPublic) &&
+        !customPublic.includes('workers.dev') &&
+        !customPublic.includes('brivu.shapesmm.com')
+      ) {
         return customPublic.endsWith('/') ? customPublic.slice(0, -1) : customPublic;
       }
       let url = (config.workerUrl || '').trim();
@@ -25,6 +30,7 @@ export class QRHostingService {
         url.includes('127.0.0.1') ||
         url.includes('brivu.shapesmm7.workers.dev') ||
         url.includes('brivu.shapesmm.com') ||
+        url.includes('briivu.com') ||
         url.includes('.workers.dev')
       ) {
         url = PUBLIC_QR_BASE_URL;
@@ -96,7 +102,7 @@ export class QRHostingService {
    */
   static getCustomerBusinessHubUrl(businessName?: string, emailOverride?: string): string {
     const base = this.getWorkerBaseUrl();
-    const cleanName = (businessName || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
+    const cleanName = (businessName || 'briivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const hubId = `business-hub-${cleanName}`;
     const email = this.resolveOwnerEmail(emailOverride);
     const emailParam = email ? `?email=${encodeURIComponent(email)}` : '';
@@ -337,7 +343,7 @@ export class QRHostingService {
 
     return {
       id: firstBusinessPage?.id || 'default',
-      title: profile.name || 'Brivu Business',
+      title: profile.name || 'Briivu Business',
       tagline: profile.description || 'Welcome to our official business page',
       description: profile.description || '',
       pageType: 'menu',
@@ -1260,7 +1266,7 @@ export class QRHostingService {
     doc.setTextColor(255, 255, 255);
 
     const bizProfile = StorageService.getProfile();
-    const candidateName = (bizProfile?.name || (page?.title && !['Brivu Business', 'My Business', 'Business Page', 'Business Manager', 'Welcome to our Venue'].includes(page.title) ? page.title : '') || '').trim();
+    const candidateName = (bizProfile?.name || (page?.title && !['Briivu Business', 'Brivu Business', 'My Business', 'Business Page', 'Business Manager', 'Welcome to our Venue'].includes(page.title) ? page.title : '') || '').trim();
     const titleText = candidateName.toUpperCase();
 
     let subText = page.tagline || 'Scan to view our items, special offers & business info';
@@ -1466,7 +1472,7 @@ export class QRHostingService {
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(8);
     doc.setTextColor(148, 163, 184);
-    doc.text('Powered by Brivu QR Hosting', pageWidth / 2, pageHeight - 20, { align: 'center' });
+    doc.text('Powered by Briivu QR Hosting', pageWidth / 2, pageHeight - 20, { align: 'center' });
 
     const tabSuffix = targetTab && targetTab !== 'all' ? `_${targetTab}` : '';
     const safeTitle = (page.title || 'QR_Poster').replace(/[^a-zA-Z0-9]/g, '_');
@@ -1637,7 +1643,7 @@ export class QRHostingService {
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(8);
     doc.setTextColor(148, 163, 184);
-    doc.text('Powered by Brivu app', pageWidth / 2, pageHeight - 20, { align: 'center' });
+    doc.text('Powered by Briivu app', pageWidth / 2, pageHeight - 20, { align: 'center' });
 
     return await saveJsPdf(doc, options.filename, options.documentTitle);
   }
@@ -1859,7 +1865,7 @@ export class QRHostingService {
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(8);
     doc.setTextColor(148, 163, 184);
-    doc.text('Powered by Brivu app', pageWidth / 2, pageHeight - 20, { align: 'center' });
+    doc.text('Powered by Briivu app', pageWidth / 2, pageHeight - 20, { align: 'center' });
 
     const safeItemName = item.name.replace(/[^a-zA-Z0-9]/g, '_');
     const pdfFilename = `${safeItemName}_Item_QR_Poster.pdf`;
@@ -2032,7 +2038,7 @@ export class QRHostingService {
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(8);
     doc.setTextColor(148, 163, 184);
-    doc.text('Powered by Brivu app', pageWidth / 2, pageHeight - 20, { align: 'center' });
+    doc.text('Powered by Briivu app', pageWidth / 2, pageHeight - 20, { align: 'center' });
 
     const safePhotoName = (photo.title || photo.description || 'Photo').replace(/[^a-zA-Z0-9]/g, '_');
     const pdfFilename = `${safePhotoName}_Photo_QR_Poster.pdf`;
@@ -2227,7 +2233,7 @@ export class QRHostingService {
       const brandNoticeY = scanNoticeY + 32;
       ctx.fillStyle = '#94a3b8';
       ctx.font = 'italic 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-      ctx.fillText('Powered by Brivu App', canvasWidth / 2, brandNoticeY);
+      ctx.fillText('Powered by Briivu App', canvasWidth / 2, brandNoticeY);
 
       return canvas.toDataURL('image/png');
     } catch (err) {

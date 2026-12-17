@@ -228,16 +228,15 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     );
   }, [menuImages, selectedMenuImgId]);
 
-  const PUBLIC_QR_BASE_URL = 'https://brivu.shapesmm.com';
+  const PUBLIC_QR_BASE_URL = 'https://briivu.com';
 
   const resolvePublicImageUrl = (rawUrl?: string): string => {
     const trimmed = (rawUrl || '').trim();
     if (!trimmed) return '';
     if (/^https?:\/\//i.test(trimmed)) {
-      return trimmed.replace(
-        /^https?:\/\/brivu\.shapesmm7\.workers\.dev(?=\/|$)/i,
-        PUBLIC_QR_BASE_URL
-      );
+      return trimmed
+        .replace(/^https?:\/\/brivu\.shapesmm7\.workers\.dev(?=\/|$)/i, PUBLIC_QR_BASE_URL)
+        .replace(/^https?:\/\/brivu\.shapesmm\.com(?=\/|$)/i, PUBLIC_QR_BASE_URL);
     }
     if (trimmed.startsWith('/api/files/')) {
       return `${PUBLIC_QR_BASE_URL}${trimmed}`;
@@ -252,6 +251,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
     configuredWorkerUrl.includes('127.0.0.1') ||
     configuredWorkerUrl.includes('brivu.shapesmm7.workers.dev') ||
     configuredWorkerUrl.includes('brivu.shapesmm.com') ||
+    configuredWorkerUrl.includes('briivu.com') ||
     configuredWorkerUrl.includes('.workers.dev')
       ? PUBLIC_QR_BASE_URL
       : configuredWorkerUrl

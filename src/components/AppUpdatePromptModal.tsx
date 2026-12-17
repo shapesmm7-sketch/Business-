@@ -149,10 +149,10 @@ export const AppUpdatePromptModal: React.FC<AppUpdatePromptModalProps> = ({
           <div className="space-y-2">
             <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed font-medium">
               {isDownloaded
-                ? 'The latest version of Brivu has been downloaded from Google Play. Restart the app now to complete the installation.'
+                ? 'The latest version of Briivu has been downloaded from Google Play. Restart the app now to complete the installation.'
                 : isDownloading
-                ? 'Brivu is downloading the newest improvements in the background. You can continue working while the download finishes.'
-                : 'A newer version of Brivu is available on Google Play with the latest fixes, performance improvements, and features. Please update your app for the best experience.'}
+                ? 'Briivu is downloading the newest improvements in the background. You can continue working while the download finishes.'
+                : 'A newer version of Briivu is available on Google Play with the latest fixes, performance improvements, and features. Please update your app for the best experience.'}
             </p>
 
             {/* Version & Size Details */}

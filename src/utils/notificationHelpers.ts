@@ -335,7 +335,7 @@ export function buildNotificationHistoryCsv(
   meta: NotificationExportMeta
 ): string {
   const lines: string[] = [];
-  lines.push([escapeCsvCell('Brivu Order Notification History Report')].join(','));
+  lines.push([escapeCsvCell('Briivu Order Notification History Report')].join(','));
   lines.push([escapeCsvCell('Business'), escapeCsvCell(meta.businessName)].join(','));
   lines.push([escapeCsvCell('Branch Scope'), escapeCsvCell(meta.branchName)].join(','));
   lines.push([

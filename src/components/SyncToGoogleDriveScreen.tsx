@@ -212,7 +212,7 @@ export const SyncToGoogleDriveScreen: React.FC<SyncToGoogleDriveScreenProps> = (
       setShowSubscriptionPrompt(true);
       showToast(
         'error',
-        'Your 7-day free trial has ended. Please subscribe to Brivu Basic to continue saving your files to Google Drive.'
+        'Your 7-day free trial has ended. Please subscribe to Briivu Basic to continue saving your files to Google Drive.'
       );
       return;
     }
@@ -227,7 +227,7 @@ export const SyncToGoogleDriveScreen: React.FC<SyncToGoogleDriveScreenProps> = (
       const res = await GoogleDriveService.syncNow();
       if (res.success) {
         const photoMsg = res.photoCount ? ` (${res.photoCount} photos saved)` : '';
-        showToast('success', `Backed up to "Brivu Backups" folder in Google Drive!${photoMsg}`);
+        showToast('success', `Backed up to "Briivu Backups" folder in Google Drive!${photoMsg}`);
         const updated = GoogleDriveService.getStoredAccount();
         if (updated) setAccount(updated);
         loadBackups();
@@ -409,7 +409,7 @@ export const SyncToGoogleDriveScreen: React.FC<SyncToGoogleDriveScreenProps> = (
                   Subscription Required for Google Drive Sync
                 </h3>
                 <p className="text-xs text-rose-900/85 dark:text-rose-200/85 mt-1 leading-relaxed">
-                  Your 1-week free trial has ended. Please subscribe to a Brivu Basic plan to connect and continue saving your files and photos to Google Drive. Your local files stay completely safe on your device.
+                  Your 1-week free trial has ended. Please subscribe to a Briivu Basic plan to connect and continue saving your files and photos to Google Drive. Your local files stay completely safe on your device.
                 </p>
               </div>
             </div>
@@ -580,7 +580,7 @@ export const SyncToGoogleDriveScreen: React.FC<SyncToGoogleDriveScreenProps> = (
             </span>
             <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
               <ShieldCheck className="w-3 h-3" />
-              <span>Saved to "Brivu Backups" Folder</span>
+              <span>Saved to "Briivu Backups" Folder</span>
             </span>
           </div>
 
@@ -725,7 +725,7 @@ export const SyncToGoogleDriveScreen: React.FC<SyncToGoogleDriveScreenProps> = (
               {isFetchingBackups ? (
                 <div className="flex flex-col items-center justify-center py-10 text-xs text-slate-400 gap-2.5">
                   <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-                  <span>Loading backup files from "Brivu Backups" folder...</span>
+                  <span>Loading backup files from "Briivu Backups" folder...</span>
                 </div>
               ) : backups.length === 0 && backupsError ? (
                 <div className="text-center py-8 text-xs text-slate-400 space-y-3">
@@ -765,7 +765,7 @@ export const SyncToGoogleDriveScreen: React.FC<SyncToGoogleDriveScreenProps> = (
                     No backup files found
                   </p>
                   <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
-                    No backup files were found in the "Brivu Backups" folder of your Google Drive account ({account?.email}).
+                    No backup files were found in the "Briivu Backups" folder of your Google Drive account ({account?.email}).
                   </p>
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <button
@@ -1116,7 +1116,7 @@ export const SyncToGoogleDriveScreen: React.FC<SyncToGoogleDriveScreenProps> = (
             </div>
 
             <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-900 dark:text-rose-100 leading-relaxed font-medium">
-              Google Drive sync is available for subscribed users after the 7-day free trial ends. Please subscribe to Brivu Basic in order to continue saving your files and photos to Google Drive.
+              Google Drive sync is available for subscribed users after the 7-day free trial ends. Please subscribe to Briivu Basic in order to continue saving your files and photos to Google Drive.
             </div>
 
             <div className="flex flex-col gap-2">

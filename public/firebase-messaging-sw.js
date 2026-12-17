@@ -30,7 +30,7 @@ try {
     messaging.onBackgroundMessage((payload) => {
       const data = payload?.data || {};
       const notif = payload?.notification || {};
-      const title = notif.title || data.title || 'Brivu Order Update';
+      const title = notif.title || data.title || 'Briivu Order Update';
       const body = notif.body || data.body || 'An order status was updated.';
       const tag =
         data.tag ||
@@ -62,11 +62,11 @@ if (!fcmCompatInitialized) {
     try {
       payload = event.data.json();
     } catch {
-      payload = { notification: { title: 'Brivu Order Update', body: event.data.text() } };
+      payload = { notification: { title: 'Briivu Order Update', body: event.data.text() } };
     }
     const data = payload.data || {};
     const notif = payload.notification || {};
-    const title = notif.title || data.title || 'Brivu Order Update';
+    const title = notif.title || data.title || 'Briivu Order Update';
     const body = notif.body || data.body || 'An order status was updated.';
     const tag =
       data.tag ||
@@ -92,7 +92,7 @@ if (!fcmCompatInitialized) {
 
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SHOW_NOTIFICATION') {
-    const title = event.data.title || 'Brivu Order Update';
+    const title = event.data.title || 'Briivu Order Update';
     const opts = event.data.options || {};
     const tag =
       opts.tag ||

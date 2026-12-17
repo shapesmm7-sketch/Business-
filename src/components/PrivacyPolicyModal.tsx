@@ -39,7 +39,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
               <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <span>Privacy Policy</span>
                 <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300">
-                  Brivu v1.0
+                  Briivu v1.0
                 </span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -108,10 +108,10 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
               <span>Introduction & Purpose</span>
             </h3>
             <p>
-              Welcome to <strong>Brivu</strong> (&quot;the Application&quot;, &quot;we&quot;, &quot;us&quot;, or &quot;our&quot;). Brivu is built as a fast, reliable business management and digital receipt platform designed for small enterprises, retail shops, salons, contractors, restaurants, and freelancers.
+              Welcome to <strong>Briivu</strong> (&quot;the Application&quot;, &quot;we&quot;, &quot;us&quot;, or &quot;our&quot;). Briivu is built as a fast, reliable business management and digital receipt platform designed for small enterprises, retail shops, salons, contractors, restaurants, and freelancers.
             </p>
             <p>
-              We respect your privacy and are committed to protecting the confidential business data, receipts, invoices, and customer records you manage inside Brivu. This Privacy Policy explains how data is saved on your device and how cloud features operate for paid subscribers (Basic, Growth, and Enterprise plans).
+              We respect your privacy and are committed to protecting the confidential business data, receipts, invoices, and customer records you manage inside Briivu. This Privacy Policy explains how data is saved on your device and how cloud features operate for paid subscribers (Basic, Growth, and Enterprise plans).
             </p>
           </div>
 
@@ -119,10 +119,10 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
           <div className="space-y-2">
             <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
               <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">2</span>
-              <span>Information Stored by Brivu</span>
+              <span>Information Stored by Briivu</span>
             </h3>
             <p>
-              All data inside Brivu is inputted directly by you to operate your day-to-day business:
+              All data inside Briivu is inputted directly by you to operate your day-to-day business:
             </p>
             <ul className="list-disc list-inside space-y-1 pl-1 text-[11px]">
               <li><strong>Business Profile:</strong> Business name, contact numbers, email, physical address, currency preferences, payment instructions, logos, and signatures.</li>
@@ -166,7 +166,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                When you <strong>subscribe to a Brivu plan</strong> (starting with Basic), Brivu activates automated encrypted Cloud Backup and file storage to protect your business against lost devices, accidental cache clearing, or device upgrades:
+                When you <strong>subscribe to a Briivu plan</strong> (starting with Basic), Briivu activates automated encrypted Cloud Backup and file storage to protect your business against lost devices, accidental cache clearing, or device upgrades:
               </p>
               <ul className="list-disc list-inside space-y-1 pl-1 text-[11px] text-slate-700 dark:text-slate-300">
                 <li><strong>Cloud Database (D1 SQL):</strong> Backs up receipts, customer accounts, and stock levels securely.</li>
@@ -229,7 +229,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
               <span>Children&apos;s Privacy</span>
             </h3>
             <p className="text-[11px]">
-              Brivu is a commercial application intended for business operators and does not knowingly collect personal information from individuals under the age of 13.
+              Briivu is a commercial application intended for business operators and does not knowingly collect personal information from individuals under the age of 13.
             </p>
           </div>
 
@@ -240,7 +240,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
               <span>Policy Updates & Contact</span>
             </h3>
             <p className="text-[11px]">
-              We may update this policy periodically to reflect platform improvements. If you have questions about your privacy, you can reach out via official Brivu support channels.
+              We may update this policy periodically to reflect platform improvements. If you have questions about your privacy, you can reach out via official Briivu support channels.
             </p>
           </div>
         </div>

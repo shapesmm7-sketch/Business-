@@ -876,7 +876,7 @@ export const PdfGenerator = {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(fSubRgb[0], fSubRgb[1], fSubRgb[2]);
-    doc.text('Powered by Brivu', pageWidth / 2, footerY, { align: 'center' });
+    doc.text('Powered by Briivu', pageWidth / 2, footerY, { align: 'center' });
     return footerY + 5;
   },
 

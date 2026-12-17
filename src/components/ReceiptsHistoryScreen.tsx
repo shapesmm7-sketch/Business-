@@ -279,7 +279,7 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
         setDownloadModalData({
           isOpen: true,
           fileName: res.filename,
-          folderName: res.folder || 'Documents/Brivu',
+          folderName: res.folder || 'Documents/Briivu',
           documentType:
             receipt.documentType === 'quotation'
               ? 'quotation'
@@ -306,7 +306,7 @@ export const ReceiptsHistoryScreen: React.FC<ReceiptsHistoryScreenProps> = ({
       setDownloadModalData({
         isOpen: true,
         fileName: res.filename,
-        folderName: res.folder || 'Pictures/Brivu',
+        folderName: res.folder || 'Pictures/Briivu',
         documentType:
           receipt.documentType === 'quotation'
             ? 'quotation'

@@ -1687,7 +1687,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8.5);
         doc.setTextColor(148, 163, 184);
-        doc.text('Powered by Brivu app', pWidth / 2, pHeight - 15, { align: 'center' });
+        doc.text('Powered by Briivu app', pWidth / 2, pHeight - 15, { align: 'center' });
       }
 
       // Save PDF
@@ -1921,7 +1921,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
       ctx.textAlign = 'center';
       ctx.fillStyle = '#94a3b8';
       ctx.font = '11px system-ui, -apple-system, sans-serif';
-      ctx.fillText('Powered by Brivu app', baseWidth / 2, curY);
+      ctx.fillText('Powered by Briivu app', baseWidth / 2, curY);
 
       const dataUrl = canvas.toDataURL('image/png', 1.0);
       const sanitizedName = worker.name.replace(/[^a-zA-Z0-9]/g, '_');
@@ -2376,7 +2376,7 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                 }`}
               >
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                <span>{isHospitalityMode ? 'Order & Brivu Permissions' : 'Brivu Permissions & Login'}</span>
+                <span>{isHospitalityMode ? 'Order & Briivu Permissions' : 'Briivu Permissions & Login'}</span>
               </button>
             </div>
           </>
@@ -5077,10 +5077,10 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
                   <div>
                     <h4 className="text-sm font-black text-slate-900 dark:text-white">
-                      Visible Brivu Pages After Login
+                      Visible Briivu Pages After Login
                     </h4>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Choose which sections {worker.name} can open when signed into Brivu.
+                      Choose which sections {worker.name} can open when signed into Briivu.
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -5324,10 +5324,10 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
                     <div>
                       <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
                         <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                        <span>Brivu Record Permissions (Add, Edit & Delete)</span>
+                        <span>Briivu Record Permissions (Add, Edit & Delete)</span>
                       </h4>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Control what records {worker.name} can add, edit, view, or delete across Brivu.
+                        Control what records {worker.name} can add, edit, view, or delete across Briivu.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">

@@ -479,7 +479,7 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
                 <Store className="w-5 h-5 text-white" />
               </div>
               <div>
-                <h2 className="text-sm font-black tracking-wide">{t('welcome_to_brivu', profile.language) || 'Welcome to Brivu!'}</h2>
+                <h2 className="text-sm font-black tracking-wide">{t('welcome_to_brivu', profile.language) || 'Welcome to Briivu!'}</h2>
                 <p className="text-[11px] text-emerald-100 font-medium">{t('setup_business_details', profile.language) || 'Set Up Your Business Details'}</p>
               </div>
             </div>

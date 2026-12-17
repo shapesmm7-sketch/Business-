@@ -502,7 +502,7 @@ export const BrivuAuthService = {
         StorageService.saveProfile({
           ...currentProf,
           businessType: res.businessProfile.business_type || currentProf.businessType,
-          name: res.businessProfile.business_name || currentProf.name || 'Brivu Business',
+          name: res.businessProfile.business_name || currentProf.name || 'Briivu Business',
           phone: res.businessProfile.phone || currentProf.phone || '',
           address: res.businessProfile.address || currentProf.address || '',
           currency: res.businessProfile.currency || currentProf.currency || 'UGX',
@@ -653,7 +653,7 @@ export const BrivuAuthService = {
       StorageService.saveProfile({
         ...currentProf,
         businessType: res.businessProfile.business_type || currentProf.businessType,
-        name: res.businessProfile.business_name || currentProf.name || 'Brivu Business',
+        name: res.businessProfile.business_name || currentProf.name || 'Briivu Business',
         phone: res.businessProfile.phone || currentProf.phone || '',
         address: res.businessProfile.address || currentProf.address || '',
         currency: res.businessProfile.currency || currentProf.currency || 'UGX',
@@ -1324,7 +1324,7 @@ export const BrivuAuthService = {
       if (options?.reason === 'expired') {
         window.dispatchEvent(
           new CustomEvent('brivu_auth_expired', {
-            detail: { message: 'Your Brivu session expired after inactivity. Please sign in again.' },
+            detail: { message: 'Your Briivu session expired after inactivity. Please sign in again.' },
           })
         );
       }

@@ -759,7 +759,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
       setDownloadModalData({
         isOpen: true,
         fileName: res.filename,
-        folderName: res.folder || 'Documents/Brivu',
+        folderName: res.folder || 'Documents/Briivu',
         documentType: isQuotation ? 'quotation' : 'invoice',
         documentNumber: invoice.receiptNumber,
       });
@@ -791,7 +791,7 @@ export const CreateInvoiceScreen: React.FC<CreateInvoiceScreenProps> = ({
       setDownloadModalData({
         isOpen: true,
         fileName: res.filename,
-        folderName: res.folder || 'Pictures/Brivu',
+        folderName: res.folder || 'Pictures/Briivu',
         documentType: isQuotation ? 'quotation' : 'invoice',
         documentNumber: invoice.receiptNumber,
       });

@@ -339,7 +339,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
   const [catalogError, setCatalogError] = useState<string>('');
   const [orderingAllowed, setOrderingAllowed] = useState<boolean>(page.allowCustomerOrdering !== false);
   const [resolvedCurrency, setResolvedCurrency] = useState<string>(currency || page.currency || 'UGX');
-  const [resolvedBusinessName, setResolvedBusinessName] = useState<string>(page.title || 'Brivu Business');
+  const [resolvedBusinessName, setResolvedBusinessName] = useState<string>(page.title || 'Briivu Business');
   const [menuCategories, setMenuCategories] = useState<string[]>([]);
   const [menuItems, setMenuItems] = useState<PublicCustomerMenuItem[]>([]);
   const [rooms, setRooms] = useState<PublicCustomerRoom[]>([]);
@@ -1146,7 +1146,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {searchQuery
                     ? 'Try clearing your search or choosing another category.'
-                    : 'Items added by the business owner in Brivu Menu will appear here.'}
+                    : 'Items added by the business owner in Briivu Menu will appear here.'}
                 </p>
               </div>
             ) : (

@@ -140,7 +140,7 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
           <ShieldCheck className="w-8 h-8" />
         </div>
         <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-          {business.name || 'Brivu Business Manager'}
+          {business.name || 'Briivu Business Manager'}
         </h1>
         <p className="text-xs text-slate-400 mt-1 font-medium flex items-center justify-center gap-1.5">
           <Lock className="w-3.5 h-3.5 text-emerald-400" />

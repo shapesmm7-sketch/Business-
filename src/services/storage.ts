@@ -2021,7 +2021,9 @@ export const StorageService = {
         if (isValidDataImage(rawImg)) return rawImg;
         if (isValidDataImage(backupImg) && isUnreliableNonDataUri(rawImg)) return backupImg;
         if (typeof rawImg === 'string' && rawImg.trim()) {
-          return rawImg.replace(/https?:\/\/brivu\.shapesmm7\.workers\.dev/gi, 'https://brivu.shapesmm.com');
+          return rawImg
+            .replace(/https?:\/\/brivu\.shapesmm7\.workers\.dev/gi, 'https://briivu.com')
+            .replace(/https?:\/\/brivu\.shapesmm\.com/gi, 'https://briivu.com');
         }
         if (isValidDataImage(backupImg)) return backupImg;
         return undefined;
@@ -2438,7 +2440,7 @@ export const StorageService = {
 
       const mergeBizQrPage = (base: any, incoming: any): any => {
         const isGenericTitle = (t?: string) =>
-          !t || !t.trim() || t.trim() === 'Brivu Business' || t.trim() === 'My Business' || t.trim().endsWith("'s Business");
+          !t || !t.trim() || t.trim() === 'Briivu Business' || t.trim() === 'Brivu Business' || t.trim() === 'My Business' || t.trim().endsWith("'s Business");
         const stripStockMenu = (arr: any) =>
           Array.isArray(arr)
             ? arr.filter((i: any) => i && !String(i.id || '').startsWith('prod-'))
@@ -9379,9 +9381,9 @@ export const StorageService = {
       let planName = rawName;
       if (rawName === 'Lifetime Admin Pro') {
         planName = 'Enterprise (Lifetime Admin)';
-      } else if (/^Brivu Pro\b/i.test(rawName)) {
-        const suffix = rawName.replace(/^Brivu Pro\s*/i, '').trim();
-        planName = suffix ? `Basic - ${suffix}` : 'Brivu Basic';
+      } else if (/^Brii?vu Pro\b/i.test(rawName)) {
+        const suffix = rawName.replace(/^Brii?vu Pro\s*/i, '').trim();
+        planName = suffix ? `Basic - ${suffix}` : 'Briivu Basic';
       }
       return {
         ...item,
@@ -9506,7 +9508,7 @@ export const StorageService = {
             planName:
               subData?.planName ||
               subData?.plan_name ||
-              (tier === 'enterprise' ? 'Brivu Enterprise' : tier === 'growth' ? 'Brivu Growth' : 'Brivu Basic'),
+              (tier === 'enterprise' ? 'Briivu Enterprise' : tier === 'growth' ? 'Briivu Growth' : 'Briivu Basic'),
             status: 'active',
             price: Number(subData?.price || 0),
             formattedPrice: String(subData?.formattedPrice || subData?.formatted_price || '$0'),
@@ -9574,7 +9576,7 @@ export const StorageService = {
 
   getCloudflareConfig(): CloudflareConfig {
     const defaultVal: CloudflareConfig = {
-      workerUrl: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLOUDFLARE_WORKER_URL) || 'https://brivu.shapesmm.com',
+      workerUrl: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLOUDFLARE_WORKER_URL) || 'https://briivu.com',
       apiKey: '',
       autoSaveFiles: true,
       autoSyncData: true,
@@ -9583,7 +9585,14 @@ export const StorageService = {
     };
     const loaded = readFromStorage<CloudflareConfig>(STORAGE_KEYS.CLOUDFLARE, defaultVal);
     let dirty = false;
-    if (!loaded.workerUrl || loaded.workerUrl.trim() === '' || loaded.workerUrl.includes('localhost') || loaded.workerUrl.includes('127.0.0.1')) {
+    if (
+      !loaded.workerUrl ||
+      loaded.workerUrl.trim() === '' ||
+      loaded.workerUrl.includes('localhost') ||
+      loaded.workerUrl.includes('127.0.0.1') ||
+      loaded.workerUrl.includes('brivu.shapesmm.com') ||
+      loaded.workerUrl.includes('brivu.shapesmm7.workers.dev')
+    ) {
       loaded.workerUrl = defaultVal.workerUrl;
       dirty = true;
     }
@@ -9868,7 +9877,7 @@ export const StorageService = {
             this.saveSubscription({
               tierId: 'basic',
               planId: '1-month',
-              planName: 'Brivu Basic',
+              planName: 'Briivu Basic',
               status: 'active',
               startedAt: new Date().toISOString(),
               expiresAt: new Date(Date.now() + 31 * 24 * 60 * 60 * 1000).toISOString(),
@@ -10172,15 +10181,18 @@ export const StorageService = {
    */
   async exportBackupWithEmbeddedPhotos(): Promise<AppBackupData & { brivuUserId?: string }> {
     const backup = this.exportBackup();
-    const rawWorkerUrl = this.getCloudflareConfig().workerUrl || 'https://brivu.shapesmm.com';
+    const rawWorkerUrl = this.getCloudflareConfig().workerUrl || 'https://briivu.com';
     const workerBase = rawWorkerUrl
-      .replace(/https?:\/\/brivu\.shapesmm7\.workers\.dev/gi, 'https://brivu.shapesmm.com')
+      .replace(/https?:\/\/brivu\.shapesmm7\.workers\.dev/gi, 'https://briivu.com')
+      .replace(/https?:\/\/brivu\.shapesmm\.com/gi, 'https://briivu.com')
       .replace(/\/+$/, '');
     const resolveImageUrl = (raw?: string): string => {
       if (!raw) return '';
       const trimmed = raw.trim();
       if (trimmed.startsWith('/api/files/')) return `${workerBase}${trimmed}`;
-      return trimmed.replace(/https?:\/\/brivu\.shapesmm7\.workers\.dev/gi, workerBase);
+      return trimmed
+        .replace(/https?:\/\/brivu\.shapesmm7\.workers\.dev/gi, workerBase)
+        .replace(/https?:\/\/brivu\.shapesmm\.com/gi, workerBase);
     };
 
     const { compressImageToWebP } = await import('../utils/imageCompressor');
@@ -10323,15 +10335,18 @@ export const StorageService = {
    */
   async recoverRestoredProductPhotos(backupData?: any): Promise<void> {
     if (typeof window === 'undefined') return;
-    const rawWorkerUrl = this.getCloudflareConfig().workerUrl || 'https://brivu.shapesmm.com';
+    const rawWorkerUrl = this.getCloudflareConfig().workerUrl || 'https://briivu.com';
     const workerBase = rawWorkerUrl
-      .replace(/https?:\/\/brivu\.shapesmm7\.workers\.dev/gi, 'https://brivu.shapesmm.com')
+      .replace(/https?:\/\/brivu\.shapesmm7\.workers\.dev/gi, 'https://briivu.com')
+      .replace(/https?:\/\/brivu\.shapesmm\.com/gi, 'https://briivu.com')
       .replace(/\/+$/, '');
     const normalizeImgUrl = (raw?: string): string => {
       if (!raw) return '';
       const trimmed = raw.trim();
       if (trimmed.startsWith('/api/files/')) return `${workerBase}${trimmed}`;
-      return trimmed.replace(/https?:\/\/brivu\.shapesmm7\.workers\.dev/gi, workerBase);
+      return trimmed
+        .replace(/https?:\/\/brivu\.shapesmm7\.workers\.dev/gi, workerBase)
+        .replace(/https?:\/\/brivu\.shapesmm\.com/gi, workerBase);
     };
 
     const verifyRemoteImage = async (rawUrl?: string): Promise<boolean> => {

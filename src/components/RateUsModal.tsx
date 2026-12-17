@@ -76,7 +76,7 @@ export const RateUsModal: React.FC<RateUsModalProps> = ({ isOpen, onClose }) => 
                 Thank You for Rating Us!
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xs mx-auto">
-                Your feedback helps us make Brivu better for small businesses and shop owners worldwide.
+                Your feedback helps us make Briivu better for small businesses and shop owners worldwide.
               </p>
             </div>
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
@@ -92,7 +92,7 @@ export const RateUsModal: React.FC<RateUsModalProps> = ({ isOpen, onClose }) => 
 
             <div>
               <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                How is your experience with Brivu?
+                How is your experience with Briivu?
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 Tap a star to rate your experience with digital receipts, stock tracking & invoicing.

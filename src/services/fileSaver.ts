@@ -254,7 +254,7 @@ export async function saveFile(options: SaveFileOptions): Promise<SaveFileResult
 
         if (mediaStoreResult && mediaStoreResult.success) {
           const fileUri = mediaStoreResult.uri;
-          const locationNote = mediaStoreResult.savedLocation || (isPhoto ? 'Pictures/Brivu' : 'Documents/Brivu');
+          const locationNote = mediaStoreResult.savedLocation || (isPhoto ? 'Pictures/Briivu' : 'Documents/Briivu');
 
           // Only open share sheet if explicitly requested
           if (openShareSheet && fileUri) {
@@ -313,7 +313,7 @@ export async function saveFile(options: SaveFileOptions): Promise<SaveFileResult
       }
 
       const fileUri = savedFile.uri;
-      const targetFolder = 'Documents/Brivu';
+      const targetFolder = 'Documents/Briivu';
 
       // Only open share sheet if explicitly requested
       if (openShareSheet) {
@@ -352,7 +352,7 @@ export async function saveFile(options: SaveFileOptions): Promise<SaveFileResult
           return attachCloudflareUpload({
             success: true,
             filename,
-            folder: 'Pictures/Brivu',
+            folder: 'Pictures/Briivu',
             message: 'Saved via Share sheet!',
           }, data, filename, mimeType, folder);
         }
@@ -397,8 +397,8 @@ export async function saveJsPdf(
     return {
       success: true,
       filename,
-      folder: 'Documents/Brivu',
-      message: `Saved to your phone's Documents/Brivu folder!`,
+      folder: 'Documents/Briivu',
+      message: `Saved to your phone's Documents/Briivu folder!`,
     };
   }
 }
@@ -594,8 +594,8 @@ function fallbackWebDownload(data: Blob | ArrayBuffer | string, filename: string
     return {
       success: true,
       filename,
-      folder: 'Documents/Brivu',
-      message: `Saved to your phone's Documents/Brivu folder!`,
+      folder: 'Documents/Briivu',
+      message: `Saved to your phone's Documents/Briivu folder!`,
     };
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : String(err);
@@ -603,7 +603,7 @@ function fallbackWebDownload(data: Blob | ArrayBuffer | string, filename: string
     return {
       success: false,
       filename,
-      folder: 'Documents/Brivu',
+      folder: 'Documents/Briivu',
       message: `Download failed: ${errMsg}`,
     };
   }

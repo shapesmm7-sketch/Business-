@@ -284,7 +284,7 @@ export const GoogleDriveService = {
         if (!preAllowed && !isAdminLifetimeEmail(res.email)) {
           await GoogleDriveNative.disconnectGoogleDrive().catch(() => {});
           throw new Error(
-            'Your 7-day free trial has ended. Please subscribe to Brivu Basic in order to continue saving your files to Google Drive.'
+            'Your 7-day free trial has ended. Please subscribe to Briivu Basic in order to continue saving your files to Google Drive.'
           );
         }
 
@@ -357,7 +357,7 @@ export const GoogleDriveService = {
               const realEmail = userInfo.email;
               if (!preAllowed && !isAdminLifetimeEmail(realEmail)) {
                 throw new Error(
-                  'Your 7-day free trial has ended. Please subscribe to Brivu Basic in order to continue saving your files to Google Drive.'
+                  'Your 7-day free trial has ended. Please subscribe to Briivu Basic in order to continue saving your files to Google Drive.'
                 );
               }
               const displayName = userInfo.name || realEmail.split('@')[0];
@@ -419,7 +419,7 @@ export const GoogleDriveService = {
         if (!preAllowed && !isAdminLifetimeEmail(res.email)) {
           await GoogleDriveNative.disconnectGoogleDrive().catch(() => {});
           throw new Error(
-            'Your 7-day free trial has ended. Please subscribe to Brivu Basic in order to continue saving your files to Google Drive.'
+            'Your 7-day free trial has ended. Please subscribe to Briivu Basic in order to continue saving your files to Google Drive.'
           );
         }
 
@@ -598,9 +598,8 @@ export const GoogleDriveService = {
    * Finds ALL non-trashed "Brivu Backups" folders without creating duplicates.
    */
   async findBrivuFolderIds(accessToken?: string): Promise<string[]> {
-    const folderName = 'Brivu Backups';
     const searchUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
-      `name = '${folderName}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
+      `(name = 'Briivu Backups' or name = 'Brivu Backups') and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
     )}&spaces=drive&pageSize=100&orderBy=createdTime asc&fields=files(id,name,createdTime)`;
 
     const searchRes = await this.driveFetch(searchUrl, {}, accessToken);
@@ -617,11 +616,11 @@ export const GoogleDriveService = {
   },
 
   /**
-   * Locates or creates the official "Brivu Backups" folder in the user's own Google Drive.
+   * Locates or creates the official "Briivu Backups" folder in the user's own Google Drive.
    * Never creates a duplicate folder if folder search encountered an error.
    */
   async getOrCreateBrivuFolder(accessToken?: string): Promise<string> {
-    const folderName = 'Brivu Backups';
+    const folderName = 'Briivu Backups';
     const existingIds = await this.findBrivuFolderIds(accessToken);
     if (existingIds.length > 0) {
       return existingIds[0];
@@ -637,7 +636,7 @@ export const GoogleDriveService = {
         body: JSON.stringify({
           name: folderName,
           mimeType: 'application/vnd.google-apps.folder',
-          description: 'Brivu Business Manager Backup Directory',
+          description: 'Briivu Business Manager Backup Directory',
         }),
       },
       accessToken
@@ -671,7 +670,7 @@ export const GoogleDriveService = {
         success: false,
         requiresSubscription: true,
         error:
-          'Your 7-day free trial has ended. Please subscribe to Brivu Basic in order to continue saving your files to Google Drive.',
+          'Your 7-day free trial has ended. Please subscribe to Briivu Basic in order to continue saving your files to Google Drive.',
       };
     }
 
@@ -698,7 +697,7 @@ export const GoogleDriveService = {
         name: fileName,
         mimeType: 'application/json',
         parents: [folderId],
-        description: `Brivu backup created on ${now.toLocaleString()} (${photoStats.totalPhotos} photos included)`,
+        description: `Briivu backup created on ${now.toLocaleString()} (${photoStats.totalPhotos} photos included)`,
       };
 
       const boundary = '-------314159265358979323846';
@@ -938,7 +937,7 @@ export const GoogleDriveService = {
     }
     const backups = listRes.files;
     if (backups.length === 0) {
-      return { success: false, error: 'No backup files found in "Brivu Backups" folder.' };
+      return { success: false, error: 'No backup files found in "Briivu Backups" folder.' };
     }
 
     const sorted = [...backups].sort(
@@ -1323,13 +1322,13 @@ export const GoogleDriveService = {
         ? {
             name: STOCK_AUTO_BACKUP_FILENAME,
             mimeType: 'application/json',
-            description: `Brivu automatic local + Google Drive stock & data backup (${now.toLocaleString()})`,
+            description: `Briivu automatic local + Google Drive stock & data backup (${now.toLocaleString()})`,
           }
         : {
             name: STOCK_AUTO_BACKUP_FILENAME,
             mimeType: 'application/json',
             parents: [folderId],
-            description: `Brivu automatic local + Google Drive stock & data backup (${now.toLocaleString()})`,
+            description: `Briivu automatic local + Google Drive stock & data backup (${now.toLocaleString()})`,
           };
 
       const multipartBody =
