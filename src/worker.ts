@@ -1832,6 +1832,7 @@ export function hasRealUserContent(data: any): boolean {
   if (Array.isArray(backup.inventoryExpenses) && backup.inventoryExpenses.length > 0) return true;
   if (Array.isArray(backup.inventoryDebts) && backup.inventoryDebts.length > 0) return true;
   if (Array.isArray(backup.suppliers) && backup.suppliers.length > 0) return true;
+  if (Array.isArray(backup.supplierPayments) && backup.supplierPayments.length > 0) return true;
   if (Array.isArray(backup.stockPurchases) && backup.stockPurchases.length > 0) return true;
   if (Array.isArray(backup.businessStores) && backup.businessStores.length > 0) return true;
   if (Array.isArray(backup.stockTransfers) && backup.stockTransfers.length > 0) return true;
@@ -11981,6 +11982,13 @@ export default {
       ]);
 
       let html = await indexResponse.text();
+
+      const lowerPath = (url.pathname || '').toLowerCase().replace(/\/+$/, '');
+      if (lowerPath === '/privacypolicy') {
+        html = html.replace(/<title>.*?<\/title>/i, '<title>Privacy Policy | Briivu</title>');
+      } else if (lowerPath === '/termsofuse') {
+        html = html.replace(/<title>.*?<\/title>/i, '<title>Terms of Use | Briivu</title>');
+      }
 
       if (
         isQrRoute &&

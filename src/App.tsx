@@ -26,6 +26,7 @@ import { DownloadSuccessModal } from './components/DownloadSuccessModal';
 import { QrCodeScannerModal } from './components/QrCodeScannerModal';
 import { SyncToGoogleDriveScreen } from './components/SyncToGoogleDriveScreen';
 import { MoreFeaturesScreen } from './components/MoreFeaturesScreen';
+import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { AdMobModalOverlay } from './components/AdMobModalOverlay';
 import { AppUpdatePromptModal } from './components/AppUpdatePromptModal';
 import { AdMobService, ADMOB_UNITS } from './services/admobService';
@@ -56,6 +57,7 @@ import {
   Receipt,
   ReceiptTemplateId,
   InventoryTab,
+  MoreFeatureKey,
   QRCodeHostedPage,
   AppLockConfig,
   WorkerPageKey,
@@ -191,12 +193,31 @@ export function hasCustomerQrItems(p: any): boolean {
   return hasMeaningfulQrData(p);
 }
 
+export function getLegalRouteFromUrl(): 'privacy' | 'terms' | null {
+  if (typeof window === 'undefined') return null;
+  const pathname = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
+  if (pathname === '/privacypolicy') return 'privacy';
+  if (pathname === '/termsofuse') return 'terms';
+  return null;
+}
+
 export function App() {
   const [lockConfig, setLockConfig] = useState<AppLockConfig | null>(() =>
     StorageService.getAppLockConfig()
   );
+  const [legalRoute, setLegalRoute] = useState<'privacy' | 'terms' | null>(() =>
+    getLegalRouteFromUrl()
+  );
+  useEffect(() => {
+    const handlePopState = () => {
+      setLegalRoute(getLegalRouteFromUrl());
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const [isAppLocked, setIsAppLocked] = useState<boolean>(() => {
-    if (isCustomerPathFromUrl()) {
+    if (isCustomerPathFromUrl() || getLegalRouteFromUrl()) {
       return false;
     }
     return StorageService.isAppLocked();
@@ -275,6 +296,18 @@ export function App() {
   });
   const [inventoryEntryOrigin, setInventoryEntryOrigin] = useState<'home' | 'inventory'>('home');
   const [inventoryNavKey, setInventoryNavKey] = useState<number>(0);
+  const [inventoryInitialIsPosMode, setInventoryInitialIsPosMode] = useState<boolean>(() =>
+    Boolean(
+      startupDefaultPage?.screen === 'inventory' &&
+        startupDefaultPage?.isPosMode &&
+        startupDefaultPage?.inventoryTab === 'sales'
+    )
+  );
+  const [moreFeaturesInitialKey, setMoreFeaturesInitialKey] = useState<MoreFeatureKey | null>(() =>
+    startupDefaultPage?.screen === 'more-features'
+      ? (startupDefaultPage.moreFeatureKey ?? null)
+      : null
+  );
   const [isPosModeActive, setIsPosModeActive] = useState<boolean>(false);
   useEffect(() => {
     if (activeScreen !== 'inventory' && isPosModeActive) {
@@ -1326,17 +1359,34 @@ export function App() {
 
   // Listen for data restoration & receipt events globally to refresh state instantly
   useEffect(() => {
+    let moreFeaturesSyncTimer: number | null = null;
     const handleDataRestored = () => {
       refreshData();
+    };
+    const handleMoreFeaturesChanged = () => {
+      refreshData();
+      const ent = StorageService.getEntitlements();
+      const session = StorageService.getAuthSession();
+      if (ent.autoCloudSync && session?.sessionToken) {
+        if (moreFeaturesSyncTimer) window.clearTimeout(moreFeaturesSyncTimer);
+        moreFeaturesSyncTimer = window.setTimeout(() => {
+          CloudflareService.syncAllToCloudflare().catch(() => {});
+        }, 700);
+      }
     };
     window.addEventListener('brivu_data_restored', handleDataRestored);
     window.addEventListener('brivu_data_refreshed', handleDataRestored);
     window.addEventListener('brivu_receipts_changed', handleDataRestored);
+    window.addEventListener('brivu_branch_changed', handleDataRestored);
+    window.addEventListener('brivu_more_features_changed', handleMoreFeaturesChanged);
     window.addEventListener('storage', handleDataRestored);
     return () => {
+      if (moreFeaturesSyncTimer) window.clearTimeout(moreFeaturesSyncTimer);
       window.removeEventListener('brivu_data_restored', handleDataRestored);
       window.removeEventListener('brivu_data_refreshed', handleDataRestored);
       window.removeEventListener('brivu_receipts_changed', handleDataRestored);
+      window.removeEventListener('brivu_branch_changed', handleDataRestored);
+      window.removeEventListener('brivu_more_features_changed', handleMoreFeaturesChanged);
       window.removeEventListener('storage', handleDataRestored);
     };
   }, [refreshData]);
@@ -1361,8 +1411,8 @@ export function App() {
       const currentCfg = StorageService.getAppLockConfig();
       setLockConfig(currentCfg);
 
-      // Check if the customer QR public view or live public store catalog is active
-      const isPublic = isCustomerPathFromUrl();
+      // Check if the customer QR public view or public legal page is active
+      const isPublic = isCustomerPathFromUrl() || Boolean(getLegalRouteFromUrl());
 
       if (isPublic) return;
 
@@ -1735,6 +1785,9 @@ export function App() {
     } else if (resolvedScreen !== 'qr-customer-view') {
       setQrReturnToHotelMenu(false);
     }
+    if (resolvedScreen === 'more-features') {
+      setMoreFeaturesInitialKey(null);
+    }
     if (resolvedScreen === 'create-receipt') {
       setReceiptTab('create');
     } else if (resolvedScreen === 'receipts') {
@@ -1791,6 +1844,7 @@ export function App() {
       }
     }
     setInventoryInitialTab(targetTab);
+    setInventoryInitialIsPosMode(false);
     setInventoryShowAddInline(showAddInline);
     setSelectedReceipt(null);
     setDuplicateSeed(null);
@@ -1995,6 +2049,23 @@ export function App() {
   };
 
   const isPublicCustomerView = isCustomerPathFromUrl();
+
+  if (legalRoute) {
+    return (
+      <PrivacyPolicyModal
+        isOpen
+        standalonePage
+        initialTab={legalRoute}
+        onClose={() => {
+          setLegalRoute(null);
+          if (typeof window !== 'undefined' && window.history?.pushState) {
+            window.history.pushState({}, '', '/');
+            document.title = 'Briivu - Business, POS & QR Receipt App';
+          }
+        }}
+      />
+    );
+  }
 
   // If App PIN is active and app is locked, lock the WHOLE APP completely
   if (!isPublicCustomerView && isAppLocked && lockConfig && lockConfig.isEnabled) {
@@ -2343,6 +2414,7 @@ export function App() {
           <InventoryScreen
             business={business}
             initialTab={inventoryInitialTab}
+            initialIsPosMode={inventoryInitialIsPosMode}
             initialCategory={inventoryInitialCategory}
             initialShowAddInline={inventoryShowAddInline}
             entryOrigin={inventoryEntryOrigin}
@@ -2614,6 +2686,7 @@ export function App() {
           <MoreFeaturesScreen
             business={business}
             settings={settings}
+            initialFeature={moreFeaturesInitialKey}
             onUpdateSettings={handleUpdateSettings}
             onUpdateBusiness={handleUpdateBusiness}
             onBack={() => handleNavigate('home')}

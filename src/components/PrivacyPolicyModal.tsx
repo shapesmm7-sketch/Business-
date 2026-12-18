@@ -1,261 +1,435 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   X,
   Lock,
-  Database,
   Cloud,
-  Share2,
-  Trash2,
-  EyeOff,
   FileCheck,
   Check,
   Crown,
   HardDrive,
-  Sparkles,
+  FileText,
+  Scale,
+  Building2,
+  Printer,
+  QrCode,
+  Layers,
+  ExternalLink,
+  ArrowLeft,
 } from 'lucide-react';
+
+export type LegalDocumentTab = 'privacy' | 'terms';
 
 interface PrivacyPolicyModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: LegalDocumentTab;
+  standalonePage?: boolean;
 }
 
 export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
   isOpen,
   onClose,
+  initialTab = 'privacy',
+  standalonePage = false,
 }) => {
+  const [activeTab, setActiveTab] = useState<LegalDocumentTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab, isOpen]);
+
   if (!isOpen) return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-4 backdrop-blur-xs animate-fadeIn">
-      <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-3xl bg-white dark:bg-slate-900 shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-scaleUp">
-        {/* Modal Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-slate-800/60 shrink-0">
-          <div className="flex items-center gap-3">
+  const switchTab = (tab: LegalDocumentTab) => {
+    setActiveTab(tab);
+    if (standalonePage && typeof window !== 'undefined' && window.history?.pushState) {
+      const targetPath = tab === 'terms' ? '/termsofuse' : '/privacypolicy';
+      if (window.location.pathname.toLowerCase() !== targetPath) {
+        window.history.pushState({}, '', targetPath);
+      }
+      document.title = tab === 'terms' ? 'Terms of Use | Briivu' : 'Privacy Policy | Briivu';
+    }
+  };
+
+  const content = (
+    <div
+      className={
+        standalonePage
+          ? 'w-full max-w-4xl mx-auto flex flex-col rounded-3xl bg-white dark:bg-slate-900 shadow-xl border border-slate-200 dark:border-slate-800 overflow-hidden'
+          : 'w-full max-w-2xl max-h-[92vh] flex flex-col rounded-3xl bg-white dark:bg-slate-900 shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-scaleUp'
+      }
+    >
+      {/* Header */}
+      <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/70 shrink-0 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-2xl bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 shadow-xs">
-              <ShieldCheck className="w-5 h-5" />
+              {activeTab === 'privacy' ? (
+                <ShieldCheck className="w-5 h-5" />
+              ) : (
+                <Scale className="w-5 h-5" />
+              )}
             </div>
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <span>Privacy Policy</span>
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                <span>{activeTab === 'privacy' ? 'Privacy Policy' : 'Terms of Use'}</span>
                 <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300">
-                  Briivu v1.0
+                  Briivu (briivu.com)
                 </span>
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Last updated: September 2026 • Data Storage & Privacy Terms
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                Effective Date: December 2026 •{' '}
+                {activeTab === 'privacy'
+                  ? 'https://briivu.com/privacypolicy'
+                  : 'https://briivu.com/termsofuse'}
               </p>
             </div>
           </div>
 
+          {standalonePage ? (
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-95 shrink-0 cursor-pointer shadow-xs"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Open Briivu App</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-8 h-8 rounded-xl bg-slate-200/70 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Document Tabs */}
+        <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-200/70 dark:bg-slate-900/80">
           <button
             type="button"
-            onClick={onClose}
-            className="w-8 h-8 rounded-xl bg-slate-200/70 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 flex items-center justify-center transition active:scale-95 cursor-pointer"
-            aria-label="Close"
+            onClick={() => switchTab('privacy')}
+            className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              activeTab === 'privacy'
+                ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
           >
-            <X className="w-4 h-4" />
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Privacy Policy</span>
           </button>
-        </div>
-
-        {/* Modal Body - Scrollable Content */}
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-6 text-xs text-slate-600 dark:text-slate-300 leading-relaxed custom-scrollbar">
-          {/* Important Notice: Local Storage Default vs Premium Cloud */}
-          <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-emerald-500/10 border border-amber-200/80 dark:border-amber-800/60 space-y-2.5">
-            <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
-                <HardDrive className="w-4 h-4" />
-              </div>
-              <h3 className="font-bold text-slate-900 dark:text-white text-xs">
-                Important Data Storage Notice: Local Storage by Default
-              </h3>
-            </div>
-            <p className="text-[11.5px] text-slate-700 dark:text-slate-200 leading-relaxed">
-              <strong>All user data is stored strictly on your device&apos;s local storage unless you subscribe to a paid plan (Basic, Growth, or Enterprise).</strong> In free local mode, your receipts, inventory, customer lists, and business transactions never leave your phone or browser. When you subscribe to a paid plan such as Basic, encrypted Cloud Backup &amp; automated cloud storage are unlocked for multi-device sync and disaster recovery.
-            </p>
-          </div>
-
-          {/* Key Privacy Highlights */}
-          <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
-            <h3 className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5 text-xs">
-              <FileCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Core Privacy Guarantees</span>
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-emerald-950 dark:text-emerald-200">
-              <div className="flex items-center gap-1.5">
-                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>100% Local storage by default</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>Optional cloud backup plans</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>Zero advertising trackers</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>No selling or renting your data</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Section 1: Introduction */}
-          <div className="space-y-2">
-            <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
-              <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">1</span>
-              <span>Introduction & Purpose</span>
-            </h3>
-            <p>
-              Welcome to <strong>Briivu</strong> (&quot;the Application&quot;, &quot;we&quot;, &quot;us&quot;, or &quot;our&quot;). Briivu is built as a fast, reliable business management and digital receipt platform designed for small enterprises, retail shops, salons, contractors, restaurants, and freelancers.
-            </p>
-            <p>
-              We respect your privacy and are committed to protecting the confidential business data, receipts, invoices, and customer records you manage inside Briivu. This Privacy Policy explains how data is saved on your device and how cloud features operate for paid subscribers (Basic, Growth, and Enterprise plans).
-            </p>
-          </div>
-
-          {/* Section 2: What Data You Store */}
-          <div className="space-y-2">
-            <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
-              <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">2</span>
-              <span>Information Stored by Briivu</span>
-            </h3>
-            <p>
-              All data inside Briivu is inputted directly by you to operate your day-to-day business:
-            </p>
-            <ul className="list-disc list-inside space-y-1 pl-1 text-[11px]">
-              <li><strong>Business Profile:</strong> Business name, contact numbers, email, physical address, currency preferences, payment instructions, logos, and signatures.</li>
-              <li><strong>Receipts & Invoices:</strong> Transaction numbers, line items, prices, quantities, payment methods, tax rates, and timestamps.</li>
-              <li><strong>Customer & Contact Records:</strong> Client names, phone numbers, delivery addresses, and debtor ledger entries.</li>
-              <li><strong>Inventory & Products:</strong> Product names, cost and selling prices, stock levels, and item photos.</li>
-              <li><strong>Security Passcodes:</strong> PIN passcode hash and secret recovery phrase used for App Lock intruder protection.</li>
-            </ul>
-          </div>
-
-          {/* Section 3: Local Storage (Free Local Mode) */}
-          <div className="space-y-2.5">
-            <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
-              <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">3</span>
-              <span>Local Storage by Default</span>
-            </h3>
-            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 space-y-2">
-              <div className="flex items-center gap-2">
-                <EyeOff className="w-4 h-4 text-emerald-500 shrink-0" />
-                <span className="font-bold text-slate-900 dark:text-white text-[11px]">
-                  Zero Server Uploads Without a Subscription
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                By default, all user data is stored <strong>exclusively inside your device&apos;s local storage sandbox</strong>. No receipts, prices, or customer identities are sent over the network to external databases unless you intentionally subscribe to a paid plan (starting with Basic). You can create receipts, track stock, and run your business 100% offline.
-              </p>
-            </div>
-          </div>
-
-          {/* Section 4: Cloud Backup & Synchronization */}
-          <div className="space-y-2.5">
-            <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
-              <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">4</span>
-              <span>Cloud Backup &amp; Sync for Subscribers</span>
-            </h3>
-            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-300/70 dark:border-amber-800/70 space-y-2">
-              <div className="flex items-center gap-2">
-                <Crown className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                <span className="font-bold text-amber-900 dark:text-amber-200 text-[11px]">
-                  Basic, Growth &amp; Enterprise Cloud Backup
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                When you <strong>subscribe to a Briivu plan</strong> (starting with Basic), Briivu activates automated encrypted Cloud Backup and file storage to protect your business against lost devices, accidental cache clearing, or device upgrades:
-              </p>
-              <ul className="list-disc list-inside space-y-1 pl-1 text-[11px] text-slate-700 dark:text-slate-300">
-                <li><strong>Cloud Database (D1 SQL):</strong> Backs up receipts, customer accounts, and stock levels securely.</li>
-                <li><strong>Cloud File Storage (R2):</strong> Safely archives PDF documents and generated receipts.</li>
-                <li><strong>Encrypted in Transit:</strong> All communications utilize industry-standard TLS 1.3 / HTTPS encryption.</li>
-              </ul>
-            </div>
-          </div>
-
-          {/* Section 5: Third-Party Sharing & Permissions */}
-          <div className="space-y-2">
-            <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
-              <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">5</span>
-              <span>Third-Party Sharing & Communications</span>
-            </h3>
-            <p>
-              We do <strong>not</strong> share, sell, rent, or trade your data with any advertising companies or third-party brokers.
-            </p>
-            <p className="text-[11px]">
-              Information is only shared when you deliberately trigger an action:
-            </p>
-            <ul className="list-disc list-inside space-y-1 pl-1 text-[11px]">
-              <li><strong>WhatsApp & Direct Messages:</strong> Sending a receipt or invoice PDF dispatches the file through your chosen messaging application.</li>
-              <li><strong>Native Share Sheet:</strong> Sharing PDFs via Android or iOS delegates transmission to the selected app (e.g., Gmail, Print, Bluetooth).</li>
-            </ul>
-          </div>
-
-          {/* Section 6: Security & Access Control */}
-          <div className="space-y-2">
-            <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
-              <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">6</span>
-              <span>Intruder Protection & App PIN Lock</span>
-            </h3>
-            <div className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700">
-              <Lock className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-              <p className="text-[11px]">
-                <strong>App Lock (PIN Passcode):</strong> You can protect your receipts and sensitive financial sales records by setting an App PIN passcode. When active, sales numbers and client ledgers cannot be opened without entering your PIN.
-              </p>
-            </div>
-          </div>
-
-          {/* Section 7: User Sovereignty & Data Deletion */}
-          <div className="space-y-2">
-            <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
-              <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">7</span>
-              <span>Your Data Rights & Deletion</span>
-            </h3>
-            <p>You retain 100% ownership of your business data at all times:</p>
-            <ul className="list-disc list-inside space-y-1 pl-1 text-[11px]">
-              <li><strong>Manual JSON Backups:</strong> Export full database backups to your device anytime from Settings.</li>
-              <li><strong>Edit & Delete:</strong> Instantly modify or delete any receipt, product, or client entry.</li>
-              <li><strong>Permanent Purge:</strong> Clearing application cache or resetting data deletes local records permanently.</li>
-            </ul>
-          </div>
-
-          {/* Section 8: Children's Privacy */}
-          <div className="space-y-2">
-            <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
-              <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">8</span>
-              <span>Children&apos;s Privacy</span>
-            </h3>
-            <p className="text-[11px]">
-              Briivu is a commercial application intended for business operators and does not knowingly collect personal information from individuals under the age of 13.
-            </p>
-          </div>
-
-          {/* Section 9: Updates & Contact */}
-          <div className="space-y-2">
-            <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
-              <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">9</span>
-              <span>Policy Updates & Contact</span>
-            </h3>
-            <p className="text-[11px]">
-              We may update this policy periodically to reflect platform improvements. If you have questions about your privacy, you can reach out via official Briivu support channels.
-            </p>
-          </div>
-        </div>
-
-        {/* Modal Footer */}
-        <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 flex items-center justify-end shrink-0">
           <button
             type="button"
-            onClick={onClose}
-            className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-bold transition active:scale-95 cursor-pointer shadow-xs"
+            onClick={() => switchTab('terms')}
+            className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              activeTab === 'terms'
+                ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
           >
-            I Understand & Agree
+            <FileText className="w-3.5 h-3.5" />
+            <span>Terms of Use</span>
           </button>
         </div>
       </div>
+
+      {/* Scrollable Body */}
+      <div
+        className={`p-4 sm:p-6 space-y-5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed ${
+          standalonePage ? '' : 'overflow-y-auto custom-scrollbar'
+        }`}
+      >
+        {activeTab === 'privacy' ? (
+          <>
+            {/* Local vs Subscribed Cloud Notice */}
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-emerald-500/10 border border-amber-200/80 dark:border-amber-800/60 space-y-2">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <HardDrive className="w-4 h-4" />
+                </div>
+                <h3 className="font-bold text-slate-900 dark:text-white text-xs">
+                  Data Storage Overview: Local Offline Mode vs. Briivu Cloud Storage
+                </h3>
+              </div>
+              <p className="text-[11.5px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                By default on free local mode, business records stay strictly inside your device&apos;s local storage sandbox. When you sign in and subscribe to any paid Briivu plan (<strong>Basic, Growth, or Enterprise</strong>), Briivu automatically stores and synchronizes your business workspace data—including POS sales, inventory &amp; product variants, supplier records, branches, customer ledgers, receipts/invoices/quotations, hospitality/sector tools, and More Features records—in encrypted Briivu Cloud Storage so nothing is lost when you switch devices or log out.
+              </p>
+            </div>
+
+            {/* Highlights */}
+            <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
+              <h3 className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5 text-xs">
+                <FileCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Core Privacy Commitments</span>
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-emerald-950 dark:text-emerald-200">
+                <div className="flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Full ownership of your business records</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Zero advertising data brokers</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Shared account cloud storage quota across branches</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Google Drive integration strictly optional</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 1 */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">1</span>
+                <span>Scope &amp; Services Covered</span>
+              </h3>
+              <p>
+                This Privacy Policy applies to all applications, web services, hosted QR customer portals, and features operated under <strong>Briivu</strong> (<strong>https://briivu.com</strong>), including retail &amp; wholesale Point of Sale (POS), inventory &amp; multi-variant product tracking, supplier payables management, receipt/invoice/quotation creation, multi-branch operations, hospitality &amp; guest management, school &amp; transport sector workspaces, staff/worker &amp; assigned admin permissions, and QR code hosting (digital menus, rooms, events, websites, and social hubs).
+              </p>
+            </div>
+
+            {/* Section 2 */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">2</span>
+                <span>Information You Provide &amp; Process in Briivu</span>
+              </h3>
+              <ul className="list-disc list-inside space-y-1 pl-1 text-[11px]">
+                <li><strong>Account &amp; Business Profile:</strong> Business name, email address, phone numbers (with international country codes), locations, currencies, logos, stamps, and tax/payment instructions.</li>
+                <li><strong>POS, Sales &amp; Financial Documents:</strong> Receipts, invoices, quotations, payment methods, discounts, credit/debt ledgers, expenses, cash-in/cash-out records, and payroll entries.</li>
+                <li><strong>Inventory, Variants &amp; Suppliers:</strong> Product details, photos, SKUs, barcodes, multi-variant pricing and stock quantities, batch/expiry records, supplier catalogs, supplier payments, and purchase orders.</li>
+                <li><strong>Multi-Branch &amp; More Features Workspaces:</strong> Branch configurations, isolated branch inventories/records, assets, loyalty programs, gift cards, recurring invoices, budgets, tax rates, and reminders.</li>
+                <li><strong>Team, Sector &amp; Guest Records:</strong> Worker/staff profiles, assigned admin roles, customer/parent directories, student/transport logs, hospitality bookings, and guest check-in details.</li>
+                <li><strong>Public QR Hosting Content:</strong> Menus, room listings, event details, website links, social links, and storefront photos explicitly published by you for customer viewing on <strong>briivu.com</strong>.</li>
+                <li><strong>Device Security &amp; Preferences:</strong> App Lock PIN hashes, recovery phrases, dark mode, thermal printer pairing settings, and default startup page choices.</li>
+              </ul>
+            </div>
+
+            {/* Section 3 */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">3</span>
+                <span>Briivu Cloud Storage, Multi-Branch Quotas &amp; Optional Google Drive</span>
+              </h3>
+              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-300/70 dark:border-amber-800/70 space-y-2">
+                <div className="flex items-center gap-2">
+                  <Crown className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span className="font-bold text-amber-900 dark:text-amber-200 text-[11px]">
+                    Automatic Cloud Sync Across Plans &amp; Branches
+                  </span>
+                </div>
+                <ul className="list-disc list-inside space-y-1 pl-1 text-[11px] text-slate-700 dark:text-slate-300">
+                  <li><strong>Subscribed Plans (Basic, Growth, Enterprise):</strong> Active subscribers receive automated cloud synchronization to Briivu&apos;s encrypted cloud databases and media storage (e.g., 200 MB on Basic, 1 GB on Growth, and 30 GB on Enterprise).</li>
+                  <li><strong>Shared Account Storage Across Branches:</strong> All business branches created under an account (Main Branch and additional branches) operate with logically isolated branch records while sharing the single cloud storage limit assigned to your account&apos;s subscription plan.</li>
+                  <li><strong>Optional Google Drive Backup:</strong> Uploading product, variant, staff, client, or agent photos never forces a Google Drive connection. Google Drive sync remains an optional extra export/restore tool accessible from Settings or the Apps menu if you choose to store copies in your personal Drive.</li>
+                </ul>
+              </div>
+            </div>
+
+            {/* Section 4 */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">4</span>
+                <span>Hardware Permissions, Thermal Printing &amp; Customer Sharing</span>
+              </h3>
+              <ul className="list-disc list-inside space-y-1 pl-1 text-[11px]">
+                <li><strong>Camera &amp; Media Library:</strong> Used strictly when you scan barcodes/QR codes or upload product, variant, staff, client, or business photos.</li>
+                <li><strong>Bluetooth, USB &amp; Local Network (LAN/Wi-Fi):</strong> Used exclusively to connect to and send ESC/POS print commands directly to your paired thermal receipt printers.</li>
+                <li><strong>Public QR Views &amp; Messaging:</strong> Content you publish to hosted QR links or dispatch via WhatsApp, email, or your device share sheet becomes visible to recipients and scanning customers.</li>
+                <li><strong>No Sale of Data:</strong> Briivu does not sell, rent, or broker your sales history, supplier pricing, or customer contact lists to advertisers or third parties.</li>
+              </ul>
+            </div>
+
+            {/* Section 5 */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">5</span>
+                <span>Security, Worker Access &amp; Your Data Rights</span>
+              </h3>
+              <div className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700">
+                <Lock className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                <p className="text-[11px]">
+                  All cloud transmissions use HTTPS/TLS encryption. Business owners control role-based permissions for cashiers, staff, and assigned admins, and may enable App PIN Lock at any time. You can export JSON backups, modify records, switch or delete branches, or purge stored account data at your discretion. Briivu is intended for commercial operators and does not knowingly collect data from children under 13.
+                </p>
+              </div>
+            </div>
+
+            {/* Section 6 */}
+            <div className="space-y-1.5">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">6</span>
+                <span>Official Policy URL &amp; Contact</span>
+              </h3>
+              <p className="text-[11px]">
+                The current version of this Privacy Policy is always published at{' '}
+                <a
+                  href="https://briivu.com/privacypolicy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-bold text-emerald-600 dark:text-emerald-400 underline inline-flex items-center gap-1"
+                >
+                  https://briivu.com/privacypolicy
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                . For privacy inquiries or data deletion assistance, please contact Briivu Support through the official channels listed on briivu.com.
+              </p>
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Terms Overview Banner */}
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-500/10 via-sky-500/10 to-indigo-500/10 border border-emerald-200/80 dark:border-emerald-800/60 space-y-2">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <Scale className="w-4 h-4" />
+                </div>
+                <h3 className="font-bold text-slate-900 dark:text-white text-xs">
+                  Agreement to Briivu Terms of Use
+                </h3>
+              </div>
+              <p className="text-[11.5px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                By accessing or using the <strong>Briivu</strong> application, web platform (<strong>https://briivu.com</strong>), POS system, inventory tools, or hosted QR portals, you agree to be bound by these Terms of Use and our Privacy Policy (<strong>https://briivu.com/privacypolicy</strong>). If you operate Briivu on behalf of a business or organization, you confirm that you have authority to bind that entity.
+              </p>
+            </div>
+
+            {/* Section 1: License & Business Operations */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">1</span>
+                <span>Platform License &amp; Permitted Commercial Use</span>
+              </h3>
+              <p>
+                Briivu grants you a non-exclusive, non-transferable, revocable license to use our software tools for lawful commercial operations, including:
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 flex items-start gap-2">
+                  <Layers className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>POS checkout, receipts, invoices, quotations, stock &amp; product variants, and supplier payment ledgers.</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 flex items-start gap-2">
+                  <Building2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>Multi-branch switching, hotel/hospitality guest tools, school &amp; transport sector management, and More Features modules.</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 flex items-start gap-2">
+                  <QrCode className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>Hosted customer QR pages for menus, rooms, event tickets, websites, and social media hubs under briivu.com.</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 flex items-start gap-2">
+                  <Printer className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>Direct thermal printing via Bluetooth, USB, or Wi-Fi/LAN and PDF export/sharing workflows.</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 2: Subscriptions, Storage Quotas & Multi-Branch Limits */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">2</span>
+                <span>Subscriptions, Cloud Storage &amp; Branch Quotas</span>
+              </h3>
+              <ul className="list-disc list-inside space-y-1 pl-1 text-[11px]">
+                <li><strong>Plans &amp; Billing:</strong> Paid features (including automated Briivu Cloud backup, extended branch capacity, QR customer order hosting, and expanded cloud storage) require an active Basic, Growth, or Enterprise subscription billed via supported payment providers (such as Google Play Billing).</li>
+                <li><strong>Shared Cloud Storage Pool:</strong> Your subscription&apos;s cloud storage allowance (e.g., 200 MB Basic, 1 GB Growth, 30 GB Enterprise) applies across your entire account, meaning your Main Branch and all additional branches share the same unified storage limit.</li>
+                <li><strong>Trial &amp; Expiration:</strong> If a trial or subscription expires without renewal, live public QR hosting may be paused and automated cloud sync may stop until renewed, though you retain access to local records stored on your device.</li>
+              </ul>
+            </div>
+
+            {/* Section 3: Accounts, Workers & Assigned Admins */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">3</span>
+                <span>Account Security, Workers &amp; Permissions</span>
+              </h3>
+              <p className="text-[11px]">
+                You are responsible for safeguarding your login credentials, App Lock PIN, recovery phrase, and worker/admin access codes. When you invite staff, cashiers, or assigned admins into your workspace, all actions performed under those accounts (including POS sales, variant stock deductions, refunds, and supplier payments) are your business&apos;s responsibility.
+              </p>
+            </div>
+
+            {/* Section 4: Content Responsibility & Acceptable Use */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">4</span>
+                <span>Acceptable Use &amp; Merchant Responsibility</span>
+              </h3>
+              <ul className="list-disc list-inside space-y-1 pl-1 text-[11px]">
+                <li><strong>Lawful Business Content:</strong> You may not use Briivu or briivu.com hosted QR links to publish illegal, fraudulent, infringing, deceptive, or harmful content or impersonate other businesses.</li>
+                <li><strong>Tax, Accounting &amp; Regulatory Compliance:</strong> You are solely responsible for ensuring that receipts, invoices, tax rates, pricing, and financial reports generated with Briivu comply with the tax and commerce laws of your jurisdiction.</li>
+                <li><strong>No Reverse Engineering or Abuse:</strong> You agree not to probe, disrupt, scrape, overload, or bypass Briivu&apos;s cloud storage quotas, authentication, or API endpoints.</li>
+              </ul>
+            </div>
+
+            {/* Section 5: Disclaimers, Liability & Backups */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">5</span>
+                <span>Service Availability, Backups &amp; Limitation of Liability</span>
+              </h3>
+              <p className="text-[11px]">
+                Briivu is provided on an &quot;as is&quot; and &quot;as available&quot; basis. While we maintain automated cloud backups for active subscribers and local JSON export tools (plus optional Google Drive export), Briivu does not guarantee uninterrupted third-party network, Bluetooth/USB hardware, or carrier availability. To the fullest extent permitted by law, Briivu is not liable for indirect, incidental, or consequential damages, lost profits, or data loss resulting from device failure, unsubscribed local cache clearing, or misuse.
+              </p>
+            </div>
+
+            {/* Section 6: Termination & Updates */}
+            <div className="space-y-1.5">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">6</span>
+                <span>Updates &amp; Official URL</span>
+              </h3>
+              <p className="text-[11px]">
+                We may update these Terms of Use as new features are released. Continued use of Briivu after updates constitutes acceptance. These Terms of Use are permanently accessible at{' '}
+                <a
+                  href="https://briivu.com/termsofuse"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-bold text-emerald-600 dark:text-emerald-400 underline inline-flex items-center gap-1"
+                >
+                  https://briivu.com/termsofuse
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                .
+              </p>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Footer */}
+      <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+          <Cloud className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+          <span>briivu.com/privacypolicy &bull; briivu.com/termsofuse</span>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-bold transition active:scale-95 cursor-pointer shadow-xs"
+        >
+          {standalonePage ? 'Continue to Briivu App' : 'I Understand & Agree'}
+        </button>
+      </div>
+    </div>
+  );
+
+  if (standalonePage) {
+    return (
+      <div className="min-h-screen bg-[#F7F9F7] dark:bg-slate-950 p-3 sm:p-6 md:p-10">
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-4 backdrop-blur-xs animate-fadeIn">
+      {content}
     </div>
   );
 };

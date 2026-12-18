@@ -70,6 +70,8 @@ export interface ReceiptItem {
   unitPrice: number;
   subtotal: number;
   inventoryProductId?: string;
+  variantId?: string;
+  variantName?: string;
   unitId?: string;
   unitName?: string;
   conversionToBase?: number;
@@ -259,12 +261,15 @@ export interface Receipt {
   businessSnapshot: BusinessProfile;
   appliedStockDeductions?: {
     productId: string;
+    variantId?: string;
+    variantName?: string;
     productName: string;
     unitName?: string;
     unitQuantity?: number;
     baseUnitsDeducted: number;
     batchAllocations?: BatchAllocation[];
   }[];
+  branchId?: string;
 }
 
 export type ThermalPrinterConnectionType = 'bluetooth' | 'usb' | 'wifi' | 'ethernet';
@@ -358,6 +363,32 @@ export interface BatchAllocation {
   profit: number;
 }
 
+export interface InventoryProductVariant {
+  id: string;
+  name: string; // e.g. '500ml', 'XL - Black', 'Large'
+  itemId: string; // SKU / item code
+  barcode?: string;
+  image?: string;
+  color?: string;
+  description?: string;
+  quantity: number;
+  unit?: string;
+  baseUnit?: string;
+  costPrice: number;
+  sellingPrice: number;
+  taxPercent: number;
+  batches?: StockBatch[];
+  allowNegativeStock?: boolean;
+  lowStockLevel?: number;
+  maxStockLevel?: number;
+  minRetailPrice?: number;
+  maxRetailPrice?: number;
+  minWholesalePrice?: number;
+  maxWholesalePrice?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface InventoryProduct {
   id: string;
   itemId: string;
@@ -377,6 +408,7 @@ export interface InventoryProduct {
   purchaseUnitCost?: number; // Purchase price per 1 purchase unit
   multiUnitEnabled?: boolean;
   unitConfigs?: ProductUnitConfig[];
+  variants?: InventoryProductVariant[];
   batches?: StockBatch[];
   allowNegativeStock?: boolean;
   lowStockLevel?: number; // Optional custom low-stock threshold in base units
@@ -390,6 +422,8 @@ export interface InventoryProduct {
   taxPercent: number;
   categoryId?: string; // product category referencing ProductCategory
   category?: string; // Legacy or direct category name alias
+  supplierId?: string;
+  supplierName?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -435,6 +469,9 @@ export interface PriceOverrideRecord {
 export interface InventorySale {
   id: string;
   productId?: string;
+  variantId?: string;
+  variantName?: string;
+  branchId?: string;
   itemId?: string;
   productName: string;
   quantity: number; // Quantity sold in chosen unitName
@@ -473,6 +510,8 @@ export interface InventorySale {
 export interface PosDraftItem {
   id: string;
   productId?: string;
+  variantId?: string;
+  variantName?: string;
   itemId?: string;
   productName: string;
   quantity: number;
@@ -492,6 +531,7 @@ export interface PosDraftItem {
 
 export interface PosDraftOrder {
   id: string;
+  branchId?: string;
   title?: string;
   items: PosDraftItem[];
   customerName?: string;
@@ -512,6 +552,7 @@ export interface PosDraftOrder {
 
 export interface Supplier {
   id: string;
+  branchId?: string;
   name: string;
   phone?: string;
   email?: string;
@@ -519,6 +560,18 @@ export interface Supplier {
   notes?: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface SupplierPayment {
+  id: string;
+  branchId?: string;
+  supplierId: string;
+  supplierName: string;
+  amount: number;
+  paymentMethod: PaymentMethod;
+  notes?: string;
+  date: string; // YYYY-MM-DD
+  createdAt: string;
 }
 
 export interface StockPurchaseStoreSplit {
@@ -596,6 +649,7 @@ export interface StockPurchaseItem {
 
 export interface StockPurchase {
   id: string;
+  branchId?: string;
   referenceNumber?: string;
   productId: string;
   productName: string;
@@ -646,6 +700,7 @@ export type StockMovementType =
 
 export interface StockMovement {
   id: string;
+  branchId?: string;
   productId: string;
   productName: string;
   type: StockMovementType;
@@ -666,6 +721,7 @@ export interface StockMovement {
 
 export interface InventoryExpense {
   id: string;
+  branchId?: string;
   title: string;
   category?: string;
   amount: number;
@@ -681,6 +737,7 @@ export interface DebtPayment {
 
 export interface InventoryDebt {
   id: string;
+  branchId?: string;
   customerName: string; // name of the debtor / person demanded
   productTaken: string; // product/item taken
   productId?: string;
@@ -712,6 +769,7 @@ export interface InventoryDebt {
 
 export interface ProductCategory {
   id: string;
+  branchId?: string;
   name: string;
   color?: string; // Optional hex
   createdAt: string;
@@ -719,6 +777,7 @@ export interface ProductCategory {
 
 export interface ShoppingCategory {
   id: string;
+  branchId?: string;
   name: string;
   color?: string; // Optional hex or tailwind class
   createdAt: string;
@@ -726,6 +785,7 @@ export interface ShoppingCategory {
 
 export interface ShoppingFolder {
   id: string;
+  branchId?: string;
   name: string;
   notes?: string;
   color?: string;
@@ -735,6 +795,7 @@ export interface ShoppingFolder {
 
 export interface ShoppingListItem {
   id: string;
+  branchId?: string;
   name: string;
   quantity: string; // e.g., "5", "5kg", "2 boxes"
   size?: string;
@@ -752,6 +813,7 @@ export interface ShoppingListItem {
 
 export interface Customer {
   id: string;
+  branchId?: string;
   name: string;
   location?: string;
   contact: string;
@@ -763,6 +825,7 @@ export interface Customer {
 
 export interface BusinessAgent {
   id: string;
+  branchId?: string;
   agentName: string;
   shopName?: string;
   address?: string;
@@ -775,6 +838,7 @@ export interface BusinessAgent {
 
 export interface AgentLedgerRecord {
   id: string;
+  branchId?: string;
   agentId: string;
   date: string; // YYYY-MM-DD
   itemsTaken: string; // Name or description of items taken
@@ -1680,6 +1744,7 @@ export interface AppBackupData {
   inventoryExpenses?: InventoryExpense[];
   inventoryDebts?: InventoryDebt[];
   suppliers?: Supplier[];
+  supplierPayments?: SupplierPayment[];
   stockPurchases?: StockPurchase[];
   stockMovements?: StockMovement[];
   shoppingListItems?: ShoppingListItem[];
@@ -2090,6 +2155,8 @@ export interface DefaultStartPageConfig {
   inventoryTab?: InventoryTab;
   inventoryCategory?: 'products' | 'money' | 'people' | null;
   qrCategory?: QrCategoryId | null;
+  isPosMode?: boolean;
+  moreFeatureKey?: MoreFeatureKey | null;
   label: string;
 }
 
@@ -2288,6 +2355,7 @@ export type StockTransferStatus = 'Pending' | 'In Transit' | 'Completed' | 'Canc
 
 export interface StockTransferRecord {
   id: string;
+  branchId?: string;
   referenceNumber: string;
   productId: string;
   productName: string;
@@ -2309,6 +2377,7 @@ export interface StockTransferRecord {
 
 export interface ReturnedItemRecord {
   id: string;
+  branchId?: string;
   returnType: 'customer_return' | 'supplier_return';
   productId: string;
   productName: string;
@@ -2357,6 +2426,7 @@ export type SalesLeadStage = 'New' | 'Contacted' | 'Qualified' | 'Proposal Sent'
 
 export interface SalesLead {
   id: string;
+  branchId?: string;
   name: string;
   phone: string;
   email?: string;
@@ -2377,6 +2447,7 @@ export type MoneyTransactionType = 'money_in' | 'money_out';
 
 export interface MoneyTransaction {
   id: string;
+  branchId?: string;
   type: MoneyTransactionType;
   category: string;
   title: string;
@@ -2447,6 +2518,7 @@ export type ActivityLogAction = 'added' | 'edited' | 'deleted' | 'adjusted' | 't
 
 export interface ActivityLogEntry {
   id: string;
+  branchId?: string;
   module: string;
   action: ActivityLogAction;
   summary: string;
@@ -2458,6 +2530,7 @@ export interface ActivityLogEntry {
 
 export interface CustomerPaymentRecord {
   id: string;
+  branchId?: string;
   customerId: string;
   customerName: string;
   customerPhone?: string;

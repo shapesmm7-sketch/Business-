@@ -24,6 +24,7 @@ import { StorageService } from '../services/storage';
 import { formatNumber } from '../utils/i18n';
 import { CategoryPhotoIcon } from './CategoryPhotoIcon';
 import { matchesYearFilter } from './YearFilterButton';
+import { PhoneInputField } from './PhoneInputField';
 
 interface BodaBodaSectionProps {
   records: SectorRecord[];
@@ -1191,12 +1192,10 @@ export const BodaBodaSection: React.FC<BodaBodaSectionProps> = ({
                     <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                       Rider Phone (Optional)
                     </label>
-                    <input
-                      type="tel"
+                    <PhoneInputField
                       value={riderPhone}
-                      onChange={(e) => setRiderPhone(e.target.value)}
-                      placeholder="e.g. +256 700 123456"
-                      className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                      onChange={setRiderPhone}
+                      placeholder="e.g. 700 123456"
                     />
                   </div>
                 </div>

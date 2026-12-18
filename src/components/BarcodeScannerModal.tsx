@@ -15,7 +15,7 @@ import {
   Flashlight,
 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
-import { InventoryProduct, ProductUnitConfig } from '../types';
+import { InventoryProduct, InventoryProductVariant, ProductUnitConfig } from '../types';
 import { StorageService } from '../services/storage';
 import { formatCurrency } from '../utils/currencies';
 import { detectTorchAvailability, setScannerTorch } from '../utils/torchService';
@@ -42,6 +42,7 @@ interface BarcodeScannerModalProps {
   onScanResult: (productOrCode: {
     scannedCode: string;
     matchedProduct?: InventoryProduct;
+    matchedVariant?: InventoryProductVariant;
     matchedUnit?: ProductUnitConfig;
   }) => void;
   instantScan?: boolean;
@@ -127,6 +128,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     const products = StorageService.getInventoryProducts();
     const found = findProductAndUnitByBarcode(products, cleanCode);
     const match = found?.product || null;
+    const matchedVariant = found?.matchedVariant;
     const matchedUnit = found?.matchedUnit;
 
     const resolvedUnit = match
@@ -143,7 +145,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
 
     if (instantScan && !stockMode) {
-      onScanResult({ scannedCode: cleanCode, matchedProduct: match || undefined, matchedUnit: resolvedUnit });
+      onScanResult({
+        scannedCode: cleanCode,
+        matchedProduct: match || undefined,
+        matchedVariant,
+        matchedUnit: resolvedUnit,
+      });
       stopScanner();
       return;
     }

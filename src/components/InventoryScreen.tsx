@@ -105,6 +105,7 @@ import {
   AgentLedgerRecord,
   ProductUnitConfig,
   Supplier,
+  SupplierPayment,
   StockBatch,
   StockPurchase,
   StockMovement,
@@ -126,6 +127,7 @@ import {
   SalePriceTier,
   PaymentMethod,
   PaymentSplitEntry,
+  InventoryProductVariant,
 } from '../types';
 import { GUEST_PERMISSION_OPTIONS, DEFAULT_STAFF_GUEST_PERMISSIONS } from '../utils/guestHelpers';
 import {
@@ -231,6 +233,7 @@ interface InventoryScreenProps {
   initialTab?: InventoryTab;
   initialCategory?: 'products' | 'money' | 'people' | null;
   initialShowAddInline?: boolean;
+  initialIsPosMode?: boolean;
   entryOrigin?: 'home' | 'inventory';
   resetTick?: number;
   onNavigateHome: () => void;
@@ -278,6 +281,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   initialTab = 'stock',
   initialCategory,
   initialShowAddInline = false,
+  initialIsPosMode = false,
   entryOrigin = 'inventory',
   resetTick = 0,
   onNavigateHome,
@@ -509,6 +513,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       setDebts(StorageService.getInventoryDebts());
       setStats(StorageService.getInventoryStats());
       setSuppliers(StorageService.getSuppliers());
+      setSupplierPayments(StorageService.getSupplierPayments());
       setStockPurchases(StorageService.getStockPurchases());
       setStockMovements(StorageService.getStockMovements());
       setAppSettings(StorageService.getSettings());
@@ -539,6 +544,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     window.addEventListener('brivu_staff_changed', handleSync);
     window.addEventListener('brivu_facilities_changed', handleSync);
     window.addEventListener('brivu_guests_changed', handleSync);
+    window.addEventListener('brivu_branch_changed', handleSync);
+    window.addEventListener('brivu_more_features_changed', handleSync);
     window.addEventListener('storage', handleSync);
     return () => {
       window.removeEventListener('brivu_auth_changed', handleSync);
@@ -550,6 +557,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       window.removeEventListener('brivu_staff_changed', handleSync);
       window.removeEventListener('brivu_facilities_changed', handleSync);
       window.removeEventListener('brivu_guests_changed', handleSync);
+      window.removeEventListener('brivu_branch_changed', handleSync);
+      window.removeEventListener('brivu_more_features_changed', handleSync);
       window.removeEventListener('storage', handleSync);
     };
   }, []);
@@ -957,68 +966,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setToastMessage(msg);
   };
 
-  // Compulsory Google Drive gate for Stock, Client, Agent & Staff photo uploads
-  const [isDriveConnected, setIsDriveConnected] = useState<boolean>(() => GoogleDriveService.isConnected());
-  const [isConnectingDrive, setIsConnectingDrive] = useState<boolean>(false);
-  const [drivePhotoPromptReason, setDrivePhotoPromptReason] = useState<string | null>(null);
-  const [pendingPhotoTarget, setPendingPhotoTarget] = useState<'product' | 'customer' | 'agent' | 'worker' | null>(null);
-
-  useEffect(() => {
-    const syncDriveState = () => setIsDriveConnected(GoogleDriveService.isConnected());
-    window.addEventListener('brivu_google_drive_changed', syncDriveState);
-    window.addEventListener('brivu_data_restored', syncDriveState);
-    window.addEventListener('focus', syncDriveState);
-    return () => {
-      window.removeEventListener('brivu_google_drive_changed', syncDriveState);
-      window.removeEventListener('brivu_data_restored', syncDriveState);
-      window.removeEventListener('focus', syncDriveState);
-    };
-  }, []);
-
-  const triggerPhotoPickerForTarget = (target: 'product' | 'customer' | 'agent' | 'worker') => {
+  const triggerPhotoPickerForTarget = (target: 'product' | 'variant' | 'customer' | 'agent' | 'worker') => {
     if (target === 'product') fileInputRef.current?.click();
+    else if (target === 'variant') varFileInputRef.current?.click();
     else if (target === 'customer') custFileInputRef.current?.click();
     else if (target === 'agent') agentFileInputRef.current?.click();
     else if (target === 'worker') workerFileInputRef.current?.click();
   };
 
   const handleOpenGatedPhotoPicker = (
-    label: string,
-    target: 'product' | 'customer' | 'agent' | 'worker'
+    _label: string,
+    target: 'product' | 'variant' | 'customer' | 'agent' | 'worker'
   ) => {
-    const connected = GoogleDriveService.isConnected();
-    setIsDriveConnected(connected);
-    if (!connected) {
-      setDrivePhotoPromptReason(label);
-      setPendingPhotoTarget(target);
-      showToast(`Connect Google Drive first to upload ${label} photos.`);
-      return;
-    }
     triggerPhotoPickerForTarget(target);
-  };
-
-  const handleConnectDriveFromPhotoPrompt = async () => {
-    if (isConnectingDrive) return;
-    setIsConnectingDrive(true);
-    try {
-      const account = await GoogleDriveService.connectGoogleDrive();
-      const connected = Boolean(account?.connected || GoogleDriveService.isConnected());
-      setIsDriveConnected(connected);
-      if (connected) {
-        const nextTarget = pendingPhotoTarget;
-        setDrivePhotoPromptReason(null);
-        setPendingPhotoTarget(null);
-        showToast(`Google Drive connected (${account?.email || 'Ready'}). Photos will be saved to your Drive!`);
-        GoogleDriveService.scheduleStockAutoSync(400);
-        if (nextTarget) {
-          setTimeout(() => triggerPhotoPickerForTarget(nextTarget), 150);
-        }
-      }
-    } catch (err: any) {
-      showToast(err?.message || 'Could not connect Google Drive. Please try again.');
-    } finally {
-      setIsConnectingDrive(false);
-    }
   };
 
   // Customer Directory States (rendered below stock section)
@@ -1121,17 +1081,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }));
   };
 
-  // Profile Picture Upload Handlers (compressed to WebP & synced to Google Drive)
+  // Profile Picture Upload Handlers (compressed to WebP & saved locally / synced with Briivu plan)
   const handleCustPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!GoogleDriveService.isConnected()) {
-      setDrivePhotoPromptReason(isSchoolMode ? 'parent' : 'client / guest');
-      setPendingPhotoTarget('customer');
-      showToast('Please connect Google Drive first to upload photos.');
-      if (custFileInputRef.current) custFileInputRef.current.value = '';
-      return;
-    }
     try {
       setIsUploadingCustPic(true);
       const compressed = await compressImageFile(file, {
@@ -1141,7 +1094,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         maxBytes: 90 * 1024,
       });
       setCustProfilePic(compressed);
-      showToast('Compressed photo ready — saves to Google Drive!');
+      showToast('Photo ready!');
     } catch (err) {
       console.warn('Failed to compress client photo:', err);
       showToast('Could not process photo');
@@ -1156,13 +1109,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleAgentPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!GoogleDriveService.isConnected()) {
-      setDrivePhotoPromptReason('agent');
-      setPendingPhotoTarget('agent');
-      showToast('Please connect Google Drive first to upload photos.');
-      if (agentFileInputRef.current) agentFileInputRef.current.value = '';
-      return;
-    }
     try {
       setIsUploadingAgentPic(true);
       const compressed = await compressImageFile(file, {
@@ -1172,7 +1118,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         maxBytes: 90 * 1024,
       });
       setAgentProfilePic(compressed);
-      showToast('Compressed agent photo ready — saves to Google Drive!');
+      showToast('Agent photo ready!');
     } catch (err) {
       console.warn('Failed to compress agent photo:', err);
       showToast('Could not process photo');
@@ -1187,13 +1133,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleWorkerPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!GoogleDriveService.isConnected()) {
-      setDrivePhotoPromptReason('staff member');
-      setPendingPhotoTarget('worker');
-      showToast('Please connect Google Drive first to upload photos.');
-      if (workerFileInputRef.current) workerFileInputRef.current.value = '';
-      return;
-    }
     try {
       setIsUploadingWorkerPic(true);
       const compressed = await compressImageFile(file, {
@@ -1203,7 +1142,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         maxBytes: 90 * 1024,
       });
       setWorkerProfilePic(compressed);
-      showToast('Compressed staff photo ready — saves to Google Drive!');
+      showToast('Staff photo ready!');
     } catch (err) {
       console.warn('Failed to compress worker photo:', err);
       showToast('Could not process photo');
@@ -1269,8 +1208,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       }
       showToast(
         isSchoolMode
-          ? (custProfilePic ? 'Parent saved to Cloud & photo backed up to Google Drive!' : 'Parent details updated!')
-          : (custProfilePic ? 'Client saved to Cloud & photo backed up to Google Drive!' : 'Client details updated!')
+          ? (custProfilePic ? 'Parent saved to Cloud!' : 'Parent details updated!')
+          : (custProfilePic ? 'Client saved to Cloud!' : 'Client details updated!')
       );
     } else {
       StorageService.addCustomer({
@@ -1286,8 +1225,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       }
       showToast(
         isSchoolMode
-          ? (custProfilePic ? 'Parent added to Cloud & photo saved to Google Drive!' : 'Parent added to directory!')
-          : (custProfilePic ? 'Client added to Cloud & photo saved to Google Drive!' : 'Client added to directory!')
+          ? (custProfilePic ? 'Parent added to Cloud!' : 'Parent added to directory!')
+          : (custProfilePic ? 'Client added to Cloud!' : 'Client added to directory!')
       );
     }
     AdMobService.showInterstitial('customer_saved');
@@ -1937,8 +1876,249 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [stockViewMode, setStockViewMode] = useState<'grid' | 'list'>(() => StorageService.getStockViewMode());
   const [showInlineCategoryInput, setShowInlineCategoryInput] = useState<boolean>(false);
   const [quickCategoryName, setQuickCategoryName] = useState<string>('');
+  const [productSupplierId, setProductSupplierId] = useState<string>('');
+  const [showInlineSupplierInput, setShowInlineSupplierInput] = useState<boolean>(false);
+  const [quickSupplierName, setQuickSupplierName] = useState<string>('');
+  const [quickSupplierPhone, setQuickSupplierPhone] = useState<string>('');
+  const [selectedSupplierForManage, setSelectedSupplierForManage] = useState<Supplier | null>(null);
+  const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>(() => StorageService.getSupplierPayments());
+  const [supplierPaymentAmount, setSupplierPaymentAmount] = useState<string>('');
+  const [supplierPaymentMethod, setSupplierPaymentMethod] = useState<PaymentMethod>('Cash');
+  const [supplierPaymentNotes, setSupplierPaymentNotes] = useState<string>('');
+  const [supplierPaymentDate, setSupplierPaymentDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [brokenImageKeys, setBrokenImageKeys] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Separate Page State for Product Variants
+  const [productVariants, setProductVariants] = useState<InventoryProductVariant[]>([]);
+  const [showVariantsPage, setShowVariantsPage] = useState<boolean>(false);
+  const [editingVariantId, setEditingVariantId] = useState<string | null>(null);
+  const [variantBarcodeScanActive, setVariantBarcodeScanActive] = useState<boolean>(false);
+  const [varImage, setVarImage] = useState<string | undefined>(undefined);
+  const [varIsCompressingImage, setVarIsCompressingImage] = useState<boolean>(false);
+  const [varName, setVarName] = useState<string>('');
+  const [varItemId, setVarItemId] = useState<string>('');
+  const [varColor, setVarColor] = useState<string>('');
+  const [varUnit, setVarUnit] = useState<string>('pcs');
+  const [varQuantity, setVarQuantity] = useState<number>(1);
+  const [varCostPrice, setVarCostPrice] = useState<string>('0.0');
+  const [varSellingPrice, setVarSellingPrice] = useState<string>('0.0');
+  const [varTaxPercent, setVarTaxPercent] = useState<string>('0');
+  const [varDescription, setVarDescription] = useState<string>('');
+  const [varAllowNegativeStock, setVarAllowNegativeStock] = useState<boolean>(false);
+  const [varShowOpeningBatch, setVarShowOpeningBatch] = useState<boolean>(false);
+  const [varBatchNumber, setVarBatchNumber] = useState<string>('');
+  const [varMfgDate, setVarMfgDate] = useState<string>('');
+  const [varExpiryDate, setVarExpiryDate] = useState<string>('');
+  const [varNoExpiry, setVarNoExpiry] = useState<boolean>(false);
+  const [varShowAdvancedSettings, setVarShowAdvancedSettings] = useState<boolean>(false);
+  const [varLowStockLevelInput, setVarLowStockLevelInput] = useState<string>('');
+  const [varMaxStockLevelInput, setVarMaxStockLevelInput] = useState<string>('');
+  const [varMinRetailPriceInput, setVarMinRetailPriceInput] = useState<string>('');
+  const [varMaxRetailPriceInput, setVarMaxRetailPriceInput] = useState<string>('');
+  const [varMinWholesalePriceInput, setVarMinWholesalePriceInput] = useState<string>('');
+  const [varMaxWholesalePriceInput, setVarMaxWholesalePriceInput] = useState<string>('');
+  const varFileInputRef = useRef<HTMLInputElement>(null);
+
+  const generateNextVariantSku = () => {
+    const base = itemId.trim() || StorageService.getNextInventoryItemId();
+    return `${base}-V${productVariants.length + 1}`;
+  };
+
+  const resetVariantDraft = () => {
+    setEditingVariantId(null);
+    setVarImage(undefined);
+    setVarName('');
+    setVarItemId(generateNextVariantSku());
+    setVarColor('');
+    setVarUnit('pcs');
+    setVarQuantity(1);
+    setVarCostPrice(costPrice || '0.0');
+    setVarSellingPrice(sellingPrice || '0.0');
+    setVarTaxPercent(taxPercent || '0');
+    setVarDescription('');
+    setVarAllowNegativeStock(false);
+    setVarShowOpeningBatch(false);
+    setVarBatchNumber('');
+    setVarMfgDate('');
+    setVarExpiryDate('');
+    setVarNoExpiry(false);
+    setVarShowAdvancedSettings(false);
+    setVarLowStockLevelInput('');
+    setVarMaxStockLevelInput('');
+    setVarMinRetailPriceInput('');
+    setVarMaxRetailPriceInput('');
+    setVarMinWholesalePriceInput('');
+    setVarMaxWholesalePriceInput('');
+  };
+
+  const handleOpenVariantsPage = () => {
+    if (!editingVariantId && !varName.trim() && !varItemId.trim()) {
+      resetVariantDraft();
+    }
+    setShowVariantsPage(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleVarImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setVarIsCompressingImage(true);
+      const compressed = await compressImageFile(file, {
+        maxDimension: 600,
+        quality: 0.72,
+        mimeType: 'image/webp',
+        maxBytes: 90 * 1024,
+      });
+      setVarImage(compressed);
+      showToast('Variant photo ready!');
+    } catch (err) {
+      console.warn('Failed to compress variant photo:', err);
+      showToast('Could not process variant photo');
+    } finally {
+      setVarIsCompressingImage(false);
+      if (varFileInputRef.current) varFileInputRef.current.value = '';
+    }
+  };
+
+  const handleEditVariantDraft = (v: InventoryProductVariant) => {
+    setEditingVariantId(v.id);
+    setVarImage(v.image);
+    setVarName(v.name || '');
+    setVarItemId(v.itemId || v.barcode || '');
+    setVarColor(v.color || '');
+    setVarUnit(v.unit || 'pcs');
+    setVarQuantity(Number.isFinite(v.quantity) ? v.quantity : 0);
+    setVarCostPrice(String(v.costPrice ?? 0));
+    setVarSellingPrice(String(v.sellingPrice ?? 0));
+    setVarTaxPercent(String(v.taxPercent ?? 0));
+    setVarDescription(v.description || '');
+    setVarAllowNegativeStock(Boolean(v.allowNegativeStock));
+    setVarLowStockLevelInput(v.lowStockLevel !== undefined ? String(v.lowStockLevel) : '');
+    setVarMaxStockLevelInput(v.maxStockLevel !== undefined ? String(v.maxStockLevel) : '');
+    setVarMinRetailPriceInput(v.minRetailPrice !== undefined ? String(v.minRetailPrice) : '');
+    setVarMaxRetailPriceInput(v.maxRetailPrice !== undefined ? String(v.maxRetailPrice) : '');
+    setVarMinWholesalePriceInput(v.minWholesalePrice !== undefined ? String(v.minWholesalePrice) : '');
+    setVarMaxWholesalePriceInput(v.maxWholesalePrice !== undefined ? String(v.maxWholesalePrice) : '');
+    setVarShowAdvancedSettings(false);
+    setShowVariantsPage(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveVariantDraft = () => {
+    if (!varName.trim()) {
+      showToast('Please enter a variant size / name (e.g. 500ml or Large)');
+      return;
+    }
+    const skuTrimmed = varItemId.trim() || generateNextVariantSku();
+    const dupVar = productVariants.find(
+      (v) =>
+        (v.itemId || '').trim().toLowerCase() === skuTrimmed.toLowerCase() &&
+        v.id !== editingVariantId
+    );
+    if (dupVar) {
+      showToast(`Variant SKU / Barcode "${skuTrimmed}" is already used by "${dupVar.name}".`);
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const vCost = Math.max(0, parseFloat(varCostPrice) || 0);
+    const vSell = Math.max(0, parseFloat(varSellingPrice) || 0);
+    const vTax = Math.max(0, parseFloat(varTaxPercent) || 0);
+    const vQty = roundStockQty(varAllowNegativeStock || allowNegativeInventory ? varQuantity : Math.max(0, varQuantity));
+    const optNum = (raw: string) => {
+      const t = raw.trim();
+      if (!t) return undefined;
+      const n = parseFloat(t);
+      return Number.isFinite(n) && n >= 0 ? n : undefined;
+    };
+    const existingVar = editingVariantId ? productVariants.find((v) => v.id === editingVariantId) : undefined;
+    let varBatches = existingVar?.batches;
+    if (!editingVariantId && varShowOpeningBatch && vQty > 0) {
+      varBatches = [
+        {
+          id: `vbatch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          batchNumber: varBatchNumber.trim() || `BV-${Date.now().toString().slice(-5)}`,
+          manufacturingDate: varMfgDate.trim() || undefined,
+          expiryDate: varNoExpiry ? undefined : varExpiryDate.trim() || undefined,
+          originalQuantityBase: vQty,
+          remainingQuantityBase: vQty,
+          purchaseUnitName: varUnit.trim() || 'pcs',
+          purchaseUnitCost: vCost,
+          unitCost: vCost,
+          purchaseDate: nowIso.slice(0, 10),
+          notes: `Variant ${varName.trim()} opening stock`,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      ];
+    }
+
+    const nextVariant: InventoryProductVariant = {
+      id: editingVariantId || `var-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: varName.trim(),
+      itemId: skuTrimmed,
+      barcode: skuTrimmed,
+      image: varImage,
+      color: varColor.trim() || undefined,
+      unit: varUnit.trim() || 'pcs',
+      quantity: vQty,
+      costPrice: vCost,
+      sellingPrice: vSell,
+      taxPercent: vTax,
+      description: varDescription.trim() || undefined,
+      allowNegativeStock: varAllowNegativeStock || undefined,
+      lowStockLevel: optNum(varLowStockLevelInput),
+      maxStockLevel: optNum(varMaxStockLevelInput),
+      minRetailPrice: optNum(varMinRetailPriceInput),
+      maxRetailPrice: optNum(varMaxRetailPriceInput),
+      minWholesalePrice: optNum(varMinWholesalePriceInput),
+      maxWholesalePrice: optNum(varMaxWholesalePriceInput),
+      batches: varBatches,
+      createdAt: existingVar?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (editingVariantId) {
+      setProductVariants((prev) => prev.map((v) => (v.id === editingVariantId ? nextVariant : v)));
+      showToast(`Variant "${nextVariant.name}" updated!`);
+    } else {
+      setProductVariants((prev) => [...prev, nextVariant]);
+      showToast(`Variant "${nextVariant.name}" added!`);
+    }
+    setEditingVariantId(null);
+    setVarImage(undefined);
+    setVarName('');
+    setVarItemId(`${itemId.trim() || StorageService.getNextInventoryItemId()}-V${productVariants.length + (editingVariantId ? 1 : 2)}`);
+    setVarColor('');
+    setVarUnit('pcs');
+    setVarQuantity(1);
+    setVarCostPrice(costPrice || '0.0');
+    setVarSellingPrice(sellingPrice || '0.0');
+    setVarTaxPercent(taxPercent || '0');
+    setVarDescription('');
+    setVarAllowNegativeStock(false);
+    setVarShowOpeningBatch(false);
+    setVarBatchNumber('');
+    setVarMfgDate('');
+    setVarExpiryDate('');
+    setVarNoExpiry(false);
+    setVarShowAdvancedSettings(false);
+    setVarLowStockLevelInput('');
+    setVarMaxStockLevelInput('');
+    setVarMinRetailPriceInput('');
+    setVarMaxRetailPriceInput('');
+    setVarMinWholesalePriceInput('');
+    setVarMaxWholesalePriceInput('');
+  };
+
+  const handleDeleteVariantDraft = (variantId: string) => {
+    setProductVariants((prev) => prev.filter((v) => v.id !== variantId));
+    if (editingVariantId === variantId) {
+      setEditingVariantId(null);
+    }
+    showToast('Variant removed');
+  };
 
   // Top-Down Multi-Unit Inventory & Packaging Sections (Add/Edit Product Form)
   interface SmallerUnitSectionDraft {
@@ -2170,13 +2350,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!GoogleDriveService.isConnected()) {
-      setDrivePhotoPromptReason('stock product');
-      setPendingPhotoTarget('product');
-      showToast('Please connect Google Drive first to upload product photos.');
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      return;
-    }
     try {
       setIsCompressingImage(true);
       const compressed = await compressImageFile(file, {
@@ -2186,7 +2359,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         maxBytes: 90 * 1024,
       });
       setImage(compressed);
-      showToast('Compressed photo ready — saves to Google Drive!');
+      showToast('Product photo ready!');
     } catch (err) {
       console.warn('Failed to compress image:', err);
       showToast('Could not process photo');
@@ -2491,6 +2664,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ];
     }
 
+    const selectedSupplier = productSupplierId
+      ? suppliers.find((s) => s.id === productSupplierId)
+      : undefined;
+
     const product: InventoryProduct = {
       id: editingProductId || `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       itemId: targetItemId,
@@ -2509,6 +2686,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       unitConfigs: finalUnitConfigs,
       multiUnitEnabled: Boolean(finalUnitConfigs && finalUnitConfigs.length > 1),
       batches: productBatches,
+      supplierId: selectedSupplier?.id || undefined,
+      supplierName: selectedSupplier?.name || undefined,
+      variants: productVariants.length > 0 ? productVariants : undefined,
       allowNegativeStock: allowProductNegativeStock || undefined,
       lowStockLevel: canonicalLowStockLevel,
       maxStockLevel: canonicalMaxStockLevel,
@@ -2533,8 +2713,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       }
       showToast(
         editingProductId
-          ? (image ? 'Product details saved to Cloud & photo updated on Google Drive!' : 'Product details updated!')
-          : (image ? 'Product details saved to Cloud & photo backed up to Google Drive!' : 'Product saved to inventory!')
+          ? 'Product updated and synced!'
+          : productVariants.length > 0
+          ? `Product saved with ${productVariants.length} variant${productVariants.length === 1 ? '' : 's'}!`
+          : 'Product saved to inventory!'
       );
       if (stockYearFilter !== 'all' && !matchesYearFilter(stockYearFilter, product.createdAt, product.updatedAt)) {
         handleGlobalYearChange('all');
@@ -2550,6 +2732,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setName('');
     setProductDescription('');
     setProductCategoryId('');
+    setProductSupplierId('');
+    setShowInlineSupplierInput(false);
+    setQuickSupplierName('');
+    setQuickSupplierPhone('');
     setImage(undefined);
     setSelectedSizes([]);
     setShowSizes(false);
@@ -2558,6 +2744,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setCostPrice('0.0');
     setSellingPrice('0.0');
     setTaxPercent('0');
+    setProductVariants([]);
+    setShowVariantsPage(false);
+    setEditingVariantId(null);
     resetUnitFormState();
     setItemId(StorageService.getNextInventoryItemId());
     setShowAddProductInline(false);
@@ -2854,6 +3043,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setName(prod.name);
     setProductDescription(prod.description || '');
     setProductCategoryId(prod.categoryId || '');
+    setProductSupplierId(prod.supplierId || '');
+    setProductVariants(Array.isArray(prod.variants) ? prod.variants : []);
+    setShowVariantsPage(false);
+    setEditingVariantId(null);
     setImage(prod.image);
     setSelectedSizes(prod.sizes || []);
     setShowSizes((prod.sizes && prod.sizes.length > 0) || false);
@@ -2985,7 +3178,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [saleSelectedYear, setSaleSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
   const [saleCustomFilterDate, setSaleCustomFilterDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [showSaleForm, setShowSaleForm] = useState<boolean>(false);
-  const [isPosModeOpen, setIsPosModeOpen] = useState<boolean>(false);
+  const [isPosModeOpen, setIsPosModeOpen] = useState<boolean>(() =>
+    Boolean(initialIsPosMode && initialTab === 'sales')
+  );
   const [saleOrderItems, setSaleOrderItems] = useState<SaleOrderCartItem[]>([]);
   const [salePaymentMethod, setSalePaymentMethod] = useState<PaymentMethod>(
     () => StorageService.getSettings().defaultPaymentMethod || 'Cash'
@@ -3024,7 +3219,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   }, [activeTab, isPosModeOpen]);
 
   useEffect(() => {
-    setIsPosModeOpen(false);
+    if (resetTick > 0) {
+      setIsPosModeOpen(false);
+    }
   }, [resetTick]);
 
   useEffect(() => {
@@ -8707,6 +8904,518 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
 
   const renderAddProductForm = () => {
+    if (showVariantsPage) {
+      return (
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 shadow-xl border border-sky-100 dark:border-slate-800 animate-fadeIn space-y-5">
+          {/* Separate Page Top Bar */}
+          <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setShowVariantsPage(false)}
+                className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 transition cursor-pointer"
+                aria-label="Back to main product"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white truncate">
+                  Product Variants
+                </h3>
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                  Parent Product: <strong className="text-sky-600 dark:text-sky-400">{name.trim() || `#${itemId}`}</strong> · {productVariants.length} variant{productVariants.length === 1 ? '' : 's'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowVariantsPage(false)}
+              className="px-3.5 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold shrink-0 cursor-pointer transition"
+            >
+              Done
+            </button>
+          </div>
+
+          {/* Saved Variants List */}
+          {productVariants.length > 0 && (
+            <div className="space-y-2">
+              <span className="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
+                Added Variants ({productVariants.length})
+              </span>
+              <div className="space-y-2">
+                {productVariants.map((v) => (
+                  <div
+                    key={v.id}
+                    className={`p-3 rounded-2xl border flex items-center gap-3 transition ${
+                      editingVariantId === v.id
+                        ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700'
+                        : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <div className="w-12 h-12 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                      {v.image ? (
+                        <img src={v.image} alt={v.name} className="w-full h-full object-cover" />
+                      ) : (
+                        <Package className="w-5 h-5 text-slate-400" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                          {v.name}
+                        </span>
+                        {v.color && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 text-[10px] font-bold text-slate-500 border border-slate-200 dark:border-slate-700">
+                            {v.color}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2 mt-0.5">
+                        <span className="font-mono">SKU #{v.itemId}</span>
+                        <span>Sell: <strong className="text-[#0E6A33] dark:text-emerald-400">{currency} {v.sellingPrice.toLocaleString()}</strong></span>
+                        <span>Stock: <strong>{v.quantity} {v.unit || 'pcs'}</strong></span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleEditVariantDraft(v)}
+                        className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sky-600 hover:bg-sky-50 cursor-pointer"
+                        title="Edit variant"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteVariantDraft(v.id)}
+                        className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/60 text-rose-500 hover:bg-rose-50 cursor-pointer"
+                        title="Remove variant"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Add / Edit Variant Form */}
+          <div className="space-y-4 pt-1">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                {editingVariantId ? 'Edit Variant Details' : 'Add Variant'}
+              </h4>
+              {editingVariantId && (
+                <button
+                  type="button"
+                  onClick={() => resetVariantDraft()}
+                  className="text-xs font-bold text-amber-600 underline cursor-pointer"
+                >
+                  Cancel Edit
+                </button>
+              )}
+            </div>
+
+            {/* Variant Photo Upload */}
+            <div className="flex flex-col items-center justify-center pb-1">
+              <input
+                ref={varFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleVarImageUpload}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={varIsCompressingImage}
+                onClick={() => handleOpenGatedPhotoPicker('variant', 'variant')}
+                className="w-20 h-20 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition flex items-center justify-center border-2 border-dashed border-slate-300 dark:border-slate-600 relative overflow-hidden group shadow-inner"
+                title="Upload variant photo"
+              >
+                {varIsCompressingImage ? (
+                  <Loader2 className="w-5 h-5 animate-spin text-sky-600" />
+                ) : varImage ? (
+                  <img src={varImage} alt="Variant" className="w-full h-full object-cover" />
+                ) : (
+                  <Camera className="w-5 h-5 text-slate-400" />
+                )}
+              </button>
+              <span className="text-[10px] font-semibold text-slate-400 mt-1">
+                Variant Photo (Optional)
+              </span>
+              {varImage && (
+                <button
+                  type="button"
+                  onClick={() => setVarImage(undefined)}
+                  className="text-[11px] text-rose-500 font-semibold mt-0.5 hover:underline"
+                >
+                  Remove Photo
+                </button>
+              )}
+            </div>
+
+            {/* Variant Barcode / SKU */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                  VARIANT BARCODE / SKU
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVariantBarcodeScanActive(true);
+                    setIsAddProductBarcodeScannerOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-xs font-bold transition"
+                >
+                  <Scan className="w-3.5 h-3.5" />
+                  <span>Scan Barcode</span>
+                </button>
+              </div>
+              <div className="relative flex items-center">
+                <input
+                  type="text"
+                  value={varItemId}
+                  onChange={(e) => setVarItemId(e.target.value)}
+                  placeholder="e.g. SKU-500ML or scan barcode"
+                  className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm pr-16 focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setVarItemId(generateNextVariantSku())}
+                  className="absolute right-2 px-2.5 py-1 text-xs font-extrabold text-sky-600 dark:text-sky-400 uppercase hover:bg-sky-50 rounded-lg"
+                >
+                  AUTO
+                </button>
+              </div>
+            </div>
+
+            {/* Variant Size / Name */}
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                SIZE / VARIANT NAME *
+              </label>
+              <input
+                type="text"
+                value={varName}
+                onChange={(e) => setVarName(e.target.value)}
+                placeholder="e.g. 500ml, Small, Large - Black, 250g"
+                className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none"
+              />
+            </div>
+
+            {/* Color & Unit */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                  COLOR (OPTIONAL)
+                </label>
+                <input
+                  type="text"
+                  value={varColor}
+                  onChange={(e) => setVarColor(e.target.value)}
+                  placeholder="e.g. Red, Black"
+                  className="w-full px-3.5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                  UNIT
+                </label>
+                <input
+                  type="text"
+                  value={varUnit}
+                  onChange={(e) => setVarUnit(e.target.value)}
+                  placeholder="e.g. pcs, bottle"
+                  className="w-full px-3.5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Stock Quantity */}
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                STOCK QUANTITY
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVarQuantity((q) => Math.max(varAllowNegativeStock || allowNegativeInventory ? -999999 : 0, roundStockQty(q - 1)))}
+                  className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 flex items-center justify-center font-bold"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <input
+                  type="number"
+                  step="any"
+                  min={varAllowNegativeStock || allowNegativeInventory ? undefined : '0'}
+                  value={varQuantity === 0 ? '' : varQuantity}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '') { setVarQuantity(0); return; }
+                    const p = parseFloat(val);
+                    const safeVal = Number.isFinite(p) ? roundStockQty(p) : 0;
+                    setVarQuantity(varAllowNegativeStock || allowNegativeInventory ? safeVal : Math.max(0, safeVal));
+                  }}
+                  placeholder="0"
+                  className="flex-1 text-center px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-base focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setVarQuantity((q) => roundStockQty(q + 1))}
+                  className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 flex items-center justify-center font-bold"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Cost Price & Selling Price */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                  COST PRICE
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={varCostPrice}
+                    onChange={(e) => setVarCostPrice(e.target.value)}
+                    className="w-full px-3 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm pr-12 focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                  />
+                  <span className="absolute right-3 text-xs font-bold text-slate-400 pointer-events-none">
+                    {currency}
+                  </span>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                  SELLING PRICE
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={varSellingPrice}
+                    onChange={(e) => setVarSellingPrice(e.target.value)}
+                    className="w-full px-3 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm pr-12 focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                  />
+                  <span className="absolute right-3 text-xs font-bold text-slate-400 pointer-events-none">
+                    {currency}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Optional Opening Batch & Expiry */}
+            {!editingVariantId && varQuantity > 0 && (
+              <div>
+                {!varShowOpeningBatch ? (
+                  <button
+                    type="button"
+                    onClick={() => setVarShowOpeningBatch(true)}
+                    className="w-full px-3 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-left flex items-center justify-between text-xs font-bold text-slate-600 dark:text-slate-300"
+                  >
+                    <span>+ Add Opening Batch &amp; Expiry (Optional)</span>
+                    <span className="text-[11px] text-sky-600">Batch / Lot →</span>
+                  </button>
+                ) : (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-extrabold uppercase text-slate-600 dark:text-slate-300">
+                        Opening Batch &amp; Expiry
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setVarShowOpeningBatch(false)}
+                        className="text-[11px] font-bold text-slate-500"
+                      >
+                        Hide
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        value={varBatchNumber}
+                        onChange={(e) => setVarBatchNumber(e.target.value)}
+                        placeholder="Batch / Lot #"
+                        className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                      />
+                      <input
+                        type="date"
+                        value={varMfgDate}
+                        onChange={(e) => setVarMfgDate(e.target.value)}
+                        className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                      />
+                      <input
+                        type="date"
+                        disabled={varNoExpiry}
+                        value={varNoExpiry ? '' : varExpiryDate}
+                        onChange={(e) => setVarExpiryDate(e.target.value)}
+                        className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold disabled:opacity-50"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={varNoExpiry}
+                        onChange={(e) => {
+                          setVarNoExpiry(e.target.checked);
+                          if (e.target.checked) setVarExpiryDate('');
+                        }}
+                      />
+                      <span>Does not expire</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Tax & Description */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                  TAX PERCENT (%)
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  max="100"
+                  value={varTaxPercent}
+                  onChange={(e) => setVarTaxPercent(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                  DESCRIPTION (OPTIONAL)
+                </label>
+                <input
+                  type="text"
+                  value={varDescription}
+                  onChange={(e) => setVarDescription(e.target.value)}
+                  placeholder="Variant notes..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Collapsible Variant Advanced Settings */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setVarShowAdvancedSettings((prev) => !prev)}
+                className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left"
+              >
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-slate-600 dark:text-slate-300" />
+                  <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                    Variant Advanced Settings
+                  </span>
+                </div>
+                {varShowAdvancedSettings ? (
+                  <ChevronUp className="w-4 h-4 text-slate-500" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-500" />
+                )}
+              </button>
+              {varShowAdvancedSettings && (
+                <div className="px-4 pb-4 pt-2 border-t border-slate-200 dark:border-slate-700 space-y-3 text-xs">
+                  <label className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={varAllowNegativeStock}
+                      onChange={(e) => setVarAllowNegativeStock(e.target.checked)}
+                    />
+                    <span>Allow negative stock for this variant</span>
+                  </label>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={varLowStockLevelInput}
+                      onChange={(e) => setVarLowStockLevelInput(e.target.value)}
+                      placeholder="Low Stock Level"
+                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={varMaxStockLevelInput}
+                      onChange={(e) => setVarMaxStockLevelInput(e.target.value)}
+                      placeholder="Max Stock Level"
+                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={varMinRetailPriceInput}
+                      onChange={(e) => setVarMinRetailPriceInput(e.target.value)}
+                      placeholder="Min Retail Price"
+                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={varMaxRetailPriceInput}
+                      onChange={(e) => setVarMaxRetailPriceInput(e.target.value)}
+                      placeholder="Max Retail Price"
+                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={varMinWholesalePriceInput}
+                      onChange={(e) => setVarMinWholesalePriceInput(e.target.value)}
+                      placeholder="Min Wholesale Price"
+                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={varMaxWholesalePriceInput}
+                      onChange={(e) => setVarMaxWholesalePriceInput(e.target.value)}
+                      placeholder="Max Wholesale Price"
+                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+              <button
+                type="button"
+                id="btn-save-variant-item"
+                onClick={handleSaveVariantDraft}
+                className="flex-1 py-3.5 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs uppercase tracking-wider shadow-md transition active:scale-[0.99] cursor-pointer"
+              >
+                {editingVariantId ? 'Update Variant' : '+ Add Variant to Product'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowVariantsPage(false)}
+                className="px-5 py-3.5 rounded-2xl bg-[#0E6A33] hover:bg-[#0B592B] text-white font-extrabold text-xs uppercase tracking-wider shadow-md transition cursor-pointer"
+              >
+                Return to Main Product ({productVariants.length})
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 shadow-xl border border-sky-100 dark:border-slate-800 animate-fadeIn">
         {editingProductId && (
@@ -8719,6 +9428,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 setName('');
                 setProductDescription('');
                 setProductCategoryId('');
+                setProductSupplierId('');
+                setProductVariants([]);
+                setShowVariantsPage(false);
+                setEditingVariantId(null);
                 setImage(undefined);
                 setSelectedSizes([]);
                 setShowSizes(false);
@@ -8738,7 +9451,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         )}
 
         <form onSubmit={handleSaveProduct} className="space-y-4">
-          {/* Product Photo Upload - Google Drive Required */}
+          {/* Product Photo Upload */}
           <div className="flex flex-col items-center justify-center pt-1 pb-3">
             <input
               ref={fileInputRef}
@@ -8752,7 +9465,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               disabled={isCompressingImage}
               onClick={() => handleOpenGatedPhotoPicker('stock product', 'product')}
               className="w-24 h-24 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition flex items-center justify-center border-2 border-dashed border-slate-300 dark:border-slate-600 relative overflow-hidden group shadow-inner"
-              title="Upload product photo (saved to Google Drive)"
+              title="Upload product photo"
             >
               {isCompressingImage ? (
                 <div className="flex flex-col items-center justify-center text-sky-600 dark:text-sky-400 p-1">
@@ -8769,26 +9482,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </div>
               )}
             </button>
-            {!isDriveConnected ? (
-              <div className="mt-2 flex flex-col items-center gap-1.5 text-center">
-                <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                  Connect Google Drive to upload &amp; save product photos
-                </span>
-                <button
-                  type="button"
-                  disabled={isConnectingDrive}
-                  onClick={() => handleConnectDriveFromPhotoPrompt()}
-                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-95 shadow-xs"
-                >
-                  {isConnectingDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
-                  <span>{isConnectingDrive ? 'Connecting...' : 'Connect Google Drive'}</span>
-                </button>
-              </div>
-            ) : (
-              <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 mt-1.5">
-                Auto-compressed WebP • Saved to Google Drive
-              </span>
-            )}
+            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-1.5">
+              Auto-compressed WebP • Syncs with your Briivu cloud storage
+            </span>
             {image && (
               <button
                 type="button"
@@ -8941,6 +9637,83 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     Add
                   </button>
                 </div>
+              </div>
+            )}
+          </div>
+
+          {/* SUPPLIER */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                SUPPLIER (OPTIONAL)
+              </label>
+            </div>
+            <div className="flex gap-2">
+              <select
+                value={productSupplierId}
+                onChange={(e) => setProductSupplierId(e.target.value)}
+                className="flex-1 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none"
+              >
+                <option value="">Direct / No Supplier</option>
+                {suppliers.map((sup) => (
+                  <option key={sup.id} value={sup.id}>
+                    {sup.name} {sup.phone ? `(${sup.phone})` : ''}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setShowInlineSupplierInput(!showInlineSupplierInput)}
+                className="px-3.5 py-3 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900 border border-emerald-100 dark:border-emerald-800 text-[#0E6A33] dark:text-emerald-400 font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 transition active:scale-95"
+                title="Add new supplier"
+              >
+                <Plus className="w-4 h-4" />
+                <span className="text-[11px]">New</span>
+              </button>
+            </div>
+
+            {showInlineSupplierInput && (
+              <div className="mt-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5 animate-fadeIn">
+                <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">
+                  Add New Supplier
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={quickSupplierName}
+                    onChange={(e) => setQuickSupplierName(e.target.value)}
+                    placeholder="Supplier Name *"
+                    className="px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  />
+                  <PhoneInputField
+                    compact
+                    value={quickSupplierPhone}
+                    onChange={setQuickSupplierPhone}
+                    placeholder="Phone"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!quickSupplierName.trim()) {
+                      showToast('Enter supplier name');
+                      return;
+                    }
+                    const created = StorageService.saveSupplier({
+                      name: quickSupplierName.trim(),
+                      phone: quickSupplierPhone.trim() || undefined,
+                    });
+                    setSuppliers(StorageService.getSuppliers());
+                    setProductSupplierId(created.id);
+                    setShowInlineSupplierInput(false);
+                    setQuickSupplierName('');
+                    setQuickSupplierPhone('');
+                    showToast(`Supplier "${created.name}" added & selected!`);
+                  }}
+                  className="w-full py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold rounded-xl shadow-xs transition"
+                >
+                  Save & Select Supplier
+                </button>
               </div>
             )}
           </div>
@@ -9255,6 +10028,51 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     <p className="text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-400 px-0.5">
                       For 1 {mainUnitName.trim() || 'Box'} — smaller section costs below auto-calculate from this Cost Price (Each).
                     </p>
+                  )}
+
+                  {/* + Add Variant Button & Summary (Opens Separate Variants Page) */}
+                  <div className="pt-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      id="btn-add-product-variant"
+                      onClick={handleOpenVariantsPage}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/50 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-xs font-extrabold transition active:scale-95 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>+ Add Variant</span>
+                      {productVariants.length > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full bg-sky-600 text-white text-[10px]">
+                          {productVariants.length}
+                        </span>
+                      )}
+                    </button>
+                    {productVariants.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleOpenVariantsPage}
+                        className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        Manage {productVariants.length} variant{productVariants.length === 1 ? '' : 's'} →
+                      </button>
+                    )}
+                  </div>
+                  {productVariants.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {productVariants.map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => handleEditVariantDraft(v)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:border-sky-400 cursor-pointer"
+                        >
+                          <span>{v.name}</span>
+                          <span className="text-[#0E6A33] dark:text-emerald-400 font-mono">
+                            {currency} {v.sellingPrice.toLocaleString()}
+                          </span>
+                          <span className="text-slate-400">({v.quantity})</span>
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
               </>
@@ -18695,9 +19513,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <span>Agent Profile Picture</span>
                     </div>
                     <p className="text-[10px] text-slate-400">
-                      {isDriveConnected
-                        ? 'Compressed automatically and backed up to your Google Drive'
-                        : 'Connect Google Drive first to upload & save agent photos'}
+                      Auto-compressed WebP • Syncs with your Briivu cloud storage
                     </p>
 
                     <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
@@ -18717,21 +19533,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         <Upload className="w-3.5 h-3.5" />
                         <span>{agentProfilePic ? 'Change Photo' : 'Upload Photo'}</span>
                       </button>
-
-                      {!isDriveConnected && (
-                        <button
-                          type="button"
-                          disabled={isConnectingDrive}
-                          onClick={() => {
-                            setPendingPhotoTarget('agent');
-                            handleConnectDriveFromPhotoPrompt();
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.98] shadow-2xs"
-                        >
-                          {isConnectingDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
-                          <span>Connect Google Drive</span>
-                        </button>
-                      )}
 
                       {agentProfilePic && (
                         <button
@@ -19283,9 +20084,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <span>Staff Profile Picture</span>
                     </div>
                     <p className="text-[10px] text-slate-400">
-                      {isDriveConnected
-                        ? 'Compressed automatically and backed up to your Google Drive'
-                        : 'Connect Google Drive first to upload & save staff photos'}
+                      Auto-compressed WebP • Syncs with your Briivu cloud storage
                     </p>
 
                     <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
@@ -19305,21 +20104,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         <Upload className="w-3.5 h-3.5" />
                         <span>{workerProfilePic ? 'Change Photo' : 'Upload Photo'}</span>
                       </button>
-
-                      {!isDriveConnected && (
-                        <button
-                          type="button"
-                          disabled={isConnectingDrive}
-                          onClick={() => {
-                            setPendingPhotoTarget('worker');
-                            handleConnectDriveFromPhotoPrompt();
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.98] shadow-2xs"
-                        >
-                          {isConnectingDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
-                          <span>Connect Google Drive</span>
-                        </button>
-                      )}
 
                       {workerProfilePic && (
                         <button
@@ -20658,12 +21442,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               availableYears={availableInventoryYears}
               yearFilter={customerYearFilter}
               onYearFilterChange={handleGlobalYearChange}
-              isDriveConnected={isDriveConnected}
-              isConnectingDrive={isConnectingDrive}
-              onOpenDrivePrompt={() => {
-                setDrivePhotoPromptReason('guest');
-                setPendingPhotoTarget(null);
-              }}
               onBusinessUpdated={(updated) => {
                 setActiveBusiness(updated);
                 window.dispatchEvent(new CustomEvent('brivu_data_restored'));
@@ -20809,9 +21587,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <span>{isSchoolMode ? 'Parent Profile Picture' : 'Client Profile Picture'}</span>
                     </div>
                     <p className="text-[10px] text-slate-400">
-                      {isDriveConnected
-                        ? 'Compressed automatically and backed up to your Google Drive'
-                        : 'Connect Google Drive first to upload & save photos'}
+                      Auto-compressed WebP • Syncs with your Briivu cloud storage
                     </p>
 
                     <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
@@ -20833,21 +21609,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         <Upload className="w-3.5 h-3.5" />
                         <span>{custProfilePic ? 'Change Photo' : 'Upload Photo'}</span>
                       </button>
-
-                      {!isDriveConnected && (
-                        <button
-                          type="button"
-                          disabled={isConnectingDrive}
-                          onClick={() => {
-                            setPendingPhotoTarget('customer');
-                            handleConnectDriveFromPhotoPrompt();
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.98] shadow-2xs"
-                        >
-                          {isConnectingDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
-                          <span>Connect Google Drive</span>
-                        </button>
-                      )}
 
                       {custProfilePic && (
                         <button
@@ -22030,13 +22791,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       placeholder="Supplier name *"
                       className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                     />
-                    <input
-                      type="text"
-                      value={quickSupPhone}
-                      onChange={(e) => setQuickSupPhone(e.target.value)}
-                      placeholder="Phone"
-                      className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                    />
+                    <div className="flex-1 min-w-[140px]">
+                      <PhoneInputField
+                        compact
+                        value={quickSupPhone}
+                        onChange={setQuickSupPhone}
+                        placeholder="Phone"
+                      />
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
@@ -23313,12 +24075,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         placeholder="Supplier Name *"
                         className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                       />
-                      <input
-                        type="text"
+                      <PhoneInputField
+                        compact
                         value={newSupplierPhone}
-                        onChange={(e) => setNewSupplierPhone(e.target.value)}
+                        onChange={setNewSupplierPhone}
                         placeholder="Phone"
-                        className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                       />
                     </div>
                     <div className="grid grid-cols-2 gap-2">
@@ -23402,10 +24163,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         isOpen={isAddProductBarcodeScannerOpen}
         currency={currency}
         stockMode={true}
-        instantScan={Boolean(unitBarcodeScanTargetId) || (showAddProductInline && !editingProductId)}
+        instantScan={variantBarcodeScanActive || Boolean(unitBarcodeScanTargetId) || (showAddProductInline && !editingProductId)}
         onClose={() => {
           setIsAddProductBarcodeScannerOpen(false);
           setUnitBarcodeScanTargetId(null);
+          setVariantBarcodeScanActive(false);
         }}
         onAddToStock={(product, qtyToAdd, matchedUnit) => {
           const chosenUnit = matchedUnit || getDefaultSellingUnit(product);
@@ -23428,6 +24190,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           }
         }}
         onScanResult={(result) => {
+          if (variantBarcodeScanActive) {
+            setVarItemId(result.scannedCode);
+            setVariantBarcodeScanActive(false);
+            setIsAddProductBarcodeScannerOpen(false);
+            showToast(`Barcode ${result.scannedCode} added to variant.`);
+            return;
+          }
           if (unitBarcodeScanTargetId) {
             setSmallerSections((prev) =>
               prev.map((u) => (u.id === unitBarcodeScanTargetId ? { ...u, barcode: result.scannedCode } : u))
@@ -23973,74 +24742,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         );
       })()}
 
-      {/* Compulsory Google Drive Photo Gate Modal */}
-      {drivePhotoPromptReason &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-sm w-full p-5 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                    <Cloud className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                      Connect Google Drive First
-                    </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Required for {drivePhotoPromptReason} photos
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDrivePhotoPromptReason(null);
-                    setPendingPhotoTarget(null);
-                  }}
-                  className="p-1.5 rounded-full text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
 
-              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 leading-relaxed space-y-1.5">
-                <p>
-                  Briivu saves your inventory product, client/guest, agent, and staff photos directly to your personal{' '}
-                  <strong className="text-slate-900 dark:text-white">Google Drive</strong> (not Briivu Cloud Storage), while keeping your inventory details synced to the cloud.
-                </p>
-              </div>
-
-              <div className="flex gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDrivePhotoPromptReason(null);
-                    setPendingPhotoTarget(null);
-                  }}
-                  className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isConnectingDrive}
-                  onClick={handleConnectDriveFromPhotoPrompt}
-                  className="flex-[1.5] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-md transition active:scale-[0.98]"
-                >
-                  {isConnectingDrive ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Cloud className="w-4 h-4" />
-                  )}
-                  <span>{isConnectingDrive ? 'Connecting...' : 'Connect Google Drive'}</span>
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
 
       {/* Bottom Native Advanced Ad when inside inventory category tabs */}
       {currentCategory !== null && (

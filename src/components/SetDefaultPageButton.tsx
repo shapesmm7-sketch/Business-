@@ -32,6 +32,7 @@ export const isSameDefaultPage = (
     const curCat = current.inventoryCategory ?? null;
     const savCat = saved.inventoryCategory ?? null;
     if (curCat !== savCat) return false;
+    if (Boolean(current.isPosMode) !== Boolean(saved.isPosMode)) return false;
     if (curCat !== null) {
       return current.inventoryTab === saved.inventoryTab;
     }
@@ -40,6 +41,10 @@ export const isSameDefaultPage = (
 
   if (current.screen === 'qr-hosting') {
     return (current.qrCategory ?? null) === (saved.qrCategory ?? null);
+  }
+
+  if (current.screen === 'more-features') {
+    return (current.moreFeatureKey ?? null) === (saved.moreFeatureKey ?? null);
   }
 
   return true;

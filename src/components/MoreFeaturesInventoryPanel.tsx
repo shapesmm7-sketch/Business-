@@ -1,17 +1,20 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowLeftRight,
   Building2,
   Check,
   Edit3,
   Lock,
   MapPin,
+  Package,
   Plus,
   RotateCcw,
   Search,
   Sliders,
   Trash2,
   Truck,
+  Wallet,
   Warehouse,
   X,
 } from 'lucide-react';
@@ -21,12 +24,14 @@ import {
   BusinessStore,
   InventoryProduct,
   MoreFeatureKey,
+  PaymentMethod,
   ReturnedItemRecord,
   StockMovement,
   StockPurchase,
   StockTransferRecord,
   StockTransferStatus,
   Supplier,
+  SupplierPayment,
 } from '../types';
 import { StorageService } from '../services/storage';
 import { CloudflareService } from '../services/cloudflareService';
@@ -43,6 +48,7 @@ import {
 } from '../utils/unitConversion';
 import { PharmacyBatchExpirySection } from './PharmacyBatchExpirySection';
 import { PurchasesFeaturePanel } from './PurchasesFeaturePanel';
+import { PhoneInputField } from './PhoneInputField';
 
 interface MoreFeaturesInventoryPanelProps {
   feature: Extract<
@@ -100,6 +106,7 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
   const [thresholdDraft, setThresholdDraft] = useState('');
 
   // ==================== 3. BRANCHES STATE ====================
+  const [activeBranchId, setActiveBranchId] = useState<string>(() => StorageService.getActiveBranchId());
   const [showBranchForm, setShowBranchForm] = useState(false);
   const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
   const [brName, setBrName] = useState('');
@@ -109,6 +116,14 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
   const [brActive, setBrActive] = useState(true);
   const [brDefault, setBrDefault] = useState(false);
 
+  const handleSwitchBranch = (branchId: string, branchLabel: string) => {
+    StorageService.setActiveBranchId(branchId);
+    setActiveBranchId(branchId);
+    setManagingSupplier(null);
+    reloadAll();
+    showToast(`Switched to ${branchLabel}`);
+  };
+
   // ==================== 4. SUPPLIERS STATE ====================
   const [showSupplierForm, setShowSupplierForm] = useState(false);
   const [editingSupplierId, setEditingSupplierId] = useState<string | null>(null);
@@ -117,6 +132,12 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
   const [supEmail, setSupEmail] = useState('');
   const [supAddress, setSupAddress] = useState('');
   const [supNotes, setSupNotes] = useState('');
+  const [managingSupplier, setManagingSupplier] = useState<Supplier | null>(null);
+  const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>(() => StorageService.getSupplierPayments());
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState<PaymentMethod>('Cash');
+  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [payNotes, setPayNotes] = useState('');
 
   // ==================== 5. STORES STATE ====================
   const [showStoreForm, setShowStoreForm] = useState(false);
@@ -689,6 +710,42 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
     }
     return (
       <div className="space-y-4">
+        {/* Interactive Branch Switcher inside Branches Page */}
+        <div className="bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-2xl p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-[10px] font-black uppercase tracking-wider text-[#0E6A33] dark:text-emerald-300 block">
+                Active Workspace Branch
+              </span>
+              <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                {activeBranchId === 'main'
+                  ? 'Main Branch (HQ)'
+                  : branches.find((b) => b.id === activeBranchId)?.name || 'Main Branch (HQ)'}
+              </span>
+            </div>
+            <select
+              aria-label="Switch Active Branch"
+              value={activeBranchId}
+              onChange={(e) => {
+                const val = e.target.value;
+                const label = val === 'main' ? 'Main Branch (HQ)' : branches.find((b) => b.id === val)?.name || val;
+                handleSwitchBranch(val, label);
+              }}
+              className="px-3 py-2 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs font-extrabold text-[#0E6A33] dark:text-emerald-300 cursor-pointer"
+            >
+              <option value="main">📍 Main Branch (HQ)</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  📍 {b.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+            Switching branches shows only that branch&apos;s stock, sales, suppliers, and files. All branches share your single account cloud storage limit.
+          </p>
+        </div>
+
         <div className="flex items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Business Branches ({branches.length})</h3>
@@ -756,12 +813,11 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                 placeholder="City / Location"
                 className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
               />
-              <input
-                type="text"
+              <PhoneInputField
+                compact
                 value={brPhone}
-                onChange={(e) => setBrPhone(e.target.value)}
+                onChange={setBrPhone}
                 placeholder="Phone Number"
-                className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
               />
               <input
                 type="text"
@@ -829,6 +885,19 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {activeBranchId === b.id ? (
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-[#0E6A33] dark:text-emerald-300 text-[11px] font-black inline-flex items-center gap-1">
+                      <Check className="w-3 h-3" /> Active
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchBranch(b.id, b.name)}
+                      className="px-2.5 py-1 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] text-white text-[11px] font-extrabold cursor-pointer"
+                    >
+                      Switch
+                    </button>
+                  )}
                   {adminPerms.edit && (
                     <button
                       type="button"
@@ -867,6 +936,263 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
 
   // 4. SUPPLIERS
   if (feature === 'suppliers') {
+    if (managingSupplier) {
+      const supPurchases = purchases.filter((p) => p.supplierId === managingSupplier.id);
+      const allSales = StorageService.getInventorySales();
+      const supPays = supplierPayments.filter((p) => p.supplierId === managingSupplier.id);
+      const totalSuppliedValue = supPurchases.reduce((sum, p) => sum + Number(p.totalCost || 0), 0);
+      const totalPaidValue = supPays.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      const balanceOwed = Math.max(0, totalSuppliedValue - totalPaidValue);
+
+      // Products linked via supplierId OR appearing on supplier purchases
+      const purchaseProductIds = new Set<string>();
+      supPurchases.forEach((p) => {
+        if (p.productId) purchaseProductIds.add(p.productId);
+        (p.items || []).forEach((it) => {
+          if (it.productId) purchaseProductIds.add(it.productId);
+        });
+      });
+      const supProducts = products.filter(
+        (prod) => prod.supplierId === managingSupplier.id || purchaseProductIds.has(prod.id)
+      );
+
+      const handleRecordPayment = (e: React.FormEvent) => {
+        e.preventDefault();
+        const amt = parseFloat(payAmount);
+        if (!Number.isFinite(amt) || amt <= 0) {
+          showToast('Enter a valid payment amount greater than 0.');
+          return;
+        }
+        StorageService.saveSupplierPayment({
+          supplierId: managingSupplier.id,
+          supplierName: managingSupplier.name,
+          amount: amt,
+          paymentMethod: payMethod,
+          date: payDate || new Date().toISOString().slice(0, 10),
+          notes: payNotes.trim() || undefined,
+        });
+        setSupplierPayments(StorageService.getSupplierPayments());
+        setPayAmount('');
+        setPayNotes('');
+        reloadAll();
+        showToast(`Recorded ${formatCurrency(amt, currency)} payment to ${managingSupplier.name}`);
+      };
+
+      const handleDeletePayment = (paymentId: string) => {
+        StorageService.deleteSupplierPayment(paymentId);
+        setSupplierPayments(StorageService.getSupplierPayments());
+        reloadAll();
+        showToast('Supplier payment deleted');
+      };
+
+      return (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setManagingSupplier(null)}
+                className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                aria-label="Back to Suppliers"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white truncate">
+                  {managingSupplier.name}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {[managingSupplier.phone, managingSupplier.email, managingSupplier.address].filter(Boolean).join(' · ') || 'Supplier Account'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Financial Summary Cards */}
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Total Supplied</span>
+              <span className="text-sm font-black text-slate-900 dark:text-white truncate block mt-0.5">
+                {formatCurrency(totalSuppliedValue, currency)}
+              </span>
+            </div>
+            <div className="bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-2xl p-3">
+              <span className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300 block">Total Paid</span>
+              <span className="text-sm font-black text-[#0E6A33] dark:text-emerald-300 truncate block mt-0.5">
+                {formatCurrency(totalPaidValue, currency)}
+              </span>
+            </div>
+            <div className="bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-2xl p-3">
+              <span className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300 block">Balance Owed</span>
+              <span className="text-sm font-black text-amber-700 dark:text-amber-300 truncate block mt-0.5">
+                {formatCurrency(balanceOwed, currency)}
+              </span>
+            </div>
+          </div>
+
+          {/* Record Supplier Payment */}
+          {adminPerms.add && (
+            <form
+              onSubmit={handleRecordPayment}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                  <Wallet className="w-4 h-4 text-[#0E6A33]" />
+                  <span>Pay Supplier</span>
+                </h4>
+                {balanceOwed > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPayAmount(String(balanceOwed))}
+                    className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    Pay Full Balance ({formatCurrency(balanceOwed, currency)})
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  required
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  placeholder={`Amount (${currency}) *`}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                />
+                <select
+                  value={payMethod}
+                  onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                >
+                  <option value="Cash">Cash</option>
+                  <option value="Mobile Money">Mobile Money</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="Card">Card</option>
+                  <option value="Check">Check</option>
+                </select>
+                <input
+                  type="date"
+                  value={payDate}
+                  onChange={(e) => setPayDate(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                />
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={payNotes}
+                  onChange={(e) => setPayNotes(e.target.value)}
+                  placeholder="Reference / Invoice # / Notes (Optional)"
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold shrink-0 cursor-pointer"
+                >
+                  Save Payment
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Supplier Products Sold & Remaining */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+            <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+              <Package className="w-4 h-4 text-sky-600" />
+              <span>Supplier Products — Sold &amp; Remaining ({supProducts.length})</span>
+            </h4>
+            {supProducts.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No inventory products linked to this supplier yet. Select this supplier when adding or restocking products.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {supProducts.map((prod) => {
+                  const hasVariants = Array.isArray(prod.variants) && prod.variants.length > 0;
+                  const remainingQty = hasVariants
+                    ? prod.variants!.reduce((sum, v) => sum + Number(v.quantity || 0), 0)
+                    : Number(prod.quantity || 0);
+                  const prodSales = allSales.filter((sale) => sale.productId === prod.id);
+                  const soldQty = prodSales.reduce((sum, sale) => sum + Number(sale.quantity || 0), 0);
+                  const soldRevenue = prodSales.reduce((sum, sale) => sum + Number(sale.totalPrice || 0), 0);
+                  return (
+                    <div
+                      key={prod.id}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                          {prod.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Sold Revenue: <strong className="text-[#0E6A33] dark:text-emerald-400">{formatCurrency(soldRevenue, currency)}</strong>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px] shrink-0">
+                        <span className="px-2 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-bold">
+                          Sold: {roundStockQty(soldQty)} {getProductBaseUnit(prod)}
+                        </span>
+                        <span
+                          className={`px-2 py-1 rounded-lg font-bold ${
+                            remainingQty <= 0
+                              ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600'
+                              : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          Left: {roundStockQty(remainingQty)} {getProductBaseUnit(prod)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Payment History */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5">
+            <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-100">
+              Payment History ({supPays.length})
+            </h4>
+            {supPays.length === 0 ? (
+              <p className="text-xs text-slate-500">No payments recorded for this supplier yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {supPays.map((pay) => (
+                  <div
+                    key={pay.id}
+                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                        {formatCurrency(pay.amount, currency)} · <span className="text-[#0E6A33] dark:text-emerald-400">{pay.paymentMethod || 'Cash'}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {pay.date}{pay.notes ? ` · ${pay.notes}` : ''}
+                      </div>
+                    </div>
+                    {adminPerms.delete && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePayment(pay.id)}
+                        className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
+                        title="Delete payment"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     const filtered = suppliers.filter((s) => {
       const q = search.trim().toLowerCase();
       if (!q) return true;
@@ -926,12 +1252,11 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                 className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
                 required
               />
-              <input
-                type="text"
+              <PhoneInputField
+                compact
                 value={supPhone}
-                onChange={(e) => setSupPhone(e.target.value)}
+                onChange={setSupPhone}
                 placeholder="Phone Number"
-                className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
               />
               <input
                 type="email"
@@ -986,24 +1311,44 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
             {filtered.map((s) => {
               const supPurchases = purchases.filter((p) => p.supplierId === s.id);
               const totalSpent = supPurchases.reduce((sum, p) => sum + Number(p.totalCost || 0), 0);
+              const totalPaid = supplierPayments
+                .filter((p) => p.supplierId === s.id)
+                .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+              const balanceOwed = Math.max(0, totalSpent - totalPaid);
               return (
                 <div
                   key={s.id}
                   className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex items-start justify-between gap-3"
                 >
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2">
-                      <Truck className="w-4 h-4 text-[#0E6A33]" />
-                      <span className="text-sm font-extrabold text-slate-900 dark:text-white">{s.name}</span>
+                      <Truck className="w-4 h-4 text-[#0E6A33] shrink-0" />
+                      <span className="text-sm font-extrabold text-slate-900 dark:text-white truncate">{s.name}</span>
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400">
                       {[s.phone, s.email, s.address].filter(Boolean).join(' · ') || 'No contact info'}
                     </div>
-                    <div className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-400">
-                      {supPurchases.length} purchases · {formatCurrency(totalSpent, currency)}
+                    <div className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-400 flex flex-wrap gap-x-2">
+                      <span>{supPurchases.length} purchases · {formatCurrency(totalSpent, currency)}</span>
+                      {balanceOwed > 0 && (
+                        <span className="text-amber-600 dark:text-amber-400">
+                          · Bal: {formatCurrency(balanceOwed, currency)}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      id={`btn-manage-supplier-${s.id}`}
+                      onClick={() => {
+                        setSupplierPayments(StorageService.getSupplierPayments());
+                        setManagingSupplier(s);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      Manage
+                    </button>
                     {adminPerms.edit && (
                       <button
                         type="button"

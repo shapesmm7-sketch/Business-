@@ -1315,6 +1315,14 @@ export const BrivuAuthService = {
     const sessionToken = session?.sessionToken;
     lastSessionCheckAt = 0;
 
+    // Flush any pending cloud sync BEFORE wiping session credentials so newly saved More Features / stock / receipts are saved to cloud
+    if (!options?.skipRemote && options?.reason !== 'expired' && sessionToken && CloudflareService.shouldAutoSyncData()) {
+      await Promise.race([
+        CloudflareService.syncAllToCloudflare(undefined, { immediate: true }).catch(() => null),
+        new Promise<void>((resolve) => setTimeout(resolve, 3500)),
+      ]);
+    }
+
     // Clear local session and update UI immediately so sign-out feels instant
     StorageService.clearAuthUser();
 

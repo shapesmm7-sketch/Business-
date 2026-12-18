@@ -45,6 +45,7 @@ import {
 } from '../types';
 import { StorageService } from '../services/storage';
 import { formatCurrency } from '../utils/currencies';
+import { PhoneInputField } from './PhoneInputField';
 import {
   MULTI_UNIT_PRESETS,
   formatInventoryStockLabel,
@@ -2269,12 +2270,11 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
                     placeholder="Supplier / Company Name *"
                     className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
                   />
-                  <input
-                    type="tel"
+                  <PhoneInputField
+                    compact
                     value={newSupPhone}
-                    onChange={(e) => setNewSupPhone(e.target.value)}
+                    onChange={setNewSupPhone}
                     placeholder="Phone Number"
-                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
                   />
                   <input
                     type="email"

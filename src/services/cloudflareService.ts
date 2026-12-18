@@ -205,9 +205,20 @@ function stripProductPhotosForCloudSync(items: any[] = []): any[] {
     if (!item || typeof item !== 'object') return item;
     const { imageBackupData, photo, photoUrl, ...rest } = item as any;
     const cleanImg = stripInlineInventoryPhoto(rest.image || photoUrl || photo);
+    const cleanVariants = Array.isArray(rest.variants)
+      ? rest.variants.map((v: any) => {
+          if (!v || typeof v !== 'object') return v;
+          const cleanVImg = stripInlineInventoryPhoto(v.image);
+          return {
+            ...v,
+            ...(cleanVImg ? { image: cleanVImg } : { image: undefined }),
+          };
+        })
+      : rest.variants;
     return {
       ...rest,
       ...(cleanImg ? { image: cleanImg } : { image: undefined }),
+      ...(cleanVariants !== undefined ? { variants: cleanVariants } : {}),
     };
   });
 }
@@ -251,6 +262,7 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
     inventoryExpenses: syncInventoryDetails ? (data.inventoryExpenses || []) : [],
     inventoryDebts: syncInventoryDetails ? (data.inventoryDebts || []) : [],
     suppliers: syncInventoryDetails ? (data.suppliers || []) : [],
+    supplierPayments: syncInventoryDetails ? ((data as any).supplierPayments || []) : [],
     stockPurchases: syncInventoryDetails ? (data.stockPurchases || []) : [],
     stockMovements: syncInventoryDetails ? (data.stockMovements || []) : [],
     shoppingListItems: syncInventoryDetails ? (data.shoppingListItems || []) : [],
@@ -1293,6 +1305,7 @@ export const CloudflareService = {
         inventoryExpenses: syncInventoryDetails ? rawBackupData.inventoryExpenses : (undefined as any),
         inventoryDebts: syncInventoryDetails ? rawBackupData.inventoryDebts : (undefined as any),
         suppliers: syncInventoryDetails ? rawBackupData.suppliers : undefined,
+        supplierPayments: syncInventoryDetails ? (rawBackupData as any).supplierPayments : undefined,
         stockPurchases: syncInventoryDetails ? rawBackupData.stockPurchases : undefined,
         stockMovements: syncInventoryDetails ? rawBackupData.stockMovements : undefined,
         shoppingListItems: syncInventoryDetails ? rawBackupData.shoppingListItems : (undefined as any),

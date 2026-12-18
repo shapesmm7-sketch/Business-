@@ -38,6 +38,7 @@ import { StorageService } from '../services/storage';
 import { saveFile } from '../services/fileSaver';
 import { formatCurrency, SUPPORTED_CURRENCIES } from '../utils/currencies';
 import { roundCurrency } from '../utils/unitConversion';
+import { PhoneInputField } from './PhoneInputField';
 
 interface MoreFeaturesFinancePanelProps {
   feature: Extract<
@@ -817,12 +818,11 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                 className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
                 required
               />
-              <input
-                type="text"
+              <PhoneInputField
+                compact
                 value={leadPhone}
-                onChange={(e) => setLeadPhone(e.target.value)}
+                onChange={setLeadPhone}
                 placeholder="Phone Number *"
-                className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
                 required
               />
               <input

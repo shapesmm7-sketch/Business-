@@ -1,4 +1,4 @@
-import { BatchAllocation, InventoryProduct, ProductUnitConfig, SalePriceTier, StockDisplayMode } from '../types';
+import { BatchAllocation, InventoryProduct, InventoryProductVariant, ProductUnitConfig, SalePriceTier, StockDisplayMode } from '../types';
 
 export interface MultiUnitPreset {
   id: string;
@@ -489,9 +489,27 @@ export function formatInventoryStockLabel(
 export function findProductAndUnitByBarcode(
   products: InventoryProduct[],
   scannedCode: string
-): { product: InventoryProduct; matchedUnit: ProductUnitConfig } | null {
+): { product: InventoryProduct; matchedUnit: ProductUnitConfig; matchedVariant?: InventoryProductVariant } | null {
   const clean = (scannedCode || '').trim().toLowerCase();
   if (!clean) return null;
+
+  // 0. Variant-level barcode or SKU match
+  for (const prod of products) {
+    if (Array.isArray(prod.variants) && prod.variants.length > 0) {
+      for (const variant of prod.variants) {
+        if (
+          (variant.barcode && variant.barcode.trim().toLowerCase() === clean) ||
+          (variant.itemId && variant.itemId.trim().toLowerCase() === clean)
+        ) {
+          return {
+            product: prod,
+            matchedUnit: getDefaultSellingUnit(prod),
+            matchedVariant: variant,
+          };
+        }
+      }
+    }
+  }
 
   // 1. Exact unit-level barcode match first (e.g., Carton vs Packet vs Strip vs Tablet)
   for (const prod of products) {

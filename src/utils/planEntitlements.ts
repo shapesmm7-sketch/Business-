@@ -69,7 +69,7 @@ export const PLAN_ENTITLEMENTS: Record<EffectivePlanTier, PlanEntitlements> = {
     canUseEvents: false,
     canUseHotelOrders: false,
     canUseCustomerOrders: false,
-    autoCloudSync: false,
+    autoCloudSync: true,
     autoInventoryCloudSync: true,
     canUseGoogleDrive: true,
     removeAds: true,

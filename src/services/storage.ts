@@ -8,6 +8,7 @@ import {
   ReceiptTemplateId,
   ReceiptItem,
   InventoryProduct,
+  InventoryProductVariant,
   InventorySale,
   InventoryExpense,
   InventoryDebt,
@@ -44,6 +45,7 @@ import {
   BusinessTypeId,
   SectorRecord,
   Supplier,
+  SupplierPayment,
   StockPurchase,
   StockPurchaseItem,
   StockPurchaseStoreSplit,
@@ -159,6 +161,7 @@ const STORAGE_KEYS = {
   PRODUCT_CATEGORIES: 'quickreceipt_product_categories_v1',
   CUSTOMERS: 'quickreceipt_customers_v1',
   CUSTOMER_PAYMENTS: 'brivu_customer_payments_v1',
+  SUPPLIER_PAYMENTS: 'brivu_supplier_payments_v1',
   AGENTS: 'quickreceipt_agents_v1',
   AGENT_LEDGER: 'quickreceipt_agent_ledger_v1',
   WORKERS: 'quickreceipt_workers_v1',
@@ -381,6 +384,7 @@ const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.INVENTORY_EXPENSES,
   STORAGE_KEYS.INVENTORY_DEBTS,
   STORAGE_KEYS.SUPPLIERS,
+  STORAGE_KEYS.SUPPLIER_PAYMENTS,
   STORAGE_KEYS.STOCK_PURCHASES,
   STORAGE_KEYS.STOCK_MOVEMENTS,
   STORAGE_KEYS.SHOPPING_LIST,
@@ -408,6 +412,8 @@ const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.ORDERS,
   STORAGE_KEYS.DELETED_ORDERS,
   STORAGE_KEYS.DELETED_PRODUCTS,
+  STORAGE_KEYS.BRANCHES,
+  STORAGE_KEYS.DEPARTMENTS,
   STORAGE_KEYS.MENU_CATEGORIES,
   STORAGE_KEYS.DELETED_MENU_CATEGORIES,
   STORAGE_KEYS.MENU_ITEMS,
@@ -427,7 +433,9 @@ const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.MONEY_TRANSACTIONS,
   STORAGE_KEYS.FINANCIAL_YEARS,
   STORAGE_KEYS.ADMIN_ROLES,
+  STORAGE_KEYS.DELETED_ADMIN_ROLES,
   STORAGE_KEYS.ADMIN_MEMBERS,
+  STORAGE_KEYS.DELETED_ADMIN_MEMBERS,
   STORAGE_KEYS.ACTIVITY_LOGS,
 ]);
 
@@ -947,7 +955,7 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.DELETED_RECEIPTS, filtered);
   },
 
-  getReceipts(): Receipt[] {
+  _getRawReceipts(): Receipt[] {
     const data = localStorage.getItem(STORAGE_KEYS.RECEIPTS);
     const deletedList = this.getDeletedReceiptIds();
     const deletedSet = new Set(deletedList.map((s) => String(s).trim().toLowerCase()));
@@ -1030,8 +1038,12 @@ export const StorageService = {
     }
   },
 
+  getReceipts(): Receipt[] {
+    return this.filterByBranch(this._getRawReceipts());
+  },
+
   getReceiptById(id: string): Receipt | undefined {
-    const receipts = this.getReceipts();
+    const receipts = this._getRawReceipts();
     return receipts.find((r) => r.id === id);
   },
 
@@ -1043,18 +1055,24 @@ export const StorageService = {
     const allowGlobalNeg = Boolean(settings.allowNegativeInventory);
     const warnDays = settings.expiryWarningDays ?? 90;
     const critDays = settings.expiryCriticalDays ?? 30;
-    const products = this.getInventoryProducts();
+    const products = this._getRawInventoryProducts();
     const existingReceipt = this.getReceiptById(receipt.id);
 
     const prevMap = new Map<string, number>();
+    const prevVariantMap = new Map<string, number>();
     if (existingReceipt && Array.isArray(existingReceipt.appliedStockDeductions)) {
       for (const prev of existingReceipt.appliedStockDeductions) {
         if (!prev?.productId) continue;
         prevMap.set(prev.productId, roundStockQty((prevMap.get(prev.productId) || 0) + (prev.baseUnitsDeducted || 0)));
+        if (prev.variantId) {
+          const vk = `${prev.productId}::${prev.variantId}`;
+          prevVariantMap.set(vk, roundStockQty((prevVariantMap.get(vk) || 0) + (prev.baseUnitsDeducted || 0)));
+        }
       }
     }
 
     const nextMap = new Map<string, number>();
+    const nextVariantMap = new Map<string, number>();
     for (const item of receipt.items || []) {
       if (!item.inventoryProductId) continue;
       const conv = item.conversionToBase && item.conversionToBase > 0 ? item.conversionToBase : 1;
@@ -1063,6 +1081,10 @@ export const StorageService = {
         : toBaseUnits(Number(item.quantity) || 0, conv);
       if (baseQty > 0) {
         nextMap.set(item.inventoryProductId, roundStockQty((nextMap.get(item.inventoryProductId) || 0) + baseQty));
+        if (item.variantId) {
+          const vk = `${item.inventoryProductId}::${item.variantId}`;
+          nextVariantMap.set(vk, roundStockQty((nextVariantMap.get(vk) || 0) + baseQty));
+        }
       }
     }
 
@@ -1098,6 +1120,21 @@ export const StorageService = {
       }
     }
 
+    for (const [vk, neededVar] of nextVariantMap.entries()) {
+      const [productId, variantId] = vk.split('::');
+      const product = products.find((p) => p.id === productId);
+      const variant = product?.variants?.find((v) => v.id === variantId);
+      if (!product || !variant) continue;
+      const netVarAdditional = roundStockQty(neededVar - (prevVariantMap.get(vk) || 0));
+      if (netVarAdditional <= 0) continue;
+      const allowNeg = allowGlobalNeg || Boolean(product.allowNegativeStock) || Boolean(variant.allowNegativeStock);
+      const varAvail = roundStockQty(variant.quantity || 0);
+      if (!allowNeg && roundStockQty(varAvail - netVarAdditional) < -1e-6) {
+        const unitLbl = variant.unit || getProductBaseUnit(product);
+        errors.push(`"${product.name} (${variant.name})": only ${varAvail} ${unitLbl} in stock (cannot deduct ${netVarAdditional} ${unitLbl}).`);
+      }
+    }
+
     return { ok: errors.length === 0, errors };
   },
 
@@ -1105,15 +1142,16 @@ export const StorageService = {
     // Unmark from deleted list if user explicitly created/saved this receipt
     this.unmarkDeletedReceipt(receipt.id, receipt.receiptNumber);
 
-    const receipts = this.getReceipts();
+    const receipts = this._getRawReceipts();
     const existingIndex = receipts.findIndex((r) => r.id === receipt.id);
     const existingReceipt = existingIndex >= 0 ? receipts[existingIndex] : undefined;
     const isNew = existingIndex < 0;
 
     // Idempotent stock sync for receipts and invoices (quotations never deduct stock; orders already deduct once)
-    let receiptToSave: Receipt = receipt;
+    let receiptToSave: Receipt = this.stampActiveBranch(receipt);
     if (receipt.documentType !== 'quotation' && !options?.skipStockDeduction) {
       const prevMap = new Map<string, { productName: string; baseUnitsDeducted: number; batchAllocations: BatchAllocation[] }>();
+      const prevVariantMap = new Map<string, number>();
       if (existingReceipt && Array.isArray(existingReceipt.appliedStockDeductions)) {
         for (const prev of existingReceipt.appliedStockDeductions) {
           if (!prev?.productId) continue;
@@ -1127,11 +1165,16 @@ export const StorageService = {
             cur.batchAllocations.push(...prev.batchAllocations);
           }
           prevMap.set(prev.productId, cur);
+          if (prev.variantId) {
+            const vk = `${prev.productId}::${prev.variantId}`;
+            prevVariantMap.set(vk, roundStockQty((prevVariantMap.get(vk) || 0) + (prev.baseUnitsDeducted || 0)));
+          }
         }
       }
 
       const nextDeductions: NonNullable<Receipt['appliedStockDeductions']> = [];
       const nextMap = new Map<string, { productName: string; unitName?: string; unitQty: number; baseUnits: number }>();
+      const nextVariantMap = new Map<string, number>();
       for (const item of receipt.items || []) {
         if (!item.inventoryProductId) continue;
         const conv = item.conversionToBase && item.conversionToBase > 0 ? item.conversionToBase : 1;
@@ -1143,6 +1186,7 @@ export const StorageService = {
         nextDeductions.push({
           productId: item.inventoryProductId,
           productName: item.name,
+          ...(item.variantId ? { variantId: item.variantId, variantName: item.variantName } : {}),
           unitName: item.unitName,
           unitQuantity: qty,
           baseUnitsDeducted: baseUnits,
@@ -1156,13 +1200,17 @@ export const StorageService = {
         agg.unitQty = roundStockQty(agg.unitQty + qty);
         agg.baseUnits = roundStockQty(agg.baseUnits + baseUnits);
         nextMap.set(item.inventoryProductId, agg);
+        if (item.variantId) {
+          const vk = `${item.inventoryProductId}::${item.variantId}`;
+          nextVariantMap.set(vk, roundStockQty((nextVariantMap.get(vk) || 0) + baseUnits));
+        }
       }
 
       const allAffectedIds = new Set<string>([...prevMap.keys(), ...nextMap.keys()]);
       const productAllocMap = new Map<string, BatchAllocation[]>();
       const lowStockMonitorCandidates: InventoryProduct[] = [];
       if (allAffectedIds.size > 0) {
-        const products = this.getInventoryProducts();
+        const products = this._getRawInventoryProducts();
         const settings = this.getSettings();
         const warnDays = settings.expiryWarningDays ?? 90;
         const critDays = settings.expiryCriticalDays ?? 30;
@@ -1176,12 +1224,33 @@ export const StorageService = {
           const nextEntry = nextMap.get(productId);
           const nextAmt = nextEntry?.baseUnits || 0;
           const netDeduction = roundStockQty(nextAmt - prevAmt);
-          if (Math.abs(netDeduction) < 1e-6) {
-            if (prevAllocs.length > 0) productAllocMap.set(productId, prevAllocs);
-            continue;
-          }
           const prod = products.find((p) => p.id === productId);
           if (!prod) continue;
+
+          // Sync any variant-specific stock deltas first
+          let variantsChanged = false;
+          if (Array.isArray(prod.variants) && prod.variants.length > 0) {
+            const allowNegProd = Boolean(settings.allowNegativeInventory || prod.allowNegativeStock);
+            for (const v of prod.variants) {
+              const vk = `${productId}::${v.id}`;
+              const netVar = roundStockQty((nextVariantMap.get(vk) || 0) - (prevVariantMap.get(vk) || 0));
+              if (Math.abs(netVar) >= 1e-6) {
+                const rawVarAfter = roundStockQty((v.quantity || 0) - netVar);
+                v.quantity = (allowNegProd || v.allowNegativeStock) ? rawVarAfter : Math.max(0, rawVarAfter);
+                v.updatedAt = nowIso;
+                variantsChanged = true;
+              }
+            }
+          }
+
+          if (Math.abs(netDeduction) < 1e-6) {
+            if (prevAllocs.length > 0) productAllocMap.set(productId, prevAllocs);
+            if (variantsChanged && Array.isArray(prod.variants)) {
+              prod.quantity = roundStockQty(prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0));
+              prod.updatedAt = nowIso;
+            }
+            continue;
+          }
           const stockBefore = roundStockQty(prod.quantity || 0);
           const allowNeg = Boolean(settings.allowNegativeInventory || prod.allowNegativeStock);
           const hasBatches = Array.isArray(prod.batches) && prod.batches.length > 0;
@@ -1236,6 +1305,8 @@ export const StorageService = {
                 updatedAllocs.filter((a) => (a.quantityBase || 0) > 1e-6)
               );
             }
+          } else if (variantsChanged && Array.isArray(prod.variants) && prod.variants.length > 0) {
+            stockAfter = roundStockQty(prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0));
           } else {
             const rawAfter = roundStockQty(stockBefore - netDeduction);
             stockAfter = allowNeg ? rawAfter : Math.max(0, rawAfter);
@@ -1287,7 +1358,7 @@ export const StorageService = {
       });
 
       receiptToSave = {
-        ...receipt,
+        ...receiptToSave,
         appliedStockDeductions: finalDeductions.length > 0 ? finalDeductions : undefined,
       };
     }
@@ -1405,31 +1476,43 @@ export const StorageService = {
   },
 
   deleteReceipt(id: string): boolean {
-    const receipts = this.getReceipts();
+    const receipts = this._getRawReceipts();
     const target = receipts.find((r) => r.id === id);
     const receiptNumber = target?.receiptNumber;
     const customerName = target?.customerName;
 
     // Restore any stock deducted by this receipt/invoice
     if (target && target.documentType !== 'quotation' && Array.isArray(target.appliedStockDeductions) && target.appliedStockDeductions.length > 0) {
-      const products = this.getInventoryProducts();
+      const products = this._getRawInventoryProducts();
       let restoredAny = false;
       const nowIso = new Date().toISOString();
-      const grouped = new Map<string, { baseToRestore: number; batchAllocations: BatchAllocation[] }>();
+      const grouped = new Map<string, { baseToRestore: number; batchAllocations: BatchAllocation[]; variantRestores: Map<string, number> }>();
       for (const ded of target.appliedStockDeductions) {
         if (!ded?.productId || !(ded.baseUnitsDeducted > 0)) continue;
-        const cur = grouped.get(ded.productId) || { baseToRestore: 0, batchAllocations: [] };
+        const cur = grouped.get(ded.productId) || { baseToRestore: 0, batchAllocations: [], variantRestores: new Map<string, number>() };
         cur.baseToRestore = roundStockQty(cur.baseToRestore + ded.baseUnitsDeducted);
+        if (ded.variantId) {
+          cur.variantRestores.set(ded.variantId, roundStockQty((cur.variantRestores.get(ded.variantId) || 0) + ded.baseUnitsDeducted));
+        }
         if (Array.isArray(ded.batchAllocations)) {
           cur.batchAllocations.push(...ded.batchAllocations);
         }
         grouped.set(ded.productId, cur);
       }
-      for (const [productId, { baseToRestore, batchAllocations }] of grouped.entries()) {
+      for (const [productId, { baseToRestore, batchAllocations, variantRestores }] of grouped.entries()) {
         const prod = products.find((p) => p.id === productId);
         if (!prod) continue;
         const stockBefore = roundStockQty(prod.quantity || 0);
         let stockAfter = roundStockQty(stockBefore + baseToRestore);
+        if (variantRestores.size > 0 && Array.isArray(prod.variants) && prod.variants.length > 0) {
+          for (const v of prod.variants) {
+            const varAdd = variantRestores.get(v.id);
+            if (varAdd && varAdd > 0) {
+              v.quantity = roundStockQty((v.quantity || 0) + varAdd);
+              v.updatedAt = nowIso;
+            }
+          }
+        }
         if (Array.isArray(prod.batches) && prod.batches.length > 0) {
           const batchMap = new Map<string, StockBatch>(prod.batches.map((b) => [b.id, b]));
           let restoredToBatches = 0;
@@ -1448,6 +1531,8 @@ export const StorageService = {
             targetBatch.updatedAt = nowIso;
           }
           stockAfter = roundStockQty(prod.batches.reduce((s, b) => s + Number(b.remainingQuantityBase || 0), 0));
+        } else if (variantRestores.size > 0 && Array.isArray(prod.variants) && prod.variants.length > 0) {
+          stockAfter = roundStockQty(prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0));
         }
         prod.quantity = stockAfter;
         prod.updatedAt = nowIso;
@@ -1511,7 +1596,7 @@ export const StorageService = {
    */
   generateReceiptNumber(): string {
     const settings = this.getSettings();
-    const receipts = this.getReceipts();
+    const receipts = this._getRawReceipts();
     const existingNumbers = new Set(receipts.map((r) => r.receiptNumber.trim()));
 
     let currentNum = settings.nextReceiptNumber;
@@ -1541,7 +1626,7 @@ export const StorageService = {
    */
   generateInvoiceNumber(): string {
     const settings = this.getSettings();
-    const receipts = this.getReceipts();
+    const receipts = this._getRawReceipts();
     const existingNumbers = new Set(receipts.map((r) => r.receiptNumber.trim()));
 
     let currentNum = settings.nextInvoiceNumber || 1;
@@ -1571,7 +1656,7 @@ export const StorageService = {
    */
   generateQuotationNumber(): string {
     const settings = this.getSettings();
-    const receipts = this.getReceipts();
+    const receipts = this._getRawReceipts();
     const existingNumbers = new Set(receipts.map((r) => r.receiptNumber.trim()));
 
     const qtnCount = receipts.filter((r) => r.documentType === 'quotation').length;
@@ -1701,25 +1786,26 @@ export const StorageService = {
       brivuUserId: this.getBrivuUserId(),
       profile: this.getProfile(),
       settings: this.getSettings(),
-      receipts: this.getReceipts(),
+      receipts: this._getRawReceipts(),
       deletedReceiptIds: this.getDeletedReceiptIds(),
-      inventoryProducts: this.getInventoryProducts(),
+      inventoryProducts: this._getRawInventoryProducts(),
       deletedProductIds: this.getDeletedProductIds(),
-      inventorySales: this.getInventorySales(),
-      inventoryExpenses: this.getInventoryExpenses(),
-      inventoryDebts: this.getInventoryDebts(),
-      suppliers: this.getSuppliers(),
-      stockPurchases: this.getStockPurchases(),
-      stockMovements: this.getStockMovements(),
-      shoppingListItems: this.getShoppingListItems(),
-      shoppingCategories: this.getShoppingCategories(),
-      shoppingFolders: this.getShoppingFolders(),
-      productCategories: this.getProductCategories(),
-      customers: this.getCustomers(),
-      customerPayments: this.getCustomerPayments(),
-      agents: this.getAgents(),
-      agentLedger: this.getAgentLedger(),
-      workers: this.getWorkers(),
+      inventorySales: readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []),
+      inventoryExpenses: readFromStorage<InventoryExpense[]>(STORAGE_KEYS.INVENTORY_EXPENSES, []),
+      inventoryDebts: readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []),
+      suppliers: readFromStorage<Supplier[]>(STORAGE_KEYS.SUPPLIERS, []),
+      supplierPayments: readFromStorage<SupplierPayment[]>(STORAGE_KEYS.SUPPLIER_PAYMENTS, []),
+      stockPurchases: readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []),
+      stockMovements: readFromStorage<StockMovement[]>(STORAGE_KEYS.STOCK_MOVEMENTS, []),
+      shoppingListItems: readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []),
+      shoppingCategories: readFromStorage<ShoppingCategory[]>(STORAGE_KEYS.SHOPPING_CATEGORIES, []),
+      shoppingFolders: readFromStorage<ShoppingFolder[]>(STORAGE_KEYS.SHOPPING_FOLDERS, []),
+      productCategories: readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []),
+      customers: readFromStorage<Customer[]>(STORAGE_KEYS.CUSTOMERS, []),
+      customerPayments: readFromStorage<CustomerPaymentRecord[]>(STORAGE_KEYS.CUSTOMER_PAYMENTS, []),
+      agents: readFromStorage<BusinessAgent[]>(STORAGE_KEYS.AGENTS, []),
+      agentLedger: readFromStorage<AgentLedgerRecord[]>(STORAGE_KEYS.AGENT_LEDGER, []),
+      workers: readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []),
       staffAttendance: this.getStaffAttendance(),
       staffLosses: this.getStaffLosses(),
       staffSales: this.getStaffSales(),
@@ -1740,7 +1826,7 @@ export const StorageService = {
       guestAmenities: this.getGuestAmenities(),
       guestAmenityCatalog: this.getGuestAmenityCatalog(),
       guestRequests: this.getGuestRequests(),
-      orders: this.getOrders(),
+      orders: this._getRawOrders(),
       deletedOrderIds: this.getDeletedOrderIds(),
       branches: this.getBranches(),
       departments: this.getDepartments(),
@@ -1748,27 +1834,27 @@ export const StorageService = {
       deletedMenuCategoryIds: this.getDeletedMenuCategoryIds(),
       menuItems: this.getMenuItems(),
       deletedMenuItemIds: this.getDeletedMenuItemIds(),
-      businessRooms: this.getBusinessRooms(),
+      businessRooms: this._getRawBusinessRooms(),
       orderNotifications: this.getOrderNotifications(),
-      hotelFacilities: this.getHotelFacilities(),
+      hotelFacilities: this._getRawHotelFacilities(),
       deletedFacilityIds: this.getDeletedFacilityIds(),
-      facilityUsages: this.getFacilityUsages(),
+      facilityUsages: this._getRawFacilityUsages(),
       deletedFacilityUsageIds: this.getDeletedFacilityUsageIds(),
-      businessStores: this.getStores(),
-      stockTransfers: this.getStockTransfers(),
-      returnedItems: this.getReturnedItems(),
-      cashRegisterSessions: this.getCashRegisterSessions(),
-      posDrafts: this.getPosDrafts(),
-      salesLeads: this.getSalesLeads(),
-      moneyTransactions: this.getMoneyTransactions(),
-      financialYears: this.getFinancialYears(),
+      businessStores: readFromStorage<BusinessStore[]>(STORAGE_KEYS.BUSINESS_STORES, []),
+      stockTransfers: readFromStorage<StockTransferRecord[]>(STORAGE_KEYS.STOCK_TRANSFERS, []),
+      returnedItems: readFromStorage<ReturnedItemRecord[]>(STORAGE_KEYS.RETURNED_ITEMS, []),
+      cashRegisterSessions: readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []),
+      posDrafts: readFromStorage<PosDraftOrder[]>(STORAGE_KEYS.POS_DRAFTS, []),
+      salesLeads: readFromStorage<SalesLead[]>(STORAGE_KEYS.SALES_LEADS, []),
+      moneyTransactions: readFromStorage<MoneyTransaction[]>(STORAGE_KEYS.MONEY_TRANSACTIONS, []),
+      financialYears: readFromStorage<FinancialYearConfig[]>(STORAGE_KEYS.FINANCIAL_YEARS, []),
       adminRoles: this.getAdminRoles(),
       adminMembers: this.getAdminMembers().map((m: any) => {
         if (!m || typeof m !== 'object') return m;
         const { pin: _p, password: _pw, pinHash: _ph, passwordHash: _pwh, ...safe } = m;
         return safe;
       }),
-      activityLogs: this.getActivityLogs(),
+      activityLogs: readFromStorage<ActivityLogEntry[]>(STORAGE_KEYS.ACTIVITY_LOGS, []),
     };
   },
 
@@ -1833,8 +1919,19 @@ export const StorageService = {
       (Array.isArray(backupData.inventoryExpenses) && backupData.inventoryExpenses.length > 0) ||
       (Array.isArray(backupData.inventoryDebts) && backupData.inventoryDebts.length > 0) ||
       (Array.isArray(backupData.suppliers) && backupData.suppliers.length > 0) ||
+      (Array.isArray(backupData.supplierPayments) && backupData.supplierPayments.length > 0) ||
       (Array.isArray(backupData.stockPurchases) && backupData.stockPurchases.length > 0) ||
       (Array.isArray(backupData.stockMovements) && backupData.stockMovements.length > 0) ||
+      (Array.isArray(backupData.businessStores) && backupData.businessStores.length > 0) ||
+      (Array.isArray(backupData.stockTransfers) && backupData.stockTransfers.length > 0) ||
+      (Array.isArray(backupData.returnedItems) && backupData.returnedItems.length > 0) ||
+      (Array.isArray(backupData.cashRegisterSessions) && backupData.cashRegisterSessions.length > 0) ||
+      (Array.isArray(backupData.posDrafts) && backupData.posDrafts.length > 0) ||
+      (Array.isArray(backupData.salesLeads) && backupData.salesLeads.length > 0) ||
+      (Array.isArray(backupData.moneyTransactions) && backupData.moneyTransactions.length > 0) ||
+      (Array.isArray(backupData.financialYears) && backupData.financialYears.length > 0) ||
+      (Array.isArray(backupData.activityLogs) && backupData.activityLogs.length > 0) ||
+      (Array.isArray(backupData.adminMembers) && backupData.adminMembers.length > 0) ||
       (Array.isArray(backupData.productCategories) && backupData.productCategories.length > 0) ||
       (Array.isArray(backupData.shoppingCategories) && backupData.shoppingCategories.length > 0) ||
       (Array.isArray(backupData.shoppingFolders) && backupData.shoppingFolders.length > 0) ||
@@ -2072,6 +2169,12 @@ export const StorageService = {
               ? (existing?.itemId ?? rest.itemId ?? rest.barcode ?? rest.sku)
               : (rest.itemId ?? rest.barcode ?? rest.sku ?? existing?.itemId)) ?? ''
           );
+          const normalizedVariants = Array.isArray(rest.variants)
+            ? rest.variants.map((v: any) => ({
+                ...v,
+                image: pickBestImage(v?.image, v?.imageBackupData) || undefined,
+              }))
+            : existing?.variants;
           if (preferExisting && existing) {
             return {
               ...rest,
@@ -2085,6 +2188,7 @@ export const StorageService = {
               sellingPrice: Number(existing.sellingPrice ?? rest.sellingPrice ?? rest.price ?? 0),
               unit: existing.unit || rest.unit || 'Pcs',
               image: resolvedImage,
+              variants: existing.variants?.length ? existing.variants : normalizedVariants,
             };
           }
           return {
@@ -2099,10 +2203,11 @@ export const StorageService = {
             sellingPrice: Number(rest.sellingPrice ?? rest.price ?? existing?.sellingPrice ?? 0),
             unit: rest.unit || existing?.unit || 'Pcs',
             image: resolvedImage,
+            variants: normalizedVariants,
           };
         };
 
-        const existing = this.getInventoryProducts();
+        const existing = this._getRawInventoryProducts();
         const productMap = new Map<string, any>();
         existing.forEach((p) => {
           if (p && p.id && (replaceExisting || !deletedProductIdSet.has(String(p.id).trim().toLowerCase()))) {
@@ -2179,7 +2284,7 @@ export const StorageService = {
       if (Array.isArray(backupData.inventorySales)) {
         writeToStorage(
           STORAGE_KEYS.INVENTORY_SALES,
-          mergeByIdPreservingLocalNonMatching(this.getInventorySales(), backupData.inventorySales, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []), backupData.inventorySales, replaceExisting)
         );
       }
 
@@ -2187,7 +2292,7 @@ export const StorageService = {
       if (Array.isArray(backupData.inventoryExpenses)) {
         writeToStorage(
           STORAGE_KEYS.INVENTORY_EXPENSES,
-          mergeByIdPreservingLocalNonMatching(this.getInventoryExpenses(), backupData.inventoryExpenses, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<InventoryExpense[]>(STORAGE_KEYS.INVENTORY_EXPENSES, []), backupData.inventoryExpenses, replaceExisting)
         );
       }
 
@@ -2195,26 +2300,32 @@ export const StorageService = {
       if (Array.isArray(backupData.inventoryDebts)) {
         writeToStorage(
           STORAGE_KEYS.INVENTORY_DEBTS,
-          mergeByIdPreservingLocalNonMatching(this.getInventoryDebts(), backupData.inventoryDebts, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []), backupData.inventoryDebts, replaceExisting)
         );
       }
 
-      // 7b. Multi-Unit Suppliers, Purchases & Stock Movements (idempotent merge by ID)
+      // 7b. Multi-Unit Suppliers, Supplier Payments, Purchases & Stock Movements (idempotent merge by ID)
       if (Array.isArray(backupData.suppliers)) {
         writeToStorage(
           STORAGE_KEYS.SUPPLIERS,
-          mergeByIdPreservingLocalNonMatching(this.getSuppliers(), backupData.suppliers, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<Supplier[]>(STORAGE_KEYS.SUPPLIERS, []), backupData.suppliers, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.supplierPayments)) {
+        writeToStorage(
+          STORAGE_KEYS.SUPPLIER_PAYMENTS,
+          mergeByIdPreservingLocalNonMatching(readFromStorage<SupplierPayment[]>(STORAGE_KEYS.SUPPLIER_PAYMENTS, []), backupData.supplierPayments, replaceExisting)
         );
       }
       if (Array.isArray(backupData.stockPurchases)) {
         writeToStorage(
           STORAGE_KEYS.STOCK_PURCHASES,
-          mergeByIdPreservingLocalNonMatching(this.getStockPurchases(), backupData.stockPurchases, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []), backupData.stockPurchases, replaceExisting)
         );
       }
       if (Array.isArray(backupData.stockMovements)) {
         const mergedMovements = mergeByIdPreservingLocalNonMatching(
-          this.getStockMovements(),
+          readFromStorage<StockMovement[]>(STORAGE_KEYS.STOCK_MOVEMENTS, []),
           backupData.stockMovements,
           replaceExisting
         ).sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
@@ -2225,7 +2336,7 @@ export const StorageService = {
       if (Array.isArray(backupData.shoppingListItems)) {
         writeToStorage(
           STORAGE_KEYS.SHOPPING_LIST,
-          mergeByIdPreservingLocalNonMatching(this.getShoppingListItems(), backupData.shoppingListItems, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []), backupData.shoppingListItems, replaceExisting)
         );
       }
 
@@ -2233,19 +2344,19 @@ export const StorageService = {
       if (Array.isArray(backupData.shoppingCategories)) {
         writeToStorage(
           STORAGE_KEYS.SHOPPING_CATEGORIES,
-          mergeByIdPreservingLocalNonMatching(this.getShoppingCategories(), backupData.shoppingCategories, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<ShoppingCategory[]>(STORAGE_KEYS.SHOPPING_CATEGORIES, []), backupData.shoppingCategories, replaceExisting)
         );
       }
       if (Array.isArray(backupData.shoppingFolders)) {
         writeToStorage(
           STORAGE_KEYS.SHOPPING_FOLDERS,
-          mergeByIdPreservingLocalNonMatching(this.getShoppingFolders(), backupData.shoppingFolders, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<ShoppingFolder[]>(STORAGE_KEYS.SHOPPING_FOLDERS, []), backupData.shoppingFolders, replaceExisting)
         );
       }
       if (Array.isArray(backupData.productCategories)) {
         writeToStorage(
           STORAGE_KEYS.PRODUCT_CATEGORIES,
-          mergeByIdPreservingLocalNonMatching(this.getProductCategories(), backupData.productCategories, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []), backupData.productCategories, replaceExisting)
         );
       }
 
@@ -2267,7 +2378,7 @@ export const StorageService = {
             profilePic: incomingPic || existing?.profilePic || undefined,
           };
         };
-        const existing = this.getCustomers();
+        const existing = readFromStorage<Customer[]>(STORAGE_KEYS.CUSTOMERS, []);
         const customerMap = new Map<string, any>();
         existing.forEach((c) => { if (c && c.id) customerMap.set(String(c.id), c); });
         incomingCustomers.forEach((c: any) => {
@@ -2297,7 +2408,7 @@ export const StorageService = {
             profilePic: incomingPic || existing?.profilePic || undefined,
           };
         };
-        const existing = this.getAgents();
+        const existing = readFromStorage<BusinessAgent[]>(STORAGE_KEYS.AGENTS, []);
         const agentMap = new Map<string, any>();
         existing.forEach((a) => { if (a && a.id) agentMap.set(String(a.id), a); });
         backupData.agents.forEach((a: any) => {
@@ -2311,7 +2422,7 @@ export const StorageService = {
       if (Array.isArray(backupData.agentLedger)) {
         writeToStorage(
           STORAGE_KEYS.AGENT_LEDGER,
-          mergeByIdPreservingLocalNonMatching(this.getAgentLedger(), backupData.agentLedger, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<AgentLedgerRecord[]>(STORAGE_KEYS.AGENT_LEDGER, []), backupData.agentLedger, replaceExisting)
         );
       }
 
@@ -2333,7 +2444,7 @@ export const StorageService = {
             profilePic: incomingPic || existing?.profilePic || undefined,
           };
         };
-        const existing = this.getWorkers();
+        const existing = readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []);
         const workerMap = new Map<string, any>();
         existing.forEach((w) => { if (w && w.id) workerMap.set(String(w.id), w); });
         incomingWorkers.forEach((w: any) => {
@@ -2813,7 +2924,7 @@ export const StorageService = {
           ? backupData.orders
           : backupData.orders.filter((o: any) => o && o.id && !deletedOrderIdSet.has(String(o.id).trim().toLowerCase()));
         const mergedOrders = mergeByIdPreservingLocalNonMatching(
-          this.getOrders(),
+          this._getRawOrders(),
           filteredIncomingOrders,
           replaceExisting
         )
@@ -2821,7 +2932,7 @@ export const StorageService = {
           .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
         writeToStorage(STORAGE_KEYS.ORDERS, mergedOrders);
       } else if (!replaceExisting && deletedOrderIdSet.size > 0) {
-        const filteredLocalOrders = this.getOrders().filter(
+        const filteredLocalOrders = this._getRawOrders().filter(
           (o: any) => o && o.id && !deletedOrderIdSet.has(String(o.id).trim().toLowerCase())
         );
         writeToStorage(STORAGE_KEYS.ORDERS, filteredLocalOrders);
@@ -2920,7 +3031,7 @@ export const StorageService = {
           return !ids.some((id) => deletedRoomIdSet.has(id));
         });
         const mergedBizRooms = mergeByIdPreservingLocalNonMatching(
-          this.getBusinessRooms(),
+          this._getRawBusinessRooms(),
           filteredIncomingBizRooms,
           replaceExisting
         ).filter((rm: any) => {
@@ -3001,14 +3112,14 @@ export const StorageService = {
           : backupData.hotelFacilities.filter((f: any) => f && f.id && !deletedFacSet.has(String(f.id).trim().toLowerCase()));
         writeToStorage(
           STORAGE_KEYS.HOTEL_FACILITIES,
-          mergeByIdPreservingLocalNonMatching(this.getHotelFacilities(), filteredFacs, replaceExisting).filter(
+          mergeByIdPreservingLocalNonMatching(this._getRawHotelFacilities(), filteredFacs, replaceExisting).filter(
             (f: any) => replaceExisting || (f && f.id && !deletedFacSet.has(String(f.id).trim().toLowerCase()))
           )
         );
       } else if (!replaceExisting && deletedFacSet.size > 0) {
         writeToStorage(
           STORAGE_KEYS.HOTEL_FACILITIES,
-          this.getHotelFacilities().filter((f: any) => f && f.id && !deletedFacSet.has(String(f.id).trim().toLowerCase()))
+          this._getRawHotelFacilities().filter((f: any) => f && f.id && !deletedFacSet.has(String(f.id).trim().toLowerCase()))
         );
       }
       if (Array.isArray(backupData.facilityUsages) && backupData.facilityUsages.length > 0) {
@@ -3017,62 +3128,62 @@ export const StorageService = {
           : backupData.facilityUsages.filter((u: any) => u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()));
         writeToStorage(
           STORAGE_KEYS.FACILITY_USAGES,
-          mergeByIdPreservingLocalNonMatching(this.getFacilityUsages(), filteredUsages, replaceExisting).filter(
+          mergeByIdPreservingLocalNonMatching(this._getRawFacilityUsages(), filteredUsages, replaceExisting).filter(
             (u: any) => replaceExisting || (u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()))
           )
         );
       } else if (!replaceExisting && deletedFacUsageSet.size > 0) {
         writeToStorage(
           STORAGE_KEYS.FACILITY_USAGES,
-          this.getFacilityUsages().filter((u: any) => u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()))
+          this._getRawFacilityUsages().filter((u: any) => u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()))
         );
       }
       if (Array.isArray(backupData.businessStores)) {
         writeToStorage(
           STORAGE_KEYS.BUSINESS_STORES,
-          mergeByIdPreservingLocalNonMatching(this.getStores(), backupData.businessStores, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<BusinessStore[]>(STORAGE_KEYS.BUSINESS_STORES, []), backupData.businessStores, replaceExisting)
         );
       }
       if (Array.isArray(backupData.stockTransfers)) {
         writeToStorage(
           STORAGE_KEYS.STOCK_TRANSFERS,
-          mergeByIdPreservingLocalNonMatching(this.getStockTransfers(), backupData.stockTransfers, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<StockTransferRecord[]>(STORAGE_KEYS.STOCK_TRANSFERS, []), backupData.stockTransfers, replaceExisting)
         );
       }
       if (Array.isArray(backupData.returnedItems)) {
         writeToStorage(
           STORAGE_KEYS.RETURNED_ITEMS,
-          mergeByIdPreservingLocalNonMatching(this.getReturnedItems(), backupData.returnedItems, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<ReturnedItemRecord[]>(STORAGE_KEYS.RETURNED_ITEMS, []), backupData.returnedItems, replaceExisting)
         );
       }
       if (Array.isArray(backupData.cashRegisterSessions)) {
         writeToStorage(
           STORAGE_KEYS.CASH_REGISTER_SESSIONS,
-          mergeByIdPreservingLocalNonMatching(this.getCashRegisterSessions(), backupData.cashRegisterSessions, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []), backupData.cashRegisterSessions, replaceExisting)
         );
       }
       if (Array.isArray(backupData.posDrafts)) {
         writeToStorage(
           STORAGE_KEYS.POS_DRAFTS,
-          mergeByIdPreservingLocalNonMatching(this.getPosDrafts(), backupData.posDrafts, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<PosDraftOrder[]>(STORAGE_KEYS.POS_DRAFTS, []), backupData.posDrafts, replaceExisting)
         );
       }
       if (Array.isArray(backupData.salesLeads)) {
         writeToStorage(
           STORAGE_KEYS.SALES_LEADS,
-          mergeByIdPreservingLocalNonMatching(this.getSalesLeads(), backupData.salesLeads, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<SalesLead[]>(STORAGE_KEYS.SALES_LEADS, []), backupData.salesLeads, replaceExisting)
         );
       }
       if (Array.isArray(backupData.moneyTransactions)) {
         writeToStorage(
           STORAGE_KEYS.MONEY_TRANSACTIONS,
-          mergeByIdPreservingLocalNonMatching(this.getMoneyTransactions(), backupData.moneyTransactions, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<MoneyTransaction[]>(STORAGE_KEYS.MONEY_TRANSACTIONS, []), backupData.moneyTransactions, replaceExisting)
         );
       }
       if (Array.isArray(backupData.financialYears)) {
         writeToStorage(
           STORAGE_KEYS.FINANCIAL_YEARS,
-          mergeByIdPreservingLocalNonMatching(this.getFinancialYears(), backupData.financialYears, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<FinancialYearConfig[]>(STORAGE_KEYS.FINANCIAL_YEARS, []), backupData.financialYears, replaceExisting)
         );
       }
       if (replaceExisting) {
@@ -3153,13 +3264,13 @@ export const StorageService = {
       if (Array.isArray(backupData.activityLogs)) {
         writeToStorage(
           STORAGE_KEYS.ACTIVITY_LOGS,
-          mergeByIdPreservingLocalNonMatching(this.getActivityLogs(), backupData.activityLogs, replaceExisting).slice(0, 1000)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<ActivityLogEntry[]>(STORAGE_KEYS.ACTIVITY_LOGS, []), backupData.activityLogs, replaceExisting).slice(0, 1000)
         );
       }
       if (Array.isArray(backupData.customerPayments)) {
         writeToStorage(
           STORAGE_KEYS.CUSTOMER_PAYMENTS,
-          mergeByIdPreservingLocalNonMatching(this.getCustomerPayments(), backupData.customerPayments, replaceExisting)
+          mergeByIdPreservingLocalNonMatching(readFromStorage<CustomerPaymentRecord[]>(STORAGE_KEYS.CUSTOMER_PAYMENTS, []), backupData.customerPayments, replaceExisting)
         );
       }
       const recCount = Array.isArray(incomingReceipts) ? incomingReceipts.length : 0;
@@ -3246,11 +3357,35 @@ export const StorageService = {
       ? [...prevProduct.batches]
       : [];
 
-    const requestedQty = roundStockQty(Number(product.quantity ?? 0));
     const nowIso = new Date().toISOString();
     const todayIso = nowIso.slice(0, 10);
 
-    if (batches.length === 0 && requestedQty > 0) {
+    const normalizedVariants: InventoryProductVariant[] | undefined = Array.isArray(product.variants) && product.variants.length > 0
+      ? product.variants.map((v) => ({
+          ...v,
+          quantity: roundStockQty(Math.max(0, Number(v.quantity || 0))),
+          costPrice: roundUnitCost(Math.max(0, Number(v.costPrice || 0))),
+          sellingPrice: roundCurrency(Math.max(0, Number(v.sellingPrice || 0))),
+          updatedAt: nowIso,
+        }))
+      : undefined;
+
+    const variantQtySum = normalizedVariants
+      ? roundStockQty(normalizedVariants.reduce((sum, v) => sum + (v.quantity || 0), 0))
+      : undefined;
+
+    const requestedQty = variantQtySum !== undefined
+      ? variantQtySum
+      : roundStockQty(Number(product.quantity ?? 0));
+
+    if (normalizedVariants && batches.length === 1 && batches[0].batchNumber === 'INITIAL') {
+      batches[0] = {
+        ...batches[0],
+        originalQuantityBase: requestedQty,
+        remainingQuantityBase: requestedQty,
+        updatedAt: nowIso,
+      };
+    } else if (batches.length === 0 && requestedQty > 0) {
       batches = [
         {
           id: `batch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -3304,7 +3439,9 @@ export const StorageService = {
     }
 
     const totalQty =
-      batches.length > 0
+      normalizedVariants
+        ? variantQtySum!
+        : batches.length > 0
         ? roundStockQty(batches.reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0))
         : requestedQty;
 
@@ -3331,6 +3468,7 @@ export const StorageService = {
       sellingPrice: norm.baseSellingPrice,
       unitConfigs: norm.unitConfigs,
       multiUnitEnabled: norm.multiUnitEnabled,
+      variants: normalizedVariants,
       lowStockLevel: parseOptQty(product.lowStockLevel),
       maxStockLevel: parseOptQty(product.maxStockLevel),
       minRetailPrice: parseOptPrice(product.minRetailPrice),
@@ -3421,7 +3559,7 @@ export const StorageService = {
   },
 
   updateInventoryProductStock(productId: string, newQuantity: number): void {
-    const products = this.getInventoryProducts();
+    const products = this._getRawInventoryProducts();
     const product = products.find((p) => p.id === productId);
     if (product) {
       const settings = this.getSettings();
@@ -3462,7 +3600,7 @@ export const StorageService = {
     productId: string,
     delta: number
   ): { success: boolean; stockBefore: number; stockAfter: number; batchAllocations?: BatchAllocation[]; error?: string } {
-    const products = this.getInventoryProducts();
+    const products = this._getRawInventoryProducts();
     const product = products.find((p) => p.id === productId);
     if (!product) {
       return { success: false, stockBefore: 0, stockAfter: 0, error: 'Product not found.' };
@@ -3530,7 +3668,7 @@ export const StorageService = {
   },
 
   adjustInventoryProductStock(productId: string, delta: number): void {
-    const products = this.getInventoryProducts();
+    const products = this._getRawInventoryProducts();
     const product = products.find((p) => p.id === productId);
     if (product) {
       const settings = this.getSettings();
@@ -3584,11 +3722,11 @@ export const StorageService = {
 
   // --- SUPPLIERS, PURCHASES & STOCK MOVEMENTS ---
   getSuppliers(): Supplier[] {
-    return readFromStorage<Supplier[]>(STORAGE_KEYS.SUPPLIERS, []);
+    return this.filterByBranch(readFromStorage<Supplier[]>(STORAGE_KEYS.SUPPLIERS, []));
   },
 
   saveSupplier(supplierData: Omit<Supplier, 'id' | 'createdAt'> & { id?: string }): Supplier {
-    const suppliers = this.getSuppliers();
+    const suppliers = readFromStorage<Supplier[]>(STORAGE_KEYS.SUPPLIERS, []);
     const now = new Date().toISOString();
     if (supplierData.id) {
       const idx = suppliers.findIndex((s) => s.id === supplierData.id);
@@ -3599,24 +3737,57 @@ export const StorageService = {
         return updated;
       }
     }
-    const created: Supplier = {
+    const created: Supplier = this.stampActiveBranch({
       ...supplierData,
       id: supplierData.id || `sup-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       createdAt: now,
       updatedAt: now,
-    };
+    });
     suppliers.unshift(created);
     writeToStorage(STORAGE_KEYS.SUPPLIERS, suppliers);
     return created;
   },
 
   deleteSupplier(id: string): boolean {
-    const next = this.getSuppliers().filter((s) => s.id !== id);
+    const next = readFromStorage<Supplier[]>(STORAGE_KEYS.SUPPLIERS, []).filter((s) => s.id !== id);
     return writeToStorage(STORAGE_KEYS.SUPPLIERS, next);
   },
 
+  getSupplierPayments(supplierId?: string): SupplierPayment[] {
+    const payments = this.filterByBranch(readFromStorage<SupplierPayment[]>(STORAGE_KEYS.SUPPLIER_PAYMENTS, []));
+    if (supplierId) {
+      return payments.filter((p) => p.supplierId === supplierId);
+    }
+    return payments;
+  },
+
+  saveSupplierPayment(input: Omit<SupplierPayment, 'id' | 'createdAt'> & { id?: string }): SupplierPayment {
+    const payments = readFromStorage<SupplierPayment[]>(STORAGE_KEYS.SUPPLIER_PAYMENTS, []);
+    const now = new Date().toISOString();
+    const created: SupplierPayment = this.stampActiveBranch({
+      ...input,
+      id: input.id || `spay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      createdAt: now,
+    });
+    payments.unshift(created);
+    writeToStorage(STORAGE_KEYS.SUPPLIER_PAYMENTS, payments);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return created;
+  },
+
+  deleteSupplierPayment(id: string): boolean {
+    const next = readFromStorage<SupplierPayment[]>(STORAGE_KEYS.SUPPLIER_PAYMENTS, []).filter((p) => p.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.SUPPLIER_PAYMENTS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
   getStockPurchases(productId?: string): StockPurchase[] {
-    const all = readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []);
+    const all = this.filterByBranch(readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []));
     if (productId) {
       return all.filter((p) => p.productId === productId);
     }
@@ -3624,7 +3795,7 @@ export const StorageService = {
   },
 
   getStockMovements(productId?: string): StockMovement[] {
-    const all = readFromStorage<StockMovement[]>(STORAGE_KEYS.STOCK_MOVEMENTS, []);
+    const all = this.filterByBranch(readFromStorage<StockMovement[]>(STORAGE_KEYS.STOCK_MOVEMENTS, []));
     if (productId) {
       return all.filter((m) => m.productId === productId);
     }
@@ -3632,12 +3803,12 @@ export const StorageService = {
   },
 
   addStockMovement(data: Omit<StockMovement, 'id' | 'createdAt'>): StockMovement {
-    const all = this.getStockMovements();
-    const created: StockMovement = {
+    const all = readFromStorage<StockMovement[]>(STORAGE_KEYS.STOCK_MOVEMENTS, []);
+    const created: StockMovement = this.stampActiveBranch({
       ...data,
       id: `mov-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       createdAt: new Date().toISOString(),
-    };
+    });
     const next = [created, ...all].slice(0, 2000);
     writeToStorage(STORAGE_KEYS.STOCK_MOVEMENTS, next);
     return created;
@@ -3674,7 +3845,7 @@ export const StorageService = {
       return { success: false, error: 'Unit conversion factor must be greater than 0.' };
     }
 
-    const products = this.getInventoryProducts();
+    const products = this._getRawInventoryProducts();
     const prod = products.find((p) => p.id === input.productId);
     if (!prod) {
       return { success: false, error: 'Product not found.' };
@@ -3776,7 +3947,7 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, products);
 
     const purchaseDestination = input.destinationType || (input.storeSplits && input.storeSplits.length > 0 ? 'split' : input.storeId ? 'store' : 'stock');
-    const purchase: StockPurchase = {
+    const purchase: StockPurchase = this.stampActiveBranch({
       id: `purch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       productId: prod.id,
       productName: prod.name,
@@ -3800,8 +3971,8 @@ export const StorageService = {
       date: dateStr,
       notes: input.notes,
       createdAt: nowIso,
-    };
-    const purchases = this.getStockPurchases();
+    });
+    const purchases = readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []);
     purchases.unshift(purchase);
     writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, purchases);
 
@@ -3911,7 +4082,7 @@ export const StorageService = {
       return { allocatedBase: 0, entries: [] };
     }
 
-    const products = this.getInventoryProducts();
+    const products = this._getRawInventoryProducts();
     const prod = products.find((p) => p.id === input.productId);
     if (!prod) {
       return { allocatedBase: 0, entries: [] };
@@ -4408,7 +4579,7 @@ export const StorageService = {
     const topDest: StockPurchase['destinationType'] =
       destSet.size === 1 ? builtItems[0].destinationType : 'mixed';
 
-    const purchase: StockPurchase = {
+    const purchase: StockPurchase = this.stampActiveBranch({
       id: purchaseId,
       referenceNumber,
       productId: firstItem.productId,
@@ -4449,9 +4620,9 @@ export const StorageService = {
       notes: input.notes?.trim() || undefined,
       createdAt: nowIso,
       updatedAt: nowIso,
-    };
+    });
 
-    const purchases = this.getStockPurchases();
+    const purchases = readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []);
     purchases.unshift(purchase);
     writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, purchases);
 
@@ -4477,7 +4648,7 @@ export const StorageService = {
     date?: string;
     notes?: string;
   }): { success: boolean; purchase?: StockPurchase; error?: string } {
-    const purchases = this.getStockPurchases();
+    const purchases = readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []);
     const pIdx = purchases.findIndex((p) => p.id === input.purchaseId);
     if (pIdx < 0) return { success: false, error: 'Purchase record not found.' };
     const origPurchase = purchases[pIdx];
@@ -4663,7 +4834,7 @@ export const StorageService = {
       attachments?: PurchaseAttachment[];
     }
   ): { success: boolean; purchase?: StockPurchase } {
-    const purchases = this.getStockPurchases();
+    const purchases = readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []);
     const idx = purchases.findIndex((p) => p.id === purchaseId);
     if (idx < 0) return { success: false };
 
@@ -4694,8 +4865,9 @@ export const StorageService = {
   },
 
   deleteStockPurchase(id: string): boolean {
-    const target = this.getStockPurchases().find((p) => p.id === id);
-    const next = this.getStockPurchases().filter((p) => p.id !== id);
+    const allPurchases = readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []);
+    const target = allPurchases.find((p) => p.id === id);
+    const next = allPurchases.filter((p) => p.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, next);
     if (ok) {
       if (target) {
@@ -4733,7 +4905,7 @@ export const StorageService = {
       return { success: false, error: 'Unit conversion factor must be greater than 0.' };
     }
 
-    const products = this.getInventoryProducts();
+    const products = this._getRawInventoryProducts();
     const prod = products.find((p) => p.id === input.productId);
     if (!prod) {
       return { success: false, error: 'Product not found.' };
@@ -4834,7 +5006,7 @@ export const StorageService = {
   },
 
   getInventorySales(): InventorySale[] {
-    return readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []);
+    return this.filterByBranch(readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []));
   },
 
   validateSaleStockAvailability(
@@ -4842,15 +5014,33 @@ export const StorageService = {
     unitQuantity: number,
     conversionToBase: number = 1,
     alreadyDeductedBase: number = 0,
-    preferredBatchId?: string
+    preferredBatchId?: string,
+    variantId?: string
   ): { ok: boolean; availableBase: number; neededBase: number; error?: string } {
     if (!productId) return { ok: true, availableBase: 0, neededBase: 0 };
-    const prod = this.getInventoryProducts().find((p) => p.id === productId);
+    const prod = this._getRawInventoryProducts().find((p) => p.id === productId);
     if (!prod) return { ok: true, availableBase: 0, neededBase: 0 };
 
     const settings = this.getSettings();
     const allowNeg = Boolean(settings.allowNegativeInventory || prod.allowNegativeStock);
     const neededBase = toBaseUnits(unitQuantity, conversionToBase > 0 ? conversionToBase : 1);
+
+    if (variantId && Array.isArray(prod.variants) && prod.variants.length > 0) {
+      const matchedVariant = prod.variants.find((v) => v.id === variantId);
+      if (matchedVariant) {
+        const allowVarNeg = allowNeg || Boolean(matchedVariant.allowNegativeStock);
+        const varAvail = roundStockQty((matchedVariant.quantity || 0) + alreadyDeductedBase);
+        if (!allowVarNeg && roundStockQty(varAvail - neededBase) < -1e-6) {
+          return {
+            ok: false,
+            availableBase: varAvail,
+            neededBase,
+            error: `Insufficient stock for "${prod.name} (${matchedVariant.name})". Available: ${varAvail} ${matchedVariant.unit || getProductBaseUnit(prod)}.`,
+          };
+        }
+        return { ok: true, availableBase: varAvail, neededBase };
+      }
+    }
 
     const warnDays = settings.expiryWarningDays ?? 90;
     const critDays = settings.expiryCriticalDays ?? 30;
@@ -4901,14 +5091,14 @@ export const StorageService = {
     saleData: Omit<InventorySale, 'id' | 'createdAt'> & { preferredBatchId?: string }
   ): InventorySale {
     const { preferredBatchId, ...cleanInputSaleData } = saleData;
-    const sales = this.getInventorySales();
+    const sales = readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []);
     const conv = cleanInputSaleData.conversionToBase && cleanInputSaleData.conversionToBase > 0 ? cleanInputSaleData.conversionToBase : 1;
     const baseUnitsDeducted = cleanInputSaleData.baseUnitsDeducted !== undefined && cleanInputSaleData.baseUnitsDeducted > 0
       ? roundStockQty(cleanInputSaleData.baseUnitsDeducted)
       : toBaseUnits(cleanInputSaleData.quantity, conv);
 
     const linkedProduct = cleanInputSaleData.productId
-      ? this.getInventoryProducts().find((p) => p.id === cleanInputSaleData.productId)
+      ? this._getRawInventoryProducts().find((p) => p.id === cleanInputSaleData.productId)
       : undefined;
 
     let costPerBaseUnit = cleanInputSaleData.costPerBaseUnit !== undefined
@@ -4935,6 +5125,18 @@ export const StorageService = {
       const saleWarnDays = saleSettings.expiryWarningDays ?? 90;
       const saleCritDays = saleSettings.expiryCriticalDays ?? 30;
       const stockBeforeBase = roundStockQty(linkedProduct.quantity || 0);
+
+      // Update matched variant quantity if variantId was sold
+      const matchedVariant = cleanInputSaleData.variantId && Array.isArray(linkedProduct.variants)
+        ? linkedProduct.variants.find((v) => v.id === cleanInputSaleData.variantId)
+        : undefined;
+      if (matchedVariant) {
+        const allowVarNeg = Boolean(saleSettings.allowNegativeInventory || linkedProduct.allowNegativeStock || matchedVariant.allowNegativeStock);
+        const rawVarAfter = roundStockQty((matchedVariant.quantity || 0) - baseUnitsDeducted);
+        matchedVariant.quantity = allowVarNeg ? rawVarAfter : Math.max(0, rawVarAfter);
+        matchedVariant.updatedAt = new Date().toISOString();
+      }
+
       const fefoResult = allocateStockFEFO(
         linkedProduct,
         baseUnitsDeducted,
@@ -4953,10 +5155,10 @@ export const StorageService = {
             b.updatedAt = new Date().toISOString();
           }
         }
-        linkedProduct.quantity = roundStockQty(
-          (linkedProduct.batches || []).reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0)
-        );
-        const allProducts = this.getInventoryProducts();
+        linkedProduct.quantity = matchedVariant && Array.isArray(linkedProduct.variants)
+          ? roundStockQty(linkedProduct.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0))
+          : roundStockQty((linkedProduct.batches || []).reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0));
+        const allProducts = this._getRawInventoryProducts();
         const pIdx = allProducts.findIndex((p) => p.id === linkedProduct.id);
         if (pIdx >= 0) {
           allProducts[pIdx] = linkedProduct;
@@ -4971,6 +5173,16 @@ export const StorageService = {
         costPerBaseUnit = roundUnitCost(totalCost / (baseUnitsDeducted > 0 ? baseUnitsDeducted : 1));
         profit = roundCurrency(totalPrice - totalCost);
         remainingStock = linkedProduct.quantity;
+      } else if (matchedVariant && Array.isArray(linkedProduct.variants)) {
+        linkedProduct.quantity = roundStockQty(linkedProduct.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0));
+        linkedProduct.updatedAt = new Date().toISOString();
+        const allProducts = this._getRawInventoryProducts();
+        const pIdx = allProducts.findIndex((p) => p.id === linkedProduct.id);
+        if (pIdx >= 0) {
+          allProducts[pIdx] = linkedProduct;
+          writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
+        }
+        remainingStock = matchedVariant.quantity;
       } else {
         const adj = this.tryAdjustInventoryProductStock(linkedProduct.id, -baseUnitsDeducted);
         if (adj.success) {
@@ -4982,7 +5194,7 @@ export const StorageService = {
 
       this.addStockMovement({
         productId: linkedProduct.id,
-        productName: linkedProduct.name,
+        productName: cleanInputSaleData.variantName ? `${linkedProduct.name} (${cleanInputSaleData.variantName})` : linkedProduct.name,
         type: 'sale',
         unitName: cleanInputSaleData.unitName || getProductBaseUnit(linkedProduct),
         unitQuantity: cleanInputSaleData.quantity,
@@ -5002,10 +5214,10 @@ export const StorageService = {
     const resolvedWorkerName =
       cleanInputSaleData.servedByName ||
       (cleanInputSaleData.servedByWorkerId
-        ? this.getWorkers().find((w) => w.id === cleanInputSaleData.servedByWorkerId)?.name
+        ? readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []).find((w) => w.id === cleanInputSaleData.servedByWorkerId)?.name
         : undefined);
 
-    const newSale: InventorySale = {
+    const newSale: InventorySale = this.stampActiveBranch({
       ...cleanInputSaleData,
       id: saleId,
       servedByName: resolvedWorkerName,
@@ -5019,7 +5231,7 @@ export const StorageService = {
       batchAllocations,
       remainingStock,
       createdAt: new Date().toISOString(),
-    };
+    });
     sales.unshift(newSale);
     writeToStorage(STORAGE_KEYS.INVENTORY_SALES, sales);
 
@@ -5039,7 +5251,7 @@ export const StorageService = {
     if (!skipStockAdjustment) {
       return this.recordInventorySale(cleanSaleData);
     }
-    const sales = this.getInventorySales();
+    const sales = readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []);
     // Deduplicate sales tied to the same facility usage record
     if (cleanSaleData.sourceFacilityUsageId) {
       const existingIdx = sales.findIndex(
@@ -5074,7 +5286,7 @@ export const StorageService = {
       ? roundStockQty(cleanSaleData.baseUnitsDeducted)
       : toBaseUnits(cleanSaleData.quantity, conv);
     const linkedProduct = cleanSaleData.productId
-      ? this.getInventoryProducts().find((p) => p.id === cleanSaleData.productId)
+      ? this._getRawInventoryProducts().find((p) => p.id === cleanSaleData.productId)
       : undefined;
     const costPerBaseUnit = cleanSaleData.costPerBaseUnit !== undefined
       ? cleanSaleData.costPerBaseUnit
@@ -5090,10 +5302,10 @@ export const StorageService = {
     const resolvedWorkerName =
       cleanSaleData.servedByName ||
       (cleanSaleData.servedByWorkerId
-        ? this.getWorkers().find((w) => w.id === cleanSaleData.servedByWorkerId)?.name
+        ? readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []).find((w) => w.id === cleanSaleData.servedByWorkerId)?.name
         : undefined);
 
-    const newSale: InventorySale = {
+    const newSale: InventorySale = this.stampActiveBranch({
       ...cleanSaleData,
       id: saleId,
       servedByName: resolvedWorkerName,
@@ -5106,7 +5318,7 @@ export const StorageService = {
       profit,
       remainingStock: linkedProduct ? roundStockQty(linkedProduct.quantity || 0) : cleanSaleData.remainingStock,
       createdAt: new Date().toISOString(),
-    };
+    });
     sales.unshift(newSale);
     writeToStorage(STORAGE_KEYS.INVENTORY_SALES, sales);
     this.syncStaffSaleForInventorySale(newSale);
@@ -5117,16 +5329,23 @@ export const StorageService = {
   },
 
   deleteInventorySale(id: string, restoreStock: boolean = true): void {
-    const sales = this.getInventorySales();
+    const sales = readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []);
     const saleToDelete = sales.find((s) => s.id === id);
     if (saleToDelete && restoreStock && saleToDelete.productId) {
       const conv = saleToDelete.conversionToBase && saleToDelete.conversionToBase > 0 ? saleToDelete.conversionToBase : 1;
       const baseToRestore = saleToDelete.baseUnitsDeducted !== undefined && saleToDelete.baseUnitsDeducted > 0
         ? roundStockQty(saleToDelete.baseUnitsDeducted)
         : toBaseUnits(saleToDelete.quantity, conv);
-      const allProducts = this.getInventoryProducts();
+      const allProducts = this._getRawInventoryProducts();
       const prod = allProducts.find((p) => p.id === saleToDelete.productId);
       const stockBefore = roundStockQty(prod?.quantity || 0);
+      const matchedVariant = prod && saleToDelete.variantId && Array.isArray(prod.variants)
+        ? prod.variants.find((v) => v.id === saleToDelete.variantId)
+        : undefined;
+      if (matchedVariant) {
+        matchedVariant.quantity = roundStockQty((matchedVariant.quantity || 0) + baseToRestore);
+        matchedVariant.updatedAt = new Date().toISOString();
+      }
 
       if (prod && Array.isArray(saleToDelete.batchAllocations) && saleToDelete.batchAllocations.length > 0 && Array.isArray(prod.batches)) {
         const nowIso = new Date().toISOString();
@@ -5145,8 +5364,14 @@ export const StorageService = {
           prod.batches[0].remainingQuantityBase = roundStockQty((prod.batches[0].remainingQuantityBase || 0) + remUnrestored);
           prod.batches[0].updatedAt = nowIso;
         }
-        prod.quantity = roundStockQty(prod.batches.reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0));
+        prod.quantity = matchedVariant && Array.isArray(prod.variants)
+          ? roundStockQty(prod.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0))
+          : roundStockQty(prod.batches.reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0));
         prod.updatedAt = nowIso;
+        writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
+      } else if (prod && matchedVariant && Array.isArray(prod.variants)) {
+        prod.quantity = roundStockQty(prod.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0));
+        prod.updatedAt = new Date().toISOString();
         writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
       } else {
         this.adjustInventoryProductStock(saleToDelete.productId, baseToRestore);
@@ -5179,7 +5404,7 @@ export const StorageService = {
   },
 
   updateInventorySale(id: string, updates: Partial<InventorySale>): boolean {
-    const sales = this.getInventorySales();
+    const sales = readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []);
     const index = sales.findIndex((s) => s.id === id);
     if (index === -1) return false;
     const oldSale = sales[index];
@@ -5212,12 +5437,25 @@ export const StorageService = {
     let updatedAllocations = oldSale.batchAllocations ? oldSale.batchAllocations.map((a) => ({ ...a })) : undefined;
 
     if (Math.abs(baseDiff) >= 1e-6 && oldSale.productId) {
-      const allProducts = this.getInventoryProducts();
+      const allProducts = this._getRawInventoryProducts();
       const prod = allProducts.find((p) => p.id === oldSale.productId);
       const settings = this.getSettings();
       const warnDays = settings.expiryWarningDays ?? 90;
       const critDays = settings.expiryCriticalDays ?? 30;
       const allowNeg = Boolean(settings.allowNegativeInventory || prod?.allowNegativeStock);
+      const activeVarId = updates.variantId ?? oldSale.variantId;
+      const matchedVariant = prod && activeVarId && Array.isArray(prod.variants)
+        ? prod.variants.find((v) => v.id === activeVarId)
+        : undefined;
+      if (matchedVariant) {
+        const allowVarNeg = allowNeg || Boolean(matchedVariant.allowNegativeStock);
+        const rawVarAfter = roundStockQty((matchedVariant.quantity || 0) - baseDiff);
+        if (baseDiff > 0 && !allowVarNeg && rawVarAfter < -1e-6) {
+          return false;
+        }
+        matchedVariant.quantity = allowVarNeg ? rawVarAfter : Math.max(0, rawVarAfter);
+        matchedVariant.updatedAt = new Date().toISOString();
+      }
 
       if (prod && Array.isArray(prod.batches) && prod.batches.length > 0) {
         const stockBefore = roundStockQty(prod.quantity || 0);
@@ -5225,7 +5463,7 @@ export const StorageService = {
         const batchMap = new Map<string, StockBatch>(prod.batches.map((b) => [b.id, b]));
         if (baseDiff > 0) {
           const usableAvail = getUnexpiredAvailableStockBase(prod, warnDays, critDays);
-          if (!allowNeg && roundStockQty(usableAvail - baseDiff) < -1e-6) {
+          if (!allowNeg && !matchedVariant && roundStockQty(usableAvail - baseDiff) < -1e-6) {
             return false;
           }
           const sellingPerBase = newBase > 0 ? totalPrice / newBase : 0;
@@ -5261,10 +5499,12 @@ export const StorageService = {
             fb.updatedAt = nowIso;
           }
         }
-        prod.quantity = roundStockQty(prod.batches.reduce((s, b) => s + Number(b.remainingQuantityBase || 0), 0));
+        prod.quantity = matchedVariant && Array.isArray(prod.variants)
+          ? roundStockQty(prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0))
+          : roundStockQty(prod.batches.reduce((s, b) => s + Number(b.remainingQuantityBase || 0), 0));
         prod.updatedAt = nowIso;
         writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
-        remainingStock = prod.quantity;
+        remainingStock = matchedVariant ? matchedVariant.quantity : prod.quantity;
         if (baseDiff > 0) {
           this.triggerLowStockMonitor(prod);
         }
@@ -5285,9 +5525,31 @@ export const StorageService = {
           unitName: updates.unitName || oldSale.unitName || getProductBaseUnit(prod),
           unitQuantity: newQty,
           conversionToBase: newConv,
-          baseDelta: roundStockQty(remainingStock - stockBefore),
+          baseDelta: roundStockQty(prod.quantity - stockBefore),
           stockBeforeBase: stockBefore,
-          stockAfterBase: remainingStock,
+          stockAfterBase: prod.quantity,
+          unitCostPerBase: costPerBase,
+          totalValue: totalPrice,
+          referenceId: oldSale.id,
+          reason: `Updated sale (${newQty} ${updates.unitName || oldSale.unitName || getProductBaseUnit(prod)})`,
+          date: updates.date || oldSale.date,
+        });
+      } else if (prod && matchedVariant && Array.isArray(prod.variants)) {
+        const stockBefore = roundStockQty(prod.quantity || 0);
+        prod.quantity = roundStockQty(prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0));
+        prod.updatedAt = new Date().toISOString();
+        writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
+        remainingStock = matchedVariant.quantity;
+        this.addStockMovement({
+          productId: prod.id,
+          productName: `${prod.name} (${matchedVariant.name})`,
+          type: 'sale_edit',
+          unitName: updates.unitName || oldSale.unitName || getProductBaseUnit(prod),
+          unitQuantity: newQty,
+          conversionToBase: newConv,
+          baseDelta: roundStockQty(prod.quantity - stockBefore),
+          stockBeforeBase: stockBefore,
+          stockAfterBase: prod.quantity,
           unitCostPerBase: costPerBase,
           totalValue: totalPrice,
           referenceId: oldSale.id,
@@ -5326,7 +5588,7 @@ export const StorageService = {
         ? undefined
         : updates.servedByName ||
           (updates.servedByWorkerId
-            ? this.getWorkers().find((w) => w.id === updates.servedByWorkerId)?.name
+            ? readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []).find((w) => w.id === updates.servedByWorkerId)?.name
             : oldSale.servedByName);
     const resolvedWorkerId =
       updates.servedByWorkerId === ''
@@ -5360,28 +5622,28 @@ export const StorageService = {
   },
 
   getInventoryExpenses(): InventoryExpense[] {
-    return readFromStorage<InventoryExpense[]>(STORAGE_KEYS.INVENTORY_EXPENSES, []);
+    return this.filterByBranch(readFromStorage<InventoryExpense[]>(STORAGE_KEYS.INVENTORY_EXPENSES, []));
   },
 
   recordInventoryExpense(expenseData: Omit<InventoryExpense, 'id' | 'createdAt'>): InventoryExpense {
-    const expenses = this.getInventoryExpenses();
-    const newExpense: InventoryExpense = {
+    const expenses = readFromStorage<InventoryExpense[]>(STORAGE_KEYS.INVENTORY_EXPENSES, []);
+    const newExpense: InventoryExpense = this.stampActiveBranch({
       ...expenseData,
       id: `exp-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       createdAt: new Date().toISOString(),
-    };
+    });
     expenses.unshift(newExpense);
     writeToStorage(STORAGE_KEYS.INVENTORY_EXPENSES, expenses);
     return newExpense;
   },
 
   deleteInventoryExpense(id: string): void {
-    const expenses = this.getInventoryExpenses().filter((e) => e.id !== id);
+    const expenses = readFromStorage<InventoryExpense[]>(STORAGE_KEYS.INVENTORY_EXPENSES, []).filter((e) => e.id !== id);
     writeToStorage(STORAGE_KEYS.INVENTORY_EXPENSES, expenses);
   },
 
   updateInventoryExpense(updated: InventoryExpense): boolean {
-    const expenses = this.getInventoryExpenses();
+    const expenses = readFromStorage<InventoryExpense[]>(STORAGE_KEYS.INVENTORY_EXPENSES, []);
     const idx = expenses.findIndex((e) => e.id === updated.id);
     if (idx !== -1) {
       expenses[idx] = updated;
@@ -5392,7 +5654,7 @@ export const StorageService = {
   },
 
   getInventoryDebts(): InventoryDebt[] {
-    return readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []);
+    return this.filterByBranch(readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []));
   },
 
   recordInventoryDebt(
@@ -5401,7 +5663,7 @@ export const StorageService = {
       paidAmount?: number;
     }
   ): InventoryDebt {
-    const debts = this.getInventoryDebts();
+    const debts = readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []);
     // Prevent duplicate debt records for the same facility usage record
     if (debtData.sourceFacilityUsageId) {
       const existingIdx = debts.findIndex(
@@ -5421,13 +5683,13 @@ export const StorageService = {
         return updatedDebt;
       }
     }
-    const newDebt: InventoryDebt = {
+    const newDebt: InventoryDebt = this.stampActiveBranch({
       ...debtData,
       id: `debt-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       status: debtData.status || 'unpaid',
       paidAmount: debtData.paidAmount || 0,
       createdAt: new Date().toISOString(),
-    };
+    });
     debts.unshift(newDebt);
     writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, debts);
 
@@ -5445,7 +5707,7 @@ export const StorageService = {
 
   syncFacilityUsageFromDebt(debt: InventoryDebt, options?: { deleted?: boolean }): void {
     if (!debt) return;
-    const usages = this.getFacilityUsages();
+    const usages = this._getRawFacilityUsages();
     const idx = usages.findIndex(
       (u) =>
         (debt.sourceFacilityUsageId && u.id === debt.sourceFacilityUsageId) ||
@@ -5480,7 +5742,8 @@ export const StorageService = {
           : current.pricingMethod === 'per_person'
           ? 'person'
           : 'session';
-      const existingSale = this.getInventorySales().find(
+      const rawSales = readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []);
+      const existingSale = rawSales.find(
         (s) =>
           (current.salesTransactionId && s.id === current.salesTransactionId) ||
           s.sourceFacilityUsageId === current.id
@@ -5596,7 +5859,7 @@ export const StorageService = {
   },
 
   updateInventoryDebt(id: string, updates: Partial<InventoryDebt>, skipFacilitySync = false): boolean {
-    const debts = this.getInventoryDebts();
+    const debts = readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []);
     const idx = debts.findIndex((d) => d.id === id);
     if (idx === -1) return false;
     debts[idx] = { ...debts[idx], ...updates };
@@ -5608,7 +5871,7 @@ export const StorageService = {
   },
 
   deleteInventoryDebt(id: string, skipFacilitySync = false): void {
-    const allDebts = this.getInventoryDebts();
+    const allDebts = readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []);
     const target = allDebts.find((d) => d.id === id);
     const debts = allDebts.filter((d) => d.id !== id);
     writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, debts);
@@ -5618,7 +5881,7 @@ export const StorageService = {
   },
 
   markInventoryDebtPaid(id: string, paidAmount?: number, skipFacilitySync = false): void {
-    const debts = this.getInventoryDebts();
+    const debts = readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []);
     const debt = debts.find((d) => d.id === id);
     if (debt) {
       if (paidAmount !== undefined && paidAmount < debt.amount) {
@@ -5699,7 +5962,7 @@ export const StorageService = {
   },
 
   getShoppingListItems(): ShoppingListItem[] {
-    return readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []);
+    return this.filterByBranch(readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []));
   },
 
   getShoppingList(): ShoppingListItem[] {
@@ -5707,20 +5970,20 @@ export const StorageService = {
   },
 
   addShoppingListItem(itemData: Omit<ShoppingListItem, 'id' | 'createdAt' | 'checked'> & { checked?: boolean }): ShoppingListItem {
-    const items = this.getShoppingListItems();
-    const newItem: ShoppingListItem = {
+    const items = readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []);
+    const newItem: ShoppingListItem = this.stampActiveBranch({
       ...itemData,
       id: `shop-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       checked: itemData.checked || false,
       createdAt: new Date().toISOString(),
-    };
+    });
     items.push(newItem); // Keep normal order (append to end of list)
     writeToStorage(STORAGE_KEYS.SHOPPING_LIST, items);
     return newItem;
   },
 
   updateShoppingListItem(id: string, updates: Partial<ShoppingListItem>): boolean {
-    const items = this.getShoppingListItems();
+    const items = readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []);
     const idx = items.findIndex((item) => item.id === id);
     if (idx === -1) return false;
     items[idx] = { ...items[idx], ...updates };
@@ -5728,42 +5991,45 @@ export const StorageService = {
   },
 
   deleteShoppingListItem(id: string): void {
-    const items = this.getShoppingListItems().filter((item) => item.id !== id);
+    const items = readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []).filter((item) => item.id !== id);
     writeToStorage(STORAGE_KEYS.SHOPPING_LIST, items);
   },
 
   clearCheckedShoppingListItems(): void {
-    const items = this.getShoppingListItems().filter((item) => !item.checked);
+    const branchIds = new Set(this.getShoppingListItems().filter((i) => i.checked).map((i) => i.id));
+    const items = readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []).filter((item) => !branchIds.has(item.id));
     writeToStorage(STORAGE_KEYS.SHOPPING_LIST, items);
   },
 
   clearAllShoppingListItems(): void {
-    writeToStorage(STORAGE_KEYS.SHOPPING_LIST, []);
+    const branchIds = new Set(this.getShoppingListItems().map((i) => i.id));
+    const remaining = readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []).filter((item) => !branchIds.has(item.id));
+    writeToStorage(STORAGE_KEYS.SHOPPING_LIST, remaining);
   },
 
   getShoppingCategories(): ShoppingCategory[] {
-    return readFromStorage<ShoppingCategory[]>(STORAGE_KEYS.SHOPPING_CATEGORIES, []);
+    return this.filterByBranch(readFromStorage<ShoppingCategory[]>(STORAGE_KEYS.SHOPPING_CATEGORIES, []));
   },
 
   addShoppingCategory(name: string, color?: string): ShoppingCategory {
-    const cats = this.getShoppingCategories();
-    const newCat: ShoppingCategory = {
+    const cats = readFromStorage<ShoppingCategory[]>(STORAGE_KEYS.SHOPPING_CATEGORIES, []);
+    const newCat: ShoppingCategory = this.stampActiveBranch({
       id: `cat-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       name: name.trim(),
       color: color || '#64748b',
       createdAt: new Date().toISOString(),
-    };
+    });
     cats.push(newCat);
     writeToStorage(STORAGE_KEYS.SHOPPING_CATEGORIES, cats);
     return newCat;
   },
 
   deleteShoppingCategory(id: string): void {
-    const cats = this.getShoppingCategories().filter((cat) => cat.id !== id);
+    const cats = readFromStorage<ShoppingCategory[]>(STORAGE_KEYS.SHOPPING_CATEGORIES, []).filter((cat) => cat.id !== id);
     writeToStorage(STORAGE_KEYS.SHOPPING_CATEGORIES, cats);
 
     // Re-assign items in deleted category to undefined or empty string
-    const items = this.getShoppingListItems().map((item) => {
+    const items = readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []).map((item) => {
       if (item.categoryId === id) {
         const { categoryId, ...rest } = item;
         return rest as any;
@@ -5775,20 +6041,20 @@ export const StorageService = {
 
   getShoppingFolders(): ShoppingFolder[] {
     const raw = readFromStorage<ShoppingFolder[]>(STORAGE_KEYS.SHOPPING_FOLDERS, []);
-    return Array.isArray(raw) ? raw : [];
+    return this.filterByBranch(Array.isArray(raw) ? raw : []);
   },
 
   addShoppingFolder(name: string, notes?: string, color?: string): ShoppingFolder {
-    const folders = this.getShoppingFolders();
+    const folders = readFromStorage<ShoppingFolder[]>(STORAGE_KEYS.SHOPPING_FOLDERS, []);
     const now = new Date().toISOString();
-    const folder: ShoppingFolder = {
+    const folder: ShoppingFolder = this.stampActiveBranch({
       id: `sfold-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       name: name.trim(),
       notes: notes?.trim() || undefined,
       color: color || '#0284c7',
       createdAt: now,
       updatedAt: now,
-    };
+    });
     const next = [folder, ...folders];
     writeToStorage(STORAGE_KEYS.SHOPPING_FOLDERS, next);
     this.logActivity({
@@ -5800,7 +6066,7 @@ export const StorageService = {
   },
 
   updateShoppingFolder(id: string, updates: Partial<ShoppingFolder>): boolean {
-    const folders = this.getShoppingFolders();
+    const folders = readFromStorage<ShoppingFolder[]>(STORAGE_KEYS.SHOPPING_FOLDERS, []);
     const idx = folders.findIndex((f) => f.id === id);
     if (idx === -1) return false;
     folders[idx] = { ...folders[idx], ...updates, updatedAt: new Date().toISOString() };
@@ -5808,11 +6074,12 @@ export const StorageService = {
   },
 
   deleteShoppingFolder(id: string, deleteItemsInside = false): void {
-    const target = this.getShoppingFolders().find((f) => f.id === id);
-    const folders = this.getShoppingFolders().filter((f) => f.id !== id);
+    const rawFolders = readFromStorage<ShoppingFolder[]>(STORAGE_KEYS.SHOPPING_FOLDERS, []);
+    const target = rawFolders.find((f) => f.id === id);
+    const folders = rawFolders.filter((f) => f.id !== id);
     writeToStorage(STORAGE_KEYS.SHOPPING_FOLDERS, folders);
 
-    const items = this.getShoppingListItems();
+    const items = readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []);
     if (deleteItemsInside) {
       writeToStorage(
         STORAGE_KEYS.SHOPPING_LIST,
@@ -5838,17 +6105,17 @@ export const StorageService = {
   },
 
   getProductCategories(): ProductCategory[] {
-    return readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
+    return this.filterByBranch(readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []));
   },
 
   addProductCategory(name: string, color?: string): ProductCategory {
-    const cats = this.getProductCategories();
-    const newCat: ProductCategory = {
+    const cats = readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
+    const newCat: ProductCategory = this.stampActiveBranch({
       id: `pcat-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       name: name.trim(),
       color: color || '#64748b',
       createdAt: new Date().toISOString(),
-    };
+    });
     cats.push(newCat);
     writeToStorage(STORAGE_KEYS.PRODUCT_CATEGORIES, cats);
     if (typeof window !== 'undefined') {
@@ -5858,11 +6125,11 @@ export const StorageService = {
   },
 
   deleteProductCategory(id: string): void {
-    const cats = this.getProductCategories().filter((cat) => cat.id !== id);
+    const cats = readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []).filter((cat) => cat.id !== id);
     writeToStorage(STORAGE_KEYS.PRODUCT_CATEGORIES, cats);
 
     // Re-assign products in deleted category to uncategorized
-    const products = this.getInventoryProducts().map((prod) => {
+    const products = this._getRawInventoryProducts().map((prod) => {
       if (prod.categoryId === id) {
         const { categoryId, ...rest } = prod;
         return rest as any;
@@ -5894,7 +6161,7 @@ export const StorageService = {
 
   // --- CUSTOMER MANAGEMENT (LocalStorage Only) ---
   getCustomers(): Customer[] {
-    return readFromStorage<Customer[]>(STORAGE_KEYS.CUSTOMERS, []);
+    return this.filterByBranch(readFromStorage<Customer[]>(STORAGE_KEYS.CUSTOMERS, []));
   },
 
   saveCustomers(customers: Customer[]): boolean {
@@ -5906,12 +6173,12 @@ export const StorageService = {
   },
 
   addCustomer(customer: Omit<Customer, 'id' | 'createdAt'>): Customer {
-    const customers = this.getCustomers();
-    const newCustomer: Customer = {
+    const customers = readFromStorage<Customer[]>(STORAGE_KEYS.CUSTOMERS, []);
+    const newCustomer: Customer = this.stampActiveBranch({
       ...customer,
       id: `cust-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       createdAt: new Date().toISOString(),
-    };
+    });
     customers.unshift(newCustomer);
     writeToStorage(STORAGE_KEYS.CUSTOMERS, customers);
     if (typeof window !== 'undefined') {
@@ -5921,7 +6188,7 @@ export const StorageService = {
   },
 
   updateCustomer(id: string, updates: Partial<Customer>): boolean {
-    const customers = this.getCustomers();
+    const customers = readFromStorage<Customer[]>(STORAGE_KEYS.CUSTOMERS, []);
     const index = customers.findIndex((c) => c.id === id);
     if (index === -1) return false;
     customers[index] = { ...customers[index], ...updates };
@@ -5933,7 +6200,7 @@ export const StorageService = {
   },
 
   deleteCustomer(id: string): boolean {
-    const customers = this.getCustomers();
+    const customers = readFromStorage<Customer[]>(STORAGE_KEYS.CUSTOMERS, []);
     const filtered = customers.filter((c) => c.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.CUSTOMERS, filtered);
     if (ok && typeof window !== 'undefined') {
@@ -5954,7 +6221,7 @@ export const StorageService = {
     const stuClass = (params.studentClass || '').trim();
     if (!pName && !pPhone) return;
 
-    const customers = this.getCustomers();
+    const customers = readFromStorage<Customer[]>(STORAGE_KEYS.CUSTOMERS, []);
     const normPhone = (val: string) => val.replace(/\D/g, '').slice(-9);
     const targetDigits = normPhone(pPhone);
 
@@ -5981,14 +6248,14 @@ export const StorageService = {
       };
       writeToStorage(STORAGE_KEYS.CUSTOMERS, customers);
     } else {
-      const newParent: Customer = {
+      const newParent: Customer = this.stampActiveBranch({
         id: `cust-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
         name: pName || `Parent of ${stuName}`,
         contact: pPhone || '',
         location: stuClass ? `Class: ${stuClass}` : undefined,
         notes: stuName ? `Parent of ${studentTag}` : undefined,
         createdAt: new Date().toISOString(),
-      };
+      });
       customers.unshift(newParent);
       writeToStorage(STORAGE_KEYS.CUSTOMERS, customers);
     }
@@ -5999,7 +6266,7 @@ export const StorageService = {
 
   // --- AGENT MANAGEMENT (LocalStorage Only) ---
   getAgents(): BusinessAgent[] {
-    return readFromStorage<BusinessAgent[]>(STORAGE_KEYS.AGENTS, []);
+    return this.filterByBranch(readFromStorage<BusinessAgent[]>(STORAGE_KEYS.AGENTS, []));
   },
 
   saveAgents(agents: BusinessAgent[]): boolean {
@@ -6011,12 +6278,12 @@ export const StorageService = {
   },
 
   addAgent(agent: Omit<BusinessAgent, 'id' | 'createdAt'>): BusinessAgent {
-    const agents = this.getAgents();
-    const newAgent: BusinessAgent = {
+    const agents = readFromStorage<BusinessAgent[]>(STORAGE_KEYS.AGENTS, []);
+    const newAgent: BusinessAgent = this.stampActiveBranch({
       ...agent,
       id: `agent-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       createdAt: new Date().toISOString(),
-    };
+    });
     agents.unshift(newAgent);
     writeToStorage(STORAGE_KEYS.AGENTS, agents);
     if (typeof window !== 'undefined') {
@@ -6026,7 +6293,7 @@ export const StorageService = {
   },
 
   updateAgent(id: string, updates: Partial<BusinessAgent>): boolean {
-    const agents = this.getAgents();
+    const agents = readFromStorage<BusinessAgent[]>(STORAGE_KEYS.AGENTS, []);
     const index = agents.findIndex((a) => a.id === id);
     if (index === -1) return false;
     agents[index] = { ...agents[index], ...updates };
@@ -6038,7 +6305,7 @@ export const StorageService = {
   },
 
   deleteAgent(id: string): boolean {
-    const agents = this.getAgents();
+    const agents = readFromStorage<BusinessAgent[]>(STORAGE_KEYS.AGENTS, []);
     const filtered = agents.filter((a) => a.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.AGENTS, filtered);
     if (ok && typeof window !== 'undefined') {
@@ -6049,25 +6316,25 @@ export const StorageService = {
 
   // --- AGENT LEDGER / STOCK & PAYMENT RECORDS ---
   getAgentLedger(agentId?: string): AgentLedgerRecord[] {
-    const records = readFromStorage<AgentLedgerRecord[]>(STORAGE_KEYS.AGENT_LEDGER, []);
+    const records = this.filterByBranch(readFromStorage<AgentLedgerRecord[]>(STORAGE_KEYS.AGENT_LEDGER, []));
     if (!agentId) return records;
     return records.filter((r) => r.agentId === agentId);
   },
 
   addAgentLedgerRecord(record: Omit<AgentLedgerRecord, 'id' | 'createdAt'>): AgentLedgerRecord {
-    const records = this.getAgentLedger();
-    const newRecord: AgentLedgerRecord = {
+    const records = readFromStorage<AgentLedgerRecord[]>(STORAGE_KEYS.AGENT_LEDGER, []);
+    const newRecord: AgentLedgerRecord = this.stampActiveBranch({
       ...record,
       id: `agledger-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       createdAt: new Date().toISOString(),
-    };
+    });
     records.unshift(newRecord);
     writeToStorage(STORAGE_KEYS.AGENT_LEDGER, records);
     return newRecord;
   },
 
   updateAgentLedgerRecord(id: string, updates: Partial<AgentLedgerRecord>): boolean {
-    const records = this.getAgentLedger();
+    const records = readFromStorage<AgentLedgerRecord[]>(STORAGE_KEYS.AGENT_LEDGER, []);
     const index = records.findIndex((r) => r.id === id);
     if (index === -1) return false;
     records[index] = { ...records[index], ...updates };
@@ -6075,18 +6342,18 @@ export const StorageService = {
   },
 
   deleteAgentLedgerRecord(id: string): boolean {
-    const records = this.getAgentLedger();
+    const records = readFromStorage<AgentLedgerRecord[]>(STORAGE_KEYS.AGENT_LEDGER, []);
     const filtered = records.filter((r) => r.id !== id);
     return writeToStorage(STORAGE_KEYS.AGENT_LEDGER, filtered);
   },
 
   // --- WORKER / STAFF MANAGEMENT (LocalStorage Only) ---
   getWorkers(): BusinessWorker[] {
-    return readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []);
+    return this.filterByBranch(readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []));
   },
 
   saveWorkers(incoming: BusinessWorker[]): boolean {
-    const existing = this.getWorkers();
+    const existing = readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []);
     const existingMap = new Map(existing.map((w) => [w.id, w]));
     const authUser = this.getAuthUser();
     const hasKeys = (obj: any): boolean =>
@@ -6147,12 +6414,12 @@ export const StorageService = {
   },
 
   addWorker(worker: Omit<BusinessWorker, 'id' | 'createdAt'>): BusinessWorker {
-    const workers = this.getWorkers();
-    const newWorker: BusinessWorker = {
+    const workers = readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []);
+    const newWorker: BusinessWorker = this.stampActiveBranch({
       ...worker,
       id: `worker-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       createdAt: new Date().toISOString(),
-    };
+    });
     workers.unshift(newWorker);
     writeToStorage(STORAGE_KEYS.WORKERS, workers);
     if (typeof window !== 'undefined') {
@@ -6162,7 +6429,7 @@ export const StorageService = {
   },
 
   updateWorker(id: string, updates: Partial<BusinessWorker>): boolean {
-    const workers = this.getWorkers();
+    const workers = readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []);
     const index = workers.findIndex((w) => w.id === id);
     if (index === -1) return false;
     workers[index] = { ...workers[index], ...updates };
@@ -6174,7 +6441,7 @@ export const StorageService = {
   },
 
   deleteWorker(id: string): boolean {
-    const workers = this.getWorkers();
+    const workers = readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []);
     const filtered = workers.filter((w) => w.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.WORKERS, filtered);
     if (ok && typeof window !== 'undefined') {
@@ -8223,6 +8490,66 @@ export const StorageService = {
     return items.filter((item) => item.branchId === activeId);
   },
 
+  stampActiveBranch<T extends { branchId?: string }>(item: T): T {
+    const activeId = this.getActiveBranchId();
+    if (!item || typeof item !== 'object') return item;
+    if (item.branchId) return item;
+    if (activeId && activeId !== 'main' && activeId !== 'all') {
+      return { ...item, branchId: activeId };
+    }
+    return item;
+  },
+
+  _getRawInventoryProducts(): InventoryProduct[] {
+    const products = readFromStorage<InventoryProduct[]>(STORAGE_KEYS.INVENTORY_PRODUCTS, []);
+    const deletedSet = new Set(this.getDeletedProductIds().map((x) => String(x || '').trim().toLowerCase()));
+    return deletedSet.size === 0
+      ? products
+      : (products || []).filter((p) => p && p.id && !deletedSet.has(String(p.id).trim().toLowerCase()));
+  },
+
+  _getRawOrders(): BusinessOrder[] {
+    const raw = readFromStorage<BusinessOrder[]>(STORAGE_KEYS.ORDERS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const deletedSet = new Set(this.getDeletedOrderIds());
+    return deletedSet.size > 0 ? list.filter((o) => !deletedSet.has(o.id)) : list;
+  },
+
+  _getRawBusinessRooms(): BusinessRoom[] {
+    const deletedSet = new Set(this.getDeletedRoomIds().map((x) => String(x || '').trim().toLowerCase()));
+    const raw = readFromStorage<BusinessRoom[]>(STORAGE_KEYS.BUSINESS_ROOMS, []);
+    if (Array.isArray(raw) && raw.length > 0) {
+      const filtered = raw.filter((rm) => {
+        if (!rm || !rm.id) return false;
+        const ids = [rm.id, rm.linkedQrRoomId, rm.qrRoomId]
+          .map((x) => String(x || '').trim().toLowerCase())
+          .filter(Boolean);
+        return !ids.some((id) => deletedSet.has(id));
+      });
+      if (filtered.length !== raw.length) {
+        writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, filtered);
+      }
+      return filtered;
+    }
+    return [];
+  },
+
+  _getRawHotelFacilities(): HotelFacility[] {
+    const raw = readFromStorage<HotelFacility[]>(STORAGE_KEYS.HOTEL_FACILITIES, []);
+    const deletedSet = new Set(this.getDeletedFacilityIds().map((x) => String(x || '').trim().toLowerCase()));
+    if (!Array.isArray(raw)) return [];
+    if (deletedSet.size === 0) return raw;
+    return raw.filter((f) => f && f.id && !deletedSet.has(String(f.id).trim().toLowerCase()));
+  },
+
+  _getRawFacilityUsages(): FacilityUsageRecord[] {
+    const raw = readFromStorage<FacilityUsageRecord[]>(STORAGE_KEYS.FACILITY_USAGES, []);
+    const deletedSet = new Set(this.getDeletedFacilityUsageIds().map((x) => String(x || '').trim().toLowerCase()));
+    if (!Array.isArray(raw)) return [];
+    if (deletedSet.size === 0) return raw;
+    return raw.filter((u) => u && u.id && !deletedSet.has(String(u.id).trim().toLowerCase()));
+  },
+
   getBranches(): BusinessBranch[] {
     const raw = readFromStorage<BusinessBranch[]>(STORAGE_KEYS.BRANCHES, []);
     return Array.isArray(raw) ? raw : [];
@@ -8547,7 +8874,7 @@ export const StorageService = {
       if (filtered.length !== raw.length) {
         writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, filtered);
       }
-      return filtered;
+      return this.filterByBranch(filtered);
     }
     // Bootstrap seamlessly from any existing Rooms QR items if user already configured rooms
     const qrRooms = this.getRoomsQrItems();
@@ -8576,14 +8903,14 @@ export const StorageService = {
         };
       });
       writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, mapped);
-      return mapped;
+      return this.filterByBranch(mapped);
     }
     return [];
   },
 
   mergeIncomingBusinessRoomsFromD1(incomingRooms: BusinessRoom[]): BusinessRoom[] {
     const deletedSet = new Set(this.getDeletedRoomIds().map((x) => String(x || '').trim().toLowerCase()));
-    const local = this.getBusinessRooms();
+    const local = this._getRawBusinessRooms();
     const byId = new Map<string, BusinessRoom>();
     for (const rm of local) {
       if (rm?.id) byId.set(rm.id, rm);
@@ -8851,7 +9178,7 @@ export const StorageService = {
 
   reconcileRoomsBidirectional(): { businessRooms: BusinessRoom[]; qrRooms: RoomQrItem[] } {
     const qrRooms = this.getRoomsQrItems();
-    const bizRooms = this.getBusinessRooms();
+    const bizRooms = this._getRawBusinessRooms();
 
     // Sync any QR room missing from BusinessRooms into BusinessRooms
     let bizChanged = false;
@@ -8909,7 +9236,7 @@ export const StorageService = {
       writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, nextBiz);
     }
 
-    const latestBiz = bizChanged ? this.getBusinessRooms() : nextBiz;
+    const latestBiz = bizChanged ? this._getRawBusinessRooms() : nextBiz;
     for (const b of latestBiz) {
       const bNameNorm = String(b.name || '').trim().toLowerCase();
       const bNumNorm = String(b.roomNumber || '').replace(/^room\s+/i, '').trim().toLowerCase();
@@ -8957,9 +9284,10 @@ export const StorageService = {
 
   saveBusinessRoom(room: BusinessRoom): boolean {
     this.removeDeletedRoomIds([room.id, room.linkedQrRoomId || '', room.qrRoomId || ''].filter(Boolean));
-    const list = this.getBusinessRooms();
-    const idx = list.findIndex((r) => r.id === room.id);
-    const next = idx >= 0 ? list.map((r) => (r.id === room.id ? room : r)) : [room, ...list];
+    const list = this._getRawBusinessRooms();
+    const stamped = this.stampActiveBranch(room);
+    const idx = list.findIndex((r) => r.id === stamped.id);
+    const next = idx >= 0 ? list.map((r) => (r.id === stamped.id ? stamped : r)) : [stamped, ...list];
     const ok = writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, next);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
@@ -8974,7 +9302,7 @@ export const StorageService = {
 
   deleteBusinessRoom(id: string): boolean {
     this.addDeletedRoomIds([id]);
-    const ok = writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, this.getBusinessRooms().filter((r) => r.id !== id));
+    const ok = writeToStorage(STORAGE_KEYS.BUSINESS_ROOMS, this._getRawBusinessRooms().filter((r) => r.id !== id));
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
     }
@@ -9143,7 +9471,7 @@ export const StorageService = {
     const raw = readFromStorage<BusinessOrder[]>(STORAGE_KEYS.ORDERS, []);
     const list = Array.isArray(raw) ? raw : [];
     const deletedSet = new Set(this.getDeletedOrderIds());
-    return deletedSet.size > 0 ? list.filter((o) => !deletedSet.has(o.id)) : list;
+    return this.filterByBranch(deletedSet.size > 0 ? list.filter((o) => !deletedSet.has(o.id)) : list);
   },
 
   getDeletedOrderIds(): string[] {
@@ -9152,11 +9480,12 @@ export const StorageService = {
   },
 
   saveOrder(order: BusinessOrder): boolean {
-    const all = this.getOrders();
-    const idx = all.findIndex((o) => o.id === order.id);
+    const all = this._getRawOrders();
+    const stamped = this.stampActiveBranch(order);
+    const idx = all.findIndex((o) => o.id === stamped.id);
     const next = idx >= 0
-      ? all.map((o) => (o.id === order.id ? order : o))
-      : [order, ...all];
+      ? all.map((o) => (o.id === stamped.id ? stamped : o))
+      : [stamped, ...all];
     const ok = writeToStorage(STORAGE_KEYS.ORDERS, next);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
@@ -9176,7 +9505,8 @@ export const StorageService = {
   },
 
   deleteOrder(id: string, options?: { forceOwner?: boolean }): boolean {
-    const existing = this.getOrders().find((o) => o.id === id);
+    const all = this._getRawOrders();
+    const existing = all.find((o) => o.id === id);
     const actorCtx = this.getActiveActorContext();
     const isOwner = Boolean(options?.forceOwner ?? actorCtx.isOwner);
     if (!isOwner) {
@@ -9193,7 +9523,7 @@ export const StorageService = {
         return false;
       }
     }
-    const next = this.getOrders().filter((o) => o.id !== id);
+    const next = all.filter((o) => o.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.ORDERS, next);
     if (ok) {
       const deleted = this.getDeletedOrderIds();
@@ -9238,8 +9568,8 @@ export const StorageService = {
     const raw = readFromStorage<HotelFacility[]>(STORAGE_KEYS.HOTEL_FACILITIES, []);
     const deletedSet = new Set(this.getDeletedFacilityIds().map((x) => String(x || '').trim().toLowerCase()));
     if (!Array.isArray(raw)) return [];
-    if (deletedSet.size === 0) return raw;
-    return raw.filter((f) => f && f.id && !deletedSet.has(String(f.id).trim().toLowerCase()));
+    const base = deletedSet.size === 0 ? raw : raw.filter((f) => f && f.id && !deletedSet.has(String(f.id).trim().toLowerCase()));
+    return this.filterByBranch(base);
   },
 
   saveHotelFacilities(facilities: HotelFacility[]): boolean {
@@ -9257,11 +9587,12 @@ export const StorageService = {
 
   saveHotelFacility(facility: HotelFacility): boolean {
     if (facility?.id) this.unmarkDeletedFacilityId(facility.id);
-    const all = this.getHotelFacilities();
-    const idx = all.findIndex((f) => f.id === facility.id);
+    const all = this._getRawHotelFacilities();
+    const stamped = this.stampActiveBranch(facility);
+    const idx = all.findIndex((f) => f.id === stamped.id);
     const next = idx >= 0
-      ? all.map((f) => (f.id === facility.id ? facility : f))
-      : [facility, ...all];
+      ? all.map((f) => (f.id === stamped.id ? stamped : f))
+      : [stamped, ...all];
     return this.saveHotelFacilities(next);
   },
 
@@ -9305,8 +9636,8 @@ export const StorageService = {
     const raw = readFromStorage<FacilityUsageRecord[]>(STORAGE_KEYS.FACILITY_USAGES, []);
     const deletedSet = new Set(this.getDeletedFacilityUsageIds().map((x) => String(x || '').trim().toLowerCase()));
     if (!Array.isArray(raw)) return [];
-    if (deletedSet.size === 0) return raw;
-    return raw.filter((u) => u && u.id && !deletedSet.has(String(u.id).trim().toLowerCase()));
+    const base = deletedSet.size === 0 ? raw : raw.filter((u) => u && u.id && !deletedSet.has(String(u.id).trim().toLowerCase()));
+    return this.filterByBranch(base);
   },
 
   saveFacilityUsages(usages: FacilityUsageRecord[]): boolean {
@@ -9326,11 +9657,12 @@ export const StorageService = {
 
   saveFacilityUsage(usage: FacilityUsageRecord): boolean {
     if (usage?.id) this.unmarkDeletedFacilityUsageId(usage.id);
-    const all = this.getFacilityUsages();
-    const idx = all.findIndex((u) => u.id === usage.id);
+    const all = this._getRawFacilityUsages();
+    const stamped = this.stampActiveBranch(usage);
+    const idx = all.findIndex((u) => u.id === stamped.id);
     const next = idx >= 0
-      ? all.map((u) => (u.id === usage.id ? usage : u))
-      : [usage, ...all];
+      ? all.map((u) => (u.id === stamped.id ? stamped : u))
+      : [stamped, ...all];
     return this.saveFacilityUsages(next);
   },
 
@@ -10060,6 +10392,7 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.INVENTORY_EXPENSES, []);
     writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, []);
     writeToStorage(STORAGE_KEYS.SUPPLIERS, []);
+    writeToStorage(STORAGE_KEYS.SUPPLIER_PAYMENTS, []);
     writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, []);
     writeToStorage(STORAGE_KEYS.STOCK_MOVEMENTS, []);
     writeToStorage(STORAGE_KEYS.PRICE_OVERRIDES, []);
@@ -10076,6 +10409,8 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.STAFF_LOSSES, []);
     writeToStorage(STORAGE_KEYS.STAFF_SALES, []);
     writeToStorage(STORAGE_KEYS.STAFF_INCIDENTS, []);
+    writeToStorage(STORAGE_KEYS.STAFF_DUTIES, []);
+    writeToStorage(STORAGE_KEYS.STAFF_SALARY_PAYMENTS, []);
     writeToStorage(STORAGE_KEYS.QR_HOSTED_PAGES, []);
     writeToStorage(STORAGE_KEYS.WEBSITES_QR, []);
     writeToStorage(STORAGE_KEYS.SOCIALS_QR, []);
@@ -10105,6 +10440,16 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.DELETED_FACILITIES, []);
     writeToStorage(STORAGE_KEYS.FACILITY_USAGES, []);
     writeToStorage(STORAGE_KEYS.DELETED_FACILITY_USAGES, []);
+    writeToStorage(STORAGE_KEYS.SCHOOL_TERMS, []);
+    writeToStorage(STORAGE_KEYS.SECTOR_RECORDS, []);
+    writeToStorage(STORAGE_KEYS.BUSINESS_STORES, []);
+    writeToStorage(STORAGE_KEYS.STOCK_TRANSFERS, []);
+    writeToStorage(STORAGE_KEYS.RETURNED_ITEMS, []);
+    writeToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
+    writeToStorage(STORAGE_KEYS.POS_DRAFTS, []);
+    writeToStorage(STORAGE_KEYS.SALES_LEADS, []);
+    writeToStorage(STORAGE_KEYS.MONEY_TRANSACTIONS, []);
+    writeToStorage(STORAGE_KEYS.FINANCIAL_YEARS, []);
     writeToStorage(STORAGE_KEYS.ADMIN_ROLES, []);
     writeToStorage(STORAGE_KEYS.DELETED_ADMIN_ROLES, []);
     writeToStorage(STORAGE_KEYS.ADMIN_MEMBERS, []);
@@ -10555,6 +10900,7 @@ export const StorageService = {
         'qr-hosting',
         'hotel-menu',
         'sector-workspace',
+        'more-features',
         'profile',
         'templates',
         'settings',
@@ -10978,7 +11324,7 @@ export const StorageService = {
 
   getActivityLogs(): ActivityLogEntry[] {
     const raw = readFromStorage<ActivityLogEntry[]>(STORAGE_KEYS.ACTIVITY_LOGS, []);
-    return Array.isArray(raw) ? raw : [];
+    return this.filterByBranch(Array.isArray(raw) ? raw : []);
   },
 
   logActivity(input: {
@@ -10992,7 +11338,7 @@ export const StorageService = {
     const auth = this.getAuthUser();
     const actor = this.getActiveActorContext();
     const adminAccess = this.getActiveAdminAccess();
-    const entry: ActivityLogEntry = {
+    const entry: ActivityLogEntry = this.stampActiveBranch({
       id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       module: input.module,
       action: input.action,
@@ -11001,8 +11347,9 @@ export const StorageService = {
       actorEmail: input.actorEmail || auth?.email || adminAccess.adminMember?.email,
       actorRole: input.actorRole || adminAccess.adminRole?.name || actor.actorRole || 'Owner',
       timestamp: new Date().toISOString(),
-    };
-    const next = [entry, ...this.getActivityLogs()].slice(0, 1000);
+    });
+    const raw = readFromStorage<ActivityLogEntry[]>(STORAGE_KEYS.ACTIVITY_LOGS, []);
+    const next = [entry, ...(Array.isArray(raw) ? raw : [])].slice(0, 1000);
     writeToStorage(STORAGE_KEYS.ACTIVITY_LOGS, next);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
@@ -11011,7 +11358,10 @@ export const StorageService = {
   },
 
   clearActivityLogs(): boolean {
-    const ok = writeToStorage(STORAGE_KEYS.ACTIVITY_LOGS, []);
+    const activeIds = new Set(this.getActivityLogs().map((l) => l.id));
+    const raw = readFromStorage<ActivityLogEntry[]>(STORAGE_KEYS.ACTIVITY_LOGS, []);
+    const remaining = Array.isArray(raw) ? raw.filter((l) => !activeIds.has(l.id)) : [];
+    const ok = writeToStorage(STORAGE_KEYS.ACTIVITY_LOGS, remaining);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
     }
@@ -11023,11 +11373,11 @@ export const StorageService = {
     const INIT_KEY = 'brivu_stores_initialized_v1';
     const raw = readFromStorage<BusinessStore[]>(STORAGE_KEYS.BUSINESS_STORES, []);
     if (Array.isArray(raw) && raw.length > 0) {
-      return raw;
+      return this.filterByBranch(raw);
     }
     if (typeof window !== 'undefined') {
       try {
-        if (localStorage.getItem(INIT_KEY) === '1' && Array.isArray(raw)) return raw;
+        if (localStorage.getItem(INIT_KEY) === '1' && Array.isArray(raw)) return this.filterByBranch(raw);
       } catch {}
     }
     const now = new Date().toISOString();
@@ -11050,12 +11400,13 @@ export const StorageService = {
     if (typeof window !== 'undefined') {
       try { localStorage.setItem(INIT_KEY, '1'); } catch {}
     }
-    return defaults;
+    return this.filterByBranch(defaults);
   },
 
   saveStore(input: Omit<BusinessStore, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): BusinessStore {
     const now = new Date().toISOString();
-    const list = this.getStores();
+    const raw = readFromStorage<BusinessStore[]>(STORAGE_KEYS.BUSINESS_STORES, []);
+    const list = Array.isArray(raw) ? raw : [];
     let saved: BusinessStore;
     if (input.id && list.some((s) => s.id === input.id)) {
       saved = {
@@ -11066,21 +11417,25 @@ export const StorageService = {
       };
       const next = list.map((s) => {
         if (s.id === saved.id) return saved;
-        return saved.isDefault ? { ...s, isDefault: false } : s;
+        return saved.isDefault && (s.branchId || '') === (saved.branchId || '') ? { ...s, isDefault: false } : s;
       });
       writeToStorage(STORAGE_KEYS.BUSINESS_STORES, next);
       this.logActivity({ module: 'Stores', action: 'edited', summary: `Updated store "${saved.name}"` });
     } else {
-      saved = {
+      const activeBranchId = this.getActiveBranchId();
+      const activeBranch = this.getBranches().find((b) => b.id === activeBranchId);
+      saved = this.stampActiveBranch({
         ...input,
+        branchId: input.branchId || activeBranchId || undefined,
+        branchName: input.branchName || activeBranch?.name || undefined,
         id: input.id || `store-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         stockByProduct: input.stockByProduct || {},
         createdAt: now,
         updatedAt: now,
-      };
+      });
       const next = [
         saved,
-        ...list.map((s) => (saved.isDefault ? { ...s, isDefault: false } : s)),
+        ...list.map((s) => (saved.isDefault && (s.branchId || '') === (saved.branchId || '') ? { ...s, isDefault: false } : s)),
       ];
       writeToStorage(STORAGE_KEYS.BUSINESS_STORES, next);
       this.logActivity({ module: 'Stores', action: 'added', summary: `Created store "${saved.name}"` });
@@ -11092,8 +11447,10 @@ export const StorageService = {
   },
 
   deleteStore(id: string): boolean {
-    const target = this.getStores().find((s) => s.id === id);
-    const next = this.getStores().filter((s) => s.id !== id);
+    const raw = readFromStorage<BusinessStore[]>(STORAGE_KEYS.BUSINESS_STORES, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const target = list.find((s) => s.id === id);
+    const next = list.filter((s) => s.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.BUSINESS_STORES, next);
     if (ok) {
       if (target) this.logActivity({ module: 'Stores', action: 'deleted', summary: `Deleted store "${target.name}"` });
@@ -11105,7 +11462,7 @@ export const StorageService = {
   // Stock Transfers
   getStockTransfers(): StockTransferRecord[] {
     const raw = readFromStorage<StockTransferRecord[]>(STORAGE_KEYS.STOCK_TRANSFERS, []);
-    return Array.isArray(raw) ? raw : [];
+    return this.filterByBranch(Array.isArray(raw) ? raw : []);
   },
 
   createStockTransfer(input: {
@@ -11136,7 +11493,7 @@ export const StorageService = {
     const status: StockTransferStatus = input.status || 'Completed';
     const actor = this.getActiveActorContext();
 
-    const transfer: StockTransferRecord = {
+    const transfer: StockTransferRecord = this.stampActiveBranch({
       id: `trf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       referenceNumber: `TRF-${String(Date.now()).slice(-6)}`,
       productId: prod.id,
@@ -11155,13 +11512,14 @@ export const StorageService = {
       createdByName: actor.actorName,
       createdAt: now,
       updatedAt: now,
-    };
+    });
 
     if (status === 'Completed') {
       this.applyTransferToStores(transfer);
     }
 
-    const next = [transfer, ...this.getStockTransfers()];
+    const raw = readFromStorage<StockTransferRecord[]>(STORAGE_KEYS.STOCK_TRANSFERS, []);
+    const next = [transfer, ...(Array.isArray(raw) ? raw : [])];
     writeToStorage(STORAGE_KEYS.STOCK_TRANSFERS, next);
     this.logActivity({
       module: 'Stock Transfers',
@@ -11173,8 +11531,9 @@ export const StorageService = {
   },
 
   applyTransferToStores(transfer: StockTransferRecord): void {
-    const stores = this.getStores();
-    const products = this.getInventoryProducts();
+    const rawStores = readFromStorage<BusinessStore[]>(STORAGE_KEYS.BUSINESS_STORES, []);
+    const stores = Array.isArray(rawStores) ? rawStores : [];
+    const products = this._getRawInventoryProducts();
     const prod = products.find((p) => p.id === transfer.productId);
     let touched = false;
     const updatedStores = stores.map((st) => {
@@ -11216,7 +11575,8 @@ export const StorageService = {
   },
 
   updateStockTransferStatus(id: string, status: StockTransferStatus): boolean {
-    const list = this.getStockTransfers();
+    const raw = readFromStorage<StockTransferRecord[]>(STORAGE_KEYS.STOCK_TRANSFERS, []);
+    const list = Array.isArray(raw) ? raw : [];
     const target = list.find((t) => t.id === id);
     if (!target) return false;
     const wasCompleted = target.status === 'Completed';
@@ -11237,8 +11597,10 @@ export const StorageService = {
   },
 
   deleteStockTransfer(id: string): boolean {
-    const target = this.getStockTransfers().find((t) => t.id === id);
-    const next = this.getStockTransfers().filter((t) => t.id !== id);
+    const raw = readFromStorage<StockTransferRecord[]>(STORAGE_KEYS.STOCK_TRANSFERS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const target = list.find((t) => t.id === id);
+    const next = list.filter((t) => t.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.STOCK_TRANSFERS, next);
     if (ok) {
       if (target) this.logActivity({ module: 'Stock Transfers', action: 'deleted', summary: `Deleted transfer ${target.referenceNumber}` });
@@ -11250,7 +11612,7 @@ export const StorageService = {
   // Returned Items
   getReturnedItems(): ReturnedItemRecord[] {
     const raw = readFromStorage<ReturnedItemRecord[]>(STORAGE_KEYS.RETURNED_ITEMS, []);
-    return Array.isArray(raw) ? raw : [];
+    return this.filterByBranch(Array.isArray(raw) ? raw : []);
   },
 
   recordReturnedItem(input: {
@@ -11322,7 +11684,7 @@ export const StorageService = {
       if (!res.success) return { success: false, error: res.error };
     }
 
-    const record: ReturnedItemRecord = {
+    const record: ReturnedItemRecord = this.stampActiveBranch({
       id: `ret-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       returnType: input.returnType,
       productId: prod.id,
@@ -11339,9 +11701,10 @@ export const StorageService = {
       date: dateStr,
       createdByName: this.getActiveActorContext().actorName,
       createdAt: now,
-    };
+    });
 
-    const next = [record, ...this.getReturnedItems()];
+    const raw = readFromStorage<ReturnedItemRecord[]>(STORAGE_KEYS.RETURNED_ITEMS, []);
+    const next = [record, ...(Array.isArray(raw) ? raw : [])];
     writeToStorage(STORAGE_KEYS.RETURNED_ITEMS, next);
     this.logActivity({
       module: 'Returned Items',
@@ -11353,8 +11716,10 @@ export const StorageService = {
   },
 
   deleteReturnedItem(id: string): boolean {
-    const target = this.getReturnedItems().find((r) => r.id === id);
-    const next = this.getReturnedItems().filter((r) => r.id !== id);
+    const raw = readFromStorage<ReturnedItemRecord[]>(STORAGE_KEYS.RETURNED_ITEMS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const target = list.find((r) => r.id === id);
+    const next = list.filter((r) => r.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.RETURNED_ITEMS, next);
     if (ok) {
       if (target) this.logActivity({ module: 'Returned Items', action: 'deleted', summary: `Deleted return record for ${target.productName}` });
@@ -11366,7 +11731,7 @@ export const StorageService = {
   // Register Cash (Cash Drawer Sessions)
   getCashRegisterSessions(): CashRegisterSession[] {
     const raw = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
-    return Array.isArray(raw) ? raw : [];
+    return this.filterByBranch(Array.isArray(raw) ? raw : []);
   },
 
   openCashRegister(input: {
@@ -11378,19 +11743,22 @@ export const StorageService = {
   }): CashRegisterSession {
     const now = new Date().toISOString();
     const actor = this.getActiveActorContext();
-    const session: CashRegisterSession = {
+    const activeBranchId = this.getActiveBranchId();
+    const activeBranch = this.getBranches().find((b) => b.id === activeBranchId);
+    const session: CashRegisterSession = this.stampActiveBranch({
       id: `reg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       registerName: input.registerName.trim() || 'Main Till',
-      branchId: input.branchId || undefined,
-      branchName: input.branchName || undefined,
+      branchId: input.branchId || activeBranchId || undefined,
+      branchName: input.branchName || activeBranch?.name || undefined,
       status: 'open',
       openingFloat: roundCurrency(Math.max(0, Number(input.openingFloat) || 0)),
       openedAt: now,
       openedByName: actor.actorName,
       movements: [],
       notes: input.notes?.trim() || undefined,
-    };
-    const next = [session, ...this.getCashRegisterSessions()];
+    });
+    const raw = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
+    const next = [session, ...(Array.isArray(raw) ? raw : [])];
     writeToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, next);
     this.logActivity({
       module: 'Register Cash',
@@ -11402,7 +11770,8 @@ export const StorageService = {
   },
 
   addCashRegisterMovement(sessionId: string, movement: { type: 'cash_in' | 'cash_out'; amount: number; reason: string }): boolean {
-    const list = this.getCashRegisterSessions();
+    const raw = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
+    const list = Array.isArray(raw) ? raw : [];
     const target = list.find((s) => s.id === sessionId && s.status === 'open');
     if (!target) return false;
     const amt = roundCurrency(Math.max(0, Number(movement.amount) || 0));
@@ -11429,7 +11798,8 @@ export const StorageService = {
   },
 
   closeCashRegister(sessionId: string, input: { expectedClosingCash: number; actualCountedCash: number; notes?: string }): boolean {
-    const list = this.getCashRegisterSessions();
+    const raw = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
+    const list = Array.isArray(raw) ? raw : [];
     const target = list.find((s) => s.id === sessionId && s.status === 'open');
     if (!target) return false;
     const expected = roundCurrency(Number(input.expectedClosingCash) || 0);
@@ -11462,8 +11832,10 @@ export const StorageService = {
   },
 
   deleteCashRegisterSession(id: string): boolean {
-    const target = this.getCashRegisterSessions().find((s) => s.id === id);
-    const next = this.getCashRegisterSessions().filter((s) => s.id !== id);
+    const raw = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const target = list.find((s) => s.id === id);
+    const next = list.filter((s) => s.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, next);
     if (ok) {
       if (target) this.logActivity({ module: 'Register Cash', action: 'deleted', summary: `Deleted register shift "${target.registerName}"` });
@@ -11475,12 +11847,13 @@ export const StorageService = {
   // Sales Leads
   getSalesLeads(): SalesLead[] {
     const raw = readFromStorage<SalesLead[]>(STORAGE_KEYS.SALES_LEADS, []);
-    return Array.isArray(raw) ? raw : [];
+    return this.filterByBranch(Array.isArray(raw) ? raw : []);
   },
 
   saveSalesLead(input: Omit<SalesLead, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): SalesLead {
     const now = new Date().toISOString();
-    const list = this.getSalesLeads();
+    const raw = readFromStorage<SalesLead[]>(STORAGE_KEYS.SALES_LEADS, []);
+    const list = Array.isArray(raw) ? raw : [];
     let saved: SalesLead;
     if (input.id && list.some((l) => l.id === input.id)) {
       saved = {
@@ -11493,13 +11866,13 @@ export const StorageService = {
       writeToStorage(STORAGE_KEYS.SALES_LEADS, list.map((l) => (l.id === saved.id ? saved : l)));
       this.logActivity({ module: 'Sales Leads', action: 'edited', summary: `Updated lead "${saved.name}" (${saved.stage})` });
     } else {
-      saved = {
+      saved = this.stampActiveBranch({
         ...input,
         id: input.id || `lead-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         expectedValue: roundCurrency(Math.max(0, Number(input.expectedValue) || 0)),
         createdAt: now,
         updatedAt: now,
-      };
+      });
       writeToStorage(STORAGE_KEYS.SALES_LEADS, [saved, ...list]);
       this.logActivity({ module: 'Sales Leads', action: 'added', summary: `Added sales lead "${saved.name}"` });
     }
@@ -11508,8 +11881,10 @@ export const StorageService = {
   },
 
   deleteSalesLead(id: string): boolean {
-    const target = this.getSalesLeads().find((l) => l.id === id);
-    const next = this.getSalesLeads().filter((l) => l.id !== id);
+    const raw = readFromStorage<SalesLead[]>(STORAGE_KEYS.SALES_LEADS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const target = list.find((l) => l.id === id);
+    const next = list.filter((l) => l.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.SALES_LEADS, next);
     if (ok) {
       if (target) this.logActivity({ module: 'Sales Leads', action: 'deleted', summary: `Deleted sales lead "${target.name}"` });
@@ -11519,7 +11894,8 @@ export const StorageService = {
   },
 
   convertSalesLeadToCustomer(leadId: string): { customer?: Customer; alreadyConverted?: boolean } {
-    const leads = this.getSalesLeads();
+    const raw = readFromStorage<SalesLead[]>(STORAGE_KEYS.SALES_LEADS, []);
+    const leads = Array.isArray(raw) ? raw : [];
     const lead = leads.find((l) => l.id === leadId);
     if (!lead) return {};
     if (lead.convertedCustomerId) return { alreadyConverted: true };
@@ -11543,12 +11919,13 @@ export const StorageService = {
   // Money Transactions
   getMoneyTransactions(): MoneyTransaction[] {
     const raw = readFromStorage<MoneyTransaction[]>(STORAGE_KEYS.MONEY_TRANSACTIONS, []);
-    return Array.isArray(raw) ? raw : [];
+    return this.filterByBranch(Array.isArray(raw) ? raw : []);
   },
 
   saveMoneyTransaction(input: Omit<MoneyTransaction, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): MoneyTransaction {
     const now = new Date().toISOString();
-    const list = this.getMoneyTransactions();
+    const raw = readFromStorage<MoneyTransaction[]>(STORAGE_KEYS.MONEY_TRANSACTIONS, []);
+    const list = Array.isArray(raw) ? raw : [];
     let saved: MoneyTransaction;
     if (input.id && list.some((t) => t.id === input.id)) {
       saved = {
@@ -11561,14 +11938,14 @@ export const StorageService = {
       writeToStorage(STORAGE_KEYS.MONEY_TRANSACTIONS, list.map((t) => (t.id === saved.id ? saved : t)));
       this.logActivity({ module: 'Money Transactions', action: 'edited', summary: `Updated transaction "${saved.title}" (${saved.amount})` });
     } else {
-      saved = {
+      saved = this.stampActiveBranch({
         ...input,
         id: input.id || `mtx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         amount: roundCurrency(Math.max(0, Number(input.amount) || 0)),
         createdByName: input.createdByName || this.getActiveActorContext().actorName,
         createdAt: now,
         updatedAt: now,
-      };
+      });
       writeToStorage(STORAGE_KEYS.MONEY_TRANSACTIONS, [saved, ...list]);
       this.logActivity({
         module: 'Money Transactions',
@@ -11581,8 +11958,10 @@ export const StorageService = {
   },
 
   deleteMoneyTransaction(id: string): boolean {
-    const target = this.getMoneyTransactions().find((t) => t.id === id);
-    const next = this.getMoneyTransactions().filter((t) => t.id !== id);
+    const raw = readFromStorage<MoneyTransaction[]>(STORAGE_KEYS.MONEY_TRANSACTIONS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const target = list.find((t) => t.id === id);
+    const next = list.filter((t) => t.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.MONEY_TRANSACTIONS, next);
     if (ok) {
       if (target) this.logActivity({ module: 'Money Transactions', action: 'deleted', summary: `Deleted transaction "${target.title}"` });
@@ -12023,7 +12402,7 @@ export const StorageService = {
   // Customer Payments & Balances
   getCustomerPayments(customerId?: string): CustomerPaymentRecord[] {
     const raw = readFromStorage<CustomerPaymentRecord[]>(STORAGE_KEYS.CUSTOMER_PAYMENTS, []);
-    const list = Array.isArray(raw) ? raw : [];
+    const list = this.filterByBranch(Array.isArray(raw) ? raw : []);
     if (!customerId) return list;
     return list.filter((p) => p.customerId === customerId);
   },
@@ -12111,7 +12490,7 @@ export const StorageService = {
       updatedOrCreatedDebt = createdDebt;
     }
 
-    const payment: CustomerPaymentRecord = {
+    const payment: CustomerPaymentRecord = this.stampActiveBranch({
       id: `cpay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       customerId: input.customerId,
       customerName: input.customerName.trim(),
@@ -12130,9 +12509,10 @@ export const StorageService = {
       notes: input.notes?.trim() || undefined,
       createdByName: actor.actorName,
       createdAt: nowIso,
-    };
+    });
 
-    const nextList = [payment, ...this.getCustomerPayments()];
+    const raw = readFromStorage<CustomerPaymentRecord[]>(STORAGE_KEYS.CUSTOMER_PAYMENTS, []);
+    const nextList = [payment, ...(Array.isArray(raw) ? raw : [])];
     writeToStorage(STORAGE_KEYS.CUSTOMER_PAYMENTS, nextList);
     this.logActivity({
       module: 'Clients',
@@ -12147,7 +12527,8 @@ export const StorageService = {
   },
 
   deleteCustomerPayment(id: string): boolean {
-    const existing = this.getCustomerPayments();
+    const raw = readFromStorage<CustomerPaymentRecord[]>(STORAGE_KEYS.CUSTOMER_PAYMENTS, []);
+    const existing = Array.isArray(raw) ? raw : [];
     const target = existing.find((p) => p.id === id);
     const next = existing.filter((p) => p.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.CUSTOMER_PAYMENTS, next);
@@ -12169,15 +12550,17 @@ export const StorageService = {
 
   getPosDrafts(): PosDraftOrder[] {
     const raw = readFromStorage<PosDraftOrder[]>(STORAGE_KEYS.POS_DRAFTS, []);
-    return Array.isArray(raw) ? raw : [];
+    return this.filterByBranch(Array.isArray(raw) ? raw : []);
   },
 
   savePosDraft(draft: PosDraftOrder): boolean {
-    const list = this.getPosDrafts();
-    const idx = list.findIndex((d) => d.id === draft.id);
+    const raw = readFromStorage<PosDraftOrder[]>(STORAGE_KEYS.POS_DRAFTS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const stamped = this.stampActiveBranch(draft);
+    const idx = list.findIndex((d) => d.id === stamped.id);
     const next = idx >= 0
-      ? list.map((d, i) => (i === idx ? draft : d))
-      : [draft, ...list];
+      ? list.map((d, i) => (i === idx ? stamped : d))
+      : [stamped, ...list];
     const ok = writeToStorage(STORAGE_KEYS.POS_DRAFTS, next);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
@@ -12186,7 +12569,9 @@ export const StorageService = {
   },
 
   deletePosDraft(id: string): boolean {
-    const next = this.getPosDrafts().filter((d) => d.id !== id);
+    const raw = readFromStorage<PosDraftOrder[]>(STORAGE_KEYS.POS_DRAFTS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const next = list.filter((d) => d.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.POS_DRAFTS, next);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));

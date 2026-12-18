@@ -93,9 +93,6 @@ interface GuestManagementSectionProps {
   availableYears: string[];
   yearFilter: string;
   onYearFilterChange: (year: string) => void;
-  isDriveConnected: boolean;
-  isConnectingDrive: boolean;
-  onOpenDrivePrompt: () => void;
   onBusinessUpdated: (updated: BusinessProfile) => void;
   onDataChanged: () => void;
   onExportPdf: () => void;
@@ -159,9 +156,6 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
   availableYears,
   yearFilter,
   onYearFilterChange,
-  isDriveConnected,
-  isConnectingDrive,
-  onOpenDrivePrompt,
   onBusinessUpdated,
   onDataChanged,
   onExportPdf,
@@ -584,23 +578,14 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
       });
   }, [requests, requestStatusFilter, searchQuery, customers, visits, roomAssignments, isHotel]);
 
-  // Photo Upload Handler (enforces Google Drive gate + WebP compression)
+  // Photo Upload Handler (WebP compression; saved locally & synced via Briivu plan)
   const handlePickGuestPhoto = () => {
-    if (!GoogleDriveService.isConnected()) {
-      onOpenDrivePrompt();
-      return;
-    }
     guestPhotoInputRef.current?.click();
   };
 
   const handleGuestPhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!GoogleDriveService.isConnected()) {
-      onOpenDrivePrompt();
-      if (guestPhotoInputRef.current) guestPhotoInputRef.current.value = '';
-      return;
-    }
     try {
       setIsUploadingPic(true);
       const compressed = await compressImageFile(file, {
@@ -610,7 +595,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
         maxBytes: 90 * 1024,
       });
       setGuestProfilePic(compressed);
-      showToast('Compressed photo ready — saves to Google Drive');
+      showToast('Photo ready!');
     } catch (err) {
       console.warn('Guest photo compression failed:', err);
       showToast('Could not process photo');
@@ -1919,9 +1904,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                 <span>Guest Profile Picture (Optional)</span>
               </div>
               <p className="text-[10px] text-slate-400">
-                {isDriveConnected
-                  ? 'Compressed automatically and backed up to your Google Drive'
-                  : 'Connect Google Drive first to upload & save guest photos'}
+                Auto-compressed WebP • Syncs with your Briivu cloud storage
               </p>
               <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
                 <input
@@ -1940,21 +1923,6 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                   <Upload className="w-3.5 h-3.5" />
                   <span>{guestProfilePic ? 'Change Photo' : 'Upload Photo'}</span>
                 </button>
-                {!isDriveConnected && (
-                  <button
-                    type="button"
-                    disabled={isConnectingDrive}
-                    onClick={onOpenDrivePrompt}
-                    className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition"
-                  >
-                    {isConnectingDrive ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Cloud className="w-3.5 h-3.5" />
-                    )}
-                    <span>Connect Google Drive</span>
-                  </button>
-                )}
                 {guestProfilePic && (
                   <button
                     type="button"

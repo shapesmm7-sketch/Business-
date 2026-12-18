@@ -33,6 +33,7 @@ import {
   BusinessWorker,
   Customer,
   InventoryProduct,
+  InventoryProductVariant,
   InventorySale,
   PaymentMethod,
   PaymentSplitEntry,
@@ -75,6 +76,7 @@ import { useUsbBarcodeScanner } from '../hooks/useUsbBarcodeScanner';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ReceiptLayoutRenderer } from './ReceiptLayoutRenderer';
 import { ThermalPrinterSetupModal } from './BluetoothPrinterSettings';
+import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { getLocalTodayIsoDate } from '../utils/staffPayroll';
 
 const POS_PAYMENT_METHODS: PaymentMethod[] = [
@@ -91,6 +93,8 @@ const POS_PAYMENT_METHODS: PaymentMethod[] = [
 interface PosCartItem {
   cartId: string;
   productId?: string;
+  variantId?: string;
+  variantName?: string;
   itemId?: string;
   productName: string;
   image?: string;
@@ -182,6 +186,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
   // Drafts & Scanner & Receipt modals
   const [drafts, setDrafts] = useState<PosDraftOrder[]>(() => StorageService.getPosDrafts());
   const [showDraftsModal, setShowDraftsModal] = useState(false);
+  const [variantPickerProduct, setVariantPickerProduct] = useState<InventoryProduct | null>(null);
   const [isBarcodeScannerOpen, setIsBarcodeScannerOpen] = useState(false);
   const [completedReceiptModal, setCompletedReceiptModal] = useState<{
     open: boolean;
@@ -219,7 +224,17 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     return () => window.removeEventListener('brivu_inventory_changed', syncDrafts);
   }, []);
 
+  const getProductVariants = (prod: InventoryProduct): InventoryProductVariant[] =>
+    Array.isArray(prod.variants) && prod.variants.length > 0 ? prod.variants : [];
+
+  const getVariantAvailableBase = (variant: InventoryProductVariant): number =>
+    roundStockQty(variant.quantity || 0);
+
   const getProductAvailableBase = (prod: InventoryProduct): number => {
+    const vars = getProductVariants(prod);
+    if (vars.length > 0) {
+      return roundStockQty(vars.reduce((sum, v) => sum + getVariantAvailableBase(v), 0));
+    }
     const hasBatches = Array.isArray(prod.batches) && prod.batches.length > 0;
     return hasBatches
       ? getUnexpiredAvailableStockBase(prod, warnDays, critDays)
@@ -230,6 +245,19 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     return roundStockQty(
       cartItems.reduce((sum, item) => {
         if (item.productId !== productId || item.cartId === excludeCartId) return sum;
+        return sum + toBaseUnits(item.quantity, item.conversionToBase);
+      }, 0)
+    );
+  };
+
+  const getCartReservedBaseForVariant = (
+    productId: string,
+    variantId: string,
+    excludeCartId?: string
+  ): number => {
+    return roundStockQty(
+      cartItems.reduce((sum, item) => {
+        if (item.productId !== productId || item.variantId !== variantId || item.cartId === excludeCartId) return sum;
         return sum + toBaseUnits(item.quantity, item.conversionToBase);
       }, 0)
     );
@@ -246,6 +274,13 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
       const unitBarcodeMatch = (p.unitConfigs || []).some((u) =>
         String(u.barcode || '').toLowerCase().includes(q)
       );
+      const variantMatch = (p.variants || []).some(
+        (v) =>
+          v.name.toLowerCase().includes(q) ||
+          String(v.itemId || '').toLowerCase().includes(q) ||
+          String(v.barcode || '').toLowerCase().includes(q) ||
+          String(v.color || '').toLowerCase().includes(q)
+      );
       const catName = productCategories.find((c) => c.id === p.categoryId)?.name?.toLowerCase() || '';
       return (
         p.name.toLowerCase().includes(q) ||
@@ -254,7 +289,8 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
         String(p.color || '').toLowerCase().includes(q) ||
         (p.sizes || []).some((s) => s.toLowerCase().includes(q)) ||
         catName.includes(q) ||
-        unitBarcodeMatch
+        unitBarcodeMatch ||
+        variantMatch
       );
     });
   }, [products, productCategories, searchQuery, selectedCategoryId, showOutOfStock, warnDays, critDays]);
@@ -292,11 +328,68 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     [splitTotalPaid, grandTotal]
   );
 
+  const addVariantToCart = (
+    prod: InventoryProduct,
+    variant: InventoryProductVariant,
+    qtyToAdd: number = 1
+  ) => {
+    const unitName = variant.unit || getProductBaseUnit(prod) || 'pcs';
+    const unitPrice = roundCurrency(variant.sellingPrice || 0);
+    const availBase = getVariantAvailableBase(variant);
+    const alreadyInCart = getCartReservedBaseForVariant(prod.id, variant.id);
+    const allowNeg = Boolean(allowNegativeInventory || prod.allowNegativeStock || variant.allowNegativeStock);
+
+    if (!allowNeg && roundStockQty(availBase - (alreadyInCart + qtyToAdd)) < -1e-6) {
+      showToast(
+        `Insufficient stock for "${prod.name} (${variant.name})". Available: ${formatQtyNumber(availBase)} ${unitName}`
+      );
+      return;
+    }
+
+    setCartItems((prev) => {
+      const existingIdx = prev.findIndex(
+        (c) => c.productId === prod.id && (c.variantId || '') === variant.id
+      );
+      if (existingIdx >= 0) {
+        return prev.map((c, idx) =>
+          idx === existingIdx ? { ...c, quantity: roundStockQty(c.quantity + qtyToAdd) } : c
+        );
+      }
+      return [
+        ...prev,
+        {
+          cartId: `cart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          productId: prod.id,
+          variantId: variant.id,
+          variantName: variant.name,
+          itemId: variant.itemId || prod.itemId,
+          productName: prod.name,
+          image: variant.image || prod.image,
+          unitId: 'unit-base',
+          unitName,
+          conversionToBase: 1,
+          quantity: qtyToAdd,
+          unitPrice,
+          priceTier: defaultPriceTier,
+          color: variant.color || prod.color || undefined,
+          categoryId: prod.categoryId,
+        },
+      ];
+    });
+    showToast(`Added ${prod.name} (${variant.name}) to cart`);
+  };
+
   const addProductToCart = (
     prod: InventoryProduct,
     preferredUnit?: ProductUnitConfig,
     qtyToAdd: number = 1
   ) => {
+    const vars = getProductVariants(prod);
+    if (vars.length > 0) {
+      setVariantPickerProduct(prod);
+      return;
+    }
+
     const sellable = getSellableUnits(prod);
     const chosenUnit =
       preferredUnit ||
@@ -326,7 +419,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
 
     setCartItems((prev) => {
       const existingIdx = prev.findIndex(
-        (c) => c.productId === prod.id && (c.unitId || c.unitName) === (chosenUnit.id || unitName)
+        (c) => c.productId === prod.id && !c.variantId && (c.unitId || c.unitName) === (chosenUnit.id || unitName)
       );
       if (existingIdx >= 0) {
         return prev.map((c, idx) =>
@@ -360,11 +453,26 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     const clean = rawCode.trim();
     if (!clean) return;
     const match = findProductAndUnitByBarcode(products, clean);
+    if (match?.matchedVariant && match.product) {
+      addVariantToCart(match.product, match.matchedVariant, 1);
+      return;
+    }
     if (match?.product) {
       addProductToCart(match.product, match.matchedUnit, 1);
       return;
     }
     const lower = clean.toLowerCase();
+    for (const p of products) {
+      const vMatch = (p.variants || []).find(
+        (v) =>
+          String(v.barcode || '').toLowerCase() === lower ||
+          String(v.itemId || '').toLowerCase() === lower
+      );
+      if (vMatch) {
+        addVariantToCart(p, vMatch, 1);
+        return;
+      }
+    }
     const byId = products.find(
       (p) =>
         String(p.itemId || '').toLowerCase() === lower ||
@@ -378,7 +486,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
   };
 
   useUsbBarcodeScanner({
-    enabled: !isBarcodeScannerOpen && !showDraftsModal && !completedReceiptModal.open,
+    enabled: !isBarcodeScannerOpen && !showDraftsModal && !completedReceiptModal.open && !variantPickerProduct,
     onScan: handleScanCode,
   });
 
@@ -387,6 +495,12 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     const clean = searchQuery.trim();
     if (!clean) return;
     const match = findProductAndUnitByBarcode(products, clean);
+    if (match?.matchedVariant && match.product) {
+      e.preventDefault();
+      addVariantToCart(match.product, match.matchedVariant, 1);
+      setSearchQuery('');
+      return;
+    }
     const exactIdMatch =
       match?.product ||
       products.find(
@@ -412,15 +526,32 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     if (!target) return;
     const prod = target.productId ? products.find((p) => p.id === target.productId) : undefined;
     if (prod) {
-      const availBase = getProductAvailableBase(prod);
-      const otherReservedBase = getCartReservedBaseForProduct(prod.id, cartId);
-      const neededBase = toBaseUnits(validQty, target.conversionToBase);
-      const allowNeg = Boolean(allowNegativeInventory || prod.allowNegativeStock);
-      if (!allowNeg && roundStockQty(availBase - (otherReservedBase + neededBase)) < -1e-6) {
-        showToast(
-          `Max available for "${prod.name}": ${formatInventoryStockLabel(prod, stockDisplayMode, availBase)}`
-        );
-        return;
+      if (target.variantId) {
+        const matchedVariant = getProductVariants(prod).find((v) => v.id === target.variantId);
+        if (matchedVariant) {
+          const availVar = getVariantAvailableBase(matchedVariant);
+          const otherReservedVar = getCartReservedBaseForVariant(prod.id, target.variantId, cartId);
+          const allowNegVar = Boolean(
+            allowNegativeInventory || prod.allowNegativeStock || matchedVariant.allowNegativeStock
+          );
+          if (!allowNegVar && roundStockQty(availVar - (otherReservedVar + validQty)) < -1e-6) {
+            showToast(
+              `Max available for "${prod.name} (${matchedVariant.name})": ${formatQtyNumber(availVar)} ${target.unitName}`
+            );
+            return;
+          }
+        }
+      } else {
+        const availBase = getProductAvailableBase(prod);
+        const otherReservedBase = getCartReservedBaseForProduct(prod.id, cartId);
+        const neededBase = toBaseUnits(validQty, target.conversionToBase);
+        const allowNeg = Boolean(allowNegativeInventory || prod.allowNegativeStock);
+        if (!allowNeg && roundStockQty(availBase - (otherReservedBase + neededBase)) < -1e-6) {
+          showToast(
+            `Max available for "${prod.name}": ${formatInventoryStockLabel(prod, stockDisplayMode, availBase)}`
+          );
+          return;
+        }
       }
     }
     setCartItems((prev) => prev.map((c) => (c.cartId === cartId ? { ...c, quantity: validQty } : c)));
@@ -428,7 +559,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
 
   const handleChangeCartItemUnit = (cartId: string, unitId: string) => {
     const item = cartItems.find((c) => c.cartId === cartId);
-    if (!item || !item.productId) return;
+    if (!item || !item.productId || item.variantId) return;
     const prod = products.find((p) => p.id === item.productId);
     if (!prod) return;
     const units = getSellableUnits(prod);
@@ -466,16 +597,19 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     const servedWorker = servedByWorkerId ? workers.find((w) => w.id === servedByWorkerId) : undefined;
     const draftItems: PosDraftItem[] = cartItems.map((c) => {
       const prod = c.productId ? products.find((p) => p.id === c.productId) : undefined;
+      const matchedVariant = c.variantId && prod ? getProductVariants(prod).find((v) => v.id === c.variantId) : undefined;
       return {
         id: c.cartId,
         productId: c.productId,
+        variantId: c.variantId,
+        variantName: c.variantName,
         itemId: c.itemId,
         productName: c.productName,
         quantity: c.quantity,
         unitId: c.unitId,
         unitName: c.unitName,
         conversionToBase: c.conversionToBase,
-        costPerBaseUnit: prod ? getCostPerBaseUnit(prod) : 0,
+        costPerBaseUnit: matchedVariant ? (matchedVariant.costPrice || 0) : prod ? getCostPerBaseUnit(prod) : 0,
         sellingPrice: c.unitPrice,
         totalPrice: roundCurrency(c.unitPrice * c.quantity),
         size: c.size,
@@ -520,14 +654,17 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
   const handleLoadDraft = (draft: PosDraftOrder) => {
     const loadedCart: PosCartItem[] = (draft.items || []).map((item) => {
       const prod = item.productId ? products.find((p) => p.id === item.productId) : undefined;
+      const matchedVariant = item.variantId && prod ? getProductVariants(prod).find((v) => v.id === item.variantId) : undefined;
       return {
         cartId: item.id || `cart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         productId: item.productId,
-        itemId: item.itemId || prod?.itemId,
+        variantId: item.variantId,
+        variantName: item.variantName || matchedVariant?.name,
+        itemId: item.itemId || matchedVariant?.itemId || prod?.itemId,
         productName: item.productName,
-        image: prod?.image,
+        image: matchedVariant?.image || prod?.image,
         unitId: item.unitId,
-        unitName: item.unitName || (prod ? getProductBaseUnit(prod) : 'pcs'),
+        unitName: item.unitName || matchedVariant?.unit || (prod ? getProductBaseUnit(prod) : 'pcs'),
         conversionToBase: item.conversionToBase || 1,
         quantity: item.quantity,
         unitPrice: item.sellingPrice,
@@ -596,22 +733,34 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
       return;
     }
 
-    // 1. Validate combined stock & price limits for every item
-    const productDemandMap = new Map<string, number>();
+    // 1. Validate combined stock & price limits for every item (per product + optional variant)
+    const productDemandMap = new Map<string, { productId: string; variantId?: string; totalBaseNeeded: number }>();
     for (const item of cartItems) {
       if (!Number.isFinite(item.quantity) || item.quantity <= 0) {
         showToast(`Invalid quantity for "${item.productName}".`);
         return;
       }
       if (item.productId) {
-        const prevDemand = productDemandMap.get(item.productId) || 0;
+        const key = `${item.productId}::${item.variantId || ''}`;
+        const prevEntry = productDemandMap.get(key);
         const addedBase = toBaseUnits(item.quantity, item.conversionToBase);
-        productDemandMap.set(item.productId, roundStockQty(prevDemand + addedBase));
+        productDemandMap.set(key, {
+          productId: item.productId,
+          variantId: item.variantId,
+          totalBaseNeeded: roundStockQty((prevEntry?.totalBaseNeeded || 0) + addedBase),
+        });
       }
     }
 
-    for (const [productId, totalBaseNeeded] of productDemandMap.entries()) {
-      const check = StorageService.validateSaleStockAvailability(productId, totalBaseNeeded, 1);
+    for (const entry of productDemandMap.values()) {
+      const check = StorageService.validateSaleStockAvailability(
+        entry.productId,
+        entry.totalBaseNeeded,
+        1,
+        0,
+        undefined,
+        entry.variantId
+      );
       if (!check.ok) {
         showToast(check.error || 'Insufficient stock for one or more cart items.');
         return;
@@ -700,18 +849,27 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     const appliedDeductions: NonNullable<Receipt['appliedStockDeductions']> = [];
     for (const item of cartItems) {
       const prod = item.productId ? products.find((p) => p.id === item.productId) : undefined;
+      const matchedVariant = item.variantId && prod ? getProductVariants(prod).find((v) => v.id === item.variantId) : undefined;
       const lineGross = roundCurrency(item.unitPrice * item.quantity);
       const lineDiscount = roundCurrency(lineGross * discountRatio);
       const lineNetTotal = roundCurrency(Math.max(0, lineGross - lineDiscount));
       const baseUnitsDeducted = toBaseUnits(item.quantity, item.conversionToBase);
+      const variantLabel = item.variantName || matchedVariant?.name;
+      const variantSuffix = variantLabel ? ` (${variantLabel})` : '';
       const sizeSuffix = item.size ? ` (Size: ${item.size})` : '';
       const matchedOverride = overridePayloads.find((o) => o.item.cartId === item.cartId)?.info;
 
-      const costPerBase = prod ? getCostPerBaseUnit(prod) : 0;
+      const costPerBase = matchedVariant
+        ? roundCurrency(matchedVariant.costPrice || 0)
+        : prod
+        ? getCostPerBaseUnit(prod)
+        : 0;
       const recordedSale: InventorySale = StorageService.recordInventorySale({
         productId: prod?.id,
-        itemId: item.itemId || prod?.itemId,
-        productName: `${item.productName}${sizeSuffix}`,
+        variantId: item.variantId,
+        variantName: variantLabel,
+        itemId: item.itemId || matchedVariant?.itemId || prod?.itemId,
+        productName: `${item.productName}${variantSuffix}${sizeSuffix}`,
         quantity: item.quantity,
         unitId: item.unitId,
         unitName: item.unitName,
@@ -794,7 +952,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
       servedByName: servedWorker?.name || undefined,
       items: cartItems.map((item) => ({
         id: item.cartId,
-        name: `${item.productName}${item.size ? ` (${item.size})` : ''}`,
+        name: `${item.productName}${item.variantName ? ` (${item.variantName})` : ''}${item.size ? ` (${item.size})` : ''}`,
         quantity: item.quantity,
         unitPrice: item.unitPrice,
         subtotal: roundCurrency(item.unitPrice * item.quantity),
@@ -928,6 +1086,17 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <SetDefaultPageButton
+            variant="light"
+            compact
+            config={{
+              screen: 'inventory',
+              inventoryCategory: 'products',
+              inventoryTab: 'sales',
+              isPosMode: true,
+              label: 'POS Page',
+            }}
+          />
           <button
             id="btn-pos-printer-setup"
             type="button"
@@ -1106,10 +1275,15 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
                 {catalogProducts.map((prod) => {
+                  const vars = getProductVariants(prod);
+                  const hasVariants = vars.length > 0;
                   const availBase = getProductAvailableBase(prod);
                   const defUnit = getDefaultSellingUnit(prod);
                   const unitPrice = getUnitSellingPrice(prod, defUnit);
                   const unitName = defUnit.unitName || getProductBaseUnit(prod);
+                  const variantPrices = vars.map((v) => Number(v.sellingPrice || 0)).filter((p) => Number.isFinite(p));
+                  const minVarPrice = variantPrices.length > 0 ? Math.min(...variantPrices) : unitPrice;
+                  const maxVarPrice = variantPrices.length > 0 ? Math.max(...variantPrices) : unitPrice;
                   const cartMatches = cartItems.filter((c) => c.productId === prod.id);
                   const qtyInCart = roundStockQty(cartMatches.reduce((s, c) => s + c.quantity, 0));
                   const category = productCategories.find((c) => c.id === prod.categoryId);
@@ -1179,13 +1353,21 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                           </div>
 
                           <div className="pt-1 space-y-0.5">
-                            <div className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-[#0E6A33] dark:text-emerald-400">
-                              {formatCurrency(unitPrice, currency)}
-                              <span className="text-[10px] font-sans font-semibold text-slate-500 dark:text-slate-400">
-                                {' '}
-                                / {unitName}
-                              </span>
-                            </div>
+                            {hasVariants ? (
+                              <div className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-[#0E6A33] dark:text-emerald-400">
+                                {minVarPrice === maxVarPrice
+                                  ? formatCurrency(minVarPrice, currency)
+                                  : `${formatCurrency(minVarPrice, currency)} – ${formatCurrency(maxVarPrice, currency)}`}
+                              </div>
+                            ) : (
+                              <div className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-[#0E6A33] dark:text-emerald-400">
+                                {formatCurrency(unitPrice, currency)}
+                                <span className="text-[10px] font-sans font-semibold text-slate-500 dark:text-slate-400">
+                                  {' '}
+                                  / {unitName}
+                                </span>
+                              </div>
+                            )}
                             <div
                               className={`text-[10.5px] font-semibold tabular-nums ${
                                 isOutOfStock
@@ -1195,16 +1377,18 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                             >
                               {isOutOfStock
                                 ? 'Out of stock'
+                                : hasVariants
+                                ? `In Stock: ${formatQtyNumber(availBase)} (${vars.length} variants)`
                                 : `In Stock: ${formatInventoryStockLabel(prod, stockDisplayMode, availBase)}`}
-                              {hasMulti ? ' · Multi-unit' : ''}
+                              {!hasVariants && hasMulti ? ' · Multi-unit' : ''}
                             </div>
                           </div>
                         </div>
                       </button>
 
-                      {/* Add to Cart / Quick Stepper */}
+                      {/* Add to Cart / Choose Variant / Quick Stepper */}
                       <div className="px-2.5 pb-2.5">
-                        {qtyInCart > 0 && cartMatches.length === 1 ? (
+                        {!hasVariants && qtyInCart > 0 && cartMatches.length === 1 ? (
                           <div className="flex items-center justify-between gap-1 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-1">
                             <button
                               type="button"
@@ -1244,7 +1428,15 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                             className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-[#0E6A33] dark:bg-slate-800 dark:hover:bg-[#0E6A33] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.98]"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            <span>{qtyInCart > 0 ? `Add More (${formatQtyNumber(qtyInCart)})` : 'Add to Cart'}</span>
+                            <span>
+                              {hasVariants
+                                ? qtyInCart > 0
+                                  ? `Select Variant (${formatQtyNumber(qtyInCart)} in cart)`
+                                  : `Select Variant (${vars.length})`
+                                : qtyInCart > 0
+                                ? `Add More (${formatQtyNumber(qtyInCart)})`
+                                : 'Add to Cart'}
+                            </span>
                           </button>
                         )}
                       </div>
@@ -1387,6 +1579,11 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
                           {item.productName}
+                          {item.variantName && (
+                            <span className="ml-1.5 text-[#0E6A33] dark:text-emerald-400">
+                              · {item.variantName}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
                           {item.itemId && <span className="font-mono">#{item.itemId}</span>}
@@ -1439,7 +1636,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                         </button>
                       </div>
 
-                      {sellUnits.length > 1 ? (
+                      {!item.variantId && sellUnits.length > 1 ? (
                         <select
                           value={item.unitId || ''}
                           onChange={(e) => handleChangeCartItemUnit(item.cartId, e.target.value)}
@@ -1881,8 +2078,10 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
         currency={currency}
         instantScan={true}
         onClose={() => setIsBarcodeScannerOpen(false)}
-        onScanResult={({ scannedCode, matchedProduct, matchedUnit }) => {
-          if (matchedProduct) {
+        onScanResult={({ scannedCode, matchedProduct, matchedVariant, matchedUnit }) => {
+          if (matchedProduct && matchedVariant) {
+            addVariantToCart(matchedProduct, matchedVariant, 1);
+          } else if (matchedProduct) {
             addProductToCart(matchedProduct, matchedUnit, 1);
           } else if (scannedCode) {
             handleScanCode(scannedCode);
@@ -1890,6 +2089,117 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
           setIsBarcodeScannerOpen(false);
         }}
       />
+
+      {/* VARIANT SELECTION MODAL (For Parent Products with Multiple Variants) */}
+      {variantPickerProduct &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[95] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setVariantPickerProduct(null)}
+          >
+            <div
+              className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                    Select Variant · {variantPickerProduct.name}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Choose a specific variant to add to cart
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setVariantPickerProduct(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5">
+                {getProductVariants(variantPickerProduct).map((variant) => {
+                  const vAvail = getVariantAvailableBase(variant);
+                  const inCartQty = getCartReservedBaseForVariant(variantPickerProduct.id, variant.id);
+                  const vUnit = variant.unit || getProductBaseUnit(variantPickerProduct) || 'pcs';
+                  const allowNegVar = Boolean(
+                    allowNegativeInventory || variantPickerProduct.allowNegativeStock || variant.allowNegativeStock
+                  );
+                  const isOut = !allowNegVar && roundStockQty(vAvail - inCartQty) <= 0;
+
+                  return (
+                    <button
+                      key={variant.id}
+                      type="button"
+                      disabled={isOut}
+                      onClick={() => {
+                        addVariantToCart(variantPickerProduct, variant, 1);
+                      }}
+                      className={`w-full p-3 rounded-xl border text-left flex items-center justify-between gap-3 transition ${
+                        isOut
+                          ? 'opacity-55 bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 cursor-not-allowed'
+                          : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 hover:border-[#0E6A33] hover:bg-emerald-50/40 dark:hover:bg-emerald-950/30 cursor-pointer active:scale-[0.99]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        {variant.image || variantPickerProduct.image ? (
+                          <img
+                            src={variant.image || variantPickerProduct.image}
+                            alt={variant.name}
+                            referrerPolicy="no-referrer"
+                            className="w-12 h-12 rounded-xl object-contain bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 text-slate-400">
+                            <Package className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                            {variant.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
+                            {variant.itemId && <span className="font-mono">#{variant.itemId}</span>}
+                            {variant.color && <span>· {variant.color}</span>}
+                            <span>
+                              · Stock: {formatQtyNumber(vAvail)} {vUnit}
+                            </span>
+                          </div>
+                          {inCartQty > 0 && (
+                            <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[10px] font-bold">
+                              {formatQtyNumber(inCartQty)} in cart
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0 space-y-1">
+                        <div className="text-xs sm:text-sm font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
+                          {formatCurrency(variant.sellingPrice, currency)}
+                        </div>
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0E6A33] text-white text-[11px] font-bold">
+                          <Plus className="w-3 h-3" />
+                          <span>Add</span>
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="p-3 border-t border-slate-200 dark:border-slate-800 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setVariantPickerProduct(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-extrabold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* DRAFTS MODAL */}
       {showDraftsModal &&

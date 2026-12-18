@@ -24,13 +24,16 @@ import {
 } from 'lucide-react';
 import { AppSettings, BusinessProfile, InventoryProduct, MoreFeatureKey } from '../types';
 import { StorageService } from '../services/storage';
+import { CloudflareService } from '../services/cloudflareService';
 import { MoreFeaturesInventoryPanel } from './MoreFeaturesInventoryPanel';
 import { MoreFeaturesFinancePanel } from './MoreFeaturesFinancePanel';
 import { MoreFeaturesManagementPanel } from './MoreFeaturesManagementPanel';
+import { SetDefaultPageButton } from './SetDefaultPageButton';
 
 interface MoreFeaturesScreenProps {
   business: BusinessProfile;
   settings: AppSettings;
+  initialFeature?: MoreFeatureKey | null;
   onUpdateSettings: (updated: AppSettings) => void;
   onUpdateBusiness: (updated: BusinessProfile) => void;
   onBack: () => void;
@@ -187,17 +190,37 @@ const FEATURE_CARDS: FeatureCardItem[] = [
 export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
   business,
   settings,
+  initialFeature = null,
   onUpdateSettings,
   onUpdateBusiness,
   onBack,
 }) => {
-  const [activeFeature, setActiveFeature] = useState<MoreFeatureKey | null>(null);
+  const [activeFeature, setActiveFeature] = useState<MoreFeatureKey | null>(initialFeature || null);
   const [search, setSearch] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (initialFeature) {
+      setActiveFeature(initialFeature);
+    }
+  }, [initialFeature]);
+
   const showToast = (msg: string) => {
     setToastMsg(msg);
+  };
+
+  const triggerSubscribedCloudSync = () => {
+    const ent = StorageService.getEntitlements();
+    const session = StorageService.getAuthSession();
+    if (ent.autoCloudSync && session?.sessionToken) {
+      CloudflareService.syncAllToCloudflare().catch(() => {});
+    }
+  };
+
+  const handleMoreFeatureDataChanged = () => {
+    setRefreshTick((t) => t + 1);
+    triggerSubscribedCloudSync();
   };
 
   useEffect(() => {
@@ -210,9 +233,15 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
     const onRefresh = () => setRefreshTick((t) => t + 1);
     window.addEventListener('brivu_more_features_changed', onRefresh);
     window.addEventListener('brivu_inventory_changed', onRefresh);
+    window.addEventListener('brivu_branch_changed', onRefresh);
+    window.addEventListener('brivu_data_restored', onRefresh);
+    window.addEventListener('brivu_data_refreshed', onRefresh);
     return () => {
       window.removeEventListener('brivu_more_features_changed', onRefresh);
       window.removeEventListener('brivu_inventory_changed', onRefresh);
+      window.removeEventListener('brivu_branch_changed', onRefresh);
+      window.removeEventListener('brivu_data_restored', onRefresh);
+      window.removeEventListener('brivu_data_refreshed', onRefresh);
     };
   }, []);
 
@@ -324,15 +353,26 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
           </div>
         </div>
 
-        {activeFeature && (
-          <button
-            type="button"
-            onClick={() => setActiveFeature(null)}
-            className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-extrabold text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
-          >
-            All Features
-          </button>
-        )}
+        <div className="flex items-center gap-2 shrink-0">
+          <SetDefaultPageButton
+            config={{
+              screen: 'more-features',
+              moreFeatureKey: activeFeature,
+              label: activeCard ? `More Features · ${activeCard.title}` : 'More Features',
+            }}
+            compact
+            onFeedback={showToast}
+          />
+          {activeFeature && (
+            <button
+              type="button"
+              onClick={() => setActiveFeature(null)}
+              className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-extrabold text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
+            >
+              All Features
+            </button>
+          )}
+        </div>
       </div>
 
       {/* HUB VIEW (17 FEATURES) */}
@@ -391,7 +431,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
             currency={currency}
             products={products}
             adminPerms={adminPerms}
-            onDataChanged={() => setRefreshTick((t) => t + 1)}
+            onDataChanged={handleMoreFeatureDataChanged}
             showToast={showToast}
           />
         )}
@@ -411,7 +451,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
             adminPerms={adminPerms}
             onUpdateSettings={onUpdateSettings}
             onUpdateBusiness={onUpdateBusiness}
-            onDataChanged={() => setRefreshTick((t) => t + 1)}
+            onDataChanged={handleMoreFeatureDataChanged}
             showToast={showToast}
           />
         )}
@@ -419,7 +459,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
       {activeFeature === 'management' && (
         <MoreFeaturesManagementPanel
           adminPerms={adminPerms}
-          onDataChanged={() => setRefreshTick((t) => t + 1)}
+          onDataChanged={handleMoreFeatureDataChanged}
           showToast={showToast}
         />
       )}

@@ -431,27 +431,21 @@ export const Header: React.FC<HeaderProps> = ({
             )}
             <PWAInstallButton />
 
-            {/* Sign-In / Account Button in Header Bar */}
-            <button
-              id="btn-header-google-auth"
-              type="button"
-              onClick={handleOpenAuthModal}
-              className={`w-10 h-10 sm:w-auto sm:px-3 rounded-xl flex items-center justify-center gap-1.5 transition-all shadow-2xs border active:scale-95 text-xs font-bold cursor-pointer ${
-                authUser
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
-                  : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border-slate-200/90 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-              aria-label={authUser ? 'Account & Cloud Sync' : 'Sign In or Create Account'}
-            >
-              {authUser ? (
-                <UserIcon className="w-4.5 h-4.5 shrink-0 stroke-[2]" />
-              ) : (
+            {/* Sign-In Button in Header Bar (hidden once signed in; stays in Apps menu -> Account) */}
+            {!authUser && (
+              <button
+                id="btn-header-google-auth"
+                type="button"
+                onClick={handleOpenAuthModal}
+                className="w-10 h-10 sm:w-auto sm:px-3 rounded-xl flex items-center justify-center gap-1.5 transition-all shadow-2xs border active:scale-95 text-xs font-bold cursor-pointer bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border-slate-200/90 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800"
+                aria-label="Sign In or Create Account"
+              >
                 <LogIn className="w-4.5 h-4.5 shrink-0 stroke-[2]" />
-              )}
-              <span className="hidden sm:inline text-[11px]">
-                {authUser ? 'Account' : 'Sign In'}
-              </span>
-            </button>
+                <span className="hidden sm:inline text-[11px]">
+                  Sign In
+                </span>
+              </button>
+            )}
 
             {/* Quick Upgrade Button in Header Bar (Owner only) */}
             {!isWorkerSession && !isAssignedAdmin && (

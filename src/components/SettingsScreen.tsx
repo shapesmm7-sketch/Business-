@@ -21,7 +21,7 @@ import {
 import { ActiveScreen, AppBackupData, AppSettings } from '../types';
 import { StorageService } from '../services/storage';
 import { PlayUpdateService, PLAY_INSTALL_STATUS } from '../services/playUpdateService';
-import { PrivacyPolicyModal } from './PrivacyPolicyModal';
+import { PrivacyPolicyModal, LegalDocumentTab } from './PrivacyPolicyModal';
 import { BluetoothPrinterSettings } from './BluetoothPrinterSettings';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 
@@ -47,7 +47,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setLocalSettings(settings);
   }, [settings]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalDocumentTab | null>(null);
   const [appVersionLabel, setAppVersionLabel] = useState<string>('1.9.0');
   const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
 
@@ -416,24 +416,53 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <ChevronRight className="w-4 h-4 text-slate-400" />
         </button>
 
-        {/* 6. About & Privacy links */}
+        {/* 6. Privacy Policy & Terms of Use links */}
         <button
           id="btn-show-privacy"
-          onClick={() => setShowPrivacyModal(true)}
+          type="button"
+          onClick={() => setLegalModalTab('privacy')}
           className="w-full p-3 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-700/40 rounded-xl transition cursor-pointer"
         >
-          <div className="flex items-center gap-2.5 text-xs font-bold text-slate-800 dark:text-slate-200">
-            <ShieldCheck className="w-4 h-4 text-emerald-500" />
-            <span>Privacy Policy</span>
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+            <div>
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 block">
+                Privacy Policy
+              </span>
+              <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                https://briivu.com/privacypolicy
+              </span>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          id="btn-show-terms"
+          type="button"
+          onClick={() => setLegalModalTab('terms')}
+          className="w-full p-3 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-700/40 rounded-xl transition cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5">
+            <FileText className="w-4 h-4 text-emerald-500 shrink-0" />
+            <div>
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 block">
+                Terms of Use
+              </span>
+              <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                https://briivu.com/termsofuse
+              </span>
+            </div>
           </div>
           <ChevronRight className="w-4 h-4 text-slate-400" />
         </button>
       </div>
 
-      {/* COMPREHENSIVE PRIVACY POLICY MODAL */}
+      {/* COMPREHENSIVE PRIVACY POLICY & TERMS OF USE MODAL */}
       <PrivacyPolicyModal
-        isOpen={showPrivacyModal}
-        onClose={() => setShowPrivacyModal(false)}
+        isOpen={legalModalTab !== null}
+        initialTab={legalModalTab || 'privacy'}
+        onClose={() => setLegalModalTab(null)}
       />
     </div>
   );
