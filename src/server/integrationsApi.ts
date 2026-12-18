@@ -1059,7 +1059,7 @@ export async function handleIntegrationsRoutes(params: {
         accessToken = tokenJson.access_token;
         refreshToken = tokenJson.refresh_token || '';
       } else if (provider === 'youtube') {
-        const clientId = String(env.GOOGLE_WEB_CLIENT_ID || '').trim();
+        const clientId = String(env.GOOGLE_WEB_CLIENT_ID || '97897075021-g672moeae0a7i2834ipcjpot5u7fur8e.apps.googleusercontent.com').trim();
         const clientSecret = String(env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim();
         const form = new URLSearchParams({
           code,
@@ -1507,7 +1507,9 @@ export async function handleIntegrationsRoutes(params: {
       return jsonResponse({ ok: false, error: 'OAuth is not applicable for this platform.' }, 400, corsHeaders);
     }
 
-    const baseAppUrl = String(env.APP_URL || url.origin).replace(/\/+$/, '');
+    const baseAppUrl = platform === 'youtube'
+      ? 'https://brivu.shapesmm7.workers.dev'
+      : String(env.APP_URL || url.origin).replace(/\/+$/, '');
     const redirectUri = `${baseAppUrl}/auth/social/callback`;
     const state = generateSecureToken(24);
     const nonce = generateSecureToken(24);
@@ -1562,10 +1564,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('response_type', 'code');
       authUrl = u.toString();
     } else if (platform === 'youtube') {
-      const clientId = String(env.GOOGLE_WEB_CLIENT_ID || '').trim();
-      if (!clientId) {
-        return jsonResponse({ ok: false, error: 'GOOGLE_WEB_CLIENT_ID is not configured on the server.' }, 400, corsHeaders);
-      }
+      const clientId = String(env.GOOGLE_WEB_CLIENT_ID || '97897075021-g672moeae0a7i2834ipcjpot5u7fur8e.apps.googleusercontent.com').trim();
       const u = new URL('https://accounts.google.com/o/oauth2/v2/auth');
       u.searchParams.set('client_id', clientId);
       u.searchParams.set('redirect_uri', redirectUri);
