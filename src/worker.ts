@@ -44,6 +44,7 @@ export interface Env {
   META_APP_SECRET?: string;
   TIKTOK_CLIENT_KEY?: string;
   TIKTOK_CLIENT_SECRET?: string;
+  TIKTOK_APP_ID?: string;
   ADMIN_SECRET?: string;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
   FCM_SERVICE_ACCOUNT_JSON?: string;

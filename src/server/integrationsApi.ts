@@ -17,6 +17,7 @@ export interface IntegrationsEnv {
   META_APP_SECRET?: string;
   TIKTOK_CLIENT_KEY?: string;
   TIKTOK_CLIENT_SECRET?: string;
+  TIKTOK_APP_ID?: string;
 }
 
 const VALID_SOCIAL_PLATFORMS = new Set<SocialPlatformId>([
@@ -1037,8 +1038,8 @@ export async function handleIntegrationsRoutes(params: {
         }
         accessToken = tokenJson.access_token;
       } else if (provider === 'tiktok') {
-        const clientKey = String(env.TIKTOK_CLIENT_KEY || '').trim();
-        const clientSecret = String(env.TIKTOK_CLIENT_SECRET || '').trim();
+        const clientKey = String(env.TIKTOK_CLIENT_KEY || 'awlwq61f9b62x4x4').trim();
+        const clientSecret = String(env.TIKTOK_CLIENT_SECRET || 'hUrla8glbRFMLLYojh2cBxh8VJWtJ2g').trim();
         const form = new URLSearchParams({
           client_key: clientKey,
           client_secret: clientSecret,
@@ -1053,7 +1054,7 @@ export async function handleIntegrationsRoutes(params: {
         });
         const tokenJson: any = await tokenRes.json().catch(() => ({}));
         if (!tokenRes.ok || !tokenJson?.access_token) {
-          throw new Error(tokenJson?.error_description || 'TikTok OAuth exchange failed.');
+          throw new Error(tokenJson?.error_description || tokenJson?.message || 'TikTok OAuth exchange failed.');
         }
         accessToken = tokenJson.access_token;
         refreshToken = tokenJson.refresh_token || '';
@@ -1552,14 +1553,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('response_type', 'code');
       authUrl = u.toString();
     } else if (platform === 'tiktok') {
-      const clientKey = String(env.TIKTOK_CLIENT_KEY || '').trim();
-      if (!clientKey) {
-        return jsonResponse(
-          { ok: false, error: 'TIKTOK_CLIENT_KEY is not configured on the server. Use Direct Token connect or add TIKTOK_CLIENT_KEY.' },
-          400,
-          corsHeaders
-        );
-      }
+      const clientKey = String(env.TIKTOK_CLIENT_KEY || 'awlwq61f9b62x4x4').trim();
       const u = new URL('https://www.tiktok.com/v2/auth/authorize/');
       u.searchParams.set('client_key', clientKey);
       u.searchParams.set('redirect_uri', redirectUri);
