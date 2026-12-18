@@ -26,6 +26,7 @@ import { DownloadSuccessModal } from './components/DownloadSuccessModal';
 import { QrCodeScannerModal } from './components/QrCodeScannerModal';
 import { SyncToGoogleDriveScreen } from './components/SyncToGoogleDriveScreen';
 import { MoreFeaturesScreen } from './components/MoreFeaturesScreen';
+import { IntegrationsScreen } from './components/IntegrationsScreen';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { AdMobModalOverlay } from './components/AdMobModalOverlay';
 import { AppUpdatePromptModal } from './components/AppUpdatePromptModal';
@@ -45,6 +46,7 @@ import { PdfGenerator } from './services/pdfGenerator';
 import { PushNotificationService } from './services/pushNotificationService';
 import { OrderSyncService } from './services/orderSyncService';
 import { OrderService } from './services/orderService';
+import { IntegrationsService } from './services/integrationsService';
 import { App as CapApp } from '@capacitor/app';
 import { BrivuAuthService } from './services/brivuAuthService';
 import { AlertCircle, Ticket, Sparkles, Loader2, Crown, X } from 'lucide-react';
@@ -57,6 +59,7 @@ import {
   Receipt,
   ReceiptTemplateId,
   InventoryTab,
+  IntegrationsSectionKey,
   MoreFeatureKey,
   QRCodeHostedPage,
   AppLockConfig,
@@ -307,6 +310,11 @@ export function App() {
     startupDefaultPage?.screen === 'more-features'
       ? (startupDefaultPage.moreFeatureKey ?? null)
       : null
+  );
+  const [integrationsInitialTab, setIntegrationsInitialTab] = useState<IntegrationsSectionKey>(() =>
+    startupDefaultPage?.screen === 'integrations'
+      ? (startupDefaultPage.integrationsTab ?? 'hub')
+      : 'hub'
   );
   const [isPosModeActive, setIsPosModeActive] = useState<boolean>(false);
   useEffect(() => {
@@ -1628,7 +1636,9 @@ export function App() {
     document.addEventListener('visibilitychange', handleVisibilitySweep);
     window.addEventListener('brivu_auth_changed', syncLifecycle);
     window.addEventListener('brivu_auth_expired', syncLifecycle);
+    const stopEfrisAutoSync = IntegrationsService.initAutoSyncListener();
     return () => {
+      stopEfrisAutoSync();
       stopSync();
       window.clearInterval(autoCheckoutTimer);
       window.removeEventListener('focus', runAutoCheckoutSweep);
@@ -1679,6 +1689,7 @@ export function App() {
             'app-lock-setup',
             'cloud-backup',
             'google-drive-sync',
+            'integrations',
             'receipts-invoices',
           ].includes(activeScreen)
         ) {
@@ -1717,6 +1728,7 @@ export function App() {
       'app-lock-setup',
       'cloud-backup',
       'google-drive-sync',
+      'integrations',
       'onboarding-business-type',
       'onboarding-preferences',
       'hotel-menu',
@@ -1787,6 +1799,9 @@ export function App() {
     }
     if (resolvedScreen === 'more-features') {
       setMoreFeaturesInitialKey(null);
+    }
+    if (resolvedScreen === 'integrations') {
+      setIntegrationsInitialTab('hub');
     }
     if (resolvedScreen === 'create-receipt') {
       setReceiptTab('create');
@@ -2693,6 +2708,16 @@ export function App() {
           />
         )}
 
+        {activeScreen === 'integrations' && (
+          <IntegrationsScreen
+            business={business}
+            initialSection={integrationsInitialTab}
+            onBack={() => handleNavigate('home')}
+            onOpenGoogleDriveSync={() => handleNavigate('google-drive-sync')}
+            onOpenInventoryStock={() => handleNavigateToInventory('stock', false, 'products')}
+          />
+        )}
+
         {/* Safety Catch-All Screen: Guarantees the UI never renders empty white space */}
         {![
           'home',
@@ -2718,6 +2743,7 @@ export function App() {
           'app-lock-setup',
           'cloud-backup',
           'google-drive-sync',
+          'integrations',
           'more-features',
         ].includes(activeScreen) && (
           <HomeScreen

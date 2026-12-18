@@ -1802,6 +1802,12 @@ export interface AppBackupData {
   adminRoles?: AdminRole[];
   adminMembers?: BusinessAdminMember[];
   activityLogs?: ActivityLogEntry[];
+  vatSettings?: VatSettings;
+  efrisConfig?: EfrisAccountConfig;
+  efrisMappings?: EfrisProductMapping[];
+  efrisLogs?: EfrisFiscalLog[];
+  socialConnections?: SocialAccountConnection[];
+  socialPosts?: SocialScheduledPost[];
 }
 
 export type SocialPlatform =
@@ -2135,7 +2141,8 @@ export type ActiveScreen =
   | 'app-lock-setup'
   | 'cloud-backup'
   | 'google-drive-sync'
-  | 'more-features';
+  | 'more-features'
+  | 'integrations';
 
 export type QrCategoryId =
   | 'business'
@@ -2149,6 +2156,8 @@ export type QrCategoryId =
   | 'contacts'
   | 'location';
 
+export type IntegrationsSectionKey = 'hub' | 'tax' | 'google' | 'social';
+
 export interface DefaultStartPageConfig {
   screen: ActiveScreen;
   docTab?: 'create' | 'list';
@@ -2157,6 +2166,7 @@ export interface DefaultStartPageConfig {
   qrCategory?: QrCategoryId | null;
   isPosMode?: boolean;
   moreFeatureKey?: MoreFeatureKey | null;
+  integrationsTab?: IntegrationsSectionKey;
   label: string;
 }
 
@@ -2548,6 +2558,132 @@ export interface CustomerPaymentRecord {
   notes?: string;
   createdByName?: string;
   createdAt: string;
+}
+
+export interface VatSettings {
+  vatRegistered: boolean;
+  tin?: string;
+  vatNumber?: string;
+  defaultVatRate: number;
+  pricingMode: 'exclusive' | 'inclusive';
+  defaultTaxCategory: 'STANDARD' | 'ZERO_RATED' | 'EXEMPT' | 'DEEMED';
+  filingPeriod: 'monthly' | 'quarterly';
+  autoApplyToNewProducts: boolean;
+  updatedAt: string;
+}
+
+export type EfrisEnvironment = 'sandbox' | 'production';
+export type EfrisTaxCategory = 'STANDARD' | 'ZERO_RATED' | 'EXEMPT' | 'DEEMED';
+
+export interface EfrisAccountConfig {
+  connected: boolean;
+  environment: EfrisEnvironment;
+  tin: string;
+  deviceNo: string;
+  legalName: string;
+  branchName?: string;
+  endpointUrl?: string;
+  integrationMode: 'system_to_system' | 'efris_middleware';
+  autoSyncProducts: boolean;
+  autoFiscalizeReceipts: boolean;
+  hasApiSecret?: boolean;
+  secretHint?: string;
+  lastTestedAt?: string;
+  lastSyncAt?: string;
+  statusMessage?: string;
+  updatedAt: string;
+}
+
+export interface EfrisProductMapping {
+  productId: string;
+  productName: string;
+  sku: string;
+  commodityCode: string;
+  commodityName: string;
+  measureUnitCode: string;
+  measureUnitLabel: string;
+  taxCategory: EfrisTaxCategory;
+  exciseDutyCode?: string;
+  sellingPrice: number;
+  taxRate: number;
+  syncStatus: 'synced' | 'pending' | 'needs_mapping' | 'error';
+  uraGoodsCode?: string;
+  lastSyncedAt?: string;
+  lastError?: string;
+}
+
+export interface EfrisFiscalLog {
+  id: string;
+  actionType: 'connect' | 'test' | 'product_sync' | 'fiscal_receipt';
+  referenceId?: string;
+  referenceNumber?: string;
+  status: 'success' | 'queued' | 'error';
+  fdn?: string;
+  verificationCode?: string;
+  message: string;
+  createdAt: string;
+}
+
+export type SocialPlatformId =
+  | 'whatsapp'
+  | 'facebook'
+  | 'instagram'
+  | 'tiktok'
+  | 'youtube'
+  | 'telegram'
+  | 'threads';
+
+export interface SocialAccountAnalytics {
+  followers: number;
+  reach: number;
+  impressions: number;
+  engagements: number;
+  postsPublished: number;
+  clicks: number;
+}
+
+export interface SocialAccountConnection {
+  platform: SocialPlatformId;
+  connected: boolean;
+  authMethod: 'oauth' | 'token';
+  accountName?: string;
+  handle?: string;
+  externalAccountId?: string;
+  pageOrChannelId?: string;
+  hasSecret?: boolean;
+  secretHint?: string;
+  connectedAt?: string;
+  lastPublishedAt?: string;
+  lastAnalyticsSyncAt?: string;
+  analytics?: SocialAccountAnalytics;
+  errorMessage?: string;
+}
+
+export type SocialPostStatus = 'draft' | 'scheduled' | 'published' | 'failed';
+
+export interface SocialScheduledPost {
+  id: string;
+  platforms: SocialPlatformId[];
+  content: string;
+  mediaUrl?: string;
+  linkedProductId?: string;
+  linkedProductName?: string;
+  status: SocialPostStatus;
+  scheduledFor?: string;
+  publishedAt?: string;
+  deliveryResults?: Partial<
+    Record<
+      SocialPlatformId,
+      {
+        ok: boolean;
+        externalPostId?: string;
+        error?: string;
+        at: string;
+      }
+    >
+  >;
+  createdAt: string;
+  updatedAt: string;
 }
 
 

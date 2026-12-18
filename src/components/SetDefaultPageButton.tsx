@@ -47,6 +47,10 @@ export const isSameDefaultPage = (
     return (current.moreFeatureKey ?? null) === (saved.moreFeatureKey ?? null);
   }
 
+  if (current.screen === 'integrations') {
+    return (current.integrationsTab || 'hub') === (saved.integrationsTab || 'hub');
+  }
+
   return true;
 };
 

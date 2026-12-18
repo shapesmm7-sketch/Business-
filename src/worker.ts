@@ -14,6 +14,11 @@ import {
   resolveAdminAssignmentForOwner,
   upsertOrderToD1,
 } from './server/hospitalityApi';
+import {
+  ensureIntegrationsD1Tables,
+  handleIntegrationsRoutes,
+  runScheduledSocialPostsSweep,
+} from './server/integrationsApi';
 
 export interface Env {
   ASSETS: {
@@ -32,7 +37,13 @@ export interface Env {
   R2?: any;
   brivu_r2?: any;
   BRIVU_BUCKET?: any;
+  APP_URL?: string;
   GOOGLE_WEB_CLIENT_ID?: string;
+  GOOGLE_OAUTH_CLIENT_SECRET?: string;
+  META_APP_ID?: string;
+  META_APP_SECRET?: string;
+  TIKTOK_CLIENT_KEY?: string;
+  TIKTOK_CLIENT_SECRET?: string;
   ADMIN_SECRET?: string;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
   FCM_SERVICE_ACCOUNT_JSON?: string;
@@ -2576,6 +2587,7 @@ export async function ensureD1Tables(db: any): Promise<void> {
         await db.prepare(`CREATE INDEX IF NOT EXISTS idx_brivu_sessions_last_seen ON brivu_sessions(last_seen_at)`).run();
       } catch (_) {}
       await ensureHospitalityD1Tables(db, executeD1Batch);
+      await ensureIntegrationsD1Tables(db, executeD1Batch);
       d1SchemaReady = true;
     } catch (_) {
       // Fallback safely on next call if batch failed transiently
@@ -4887,6 +4899,28 @@ export default {
           },
         }
       );
+    }
+
+    // 2a. Integrations routes (/api/integrations/* and /auth/social/callback)
+    if (
+      url.pathname.startsWith('/api/integrations/') ||
+      url.pathname === '/auth/social/callback' ||
+      url.pathname === '/auth/social/callback/'
+    ) {
+      const db = getD1Database(env);
+      const intRes = await handleIntegrationsRoutes({
+        request,
+        url,
+        env,
+        db,
+        ctx,
+        corsHeaders: CORS_HEADERS,
+        executeD1Batch,
+        verifySessionIfHeaderPresent,
+        resolveStorageOwnerEmail,
+        generateSecureToken,
+      });
+      if (intRes) return intRes;
     }
 
     // 2b. Live USD Exchange Rates proxy (/api/exchange-rates)
@@ -12051,6 +12085,13 @@ export default {
               console.warn('Scheduled monthly notification cleanup note:', err);
             })
         : Promise.resolve(null),
+      db
+        ? ensureIntegrationsD1Tables(db, executeD1Batch)
+            .then(() => runScheduledSocialPostsSweep(db))
+            .catch((err) => {
+              console.warn('Scheduled social posts sweep note:', err);
+            })
+        : Promise.resolve(0),
     ]);
     if (ctx?.waitUntil) {
       ctx.waitUntil(task);

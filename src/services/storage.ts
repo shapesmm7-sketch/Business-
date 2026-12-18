@@ -98,6 +98,13 @@ import {
   BusinessAdminMember,
   ActivityLogAction,
   ActivityLogEntry,
+  VatSettings,
+  EfrisAccountConfig,
+  EfrisProductMapping,
+  EfrisFiscalLog,
+  SocialPlatformId,
+  SocialAccountConnection,
+  SocialScheduledPost,
 } from '../types';
 import { PushNotificationService } from './pushNotificationService';
 import { CloudflareService } from './cloudflareService';
@@ -229,6 +236,12 @@ const STORAGE_KEYS = {
   ADMIN_MEMBERS: 'brivu_admin_members_v1',
   DELETED_ADMIN_MEMBERS: 'brivu_deleted_admin_members_v1',
   ACTIVITY_LOGS: 'brivu_activity_logs_v1',
+  VAT_SETTINGS: 'brivu_vat_settings_v1',
+  EFRIS_CONFIG: 'brivu_efris_config_v1',
+  EFRIS_MAPPINGS: 'brivu_efris_mappings_v1',
+  EFRIS_LOGS: 'brivu_efris_logs_v1',
+  SOCIAL_CONNECTIONS: 'brivu_social_connections_v1',
+  SOCIAL_POSTS: 'brivu_social_posts_v1',
 };
 
 export const ADMIN_LIFETIME_EMAILS = [
@@ -1855,6 +1868,12 @@ export const StorageService = {
         return safe;
       }),
       activityLogs: readFromStorage<ActivityLogEntry[]>(STORAGE_KEYS.ACTIVITY_LOGS, []),
+      vatSettings: this.getVatSettings(),
+      efrisConfig: this.getEfrisConfig(),
+      efrisMappings: this.getEfrisProductMappings(),
+      efrisLogs: this.getEfrisFiscalLogs(),
+      socialConnections: this.getSocialConnections(),
+      socialPosts: this.getSocialPosts(),
     };
   },
 
@@ -3273,6 +3292,27 @@ export const StorageService = {
           mergeByIdPreservingLocalNonMatching(readFromStorage<CustomerPaymentRecord[]>(STORAGE_KEYS.CUSTOMER_PAYMENTS, []), backupData.customerPayments, replaceExisting)
         );
       }
+      if (backupData.vatSettings && typeof backupData.vatSettings === 'object') {
+        writeToStorage(STORAGE_KEYS.VAT_SETTINGS, backupData.vatSettings);
+      }
+      if (backupData.efrisConfig && typeof backupData.efrisConfig === 'object') {
+        writeToStorage(STORAGE_KEYS.EFRIS_CONFIG, backupData.efrisConfig);
+      }
+      if (Array.isArray(backupData.efrisMappings)) {
+        writeToStorage(STORAGE_KEYS.EFRIS_MAPPINGS, backupData.efrisMappings);
+      }
+      if (Array.isArray(backupData.efrisLogs)) {
+        writeToStorage(STORAGE_KEYS.EFRIS_LOGS, backupData.efrisLogs.slice(0, 200));
+      }
+      if (Array.isArray(backupData.socialConnections)) {
+        writeToStorage(STORAGE_KEYS.SOCIAL_CONNECTIONS, backupData.socialConnections);
+      }
+      if (Array.isArray(backupData.socialPosts)) {
+        writeToStorage(
+          STORAGE_KEYS.SOCIAL_POSTS,
+          mergeByIdPreservingLocalNonMatching(this.getSocialPosts(), backupData.socialPosts, replaceExisting)
+        );
+      }
       const recCount = Array.isArray(incomingReceipts) ? incomingReceipts.length : 0;
       const prodCount = Array.isArray(incomingProducts) ? incomingProducts.length : 0;
       return {
@@ -3528,6 +3568,56 @@ export const StorageService = {
     if (success) {
       this.triggerLowStockMonitor(normalizedProduct);
       this.checkAndNotifyBatchExpiries([normalizedProduct]);
+      const efrisCfg = this.getEfrisConfig();
+      if (efrisCfg.connected && efrisCfg.autoSyncProducts) {
+        const mappings = this.getEfrisProductMappings();
+        const existingMap = mappings.find((m) => m.productId === normalizedProduct.id);
+        const unitLabel = String(normalizedProduct.baseUnit || normalizedProduct.unit || 'pcs').trim();
+        const lowerU = unitLabel.toLowerCase();
+        const defaultUraUnit =
+          lowerU.includes('kg')
+            ? { code: '102', label: 'Kilogram (KG)' }
+            : lowerU.includes('ltr') || lowerU.includes('litre') || lowerU.includes('liter')
+            ? { code: '103', label: 'Litre (L)' }
+            : lowerU.includes('box') || lowerU.includes('carton') || lowerU.includes('ctn')
+            ? { code: '104', label: 'Box / Carton' }
+            : lowerU.includes('pack') || lowerU.includes('pkt')
+            ? { code: '105', label: 'Packet' }
+            : lowerU.includes('m') && lowerU.length <= 6
+            ? { code: '106', label: 'Metre (M)' }
+            : { code: '101', label: 'Per Piece (PCE)' };
+        const taxRate = Number(normalizedProduct.taxPercent ?? 18);
+        const autoTaxCat =
+          taxRate === 0
+            ? existingMap?.taxCategory === 'EXEMPT'
+              ? 'EXEMPT'
+              : 'ZERO_RATED'
+            : 'STANDARD';
+        const nextMapping: EfrisProductMapping = {
+          productId: normalizedProduct.id,
+          productName: normalizedProduct.name,
+          sku: normalizedProduct.itemId,
+          commodityCode: existingMap?.commodityCode || '50202300',
+          commodityName: existingMap?.commodityName || 'General Retail & Consumer Goods',
+          measureUnitCode: existingMap?.measureUnitCode || defaultUraUnit.code,
+          measureUnitLabel: existingMap?.measureUnitLabel || defaultUraUnit.label,
+          taxCategory: existingMap?.taxCategory || autoTaxCat,
+          exciseDutyCode: existingMap?.exciseDutyCode,
+          sellingPrice: normalizedProduct.sellingPrice,
+          taxRate,
+          syncStatus: 'pending',
+          uraGoodsCode: existingMap?.uraGoodsCode,
+          lastSyncedAt: existingMap?.lastSyncedAt,
+        };
+        this.saveEfrisProductMapping(nextMapping);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('brivu_efris_product_queued', {
+              detail: { product: normalizedProduct, mapping: nextMapping },
+            })
+          );
+        }
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       }
@@ -10906,6 +10996,7 @@ export const StorageService = {
         'settings',
         'cloud-backup',
         'google-drive-sync',
+        'integrations',
         'app-lock-setup',
         'upgrade',
       ];
@@ -12575,6 +12666,179 @@ export const StorageService = {
     const ok = writeToStorage(STORAGE_KEYS.POS_DRAFTS, next);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return ok;
+  },
+
+  // =========================================================================
+  // INTEGRATIONS: TAX (VAT & UGANDA URA EFRIS) + SOCIAL MEDIA HUB
+  // =========================================================================
+  getVatSettings(): VatSettings {
+    const prof = this.getProfile();
+    const settings = this.getSettings();
+    return readFromStorage<VatSettings>(STORAGE_KEYS.VAT_SETTINGS, {
+      vatRegistered: Boolean(prof.taxNumber && prof.taxNumber.trim().length > 0),
+      tin: prof.taxNumber || '',
+      vatNumber: prof.taxNumber || '',
+      defaultVatRate: Number(settings.defaultTaxRate) > 0 ? Number(settings.defaultTaxRate) : 18,
+      pricingMode: 'inclusive',
+      defaultTaxCategory: 'STANDARD',
+      filingPeriod: 'monthly',
+      autoApplyToNewProducts: false,
+      updatedAt: new Date().toISOString(),
+    });
+  },
+
+  saveVatSettings(cfg: VatSettings): boolean {
+    const updated: VatSettings = { ...cfg, updatedAt: new Date().toISOString() };
+    const ok = writeToStorage(STORAGE_KEYS.VAT_SETTINGS, updated);
+    if (ok) {
+      const settings = this.getSettings();
+      if (settings.defaultTaxRate !== updated.defaultVatRate) {
+        this.saveSettings({ ...settings, defaultTaxRate: updated.defaultVatRate });
+      }
+      if (updated.tin) {
+        const prof = this.getProfile();
+        if (prof.taxNumber !== updated.tin) {
+          this.saveProfile({ ...prof, taxNumber: updated.tin });
+        }
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
+      }
+    }
+    return ok;
+  },
+
+  getEfrisConfig(): EfrisAccountConfig {
+    const prof = this.getProfile();
+    return readFromStorage<EfrisAccountConfig>(STORAGE_KEYS.EFRIS_CONFIG, {
+      connected: false,
+      environment: 'sandbox',
+      tin: prof.taxNumber || '',
+      deviceNo: '',
+      legalName: prof.name || '',
+      branchName: 'Main Branch',
+      endpointUrl: 'https://efristest.ura.go.ug/efrisws/ws/taapp/getInformation',
+      integrationMode: 'system_to_system',
+      autoSyncProducts: true,
+      autoFiscalizeReceipts: true,
+      hasApiSecret: false,
+      updatedAt: new Date().toISOString(),
+    });
+  },
+
+  saveEfrisConfig(cfg: EfrisAccountConfig): boolean {
+    const safeCfg: EfrisAccountConfig = {
+      ...cfg,
+      updatedAt: new Date().toISOString(),
+    };
+    const ok = writeToStorage(STORAGE_KEYS.EFRIS_CONFIG, safeCfg);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
+    }
+    return ok;
+  },
+
+  getEfrisProductMappings(): EfrisProductMapping[] {
+    const raw = readFromStorage<EfrisProductMapping[]>(STORAGE_KEYS.EFRIS_MAPPINGS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  saveEfrisProductMappings(mappings: EfrisProductMapping[]): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.EFRIS_MAPPINGS, mappings);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
+    }
+    return ok;
+  },
+
+  saveEfrisProductMapping(mapping: EfrisProductMapping): boolean {
+    const list = this.getEfrisProductMappings();
+    const idx = list.findIndex((m) => m.productId === mapping.productId);
+    const next = idx >= 0
+      ? list.map((m, i) => (i === idx ? mapping : m))
+      : [mapping, ...list];
+    return this.saveEfrisProductMappings(next);
+  },
+
+  getEfrisFiscalLogs(): EfrisFiscalLog[] {
+    const raw = readFromStorage<EfrisFiscalLog[]>(STORAGE_KEYS.EFRIS_LOGS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  addEfrisFiscalLog(entry: Omit<EfrisFiscalLog, 'id' | 'createdAt'>): EfrisFiscalLog {
+    const logItem: EfrisFiscalLog = {
+      ...entry,
+      id: `efris-log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    const next = [logItem, ...this.getEfrisFiscalLogs()].slice(0, 200);
+    writeToStorage(STORAGE_KEYS.EFRIS_LOGS, next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
+    }
+    return logItem;
+  },
+
+  getSocialConnections(): SocialAccountConnection[] {
+    const raw = readFromStorage<SocialAccountConnection[]>(STORAGE_KEYS.SOCIAL_CONNECTIONS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  saveSocialConnections(list: SocialAccountConnection[]): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.SOCIAL_CONNECTIONS, list);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
+    }
+    return ok;
+  },
+
+  saveSocialConnection(conn: SocialAccountConnection): boolean {
+    const list = this.getSocialConnections();
+    const idx = list.findIndex((c) => c.platform === conn.platform);
+    const next = idx >= 0
+      ? list.map((c, i) => (i === idx ? conn : c))
+      : [...list, conn];
+    return this.saveSocialConnections(next);
+  },
+
+  removeSocialConnection(platform: SocialPlatformId): boolean {
+    const list = this.getSocialConnections().filter((c) => c.platform !== platform);
+    return this.saveSocialConnections(list);
+  },
+
+  getSocialPosts(): SocialScheduledPost[] {
+    const raw = readFromStorage<SocialScheduledPost[]>(STORAGE_KEYS.SOCIAL_POSTS, []);
+    return Array.isArray(raw)
+      ? [...raw].sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+      : [];
+  },
+
+  saveSocialPost(post: SocialScheduledPost): boolean {
+    const raw = readFromStorage<SocialScheduledPost[]>(STORAGE_KEYS.SOCIAL_POSTS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const idx = list.findIndex((p) => p.id === post.id);
+    const stamped: SocialScheduledPost = {
+      ...post,
+      updatedAt: new Date().toISOString(),
+    };
+    const next = idx >= 0
+      ? list.map((p, i) => (i === idx ? stamped : p))
+      : [stamped, ...list];
+    const ok = writeToStorage(STORAGE_KEYS.SOCIAL_POSTS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
+    }
+    return ok;
+  },
+
+  deleteSocialPost(id: string): boolean {
+    const raw = readFromStorage<SocialScheduledPost[]>(STORAGE_KEYS.SOCIAL_POSTS, []);
+    const next = (Array.isArray(raw) ? raw : []).filter((p) => p.id !== id);
+    const ok = writeToStorage(STORAGE_KEYS.SOCIAL_POSTS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
     }
     return ok;
   },
