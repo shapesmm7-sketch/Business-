@@ -2631,7 +2631,8 @@ export type SocialPlatformId =
   | 'tiktok'
   | 'youtube'
   | 'telegram'
-  | 'threads';
+  | 'threads'
+  | 'linkedin';
 
 export interface SocialAccountAnalytics {
   followers: number;
