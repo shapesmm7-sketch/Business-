@@ -318,7 +318,11 @@ function getProviderRedirectUri(
   url: URL
 ): string {
   const defaultBase = String(env.APP_URL || DEFAULT_WORKER_ORIGIN || url.origin).replace(/\/+$/, '');
-  const cleanOverride = (raw?: string) => String(raw || '').trim().replace(/\s+/g, '');
+  const cleanOverride = (raw?: string) =>
+    String(raw || '')
+      .trim()
+      .replace(/\s+/g, '')
+      .replace(/\/auth\/social\/callback\/?$/i, '/callback');
   switch (platform) {
     case 'youtube':
       return cleanOverride(env.YOUTUBE_REDIRECT_URI) || `${DEFAULT_WORKER_ORIGIN}/callback`;
@@ -1679,8 +1683,11 @@ export async function handleIntegrationsRoutes(params: {
     };
 
     if (oauthErr) {
+      const friendlyErr = /non_sandbox_target/i.test(oauthErr)
+        ? 'This TikTok account is not listed under Sandbox Target Users in the TikTok Developer Portal.'
+        : oauthErr;
       return renderCallbackHtml(
-        { type: 'OAUTH_AUTH_ERROR', error: oauthErr },
+        { type: 'OAUTH_AUTH_ERROR', error: friendlyErr },
         'Authorization cancelled or denied'
       );
     }

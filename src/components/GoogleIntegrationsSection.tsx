@@ -289,7 +289,6 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
   const activeConn = activeService ? connByService.get(activeService.id) : undefined;
   const adsServices = GOOGLE_SERVICES.filter((s) => s.group === 'ads');
   const cloudServices = GOOGLE_SERVICES.filter((s) => s.group === 'cloud');
-  const callbackUrl = configuredProviders.youtubeCallbackUrl || configuredProviders.callbackUrl || 'https://brivu.shapesmm7.workers.dev/callback';
 
   const renderServiceCard = (meta: GoogleServiceMeta) => {
     const Icon = meta.icon;
@@ -496,9 +495,6 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                       : `Connect ${activeService.name} with Google`}
                   </span>
                 </button>
-                <p className="text-[10.5px] text-slate-500 dark:text-slate-400 text-center break-all">
-                  Redirect URI: <span className="font-mono">{callbackUrl}</span>
-                </p>
               </div>
             )}
 

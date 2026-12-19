@@ -134,7 +134,10 @@ export function getGoogleClientSecret(env: GoogleIntegrationsEnv): string {
 }
 
 export function getGoogleCallbackUri(env: GoogleIntegrationsEnv, url?: URL): string {
-  const override = String(env.YOUTUBE_REDIRECT_URI || '').trim();
+  const override = String(env.YOUTUBE_REDIRECT_URI || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .replace(/\/auth\/social\/callback\/?$/i, '/callback');
   if (override && /^https:\/\//i.test(override)) return override;
   const base = String(env.APP_URL || DEFAULT_WORKER_ORIGIN || url?.origin || DEFAULT_WORKER_ORIGIN)
     .trim()

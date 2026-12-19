@@ -2458,24 +2458,12 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                   </button>
                 )}
 
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-[10.5px] text-slate-600 dark:text-slate-400 break-all">
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1 text-[10.5px] text-slate-600 dark:text-slate-400">
                   <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span>Official AT Protocol OAuth 2.1 (DPoP + PKCE + private_key_jwt)</span>
+                    <span>Official AT Protocol OAuth 2.1</span>
                   </div>
-                  <div>
-                    Client Metadata:{' '}
-                    <span className="font-mono">
-                      {configuredProviders.blueskyClientMetadataUrl || 'https://brivu.shapesmm7.workers.dev/client-metadata.json'}
-                    </span>
-                  </div>
-                  <div>
-                    Callback URI:{' '}
-                    <span className="font-mono">
-                      {configuredProviders.callbackUrl || 'https://brivu.shapesmm7.workers.dev/callback'}
-                    </span>
-                  </div>
-                  <p className="pt-1 text-slate-500 dark:text-slate-400">
+                  <p className="pt-0.5 text-slate-500 dark:text-slate-400">
                     No API keys or app passwords are requested or stored. Disconnecting revokes your tokens automatically.
                   </p>
                 </div>
@@ -2522,14 +2510,6 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                       </button>
                     )}
 
-                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 text-center break-all">
-                      Redirect URI:{' '}
-                      <span className="font-mono">
-                        {connectModalPlatform.id === 'youtube'
-                          ? configuredProviders.youtubeCallbackUrl || 'https://brivu.shapesmm7.workers.dev/callback'
-                          : configuredProviders.callbackUrl || 'https://brivu.shapesmm7.workers.dev/callback'}
-                      </span>
-                    </p>
                   </div>
                 )}
 
