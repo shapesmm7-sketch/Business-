@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -53,6 +53,7 @@ import {
 } from '../services/integrationsService';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { GoogleIntegrationsSection } from './GoogleIntegrationsSection';
+import { SocialPlatformIcon } from './SocialPlatformIcon';
 
 interface IntegrationsScreenProps {
   business: BusinessProfile;
@@ -227,7 +228,8 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     boardId: '',
     blogName: '',
   });
-  const [isSocialConnecting, setIsSocialConnecting] = useState<boolean>(false);
+  const [connectingPlatform, setConnectingPlatform] = useState<SocialPlatformId | null>(null);
+  const oauthAbortRef = useRef<AbortController | null>(null);
   const [isRefreshingAnalytics, setIsRefreshingAnalytics] = useState<boolean>(false);
   const [blueskyIdentifier, setBlueskyIdentifier] = useState<string>('');
   const [blueskyPosts, setBlueskyPosts] = useState<BlueskyFeedPost[]>([]);
@@ -419,8 +421,24 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     showBanner(res.ok ? 'success' : 'error', res.message);
   };
 
+  const cancelPendingOAuth = () => {
+    if (oauthAbortRef.current) {
+      oauthAbortRef.current.abort();
+      oauthAbortRef.current = null;
+    }
+    setConnectingPlatform(null);
+  };
+
+  const closeSocialConnectModal = () => {
+    cancelPendingOAuth();
+    setConnectModalPlatform(null);
+  };
+
   // Handlers: Social Media
   const openSocialConnectModal = (meta: SocialPlatformMeta) => {
+    if (connectingPlatform && connectingPlatform !== meta.id) {
+      cancelPendingOAuth();
+    }
     const existing = connectionByPlatform.get(meta.id);
     setTokenForm({
       accessToken: '',
@@ -450,9 +468,15 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       showBanner('error', 'Enter your Bluesky / AT Protocol handle (e.g. alice.bsky.social), DID, or PDS URL.');
       return;
     }
-    setIsSocialConnecting(true);
-    const res = await IntegrationsService.startSocialOAuthPopup(meta.id, idArg);
-    setIsSocialConnecting(false);
+    cancelPendingOAuth();
+    const controller = new AbortController();
+    oauthAbortRef.current = controller;
+    setConnectingPlatform(meta.id);
+    const res = await IntegrationsService.startSocialOAuthPopup(meta.id, idArg, controller.signal);
+    if (oauthAbortRef.current === controller) {
+      oauthAbortRef.current = null;
+      setConnectingPlatform(null);
+    }
     if (res.ok) {
       setConnectModalPlatform(null);
       reloadLocalIntegrations();
@@ -460,20 +484,20 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       if (meta.id === 'bluesky') {
         void handleLoadBlueskyPosts();
       }
-    } else {
+    } else if (!res.cancelled) {
       showBanner('error', res.error || `Could not complete ${meta.name} OAuth.`);
     }
   };
 
   const handleConnectWithEnv = async (meta: SocialPlatformMeta) => {
-    setIsSocialConnecting(true);
+    setConnectingPlatform(meta.id);
     const res = await IntegrationsService.connectSocialWithEnv({
       platform: meta.id,
       boardId: tokenForm.boardId || undefined,
       handle: tokenForm.handle || undefined,
       displayName: tokenForm.displayName || undefined,
     });
-    setIsSocialConnecting(false);
+    setConnectingPlatform((curr) => (curr === meta.id ? null : curr));
     if (res.ok) {
       setConnectModalPlatform(null);
       reloadLocalIntegrations();
@@ -486,11 +510,12 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const handleSaveTokenConnection = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!connectModalPlatform) return;
-    setIsSocialConnecting(true);
+    const targetPlatform = connectModalPlatform.id;
+    setConnectingPlatform(targetPlatform);
     const res = await IntegrationsService.connectSocialAccount({
-      platform: connectModalPlatform.id,
-      accessToken: connectModalPlatform.id === 'bluesky' ? '' : tokenForm.accessToken,
-      appPassword: connectModalPlatform.id === 'bluesky' ? tokenForm.appPassword : undefined,
+      platform: targetPlatform,
+      accessToken: targetPlatform === 'bluesky' ? '' : tokenForm.accessToken,
+      appPassword: targetPlatform === 'bluesky' ? tokenForm.appPassword : undefined,
       accountId: tokenForm.accountId || undefined,
       handle: tokenForm.handle || undefined,
       displayName: tokenForm.displayName || undefined,
@@ -501,7 +526,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       boardId: tokenForm.boardId || undefined,
       blogName: tokenForm.blogName || undefined,
     });
-    setIsSocialConnecting(false);
+    setConnectingPlatform((curr) => (curr === targetPlatform ? null : curr));
     if (res.ok) {
       const name = connectModalPlatform.name;
       setConnectModalPlatform(null);
@@ -857,17 +882,18 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-1 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
                 {SOCIAL_PLATFORMS.map((p) => (
                   <span
                     key={p.id}
-                    className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold ${
                       connectionByPlatform.has(p.id)
                         ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    {p.name}
+                    <SocialPlatformIcon platform={p.id} size="xs" />
+                    <span>{p.name}</span>
                   </span>
                 ))}
               </div>
@@ -1704,11 +1730,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <div
-                            className={`w-10 h-10 rounded-xl ${meta.accentBg} flex items-center justify-center font-bold text-sm`}
-                          >
-                            {meta.name.slice(0, 2).toUpperCase()}
-                          </div>
+                          <SocialPlatformIcon platform={meta.id} size="lg" />
                           <div>
                             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                               {meta.name}
@@ -1804,7 +1826,11 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                             : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
                         }`}
                       >
-                        {isSelected && <Check className="w-3.5 h-3.5" />}
+                        {isSelected ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <SocialPlatformIcon platform={meta.id} size="xs" />
+                        )}
                         <span>{meta.name}</span>
                         {!isConnected && <span className="text-[10px] opacity-75">(not linked)</span>}
                       </button>
@@ -2152,12 +2178,15 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
-                          <span className={`px-2 py-1 rounded text-[11px] font-bold ${meta.accentBg}`}>
-                            {meta.name}
-                          </span>
-                          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 truncate max-w-[140px]">
-                            {conn?.handle || conn?.accountName || 'Not linked'}
-                          </span>
+                          <SocialPlatformIcon platform={meta.id} size="sm" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white leading-tight">
+                              {meta.name}
+                            </div>
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate block max-w-[140px]">
+                              {conn?.handle || conn?.accountName || 'Not linked'}
+                            </span>
+                          </div>
                         </div>
                         {!conn && (
                           <button
@@ -2334,28 +2363,31 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       {/* =================================================================== */}
       {/* SOCIAL ACCOUNT CONNECT MODAL                                        */}
       {/* =================================================================== */}
-      {connectModalPlatform && (
+      {connectModalPlatform && (() => {
+        const isThisConnecting = connectingPlatform === connectModalPlatform.id;
+        const showManualTokenForm =
+          !connectModalPlatform.supportsOAuth || connectModalPlatform.id === 'whatsapp';
+
+        return (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div
-                  className={`w-9 h-9 rounded-lg ${connectModalPlatform.accentBg} flex items-center justify-center font-bold text-xs`}
-                >
-                  {connectModalPlatform.name.slice(0, 2).toUpperCase()}
-                </div>
+                <SocialPlatformIcon platform={connectModalPlatform.id} size="md" />
                 <div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-white">
                     Connect {connectModalPlatform.name}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Credentials verified live and stored server-side
+                    {connectModalPlatform.supportsOAuth
+                      ? 'Secure OAuth sign-in verified server-side'
+                      : 'Credentials verified live and stored server-side'}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setConnectModalPlatform(null)}
+                onClick={closeSocialConnectModal}
                 className="text-xs font-bold text-slate-500 hover:text-slate-900 dark:hover:text-white"
               >
                 Close
@@ -2366,11 +2398,11 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 space-y-2">
                 <button
                   type="button"
-                  disabled={isSocialConnecting}
+                  disabled={isThisConnecting}
                   onClick={() => handleConnectWithEnv(connectModalPlatform)}
-                  className="w-full py-2.5 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-2"
+                  className="w-full py-2.5 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
                 >
-                  {isSocialConnecting ? (
+                  {isThisConnecting ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <ShieldCheck className="w-4 h-4" />
@@ -2404,17 +2436,27 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
 
                 <button
                   type="button"
-                  disabled={isSocialConnecting || !blueskyIdentifier.trim()}
+                  disabled={isThisConnecting || !blueskyIdentifier.trim()}
                   onClick={() => handleStartOAuth(connectModalPlatform)}
                   className="w-full py-2.5 px-4 rounded-lg bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
                 >
-                  {isSocialConnecting ? (
+                  {isThisConnecting ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <Link2 className="w-4 h-4" />
                   )}
                   <span>Continue with Bluesky (AT Protocol OAuth)</span>
                 </button>
+
+                {isThisConnecting && (
+                  <button
+                    type="button"
+                    onClick={cancelPendingOAuth}
+                    className="w-full py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+                  >
+                    Cancel Waiting
+                  </button>
+                )}
 
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-[10.5px] text-slate-600 dark:text-slate-400 break-all">
                   <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
@@ -2441,7 +2483,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                 <div className="flex justify-end pt-1">
                   <button
                     type="button"
-                    onClick={() => setConnectModalPlatform(null)}
+                    onClick={closeSocialConnectModal}
                     className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300"
                   >
                     Close
@@ -2451,20 +2493,35 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
             ) : (
               <>
                 {connectModalPlatform.supportsOAuth && (
-                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
                     <button
                       type="button"
-                      disabled={isSocialConnecting}
+                      disabled={isThisConnecting}
                       onClick={() => handleStartOAuth(connectModalPlatform)}
-                      className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center justify-center gap-2"
+                      className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
                     >
-                      {isSocialConnecting ? (
+                      {isThisConnecting ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
                       ) : (
-                        <Link2 className="w-4 h-4" />
+                        <SocialPlatformIcon platform={connectModalPlatform.id} size="xs" />
                       )}
-                      <span>Sign in with {connectModalPlatform.name} (OAuth Popup)</span>
+                      <span>
+                        {isThisConnecting
+                          ? `Waiting for ${connectModalPlatform.name}...`
+                          : `Sign in with ${connectModalPlatform.name}`}
+                      </span>
                     </button>
+
+                    {isThisConnecting && (
+                      <button
+                        type="button"
+                        onClick={cancelPendingOAuth}
+                        className="w-full py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                      >
+                        Cancel Waiting
+                      </button>
+                    )}
+
                     <p className="text-[10.5px] text-slate-500 dark:text-slate-400 text-center break-all">
                       Redirect URI:{' '}
                       <span className="font-mono">
@@ -2476,6 +2533,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                   </div>
                 )}
 
+                {showManualTokenForm ? (
                 <form onSubmit={handleSaveTokenConnection} className="space-y-3">
                   <p className="text-xs text-slate-600 dark:text-slate-400">
                     {connectModalPlatform.tokenHelp}
@@ -2515,138 +2573,89 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     />
                   </div>
 
-              {connectModalPlatform.id === 'telegram' && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Channel Username or Chat ID *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={tokenForm.chatId}
-                    onChange={(e) => setTokenForm((p) => ({ ...p, chatId: e.target.value }))}
-                    placeholder="@yourchannel or -1001234567890"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-              )}
+                  {connectModalPlatform.id === 'telegram' && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Channel Username or Chat ID *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={tokenForm.chatId}
+                        onChange={(e) => setTokenForm((p) => ({ ...p, chatId: e.target.value }))}
+                        placeholder="@yourchannel or -1001234567890"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  )}
 
-              {connectModalPlatform.id === 'whatsapp' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Phone Number ID *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={tokenForm.phoneNumberId}
-                      onChange={(e) => setTokenForm((p) => ({ ...p, phoneNumberId: e.target.value }))}
-                      placeholder="Meta Phone Number ID"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Broadcast Recipient (+Code)
-                    </label>
-                    <input
-                      type="text"
-                      value={tokenForm.defaultRecipient}
-                      onChange={(e) =>
-                        setTokenForm((p) => ({ ...p, defaultRecipient: e.target.value }))
-                      }
-                      placeholder="+256700000000"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {connectModalPlatform.id === 'pinterest' && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Default Board ID (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={tokenForm.boardId}
-                    onChange={(e) => setTokenForm((p) => ({ ...p, boardId: e.target.value }))}
-                    placeholder="Auto-uses your first board if blank"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-              )}
-
-              {connectModalPlatform.id === 'tumblr' && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Blog Name (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={tokenForm.blogName}
-                    onChange={(e) => setTokenForm((p) => ({ ...p, blogName: e.target.value }))}
-                    placeholder="mybusiness.tumblr.com"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-              )}
-
-              {connectModalPlatform.id !== 'telegram' &&
-                connectModalPlatform.id !== 'whatsapp' &&
-                connectModalPlatform.id !== 'mastodon' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Page / Account ID
-                    </label>
-                    <input
-                      type="text"
-                      value={tokenForm.accountId}
-                      onChange={(e) => setTokenForm((p) => ({ ...p, accountId: e.target.value }))}
-                      placeholder="Optional ID (or me)"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Handle / Label
-                    </label>
-                    <input
-                      type="text"
-                      value={tokenForm.handle}
-                      onChange={(e) => setTokenForm((p) => ({ ...p, handle: e.target.value }))}
-                      placeholder="@mybusiness"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                    />
-                  </div>
-                </div>
-              )}
+                  {connectModalPlatform.id === 'whatsapp' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Phone Number ID *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={tokenForm.phoneNumberId}
+                          onChange={(e) => setTokenForm((p) => ({ ...p, phoneNumberId: e.target.value }))}
+                          placeholder="Meta Phone Number ID"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Broadcast Recipient (+Code)
+                        </label>
+                        <input
+                          type="text"
+                          value={tokenForm.defaultRecipient}
+                          onChange={(e) =>
+                            setTokenForm((p) => ({ ...p, defaultRecipient: e.target.value }))
+                          }
+                          placeholder="+256700000000"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex justify-end gap-2 pt-2">
                     <button
                       type="button"
-                      onClick={() => setConnectModalPlatform(null)}
+                      onClick={closeSocialConnectModal}
                       className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
-                      disabled={isSocialConnecting}
-                      className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5"
+                      disabled={isThisConnecting}
+                      className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-emerald-600 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5"
                     >
-                      {isSocialConnecting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      {isThisConnecting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                       <span>Verify &amp; Connect</span>
                     </button>
                   </div>
                 </form>
+                ) : (
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onClick={closeSocialConnectModal}
+                      className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Close
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

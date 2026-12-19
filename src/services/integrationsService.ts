@@ -605,8 +605,9 @@ export const IntegrationsService = {
 
   async startSocialOAuthPopup(
     platform: SocialPlatformId,
-    identifier?: string
-  ): Promise<{ ok: boolean; error?: string }> {
+    identifier?: string,
+    signal?: AbortSignal
+  ): Promise<{ ok: boolean; error?: string; cancelled?: boolean }> {
     const { headers, email } = getAuthHeaders();
     if (!email) {
       return { ok: false, error: 'Sign in to Briivu first.' };
@@ -618,60 +619,107 @@ export const IntegrationsService = {
       }
       const res = await fetch(
         `${getWorkerBaseUrl()}/api/integrations/social/oauth/url?${qs.toString()}`,
-        { method: 'GET', headers, credentials: 'include' }
+        { method: 'GET', headers, credentials: 'include', signal }
       );
       const data: any = await res.json().catch(() => null);
       if (!res.ok || !data?.ok || !data?.authUrl) {
         return { ok: false, error: data?.error || 'Could not start OAuth flow.' };
       }
 
-      const w = 540;
-      const h = 680;
-      const left = Math.max(0, (window.screen.width - w) / 2);
-      const top = Math.max(0, (window.screen.height - h) / 2);
-      const popup = window.open(
-        data.authUrl,
-        `briivu_oauth_${platform}`,
-        `width=${w},height=${h},left=${left},top=${top},scrollbars=yes,resizable=yes`
-      );
+      const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+      const popup = isMobile
+        ? window.open(data.authUrl, `briivu_oauth_${platform}`)
+        : (() => {
+            const w = 540;
+            const h = 680;
+            const left = Math.max(0, (window.screen.width - w) / 2);
+            const top = Math.max(0, (window.screen.height - h) / 2);
+            return window.open(
+              data.authUrl,
+              `briivu_oauth_${platform}`,
+              `width=${w},height=${h},left=${left},top=${top},scrollbars=yes,resizable=yes`
+            );
+          })();
       if (!popup) {
-        return { ok: false, error: 'Popup blocked by browser. Allow popups or use Direct Token connect.' };
+        return { ok: false, error: 'Popup blocked by browser. Please allow popups and try again.' };
       }
 
       return await new Promise((resolve) => {
         let settled = false;
         const allowedOrigins = new Set([window.location.origin, getWorkerBaseUrl()]);
+
         const cleanup = () => {
           window.removeEventListener('message', onMsg);
           clearInterval(pollTimer);
+          clearTimeout(timeoutTimer);
+          if (signal) {
+            signal.removeEventListener('abort', onAbort);
+          }
         };
+
+        const finish = (result: { ok: boolean; error?: string; cancelled?: boolean }) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(result);
+        };
+
+        const onAbort = () => {
+          try {
+            popup.close();
+          } catch {}
+          finish({ ok: false, cancelled: true, error: 'Authorization cancelled.' });
+        };
+
         const onMsg = async (event: MessageEvent) => {
           if (!allowedOrigins.has(event.origin)) return;
           const d = event.data;
           if (!d || (d.type !== 'OAUTH_AUTH_SUCCESS' && d.type !== 'OAUTH_AUTH_ERROR')) return;
-          settled = true;
-          cleanup();
           try {
             popup.close();
           } catch {}
           if (d.type === 'OAUTH_AUTH_SUCCESS') {
             await IntegrationsService.fetchIntegrationsStatus();
-            resolve({ ok: true });
+            finish({ ok: true });
           } else {
-            resolve({ ok: false, error: String(d.error || 'Authorization failed.') });
+            finish({ ok: false, error: String(d.error || 'Authorization failed.') });
           }
         };
+
         const pollTimer = setInterval(() => {
-          if (popup.closed && !settled) {
-            settled = true;
-            cleanup();
-            void IntegrationsService.fetchIntegrationsStatus();
-            resolve({ ok: false, error: 'Authorization window closed before completion.' });
+          let isClosed = false;
+          try {
+            isClosed = Boolean(popup.closed);
+          } catch {
+            // Cross-origin access errors must not stall forever
+            isClosed = false;
           }
-        }, 500);
+          if (isClosed) {
+            void IntegrationsService.fetchIntegrationsStatus();
+            finish({ ok: false, cancelled: true, error: 'Authorization window closed before completion.' });
+          }
+        }, 600);
+
+        const timeoutTimer = setTimeout(() => {
+          finish({
+            ok: false,
+            error: `Timed out waiting for ${platform} authorization. If the login page stayed blank, check your app settings and try again.`,
+          });
+        }, 120000);
+
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        if (signal) {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
         window.addEventListener('message', onMsg);
       });
     } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { ok: false, cancelled: true, error: 'Authorization cancelled.' };
+      }
       return { ok: false, error: String(err?.message || 'OAuth launch error.') };
     }
   },

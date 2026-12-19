@@ -2463,6 +2463,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('state', state);
       u.searchParams.set('scope', scopes);
       u.searchParams.set('response_type', 'code');
+      u.searchParams.set('display', 'page');
       authUrl = u.toString();
     } else if (platform === 'threads') {
       const { appId } = getThreadsCredentials(env);
