@@ -19,6 +19,11 @@ import {
   handleIntegrationsRoutes,
   runScheduledSocialPostsSweep,
 } from './server/integrationsApi';
+import {
+  ATPROTO_CLIENT_METADATA_PATH,
+  ATPROTO_JWKS_PATH,
+  handleAtprotoPublicMetadataRoutes,
+} from './server/atprotoOAuth';
 
 export interface Env {
   ASSETS: {
@@ -40,11 +45,37 @@ export interface Env {
   APP_URL?: string;
   GOOGLE_WEB_CLIENT_ID?: string;
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
+  GOOGLE_MAPS_API_KEY?: string;
+  GOOGLE_ADS_DEVELOPER_TOKEN?: string;
   META_APP_ID?: string;
   META_APP_SECRET?: string;
+  META_VERIFY_TOKEN?: string;
+  META_REDIRECT_URI?: string;
+  THREADS_APP_ID?: string;
+  THREADS_APP_SECRET?: string;
+  THREADS_REDIRECT_URI?: string;
   TIKTOK_CLIENT_KEY?: string;
   TIKTOK_CLIENT_SECRET?: string;
   TIKTOK_APP_ID?: string;
+  TIKTOK_REDIRECT_URI?: string;
+  YOUTUBE_REDIRECT_URI?: string;
+  LINKEDIN_APP_ID?: string;
+  LINKEDIN_CLIENT_ID?: string;
+  LINKEDIN_CLIENT_SECRET?: string;
+  LINKEDIN_REDIRECT_URI?: string;
+  PINTEREST_APP_ID?: string;
+  PINTEREST_APP_SECRET?: string;
+  PINTEREST_CLIENT_SECRET?: string;
+  PINTEREST_ACCESS_TOKEN?: string;
+  PINTEREST_REDIRECT_URI?: string;
+  TUMBLR_CONSUMER_KEY?: string;
+  TUMBLR_CONSUMER_SECRET?: string;
+  TUMBLR_CLIENT_ID?: string;
+  TUMBLR_CLIENT_SECRET?: string;
+  TUMBLR_REDIRECT_URI?: string;
+  TELEGRAM_API_ID?: string;
+  TELEGRAM_APP_API_HASH?: string;
+  TELEGRAM_API_URI?: string;
   ADMIN_SECRET?: string;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
   FCM_SERVICE_ACCOUNT_JSON?: string;
@@ -4852,10 +4883,26 @@ export default {
     // 1. Handle CORS Preflight OPTIONS requests
     if (request.method === 'OPTIONS') {
       const reqHeaders = request.headers.get('Access-Control-Request-Headers');
+      const reqOrigin = request.headers.get('Origin') || '';
+      const isIntPath = url.pathname.startsWith('/api/integrations/');
+      const allowedIntOrigin = isIntPath && reqOrigin && /^https:\/\/(briivu\.com|www\.briivu\.com|brivu\.shapesmm\.com|www\.brivu\.shapesmm\.com|brivu\.shapesmm7\.workers\.dev|ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app)$/i.test(reqOrigin)
+        ? reqOrigin
+        : isIntPath && reqOrigin && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin)
+        ? reqOrigin
+        : isIntPath && env.APP_URL && reqOrigin === String(env.APP_URL).replace(/\/+$/, '')
+        ? reqOrigin
+        : '';
       return new Response(null, {
         status: 204,
         headers: {
           ...CORS_HEADERS,
+          ...(allowedIntOrigin
+            ? {
+                'Access-Control-Allow-Origin': allowedIntOrigin,
+                'Access-Control-Allow-Credentials': 'true',
+                Vary: 'Origin',
+              }
+            : {}),
           ...(reqHeaders ? { 'Access-Control-Allow-Headers': reqHeaders } : {}),
         },
       });
@@ -4902,20 +4949,50 @@ export default {
       );
     }
 
-    // 2a. Integrations routes (/api/integrations/* and /auth/social/callback)
+    // 2. Public AT Protocol OAuth client metadata & public JWKS (no auth required)
+    if (
+      request.method === 'GET' &&
+      (url.pathname === ATPROTO_CLIENT_METADATA_PATH ||
+        url.pathname === `${ATPROTO_CLIENT_METADATA_PATH}/` ||
+        url.pathname === ATPROTO_JWKS_PATH ||
+        url.pathname === `${ATPROTO_JWKS_PATH}/`)
+    ) {
+      const atprotoRes = await handleAtprotoPublicMetadataRoutes(url, getD1Database(env), env.APP_URL);
+      if (atprotoRes) return atprotoRes;
+    }
+
+    // 2a. Integrations routes (/api/integrations/*, /callback, and /auth/social/callback)
     if (
       url.pathname.startsWith('/api/integrations/') ||
+      url.pathname === '/callback' ||
+      url.pathname === '/callback/' ||
       url.pathname === '/auth/social/callback' ||
       url.pathname === '/auth/social/callback/'
     ) {
       const db = getD1Database(env);
+      const reqOrigin = request.headers.get('Origin') || '';
+      const allowedIntOrigin =
+        reqOrigin &&
+        (/^https:\/\/(briivu\.com|www\.briivu\.com|brivu\.shapesmm\.com|www\.brivu\.shapesmm\.com|brivu\.shapesmm7\.workers\.dev|ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app)$/i.test(reqOrigin) ||
+          /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin) ||
+          (env.APP_URL && reqOrigin === String(env.APP_URL).replace(/\/+$/, '')))
+          ? reqOrigin
+          : '';
+      const intCorsHeaders: Record<string, string> = allowedIntOrigin
+        ? {
+            ...CORS_HEADERS,
+            'Access-Control-Allow-Origin': allowedIntOrigin,
+            'Access-Control-Allow-Credentials': 'true',
+            Vary: 'Origin',
+          }
+        : CORS_HEADERS;
       const intRes = await handleIntegrationsRoutes({
         request,
         url,
         env,
         db,
         ctx,
-        corsHeaders: CORS_HEADERS,
+        corsHeaders: intCorsHeaders,
         executeD1Batch,
         verifySessionIfHeaderPresent,
         resolveStorageOwnerEmail,
@@ -12088,7 +12165,7 @@ export default {
         : Promise.resolve(null),
       db
         ? ensureIntegrationsD1Tables(db, executeD1Batch)
-            .then(() => runScheduledSocialPostsSweep(db))
+            .then(() => runScheduledSocialPostsSweep(db, env.APP_URL))
             .catch((err) => {
               console.warn('Scheduled social posts sweep note:', err);
             })

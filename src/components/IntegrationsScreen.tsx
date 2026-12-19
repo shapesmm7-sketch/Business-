@@ -5,31 +5,42 @@ import {
   CalendarClock,
   Check,
   Cloud,
+  ExternalLink,
+  Heart,
+  Image as ImageIcon,
   Landmark,
   Link2,
   Loader2,
   Lock,
+  MessageSquare,
   PackageCheck,
   Plug,
   Plus,
+  Quote,
   Receipt as ReceiptIcon,
   RefreshCw,
+  Repeat2,
   Search,
   Send,
   Share2,
   ShieldCheck,
   Trash2,
   Unplug,
+  Upload,
   Video,
+  X,
 } from 'lucide-react';
 import {
+  BlueskyFeedPost,
   BusinessProfile,
   EfrisAccountConfig,
   EfrisFiscalLog,
   EfrisProductMapping,
   EfrisTaxCategory,
+  GoogleIntegrationConnection,
   IntegrationsSectionKey,
   SocialAccountConnection,
+  SocialConfiguredProviders,
   SocialPlatformId,
   SocialScheduledPost,
   VatSettings,
@@ -41,6 +52,7 @@ import {
   URA_MEASURE_UNITS,
 } from '../services/integrationsService';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
+import { GoogleIntegrationsSection } from './GoogleIntegrationsSection';
 
 interface IntegrationsScreenProps {
   business: BusinessProfile;
@@ -116,56 +128,45 @@ const SOCIAL_PLATFORMS: SocialPlatformMeta[] = [
     tokenHelp: 'Connect via Threads OAuth or paste a Threads User Access Token & Account ID.',
     accentBg: 'bg-zinc-900 dark:bg-zinc-700 text-white',
   },
-];
-
-const PENDING_GOOGLE_APIS = [
   {
-    id: 'google-hotels',
-    name: 'Google Hotels API (Pricing & Bookings)',
-    category: 'Hospitality & Hotels',
-    note: 'Publish real-time room rates, availability, and direct bookings to Google Travel & Maps.',
+    id: 'linkedin',
+    name: 'LinkedIn',
+    subtitle: 'Publish business updates & product links to your LinkedIn profile',
+    supportsOAuth: true,
+    tokenHelp: 'Connect via LinkedIn OAuth (using your Cloudflare LinkedIn keys) or paste an Access Token.',
+    accentBg: 'bg-blue-700 text-white',
   },
   {
-    id: 'google-maps',
-    name: 'Google Maps Platform API',
-    category: 'Location & Navigation',
-    note: 'Integrate interactive maps, location autocomplete, and distance matrix for deliveries & guests.',
+    id: 'pinterest',
+    name: 'Pinterest',
+    subtitle: 'Pin catalog product images directly to your Pinterest Boards',
+    supportsOAuth: true,
+    tokenHelp: 'Connect using your saved Cloudflare Pinterest token, OAuth (with App Secret), or paste an Access Token.',
+    accentBg: 'bg-rose-600 text-white',
   },
   {
-    id: 'google-classroom',
-    name: 'Google Classroom API',
-    category: 'Education & Schools',
-    note: 'Sync student courses, book orders, and campus store fee billing.',
+    id: 'tumblr',
+    name: 'Tumblr',
+    subtitle: 'Publish product stories & photo posts to your Tumblr blog',
+    supportsOAuth: true,
+    tokenHelp: 'Connect via Tumblr OAuth (using your Cloudflare Tumblr keys) or paste an OAuth 2.0 Access Token.',
+    accentBg: 'bg-indigo-800 text-white',
   },
   {
-    id: 'google-merchant',
-    name: 'Google Merchant Center API (Shopping)',
-    category: 'E-commerce',
-    note: 'Automatically publish Briivu stock inventory and prices to Google Shopping.',
+    id: 'bluesky',
+    name: 'Bluesky',
+    subtitle: 'Publish text, images & videos and view engagement via AT Protocol OAuth',
+    supportsOAuth: true,
+    tokenHelp: 'Enter any AT Protocol handle (e.g. yourname.bsky.social or you.domain.com), DID, or PDS server URL. No API keys or app passwords are used.',
+    accentBg: 'bg-sky-500 text-white',
   },
   {
-    id: 'google-analytics',
-    name: 'Google Analytics Data API (GA4)',
-    category: 'Analytics',
-    note: 'Ready for Measurement ID / Property ID once you provide your enabled API list.',
-  },
-  {
-    id: 'google-business-profile',
-    name: 'Google Business Profile API',
-    category: 'Local Storefront',
-    note: 'Ready for shop hours, reviews, and Google Maps storefront sync.',
-  },
-  {
-    id: 'google-sheets',
-    name: 'Google Sheets API',
-    category: 'Accounting & Exports',
-    note: 'Ready for automated ledger, stock, and VAT spreadsheets.',
-  },
-  {
-    id: 'gmail-api',
-    name: 'Gmail API',
-    category: 'Customer Messaging',
-    note: 'Ready for sending branded receipts, invoices, and statements via your Gmail.',
+    id: 'mastodon',
+    name: 'Mastodon',
+    subtitle: 'Publish posts to any Mastodon server (e.g. mastodon.social)',
+    supportsOAuth: false,
+    tokenHelp: 'Enter your Mastodon server URL and an Access Token from Preferences → Development → New Application.',
+    accentBg: 'bg-violet-600 text-white',
   },
 ];
 
@@ -210,23 +211,37 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     StorageService.getSocialConnections()
   );
   const [socialPosts, setSocialPosts] = useState<SocialScheduledPost[]>(() => StorageService.getSocialPosts());
+  const [googleConnections, setGoogleConnections] = useState<GoogleIntegrationConnection[]>([]);
+  const [configuredProviders, setConfiguredProviders] = useState<SocialConfiguredProviders>({});
   const [connectModalPlatform, setConnectModalPlatform] = useState<SocialPlatformMeta | null>(null);
   const [tokenForm, setTokenForm] = useState({
     accessToken: '',
+    appPassword: '',
     accountId: '',
     handle: '',
     displayName: '',
     chatId: '',
     phoneNumberId: '',
     defaultRecipient: '',
+    instanceUrl: '',
+    boardId: '',
+    blogName: '',
   });
   const [isSocialConnecting, setIsSocialConnecting] = useState<boolean>(false);
   const [isRefreshingAnalytics, setIsRefreshingAnalytics] = useState<boolean>(false);
+  const [blueskyIdentifier, setBlueskyIdentifier] = useState<string>('');
+  const [blueskyPosts, setBlueskyPosts] = useState<BlueskyFeedPost[]>([]);
+  const [isLoadingBlueskyPosts, setIsLoadingBlueskyPosts] = useState<boolean>(false);
+  const [blueskyPostsError, setBlueskyPostsError] = useState<string>('');
 
   // Post Composer
   const [selectedPlatforms, setSelectedPlatforms] = useState<SocialPlatformId[]>([]);
   const [postContent, setPostContent] = useState<string>('');
   const [postMediaUrl, setPostMediaUrl] = useState<string>('');
+  const [postMediaDataUrl, setPostMediaDataUrl] = useState<string>('');
+  const [postMediaMimeType, setPostMediaMimeType] = useState<string>('');
+  const [postMediaName, setPostMediaName] = useState<string>('');
+  const [postMediaAlt, setPostMediaAlt] = useState<string>('');
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const [postMode, setPostMode] = useState<'publish' | 'schedule' | 'draft'>('publish');
   const [scheduledDateTime, setScheduledDateTime] = useState<string>('');
@@ -247,10 +262,19 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     setActiveSection(initialSection || 'hub');
   }, [initialSection]);
 
+  const refreshIntegrationsFromServer = async () => {
+    const res = await IntegrationsService.fetchIntegrationsStatus();
+    if (res.configuredProviders) {
+      setConfiguredProviders(res.configuredProviders);
+    }
+    if (Array.isArray(res.googleConnections)) {
+      setGoogleConnections(res.googleConnections);
+    }
+    reloadLocalIntegrations();
+  };
+
   useEffect(() => {
-    void IntegrationsService.fetchIntegrationsStatus().then(() => {
-      reloadLocalIntegrations();
-    });
+    void refreshIntegrationsFromServer();
     const onChange = () => reloadLocalIntegrations();
     window.addEventListener('brivu_integrations_changed', onChange);
     return () => window.removeEventListener('brivu_integrations_changed', onChange);
@@ -400,26 +424,62 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     const existing = connectionByPlatform.get(meta.id);
     setTokenForm({
       accessToken: '',
+      appPassword: '',
       accountId: existing?.externalAccountId || '',
       handle: existing?.handle || '',
       displayName: existing?.accountName || '',
       chatId: existing?.pageOrChannelId || '',
       phoneNumberId: existing?.pageOrChannelId || '',
       defaultRecipient: '',
+      instanceUrl:
+        existing?.instanceUrl ||
+        (meta.id === 'mastodon' ? 'https://mastodon.social' : ''),
+      boardId: meta.id === 'pinterest' ? existing?.pageOrChannelId || '' : '',
+      blogName: meta.id === 'tumblr' ? existing?.pageOrChannelId || existing?.externalAccountId || '' : '',
     });
+    if (meta.id === 'bluesky') {
+      const prefillHandle = existing?.handle ? existing.handle.replace(/^@/, '') : '';
+      setBlueskyIdentifier(prefillHandle);
+    }
     setConnectModalPlatform(meta);
   };
 
   const handleStartOAuth = async (meta: SocialPlatformMeta) => {
+    const idArg = meta.id === 'bluesky' ? blueskyIdentifier.trim() : undefined;
+    if (meta.id === 'bluesky' && !idArg) {
+      showBanner('error', 'Enter your Bluesky / AT Protocol handle (e.g. alice.bsky.social), DID, or PDS URL.');
+      return;
+    }
     setIsSocialConnecting(true);
-    const res = await IntegrationsService.startSocialOAuthPopup(meta.id);
+    const res = await IntegrationsService.startSocialOAuthPopup(meta.id, idArg);
     setIsSocialConnecting(false);
     if (res.ok) {
       setConnectModalPlatform(null);
       reloadLocalIntegrations();
       showBanner('success', `${meta.name} connected to Briivu.`);
+      if (meta.id === 'bluesky') {
+        void handleLoadBlueskyPosts();
+      }
     } else {
       showBanner('error', res.error || `Could not complete ${meta.name} OAuth.`);
+    }
+  };
+
+  const handleConnectWithEnv = async (meta: SocialPlatformMeta) => {
+    setIsSocialConnecting(true);
+    const res = await IntegrationsService.connectSocialWithEnv({
+      platform: meta.id,
+      boardId: tokenForm.boardId || undefined,
+      handle: tokenForm.handle || undefined,
+      displayName: tokenForm.displayName || undefined,
+    });
+    setIsSocialConnecting(false);
+    if (res.ok) {
+      setConnectModalPlatform(null);
+      reloadLocalIntegrations();
+      showBanner('success', `${meta.name} connected securely using your Cloudflare server token.`);
+    } else {
+      showBanner('error', res.error || `Could not connect ${meta.name} using saved server token.`);
     }
   };
 
@@ -429,13 +489,17 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     setIsSocialConnecting(true);
     const res = await IntegrationsService.connectSocialAccount({
       platform: connectModalPlatform.id,
-      accessToken: tokenForm.accessToken,
+      accessToken: connectModalPlatform.id === 'bluesky' ? '' : tokenForm.accessToken,
+      appPassword: connectModalPlatform.id === 'bluesky' ? tokenForm.appPassword : undefined,
       accountId: tokenForm.accountId || undefined,
       handle: tokenForm.handle || undefined,
       displayName: tokenForm.displayName || undefined,
       chatId: tokenForm.chatId || undefined,
       phoneNumberId: tokenForm.phoneNumberId || undefined,
       defaultRecipient: tokenForm.defaultRecipient || undefined,
+      instanceUrl: tokenForm.instanceUrl || undefined,
+      boardId: tokenForm.boardId || undefined,
+      blogName: tokenForm.blogName || undefined,
     });
     setIsSocialConnecting(false);
     if (res.ok) {
@@ -479,6 +543,36 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     }
   };
 
+  const handleSelectPostMediaFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const isAllowed = file.type.startsWith('image/') || file.type.startsWith('video/');
+    if (!isAllowed) {
+      showBanner('error', 'Choose an image or video file.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      showBanner('error', 'Please choose a file smaller than 10 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPostMediaDataUrl(reader.result);
+        setPostMediaMimeType(file.type);
+        setPostMediaName(file.name);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleClearPostMediaFile = () => {
+    setPostMediaDataUrl('');
+    setPostMediaMimeType('');
+    setPostMediaName('');
+    setPostMediaAlt('');
+  };
+
   const handleSubmitSocialPost = async (e: React.FormEvent) => {
     e.preventDefault();
     const prod = inventoryProducts.find((p) => p.id === selectedProductId);
@@ -487,6 +581,9 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       platforms: selectedPlatforms,
       content: postContent,
       mediaUrl: postMediaUrl.trim() || undefined,
+      mediaDataUrl: postMode === 'publish' && postMediaDataUrl ? postMediaDataUrl : undefined,
+      mediaMimeType: postMode === 'publish' && postMediaMimeType ? postMediaMimeType : undefined,
+      mediaAlt: postMode === 'publish' && postMediaAlt.trim() ? postMediaAlt.trim() : undefined,
       linkedProductId: prod?.id,
       linkedProductName: prod?.name,
       mode: postMode,
@@ -501,6 +598,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     if (res.ok) {
       setPostContent('');
       setPostMediaUrl('');
+      handleClearPostMediaFile();
       setSelectedProductId('');
       showBanner(
         'success',
@@ -511,6 +609,9 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           : 'Post published to selected channels.'
       );
       setSocialTab('queue');
+      if (postMode === 'publish' && selectedPlatforms.includes('bluesky')) {
+        void handleLoadBlueskyPosts();
+      }
     } else {
       showBanner('error', res.error || 'Could not publish or schedule post.');
     }
@@ -535,11 +636,27 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     );
   };
 
+  const handleLoadBlueskyPosts = async () => {
+    setIsLoadingBlueskyPosts(true);
+    setBlueskyPostsError('');
+    const res = await IntegrationsService.fetchBlueskyPosts(20);
+    setIsLoadingBlueskyPosts(false);
+    if (res.ok) {
+      setBlueskyPosts(res.posts);
+      reloadLocalIntegrations();
+    } else {
+      setBlueskyPostsError(res.error || 'Could not load Bluesky posts.');
+    }
+  };
+
   const handleRefreshAnalytics = async () => {
     setIsRefreshingAnalytics(true);
     const res = await IntegrationsService.refreshSocialAnalytics();
     setIsRefreshingAnalytics(false);
     reloadLocalIntegrations();
+    if (connectionByPlatform.has('bluesky')) {
+      void handleLoadBlueskyPosts();
+    }
     showBanner(
       res.ok ? 'success' : 'error',
       res.ok
@@ -701,7 +818,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     Google
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Google Drive Data Sync, YouTube Channel OAuth, and workspace ready for your enabled Google APIs.
+                    Google Drive, YouTube, Ads, AdSense, Analytics (GA4), Maps, Hotels, Business Profile, Merchant, Sheets, Gmail &amp; Classroom.
                   </p>
                 </div>
               </div>
@@ -727,7 +844,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     <Share2 className="w-5 h-5" />
                   </div>
                   <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-900/50 text-sky-700 dark:text-sky-300 tabular-nums">
-                    {analyticsTotals.connectedCount}/7 Linked
+                    {analyticsTotals.connectedCount}/{SOCIAL_PLATFORMS.length} Linked
                   </span>
                 </div>
                 <div>
@@ -735,7 +852,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     Social Media
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Connect accounts, publish posts, schedule campaigns, and inspect analytics across all 7 networks.
+                    Connect accounts, publish posts, schedule campaigns, and inspect analytics across all {SOCIAL_PLATFORMS.length} networks.
                   </p>
                 </div>
               </div>
@@ -1526,102 +1643,29 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       {/* GOOGLE SECTION                                                      */}
       {/* =================================================================== */}
       {activeSection === 'google' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center">
-                    <Cloud className="w-5 h-5" />
-                  </div>
-                  <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300">
-                    Active
-                  </span>
-                </div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Google Drive Data Backup &amp; Sync
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Back up and restore Briivu receipts, invoices, stock inventory, and settings to your optional Google Drive backup folder.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenGoogleDriveSync}
-                className="w-full py-2.5 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors"
-              >
-                Open Google Drive Sync
-              </button>
-            </div>
-
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="w-10 h-10 rounded-xl bg-red-600 text-white flex items-center justify-center">
-                    <Video className="w-5 h-5" />
-                  </div>
-                  <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                    OAuth Ready
-                  </span>
-                </div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  YouTube Data API v3
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Connect your YouTube channel under Social Media to monitor subscriber counts, channel views, and video metrics inside Briivu.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveSection('social');
-                  setSocialTab('accounts');
-                }}
-                className="w-full py-2.5 px-4 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 transition-colors"
-              >
-                Manage YouTube in Social Media
-              </button>
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Google Cloud API Workspace (Ready for Your Enabled APIs)
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Share the exact Google APIs you enabled in Google Cloud Console and we will wire live OAuth scopes and panels for each service right here:
-              </p>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {PENDING_GOOGLE_APIS.map((api) => (
-                <div
-                  key={api.id}
-                  className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white">{api.name}</span>
-                    <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
-                      {api.category}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">{api.note}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        <GoogleIntegrationsSection
+          business={business}
+          googleConnections={googleConnections}
+          configuredProviders={configuredProviders}
+          onOpenGoogleDriveSync={onOpenGoogleDriveSync}
+          onOpenYouTube={() => {
+            setActiveSection('social');
+            setSocialTab('accounts');
+          }}
+          onRefreshStatus={refreshIntegrationsFromServer}
+          onBanner={showBanner}
+        />
       )}
 
       {/* =================================================================== */}
-      {/* SOCIAL MEDIA SECTION: 7 PLATFORMS, COMPOSER, QUEUE & ANALYTICS       */}
+      {/* SOCIAL MEDIA SECTION: PLATFORMS, COMPOSER, QUEUE & ANALYTICS         */}
       {/* =================================================================== */}
       {activeSection === 'social' && (
         <div className="space-y-4">
           <div className="grid grid-cols-4 gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-1.5">
             {(
               [
-                { id: 'accounts', label: 'Accounts (7)', icon: Plug },
+                { id: 'accounts', label: `Accounts (${SOCIAL_PLATFORMS.length})`, icon: Plug },
                 { id: 'composer', label: 'Publish & Schedule', icon: Send },
                 { id: 'queue', label: `Post Queue (${socialPosts.length})`, icon: CalendarClock },
                 { id: 'analytics', label: 'Analytics', icon: BarChart3 },
@@ -1697,6 +1741,19 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                       >
                         {conn ? 'Reconnect / Settings' : `Connect ${meta.name}`}
                       </button>
+                      {conn && meta.id === 'bluesky' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSocialTab('analytics');
+                            void handleLoadBlueskyPosts();
+                          }}
+                          className="px-2.5 py-2 rounded-lg border border-sky-200 dark:border-sky-800 text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-xs font-bold"
+                          title="View Bluesky Posts & Engagement"
+                        >
+                          Posts
+                        </button>
+                      )}
                       {conn && (
                         <button
                           type="button"
@@ -1789,6 +1846,56 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                 </div>
               </div>
 
+              {selectedPlatforms.includes('bluesky') && (
+                <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-900 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-sky-900 dark:text-sky-200 flex items-center gap-1.5">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Bluesky Image or Video Upload (Optional, max 10 MB)</span>
+                    </div>
+                    {postMediaName && (
+                      <button
+                        type="button"
+                        onClick={handleClearPostMediaFile}
+                        className="text-[11px] font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1 hover:underline"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Remove</span>
+                      </button>
+                    )}
+                  </div>
+                  {postMode !== 'publish' ? (
+                    <p className="text-[11px] text-sky-800 dark:text-sky-300">
+                      Direct file uploads publish immediately. For scheduled/draft posts, paste an HTTPS image or video URL above.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <label className="cursor-pointer flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-dashed border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800">
+                        {postMediaMimeType.startsWith('video/') ? (
+                          <Video className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <ImageIcon className="w-4 h-4 shrink-0" />
+                        )}
+                        <span className="truncate">{postMediaName || 'Choose Image or Video'}</span>
+                        <input
+                          type="file"
+                          accept="image/*,video/*"
+                          onChange={handleSelectPostMediaFile}
+                          className="hidden"
+                        />
+                      </label>
+                      <input
+                        type="text"
+                        value={postMediaAlt}
+                        onChange={(e) => setPostMediaAlt(e.target.value)}
+                        placeholder="Alt text for accessibility (optional)"
+                        className="w-full px-3 py-2 rounded-lg border border-sky-200 dark:border-sky-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Post Caption / Message *
@@ -1801,8 +1908,13 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                   placeholder="Write your announcement, new product drop, or promotion..."
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
                 />
-                <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
-                  {postContent.length} characters
+                <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1 tabular-nums">
+                  <span>{postContent.length} characters</span>
+                  {selectedPlatforms.includes('bluesky') && (
+                    <span className={postContent.length > 300 ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''}>
+                      Bluesky limit: {postContent.length}/300
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -2000,7 +2112,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     Connected Channels
                   </div>
                   <div className="text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums mt-1">
-                    {analyticsTotals.connectedCount} / 7
+                    {analyticsTotals.connectedCount} / {SOCIAL_PLATFORMS.length}
                   </div>
                 </div>
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
@@ -2066,9 +2178,13 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                           </div>
                         </div>
                         <div>
-                          <div className="text-[10px] text-slate-500 uppercase">Reach</div>
+                          <div className="text-[10px] text-slate-500 uppercase">
+                            {meta.id === 'bluesky' ? 'Engagements' : 'Reach'}
+                          </div>
                           <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
-                            {a ? a.reach.toLocaleString() : '—'}
+                            {a
+                              ? (meta.id === 'bluesky' ? a.engagements : a.reach).toLocaleString()
+                              : '—'}
                           </div>
                         </div>
                         <div>
@@ -2078,10 +2194,138 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                           </div>
                         </div>
                       </div>
+
+                      {meta.id === 'bluesky' && conn && a && (
+                        <div className="grid grid-cols-4 gap-1.5 text-center text-[11px] pt-1">
+                          <div className="bg-slate-50 dark:bg-slate-800/40 rounded px-1.5 py-1">
+                            <div className="text-[9.5px] text-slate-500">Likes</div>
+                            <div className="font-bold text-slate-900 dark:text-white tabular-nums">
+                              {Number(a.likes || 0).toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="bg-slate-50 dark:bg-slate-800/40 rounded px-1.5 py-1">
+                            <div className="text-[9.5px] text-slate-500">Reposts</div>
+                            <div className="font-bold text-slate-900 dark:text-white tabular-nums">
+                              {Number(a.reposts || 0).toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="bg-slate-50 dark:bg-slate-800/40 rounded px-1.5 py-1">
+                            <div className="text-[9.5px] text-slate-500">Replies</div>
+                            <div className="font-bold text-slate-900 dark:text-white tabular-nums">
+                              {Number(a.replies || 0).toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="bg-slate-50 dark:bg-slate-800/40 rounded px-1.5 py-1">
+                            <div className="text-[9.5px] text-slate-500">Quotes</div>
+                            <div className="font-bold text-slate-900 dark:text-white tabular-nums">
+                              {Number(a.quotes || 0).toLocaleString()}
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
+
+              {connectionByPlatform.has('bluesky') && (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        Bluesky Recent Posts &amp; Engagement
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Retrieved directly from your connected AT Protocol account
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleLoadBlueskyPosts}
+                      disabled={isLoadingBlueskyPosts}
+                      className="px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isLoadingBlueskyPosts ? 'animate-spin' : ''}`} />
+                      <span>{blueskyPosts.length > 0 ? 'Refresh Posts' : 'Load Bluesky Posts'}</span>
+                    </button>
+                  </div>
+
+                  {blueskyPostsError && (
+                    <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                      {blueskyPostsError}
+                    </div>
+                  )}
+
+                  {!isLoadingBlueskyPosts && blueskyPosts.length === 0 && !blueskyPostsError && (
+                    <div className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
+                      Click &ldquo;Load Bluesky Posts&rdquo; to fetch your recent posts and live engagement counts.
+                    </div>
+                  )}
+
+                  {blueskyPosts.length > 0 && (
+                    <div className="space-y-2.5">
+                      {blueskyPosts.map((bp) => (
+                        <div
+                          key={bp.uri}
+                          className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex gap-3"
+                        >
+                          {bp.thumbnailUrl && (
+                            <img
+                              src={bp.thumbnailUrl}
+                              alt="Post media"
+                              className="w-16 h-16 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-xs text-slate-900 dark:text-slate-100 whitespace-pre-wrap break-words">
+                                {bp.text || '(Media post)'}
+                              </p>
+                              <a
+                                href={bp.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-sky-600 dark:text-sky-400 hover:underline shrink-0"
+                                title="Open on Bluesky"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                              <span className="inline-flex items-center gap-1">
+                                <Heart className="w-3 h-3 text-rose-500" />
+                                {bp.likeCount.toLocaleString()}
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <Repeat2 className="w-3 h-3 text-emerald-600" />
+                                {bp.repostCount.toLocaleString()}
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <MessageSquare className="w-3 h-3 text-sky-600" />
+                                {bp.replyCount.toLocaleString()}
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <Quote className="w-3 h-3 text-indigo-500" />
+                                {bp.quoteCount.toLocaleString()}
+                              </span>
+                              {bp.mediaType && bp.mediaType !== 'none' && (
+                                <span className="uppercase text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                                  {bp.mediaType}
+                                </span>
+                              )}
+                              {bp.createdAt && (
+                                <span className="ml-auto text-[10px] text-slate-400">
+                                  {new Date(bp.createdAt).toLocaleDateString()}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -2118,49 +2362,158 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               </button>
             </div>
 
-            {connectModalPlatform.supportsOAuth && (
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+            {connectModalPlatform.id === 'pinterest' && configuredProviders.pinterestEnvToken && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 space-y-2">
                 <button
                   type="button"
                   disabled={isSocialConnecting}
+                  onClick={() => handleConnectWithEnv(connectModalPlatform)}
+                  className="w-full py-2.5 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-2"
+                >
+                  {isSocialConnecting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4" />
+                  )}
+                  <span>Use Cloudflare Saved Pinterest Token</span>
+                </button>
+                <p className="text-[10.5px] text-rose-700 dark:text-rose-300 text-center">
+                  Uses the PINTEREST_ACCESS_TOKEN stored safely on your Worker without exposing it.
+                </p>
+              </div>
+            )}
+
+            {connectModalPlatform.id === 'bluesky' ? (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {connectModalPlatform.tokenHelp}
+                </p>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    AT Protocol Handle, DID, or PDS Server URL *
+                  </label>
+                  <input
+                    type="text"
+                    value={blueskyIdentifier}
+                    onChange={(e) => setBlueskyIdentifier(e.target.value)}
+                    placeholder="alice.bsky.social, you.domain.com, did:plc:..., or https://pds.example.com"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isSocialConnecting || !blueskyIdentifier.trim()}
                   onClick={() => handleStartOAuth(connectModalPlatform)}
-                  className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center justify-center gap-2"
+                  className="w-full py-2.5 px-4 rounded-lg bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
                 >
                   {isSocialConnecting ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <Link2 className="w-4 h-4" />
                   )}
-                  <span>Sign in with {connectModalPlatform.name} (OAuth Popup)</span>
+                  <span>Continue with Bluesky (AT Protocol OAuth)</span>
                 </button>
-                <p className="text-[10.5px] text-slate-500 dark:text-slate-400 text-center">
-                  Or connect directly below using your {connectModalPlatform.name} Access Token.
-                </p>
-              </div>
-            )}
 
-            <form onSubmit={handleSaveTokenConnection} className="space-y-3">
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                {connectModalPlatform.tokenHelp}
-              </p>
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-[10.5px] text-slate-600 dark:text-slate-400 break-all">
+                  <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>Official AT Protocol OAuth 2.1 (DPoP + PKCE + private_key_jwt)</span>
+                  </div>
+                  <div>
+                    Client Metadata:{' '}
+                    <span className="font-mono">
+                      {configuredProviders.blueskyClientMetadataUrl || 'https://brivu.shapesmm7.workers.dev/client-metadata.json'}
+                    </span>
+                  </div>
+                  <div>
+                    Callback URI:{' '}
+                    <span className="font-mono">
+                      {configuredProviders.callbackUrl || 'https://brivu.shapesmm7.workers.dev/callback'}
+                    </span>
+                  </div>
+                  <p className="pt-1 text-slate-500 dark:text-slate-400">
+                    No API keys or app passwords are requested or stored. Disconnecting revokes your tokens automatically.
+                  </p>
+                </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  {connectModalPlatform.id === 'telegram' ? 'Telegram Bot Token *' : 'Access Token *'}
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={tokenForm.accessToken}
-                  onChange={(e) => setTokenForm((p) => ({ ...p, accessToken: e.target.value }))}
-                  placeholder={
-                    connectModalPlatform.id === 'telegram'
-                      ? '123456789:AAH...'
-                      : 'Paste permanent or user/page access token'
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                />
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setConnectModalPlatform(null)}
+                    className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    Close
+                  </button>
+                </div>
               </div>
+            ) : (
+              <>
+                {connectModalPlatform.supportsOAuth && (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                    <button
+                      type="button"
+                      disabled={isSocialConnecting}
+                      onClick={() => handleStartOAuth(connectModalPlatform)}
+                      className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center justify-center gap-2"
+                    >
+                      {isSocialConnecting ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Link2 className="w-4 h-4" />
+                      )}
+                      <span>Sign in with {connectModalPlatform.name} (OAuth Popup)</span>
+                    </button>
+                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 text-center break-all">
+                      Redirect URI:{' '}
+                      <span className="font-mono">
+                        {connectModalPlatform.id === 'youtube'
+                          ? configuredProviders.youtubeCallbackUrl || 'https://brivu.shapesmm7.workers.dev/callback'
+                          : configuredProviders.callbackUrl || 'https://brivu.shapesmm7.workers.dev/callback'}
+                      </span>
+                    </p>
+                  </div>
+                )}
+
+                <form onSubmit={handleSaveTokenConnection} className="space-y-3">
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {connectModalPlatform.tokenHelp}
+                  </p>
+
+                  {connectModalPlatform.id === 'mastodon' && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Mastodon Instance URL *
+                      </label>
+                      <input
+                        type="url"
+                        required
+                        value={tokenForm.instanceUrl}
+                        onChange={(e) => setTokenForm((p) => ({ ...p, instanceUrl: e.target.value }))}
+                        placeholder="https://mastodon.social"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      {connectModalPlatform.id === 'telegram' ? 'Telegram Bot Token *' : 'Access Token *'}
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={tokenForm.accessToken}
+                      onChange={(e) => setTokenForm((p) => ({ ...p, accessToken: e.target.value }))}
+                      placeholder={
+                        connectModalPlatform.id === 'telegram'
+                          ? '123456789:AAH...'
+                          : 'Paste permanent or user/page access token'
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
 
               {connectModalPlatform.id === 'telegram' && (
                 <div>
@@ -2210,7 +2563,39 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                 </div>
               )}
 
-              {connectModalPlatform.id !== 'telegram' && connectModalPlatform.id !== 'whatsapp' && (
+              {connectModalPlatform.id === 'pinterest' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Default Board ID (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={tokenForm.boardId}
+                    onChange={(e) => setTokenForm((p) => ({ ...p, boardId: e.target.value }))}
+                    placeholder="Auto-uses your first board if blank"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+              )}
+
+              {connectModalPlatform.id === 'tumblr' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Blog Name (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={tokenForm.blogName}
+                    onChange={(e) => setTokenForm((p) => ({ ...p, blogName: e.target.value }))}
+                    placeholder="mybusiness.tumblr.com"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+              )}
+
+              {connectModalPlatform.id !== 'telegram' &&
+                connectModalPlatform.id !== 'whatsapp' &&
+                connectModalPlatform.id !== 'mastodon' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -2239,24 +2624,26 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                 </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setConnectModalPlatform(null)}
-                  className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSocialConnecting}
-                  className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  {isSocialConnecting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Verify &amp; Connect</span>
-                </button>
-              </div>
-            </form>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setConnectModalPlatform(null)}
+                      className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSocialConnecting}
+                      className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      {isSocialConnecting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>Verify &amp; Connect</span>
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
           </div>
         </div>
       )}

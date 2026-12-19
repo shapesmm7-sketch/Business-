@@ -2632,7 +2632,11 @@ export type SocialPlatformId =
   | 'youtube'
   | 'telegram'
   | 'threads'
-  | 'linkedin';
+  | 'linkedin'
+  | 'pinterest'
+  | 'tumblr'
+  | 'bluesky'
+  | 'mastodon';
 
 export interface SocialAccountAnalytics {
   followers: number;
@@ -2641,6 +2645,24 @@ export interface SocialAccountAnalytics {
   engagements: number;
   postsPublished: number;
   clicks: number;
+  likes?: number;
+  reposts?: number;
+  replies?: number;
+  quotes?: number;
+}
+
+export interface BlueskyFeedPost {
+  uri: string;
+  cid: string;
+  text: string;
+  createdAt: string;
+  url: string;
+  likeCount: number;
+  repostCount: number;
+  replyCount: number;
+  quoteCount: number;
+  mediaType: 'none' | 'image' | 'video';
+  thumbnailUrl?: string;
 }
 
 export interface SocialAccountConnection {
@@ -2651,6 +2673,7 @@ export interface SocialAccountConnection {
   handle?: string;
   externalAccountId?: string;
   pageOrChannelId?: string;
+  instanceUrl?: string;
   hasSecret?: boolean;
   secretHint?: string;
   connectedAt?: string;
@@ -2658,6 +2681,65 @@ export interface SocialAccountConnection {
   lastAnalyticsSyncAt?: string;
   analytics?: SocialAccountAnalytics;
   errorMessage?: string;
+}
+
+export type GoogleIntegrationId =
+  | 'google-hotels'
+  | 'google-maps'
+  | 'google-classroom'
+  | 'google-merchant'
+  | 'google-analytics'
+  | 'google-business-profile'
+  | 'google-sheets'
+  | 'gmail-api'
+  | 'google-ads'
+  | 'google-adsense';
+
+export interface GoogleIntegrationConnection {
+  serviceId: GoogleIntegrationId;
+  connected: boolean;
+  authMethod: 'oauth' | 'apikey' | 'both';
+  accountName?: string;
+  accountEmail?: string;
+  externalAccountId?: string;
+  config?: {
+    propertyId?: string;
+    measurementId?: string;
+    customerId?: string;
+    loginCustomerId?: string;
+    hotelCenterAccountId?: string;
+    merchantId?: string;
+    spreadsheetId?: string;
+    publisherId?: string;
+    defaultAddress?: string;
+    hasDeveloperToken?: boolean;
+    developerTokenHint?: string;
+    hasMapsApiKey?: boolean;
+    mapsApiKeyHint?: string;
+  };
+  hasOAuthToken?: boolean;
+  connectedAt?: string;
+  lastSyncedAt?: string;
+  lastSummary?: Record<string, any>;
+}
+
+export interface SocialConfiguredProviders {
+  metaOAuth?: boolean;
+  threadsOAuth?: boolean;
+  tiktokOAuth?: boolean;
+  youtubeOAuth?: boolean;
+  linkedinOAuth?: boolean;
+  pinterestOAuth?: boolean;
+  pinterestEnvToken?: boolean;
+  tumblrOAuth?: boolean;
+  blueskyOAuth?: boolean;
+  telegramApiConfigured?: boolean;
+  googleOAuthConfigured?: boolean;
+  googleMapsEnvKey?: boolean;
+  googleAdsEnvDeveloperToken?: boolean;
+  callbackUrl?: string;
+  youtubeCallbackUrl?: string;
+  blueskyClientMetadataUrl?: string;
 }
 
 export type SocialPostStatus = 'draft' | 'scheduled' | 'published' | 'failed';

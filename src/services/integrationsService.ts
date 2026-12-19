@@ -1,10 +1,15 @@
 import {
+  BlueskyFeedPost,
   EfrisAccountConfig,
   EfrisFiscalLog,
   EfrisProductMapping,
   EfrisTaxCategory,
+  GoogleIntegrationConnection,
+  GoogleIntegrationId,
   InventoryProduct,
+  SocialAccountAnalytics,
   SocialAccountConnection,
+  SocialConfiguredProviders,
   SocialPlatformId,
   SocialScheduledPost,
   VatSettings,
@@ -277,7 +282,9 @@ export const IntegrationsService = {
     efrisConfig?: EfrisAccountConfig | null;
     efrisMappings?: EfrisProductMapping[];
     socialConnections?: SocialAccountConnection[];
+    googleConnections?: GoogleIntegrationConnection[];
     socialPosts?: SocialScheduledPost[];
+    configuredProviders?: SocialConfiguredProviders;
     error?: string;
   }> {
     const { headers, email } = getAuthHeaders();
@@ -325,7 +332,9 @@ export const IntegrationsService = {
         efrisConfig: data.efrisConfig,
         efrisMappings: data.efrisMappings,
         socialConnections: data.socialConnections,
+        googleConnections: Array.isArray(data.googleConnections) ? data.googleConnections : [],
         socialPosts: data.socialPosts,
+        configuredProviders: data.configuredProviders,
       };
     } catch (err: any) {
       return { ok: false, error: String(err?.message || 'Offline') };
@@ -531,13 +540,17 @@ export const IntegrationsService = {
 
   async connectSocialAccount(payload: {
     platform: SocialPlatformId;
-    accessToken: string;
+    accessToken?: string;
+    appPassword?: string;
     accountId?: string;
     handle?: string;
     displayName?: string;
     chatId?: string;
     phoneNumberId?: string;
     defaultRecipient?: string;
+    instanceUrl?: string;
+    boardId?: string;
+    blogName?: string;
   }): Promise<{ ok: boolean; connection?: SocialAccountConnection; error?: string }> {
     const { headers, email } = getAuthHeaders();
     if (!email) {
@@ -563,19 +576,49 @@ export const IntegrationsService = {
     }
   },
 
+  async connectSocialWithEnv(payload: {
+    platform: SocialPlatformId;
+    boardId?: string;
+    handle?: string;
+    displayName?: string;
+  }): Promise<{ ok: boolean; connection?: SocialAccountConnection; error?: string }> {
+    const { headers, email } = getAuthHeaders();
+    if (!email) {
+      return { ok: false, error: 'Sign in to Briivu first.' };
+    }
+    try {
+      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/social/connect-env`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data.connection) {
+        return { ok: false, error: data?.error || `Connection failed (HTTP ${res.status}).` };
+      }
+      StorageService.saveSocialConnection(data.connection);
+      return { ok: true, connection: data.connection };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message || 'Unable to connect using saved server token.') };
+    }
+  },
+
   async startSocialOAuthPopup(
-    platform: SocialPlatformId
+    platform: SocialPlatformId,
+    identifier?: string
   ): Promise<{ ok: boolean; error?: string }> {
     const { headers, email } = getAuthHeaders();
     if (!email) {
       return { ok: false, error: 'Sign in to Briivu first.' };
     }
     try {
+      const qs = new URLSearchParams({ platform, email });
+      if (identifier && identifier.trim()) {
+        qs.set('identifier', identifier.trim());
+      }
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/social/oauth/url?platform=${encodeURIComponent(
-          platform
-        )}&email=${encodeURIComponent(email)}`,
-        { method: 'GET', headers }
+        `${getWorkerBaseUrl()}/api/integrations/social/oauth/url?${qs.toString()}`,
+        { method: 'GET', headers, credentials: 'include' }
       );
       const data: any = await res.json().catch(() => null);
       if (!res.ok || !data?.ok || !data?.authUrl) {
@@ -651,6 +694,9 @@ export const IntegrationsService = {
     platforms: SocialPlatformId[];
     content: string;
     mediaUrl?: string;
+    mediaDataUrl?: string;
+    mediaMimeType?: string;
+    mediaAlt?: string;
     linkedProductId?: string;
     linkedProductName?: string;
     mode: 'publish' | 'schedule' | 'draft';
@@ -722,6 +768,193 @@ export const IntegrationsService = {
       return { ok: true };
     } catch (err: any) {
       return { ok: false, error: String(err?.message || 'Analytics refresh failed.') };
+    }
+  },
+
+  async fetchBlueskyPosts(limit = 20): Promise<{
+    ok: boolean;
+    posts: BlueskyFeedPost[];
+    analytics?: SocialAccountAnalytics;
+    displayName?: string;
+    handle?: string;
+    error?: string;
+  }> {
+    const { headers } = getAuthHeaders();
+    try {
+      const res = await fetch(
+        `${getWorkerBaseUrl()}/api/integrations/bluesky/posts?limit=${encodeURIComponent(String(limit))}`,
+        { method: 'GET', headers }
+      );
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        return {
+          ok: false,
+          posts: [],
+          error: data?.error || `Failed to load Bluesky posts (HTTP ${res.status}).`,
+        };
+      }
+      if (data.analytics) {
+        const current = StorageService.getSocialConnections();
+        const next = current.map((c) =>
+          c.platform === 'bluesky'
+            ? {
+                ...c,
+                accountName: data.displayName || c.accountName,
+                handle: data.handle || c.handle,
+                analytics: data.analytics,
+                lastAnalyticsSyncAt: new Date().toISOString(),
+              }
+            : c
+        );
+        StorageService.saveSocialConnections(next);
+      }
+      return {
+        ok: true,
+        posts: Array.isArray(data.posts) ? data.posts : [],
+        analytics: data.analytics,
+        displayName: data.displayName,
+        handle: data.handle,
+      };
+    } catch (err: any) {
+      return { ok: false, posts: [], error: String(err?.message || 'Could not load Bluesky posts.') };
+    }
+  },
+
+  async startGoogleOAuthPopup(
+    serviceId: GoogleIntegrationId
+  ): Promise<{ ok: boolean; error?: string }> {
+    const { headers, email } = getAuthHeaders();
+    if (!email) {
+      return { ok: false, error: 'Sign in to Briivu first.' };
+    }
+    try {
+      const qs = new URLSearchParams({ service: serviceId, email });
+      const res = await fetch(
+        `${getWorkerBaseUrl()}/api/integrations/google/oauth/url?${qs.toString()}`,
+        { method: 'GET', headers, credentials: 'include' }
+      );
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.authUrl) {
+        return { ok: false, error: data?.error || 'Could not start Google OAuth flow.' };
+      }
+      const w = 540;
+      const h = 680;
+      const left = Math.max(0, (window.screen.width - w) / 2);
+      const top = Math.max(0, (window.screen.height - h) / 2);
+      const popup = window.open(
+        data.authUrl,
+        `briivu_google_${serviceId}`,
+        `width=${w},height=${h},left=${left},top=${top},scrollbars=yes,resizable=yes`
+      );
+      if (!popup) {
+        return { ok: false, error: 'Popup blocked by browser. Please allow popups and try again.' };
+      }
+      return await new Promise((resolve) => {
+        let settled = false;
+        const allowedOrigins = new Set([window.location.origin, getWorkerBaseUrl()]);
+        const cleanup = () => {
+          window.removeEventListener('message', onMsg);
+          clearInterval(pollTimer);
+        };
+        const onMsg = async (event: MessageEvent) => {
+          if (!allowedOrigins.has(event.origin)) return;
+          const d = event.data;
+          if (!d || (d.type !== 'OAUTH_AUTH_SUCCESS' && d.type !== 'OAUTH_AUTH_ERROR')) return;
+          settled = true;
+          cleanup();
+          try {
+            popup.close();
+          } catch {}
+          if (d.type === 'OAUTH_AUTH_SUCCESS') {
+            resolve({ ok: true });
+          } else {
+            resolve({ ok: false, error: String(d.error || 'Google authorization failed.') });
+          }
+        };
+        const pollTimer = setInterval(() => {
+          if (popup.closed && !settled) {
+            settled = true;
+            cleanup();
+            resolve({ ok: false, error: 'Authorization window closed before completion.' });
+          }
+        }, 500);
+        window.addEventListener('message', onMsg);
+      });
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message || 'Google OAuth launch error.') };
+    }
+  },
+
+  async saveGoogleConfig(payload: {
+    serviceId: GoogleIntegrationId;
+    propertyId?: string;
+    measurementId?: string;
+    customerId?: string;
+    loginCustomerId?: string;
+    hotelCenterAccountId?: string;
+    merchantId?: string;
+    spreadsheetId?: string;
+    publisherId?: string;
+    defaultAddress?: string;
+    developerToken?: string;
+    mapsApiKey?: string;
+  }): Promise<{ ok: boolean; connection?: GoogleIntegrationConnection; error?: string }> {
+    const { headers, email } = getAuthHeaders();
+    if (!email) {
+      return { ok: false, error: 'Sign in to Briivu first.' };
+    }
+    try {
+      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/google/save-config`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        return { ok: false, error: data?.error || `Save failed (HTTP ${res.status}).` };
+      }
+      return { ok: true, connection: data.connection };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message || 'Could not save Google integration settings.') };
+    }
+  },
+
+  async disconnectGoogleService(serviceId: GoogleIntegrationId): Promise<boolean> {
+    const { headers } = getAuthHeaders();
+    try {
+      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/google/disconnect`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ serviceId }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  },
+
+  async runGoogleAction(
+    serviceId: GoogleIntegrationId,
+    action = 'fetch',
+    payload?: Record<string, any>
+  ): Promise<{ ok: boolean; result?: any; error?: string }> {
+    const { headers, email } = getAuthHeaders();
+    if (!email) {
+      return { ok: false, error: 'Sign in to Briivu first.' };
+    }
+    try {
+      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/google/action`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ serviceId, action, payload }),
+      });
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        return { ok: false, error: data?.error || `Request failed (HTTP ${res.status}).` };
+      }
+      return { ok: true, result: data.result };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message || 'Google API request failed.') };
     }
   },
 

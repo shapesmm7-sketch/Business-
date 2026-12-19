@@ -4,21 +4,71 @@ import {
   EfrisProductMapping,
   SocialAccountAnalytics,
   SocialAccountConnection,
+  SocialConfiguredProviders,
   SocialPlatformId,
   SocialPostStatus,
   SocialScheduledPost,
 } from '../types';
+import {
+  ATPROTO_CLIENT_METADATA_PATH,
+  completeAtprotoOAuthCallback,
+  ensureAtprotoD1Tables,
+  fetchAtprotoAuthorPostsAndMetrics,
+  getAtprotoClientOrigin,
+  publishAtprotoPost,
+  revokeAtprotoSession,
+  startAtprotoOAuth,
+} from './atprotoOAuth';
+import {
+  exchangeGoogleOAuthCallback,
+  GOOGLE_SERVICE_LABELS,
+  handleGoogleIntegrationsRoutes,
+  isGoogleServiceProviderKey,
+  mapGoogleRowToConnection,
+} from './googleIntegrationsApi';
+import { GoogleIntegrationConnection } from '../types';
 
 export interface IntegrationsEnv {
   APP_URL?: string;
   GOOGLE_WEB_CLIENT_ID?: string;
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
+  GOOGLE_MAPS_API_KEY?: string;
+  GOOGLE_ADS_DEVELOPER_TOKEN?: string;
   META_APP_ID?: string;
   META_APP_SECRET?: string;
+  META_VERIFY_TOKEN?: string;
+  META_REDIRECT_URI?: string;
+  THREADS_APP_ID?: string;
+  THREADS_APP_SECRET?: string;
+  THREADS_REDIRECT_URI?: string;
   TIKTOK_CLIENT_KEY?: string;
   TIKTOK_CLIENT_SECRET?: string;
   TIKTOK_APP_ID?: string;
+  TIKTOK_REDIRECT_URI?: string;
+  YOUTUBE_REDIRECT_URI?: string;
+  LINKEDIN_APP_ID?: string;
+  LINKEDIN_CLIENT_ID?: string;
+  LINKEDIN_CLIENT_SECRET?: string;
+  LINKEDIN_REDIRECT_URI?: string;
+  PINTEREST_APP_ID?: string;
+  PINTEREST_APP_SECRET?: string;
+  PINTEREST_CLIENT_SECRET?: string;
+  PINTEREST_ACCESS_TOKEN?: string;
+  PINTEREST_REDIRECT_URI?: string;
+  TUMBLR_CONSUMER_KEY?: string;
+  TUMBLR_CONSUMER_SECRET?: string;
+  TUMBLR_CLIENT_ID?: string;
+  TUMBLR_CLIENT_SECRET?: string;
+  TUMBLR_REDIRECT_URI?: string;
+  TELEGRAM_API_ID?: string;
+  TELEGRAM_APP_API_HASH?: string;
+  TELEGRAM_API_URI?: string;
 }
+
+const DEFAULT_GOOGLE_WEB_CLIENT_ID =
+  '97897075021-g672moeae0a7i2834ipcjpot5u7fur8e.apps.googleusercontent.com';
+const DEFAULT_WORKER_ORIGIN = 'https://brivu.shapesmm7.workers.dev';
+const DEFAULT_META_VERIFY_TOKEN = 'BRIVU_VERIFY_2026';
 
 const VALID_SOCIAL_PLATFORMS = new Set<SocialPlatformId>([
   'whatsapp',
@@ -28,6 +78,11 @@ const VALID_SOCIAL_PLATFORMS = new Set<SocialPlatformId>([
   'youtube',
   'telegram',
   'threads',
+  'linkedin',
+  'pinterest',
+  'tumblr',
+  'bluesky',
+  'mastodon',
 ]);
 
 const DEFAULT_EFRIS_SANDBOX_URL = 'https://efristest.ura.go.ug/efrisws/ws/taapp/getInformation';
@@ -119,6 +174,13 @@ export async function ensureIntegrationsD1Tables(
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_oauth_states_exp ON oauth_pending_states(expires_at)`),
   ];
   await executeD1Batch(db, statements, 20);
+  // Safe additive migration for opener_origin used to target postMessage accurately
+  try {
+    await db.prepare(`ALTER TABLE oauth_pending_states ADD COLUMN opener_origin TEXT`).run();
+  } catch {
+    // Column already exists
+  }
+  await ensureAtprotoD1Tables(db);
 }
 
 function jsonResponse(
@@ -212,6 +274,285 @@ function validateSafeExternalHttpsUrl(rawUrl: string): {
     return { valid: false, error: 'Internal or loopback endpoint URLs are not permitted.' };
   }
   return { valid: true, normalized: parsed.toString() };
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ba = enc.encode(String(a));
+  const bb = enc.encode(String(b));
+  if (ba.length !== bb.length) {
+    let diff = ba.length ^ bb.length;
+    const len = Math.max(ba.length, bb.length);
+    for (let i = 0; i < len; i++) {
+      diff |= (ba[i % Math.max(1, ba.length)] || 0) ^ (bb[i % Math.max(1, bb.length)] || 0);
+    }
+    return diff === 0 && ba.length === bb.length;
+  }
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) {
+    diff |= ba[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
+function isAllowedOpenerOrigin(origin: string, env: IntegrationsEnv, requestOrigin: string): boolean {
+  if (!origin) return false;
+  if (origin === requestOrigin) return true;
+  if (env.APP_URL && origin === String(env.APP_URL).replace(/\/+$/, '')) return true;
+  if (
+    /^https:\/\/(briivu\.com|www\.briivu\.com|brivu\.shapesmm\.com|www\.brivu\.shapesmm\.com|brivu\.shapesmm7\.workers\.dev|ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app)$/i.test(
+      origin
+    )
+  ) {
+    return true;
+  }
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+    return true;
+  }
+  return false;
+}
+
+function getProviderRedirectUri(
+  platform: SocialPlatformId,
+  env: IntegrationsEnv,
+  url: URL
+): string {
+  const defaultBase = String(env.APP_URL || DEFAULT_WORKER_ORIGIN || url.origin).replace(/\/+$/, '');
+  const cleanOverride = (raw?: string) => String(raw || '').trim().replace(/\s+/g, '');
+  switch (platform) {
+    case 'youtube':
+      return cleanOverride(env.YOUTUBE_REDIRECT_URI) || `${DEFAULT_WORKER_ORIGIN}/callback`;
+    case 'tiktok':
+      return cleanOverride(env.TIKTOK_REDIRECT_URI) || `${defaultBase}/callback`;
+    case 'linkedin':
+      return cleanOverride(env.LINKEDIN_REDIRECT_URI) || `${defaultBase}/callback`;
+    case 'pinterest':
+      return cleanOverride(env.PINTEREST_REDIRECT_URI) || `${defaultBase}/callback`;
+    case 'tumblr':
+      return cleanOverride(env.TUMBLR_REDIRECT_URI) || `${defaultBase}/callback`;
+    case 'threads':
+      return cleanOverride(env.THREADS_REDIRECT_URI) || cleanOverride(env.META_REDIRECT_URI) || `${defaultBase}/callback`;
+    case 'facebook':
+    case 'instagram':
+    case 'whatsapp':
+      return cleanOverride(env.META_REDIRECT_URI) || `${defaultBase}/callback`;
+    default:
+      return `${defaultBase}/callback`;
+  }
+}
+
+function getPinterestSecret(env: IntegrationsEnv): string {
+  return String(env.PINTEREST_APP_SECRET || env.PINTEREST_CLIENT_SECRET || '').trim();
+}
+
+function getTumblrCredentials(env: IntegrationsEnv): { key: string; secret: string } {
+  return {
+    key: String(env.TUMBLR_CONSUMER_KEY || env.TUMBLR_CLIENT_ID || '').trim(),
+    secret: String(env.TUMBLR_CONSUMER_SECRET || env.TUMBLR_CLIENT_SECRET || '').trim(),
+  };
+}
+
+function getMetaCredentials(env: IntegrationsEnv): { appId: string; appSecret: string } {
+  return {
+    appId: String(env.META_APP_ID || '').trim(),
+    appSecret: String(env.META_APP_SECRET || '').trim(),
+  };
+}
+
+function getThreadsCredentials(env: IntegrationsEnv): { appId: string; appSecret: string } {
+  return {
+    appId: String(env.THREADS_APP_ID || env.META_APP_ID || '').trim(),
+    appSecret: String(env.THREADS_APP_SECRET || env.META_APP_SECRET || '').trim(),
+  };
+}
+
+function safeBase64(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+function buildConfiguredProvidersSummary(
+  env: IntegrationsEnv,
+  url: URL
+): SocialConfiguredProviders {
+  const meta = getMetaCredentials(env);
+  const threads = getThreadsCredentials(env);
+  const tumblr = getTumblrCredentials(env);
+  const pinSecret = getPinterestSecret(env);
+  return {
+    metaOAuth: Boolean(meta.appId && meta.appSecret),
+    threadsOAuth: Boolean(threads.appId && threads.appSecret),
+    tiktokOAuth: Boolean(String(env.TIKTOK_CLIENT_KEY || '').trim() && String(env.TIKTOK_CLIENT_SECRET || '').trim()),
+    youtubeOAuth: Boolean(
+      String(env.GOOGLE_WEB_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim() &&
+        String(env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim()
+    ),
+    linkedinOAuth: Boolean(
+      String(env.LINKEDIN_CLIENT_ID || '').trim() && String(env.LINKEDIN_CLIENT_SECRET || '').trim()
+    ),
+    pinterestOAuth: Boolean(String(env.PINTEREST_APP_ID || '').trim() && pinSecret),
+    pinterestEnvToken: Boolean(String(env.PINTEREST_ACCESS_TOKEN || '').trim()),
+    tumblrOAuth: Boolean(tumblr.key && tumblr.secret),
+    telegramApiConfigured: Boolean(
+      String(env.TELEGRAM_API_ID || '').trim() && String(env.TELEGRAM_APP_API_HASH || '').trim()
+    ),
+    googleOAuthConfigured: Boolean(
+      String(env.GOOGLE_WEB_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim() &&
+        String(env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim()
+    ),
+    googleMapsEnvKey: Boolean(String(env.GOOGLE_MAPS_API_KEY || '').trim()),
+    googleAdsEnvDeveloperToken: Boolean(String(env.GOOGLE_ADS_DEVELOPER_TOKEN || '').trim()),
+    callbackUrl: `${String(env.APP_URL || DEFAULT_WORKER_ORIGIN || url.origin).replace(/\/+$/, '')}/callback`,
+    youtubeCallbackUrl: getProviderRedirectUri('youtube', env, url),
+    blueskyOAuth: true,
+    blueskyClientMetadataUrl: `${getAtprotoClientOrigin(env.APP_URL)}${ATPROTO_CLIENT_METADATA_PATH}`,
+  };
+}
+
+async function refreshSocialAccessTokenIfNeeded(
+  db: any,
+  row: any,
+  env: IntegrationsEnv,
+  force = false
+): Promise<Record<string, any>> {
+  const sec = safeJsonParse<Record<string, any>>(row.secret_json, {});
+  const cfg = safeJsonParse<Record<string, any>>(row.config_json, {});
+  const platform = String(row.provider) as SocialPlatformId;
+  const refreshToken = String(sec.refreshToken || '').trim();
+  const expiresAt = Number(sec.expiresAt || 0);
+  if (!refreshToken) return sec;
+  if (!force && expiresAt > 0 && expiresAt - Date.now() > 2 * 60 * 1000) return sec;
+  if (!force && expiresAt === 0) return sec;
+
+  try {
+    let nextAccessToken = '';
+    let nextRefreshToken = refreshToken;
+    let nextExpiresAt = 0;
+
+    if (platform === 'tiktok') {
+      const clientKey = String(env.TIKTOK_CLIENT_KEY || '').trim();
+      const clientSecret = String(env.TIKTOK_CLIENT_SECRET || '').trim();
+      if (!clientKey || !clientSecret) return sec;
+      const res = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_key: clientKey,
+          client_secret: clientSecret,
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+        }).toString(),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok && data?.access_token) {
+        nextAccessToken = data.access_token;
+        nextRefreshToken = data.refresh_token || refreshToken;
+        nextExpiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : 0;
+      }
+    } else if (platform === 'linkedin') {
+      const clientId = String(env.LINKEDIN_CLIENT_ID || '').trim();
+      const clientSecret = String(env.LINKEDIN_CLIENT_SECRET || '').trim();
+      if (!clientId || !clientSecret) return sec;
+      const res = await fetch('https://www.linkedin.com/oauth/v2/accessToken', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          client_id: clientId,
+          client_secret: clientSecret,
+        }).toString(),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok && data?.access_token) {
+        nextAccessToken = data.access_token;
+        nextRefreshToken = data.refresh_token || refreshToken;
+        nextExpiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : 0;
+      }
+    } else if (platform === 'pinterest') {
+      const appId = String(env.PINTEREST_APP_ID || '').trim();
+      const appSecret = getPinterestSecret(env);
+      if (!appId || !appSecret) return sec;
+      const res = await fetch('https://api.pinterest.com/v5/oauth/token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Authorization: `Basic ${safeBase64(`${appId}:${appSecret}`)}`,
+        },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+        }).toString(),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok && data?.access_token) {
+        nextAccessToken = data.access_token;
+        nextRefreshToken = data.refresh_token || refreshToken;
+        nextExpiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : 0;
+      }
+    } else if (platform === 'tumblr') {
+      const { key, secret } = getTumblrCredentials(env);
+      if (!key || !secret) return sec;
+      const res = await fetch('https://api.tumblr.com/v2/oauth2/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          client_id: key,
+          client_secret: secret,
+        }).toString(),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok && data?.access_token) {
+        nextAccessToken = data.access_token;
+        nextRefreshToken = data.refresh_token || refreshToken;
+        nextExpiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : 0;
+      }
+    } else if (platform === 'youtube') {
+      const clientId = String(env.GOOGLE_WEB_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
+      const clientSecret = String(env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim();
+      if (!clientId || !clientSecret) return sec;
+      const res = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          client_id: clientId,
+          client_secret: clientSecret,
+        }).toString(),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok && data?.access_token) {
+        nextAccessToken = data.access_token;
+        nextExpiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : 0;
+      }
+    } else if (platform === 'bluesky') {
+      // Bluesky uses DPoP-bound AT Protocol OAuth refresh handled inside atprotoOAuth.ts
+      return sec;
+    }
+
+    if (nextAccessToken) {
+      const updatedSec = {
+        ...sec,
+        accessToken: nextAccessToken,
+        refreshToken: nextRefreshToken,
+        expiresAt: nextExpiresAt || sec.expiresAt,
+      };
+      await db
+        .prepare(`UPDATE integrations_connections SET secret_json = ?, updated_at = ? WHERE id = ?`)
+        .bind(JSON.stringify(updatedSec), new Date().toISOString(), row.id)
+        .run()
+        .catch(() => {});
+      return updatedSec;
+    }
+  } catch (err) {
+    console.warn(`Token refresh failed for ${platform}:`, err);
+  }
+  return sec;
 }
 
 function safeJsonParse<T>(raw: unknown, fallback: T): T {
@@ -369,17 +710,23 @@ async function verifyAndExtractSocialProfile(
   platform: SocialPlatformId,
   payload: {
     accessToken?: string;
+    appPassword?: string;
     accountId?: string;
     handle?: string;
     displayName?: string;
     chatId?: string;
     phoneNumberId?: string;
+    instanceUrl?: string;
   }
 ): Promise<{
   ok: boolean;
   displayName: string;
   accountHandle: string;
   accountId: string;
+  instanceUrl?: string;
+  accessTokenOverride?: string;
+  refreshTokenOverride?: string;
+  expiresAtOverride?: number;
   analytics?: SocialAccountAnalytics;
   error?: string;
 }> {
@@ -613,6 +960,161 @@ async function verifyAndExtractSocialProfile(
         },
       };
     }
+
+    if (platform === 'linkedin') {
+      const res = await fetch('https://api.linkedin.com/v2/userinfo', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok && data?.sub) {
+        return {
+          ok: true,
+          displayName: displayName || data.name || `${data.given_name || ''} ${data.family_name || ''}`.trim() || 'LinkedIn Member',
+          accountHandle: handle || data.email || data.name || String(data.sub),
+          accountId: String(data.sub),
+        };
+      }
+      const meRes = await fetch('https://api.linkedin.com/v2/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const meData: any = await meRes.json().catch(() => ({}));
+      if (!meRes.ok || !meData?.id) {
+        return {
+          ok: false,
+          displayName: '',
+          accountHandle: '',
+          accountId: '',
+          error: data?.message || meData?.message || 'Failed to verify LinkedIn access token.',
+        };
+      }
+      const fullName =
+        `${meData.localizedFirstName || ''} ${meData.localizedLastName || ''}`.trim() || 'LinkedIn Account';
+      return {
+        ok: true,
+        displayName: displayName || fullName,
+        accountHandle: handle || fullName,
+        accountId: String(meData.id),
+      };
+    }
+
+    if (platform === 'pinterest') {
+      const res = await fetch('https://api.pinterest.com/v5/user_account', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || data?.code || (!data?.username && !data?.id)) {
+        return {
+          ok: false,
+          displayName: '',
+          accountHandle: '',
+          accountId: '',
+          error: data?.message || 'Failed to verify Pinterest access token.',
+        };
+      }
+      return {
+        ok: true,
+        displayName: displayName || data.business_name || data.username || 'Pinterest Business',
+        accountHandle: handle || (data.username ? `@${data.username}` : String(data.id || '')),
+        accountId: String(data.id || data.username || accountId || ''),
+        analytics: {
+          followers: Number(data.follower_count || 0) || 0,
+          reach: Number(data.monthly_views || 0) || 0,
+          impressions: Number(data.monthly_views || 0) || 0,
+          engagements: 0,
+          clicks: 0,
+          postsPublished: Number(data.pin_count || 0) || 0,
+        },
+      };
+    }
+
+    if (platform === 'tumblr') {
+      const res = await fetch('https://api.tumblr.com/v2/user/info', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data: any = await res.json().catch(() => ({}));
+      const user = data?.response?.user;
+      const primaryBlog = Array.isArray(user?.blogs)
+        ? user.blogs.find((b: any) => b.primary) || user.blogs[0]
+        : null;
+      if (!res.ok || (data?.meta?.status && data.meta.status >= 400) || !user) {
+        return {
+          ok: false,
+          displayName: '',
+          accountHandle: '',
+          accountId: '',
+          error: data?.meta?.msg || 'Failed to verify Tumblr access token.',
+        };
+      }
+      const blogName = String(primaryBlog?.name || user.name || accountId || '').trim();
+      return {
+        ok: true,
+        displayName: displayName || primaryBlog?.title || user.name || 'Tumblr Blog',
+        accountHandle: handle || (blogName ? `${blogName}.tumblr.com` : user.name || ''),
+        accountId: blogName || String(primaryBlog?.uuid || ''),
+        analytics: {
+          followers: Number(primaryBlog?.followers || 0) || 0,
+          reach: 0,
+          impressions: 0,
+          engagements: 0,
+          clicks: 0,
+          postsPublished: Number(primaryBlog?.posts || 0) || 0,
+        },
+      };
+    }
+
+    if (platform === 'bluesky') {
+      return {
+        ok: false,
+        displayName: '',
+        accountHandle: '',
+        accountId: '',
+        error: 'Bluesky uses official AT Protocol OAuth. Click "Connect with Bluesky" instead of using API keys or app passwords.',
+      };
+    }
+
+    if (platform === 'mastodon') {
+      const instRaw = String(payload.instanceUrl || 'https://mastodon.social').trim().replace(/\/+$/, '');
+      const check = validateSafeExternalHttpsUrl(instRaw);
+      if (!check.valid) {
+        return {
+          ok: false,
+          displayName: '',
+          accountHandle: '',
+          accountId: '',
+          error: check.error || 'Enter a valid https:// Mastodon instance URL (e.g. https://mastodon.social).',
+        };
+      }
+      const instOrigin = new URL(check.normalized!).origin;
+      const res = await fetch(`${instOrigin}/api/v1/accounts/verify_credentials`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.id) {
+        return {
+          ok: false,
+          displayName: '',
+          accountHandle: '',
+          accountId: '',
+          error: data?.error || 'Failed to verify Mastodon access token.',
+        };
+      }
+      const host = new URL(instOrigin).host;
+      return {
+        ok: true,
+        displayName: displayName || data.display_name || data.username || 'Mastodon Account',
+        accountHandle: handle || `@${data.username}@${host}`,
+        accountId: String(data.id),
+        instanceUrl: instOrigin,
+        analytics: {
+          followers: Number(data.followers_count || 0) || 0,
+          reach: 0,
+          impressions: 0,
+          engagements: 0,
+          clicks: 0,
+          postsPublished: Number(data.statuses_count || 0) || 0,
+        },
+      };
+    }
   } catch (err: any) {
     return {
       ok: false,
@@ -822,6 +1324,149 @@ async function dispatchSocialPlatformPost(params: {
         at,
       };
     }
+
+    if (params.platform === 'linkedin') {
+      const personId = String(params.accountId || '').trim();
+      if (!personId) {
+        return { ok: false, error: 'LinkedIn Member ID is missing. Reconnect LinkedIn.', at };
+      }
+      const author = personId.startsWith('urn:li:') ? personId : `urn:li:person:${personId}`;
+      const hasUrl = Boolean(params.mediaUrl && /^https:\/\//i.test(params.mediaUrl));
+      const payload = {
+        author,
+        lifecycleState: 'PUBLISHED',
+        specificContent: {
+          'com.linkedin.ugc.ShareContent': {
+            shareCommentary: { text: fullText.slice(0, 3000) },
+            shareMediaCategory: hasUrl ? 'ARTICLE' : 'NONE',
+            ...(hasUrl
+              ? {
+                  media: [
+                    {
+                      status: 'READY',
+                      originalUrl: params.mediaUrl,
+                    },
+                  ],
+                }
+              : {}),
+          },
+        },
+        visibility: {
+          'com.linkedin.ugc.MemberNetworkVisibility': 'PUBLIC',
+        },
+      };
+      const res = await fetch('https://api.linkedin.com/v2/ugcPosts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Restli-Protocol-Version': '2.0.0',
+        },
+        body: JSON.stringify(payload),
+      });
+      const json: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: json?.message || `LinkedIn publish failed (HTTP ${res.status}).`, at };
+      }
+      return { ok: true, externalPostId: String(json.id || res.headers.get('x-restli-id') || ''), at };
+    }
+
+    if (params.platform === 'pinterest') {
+      if (!params.mediaUrl || !/^https:\/\//i.test(params.mediaUrl)) {
+        return { ok: false, error: 'Pinterest API requires a public https:// image URL to create a Pin.', at };
+      }
+      let boardId = String(params.config?.boardId || '').trim();
+      if (!boardId) {
+        const bRes = await fetch('https://api.pinterest.com/v5/boards?page_size=1', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const bJson: any = await bRes.json().catch(() => ({}));
+        boardId = String(bJson?.items?.[0]?.id || '').trim();
+      }
+      if (!boardId) {
+        return { ok: false, error: 'Create a Pinterest Board first (or enter a Board ID in channel settings).', at };
+      }
+      const res = await fetch('https://api.pinterest.com/v5/pins', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          board_id: boardId,
+          title: fullText.slice(0, 100),
+          description: fullText.slice(0, 800),
+          media_source: {
+            source_type: 'image_url',
+            url: params.mediaUrl,
+          },
+        }),
+      });
+      const json: any = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.id) {
+        return { ok: false, error: json?.message || `Pinterest publish failed (HTTP ${res.status}).`, at };
+      }
+      return { ok: true, externalPostId: String(json.id), at };
+    }
+
+    if (params.platform === 'tumblr') {
+      const blogIdentifier = String(params.config?.blogName || params.accountId || '').trim();
+      if (!blogIdentifier) {
+        return { ok: false, error: 'Tumblr blog name is missing. Reconnect Tumblr.', at };
+      }
+      const contentBlocks: Array<Record<string, any>> = [{ type: 'text', text: fullText }];
+      if (params.mediaUrl && /^https:\/\//i.test(params.mediaUrl)) {
+        contentBlocks.push({
+          type: 'image',
+          media: [{ url: params.mediaUrl }],
+        });
+      }
+      const res = await fetch(
+        `https://api.tumblr.com/v2/blog/${encodeURIComponent(blogIdentifier)}/posts`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ content: contentBlocks }),
+        }
+      );
+      const json: any = await res.json().catch(() => ({}));
+      if (!res.ok || (json?.meta?.status && json.meta.status >= 400)) {
+        return { ok: false, error: json?.meta?.msg || json?.errors?.[0]?.detail || 'Tumblr publish failed.', at };
+      }
+      return { ok: true, externalPostId: String(json?.response?.id_string || json?.response?.id || ''), at };
+    }
+
+    if (params.platform === 'bluesky') {
+      return {
+        ok: false,
+        error: 'Bluesky publishing requires an AT Protocol OAuth session.',
+        at,
+      };
+    }
+
+    if (params.platform === 'mastodon') {
+      const instOrigin = String(params.config?.instanceUrl || 'https://mastodon.social').replace(/\/+$/, '');
+      const check = validateSafeExternalHttpsUrl(instOrigin);
+      if (!check.valid) return { ok: false, error: 'Invalid Mastodon instance URL.', at };
+      const res = await fetch(`${new URL(check.normalized!).origin}/api/v1/statuses`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          status: fullText.slice(0, 500),
+        }),
+      });
+      const json: any = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.id) {
+        return { ok: false, error: json?.error || `Mastodon publish failed (HTTP ${res.status}).`, at };
+      }
+      return { ok: true, externalPostId: String(json.id), at };
+    }
   } catch (err: any) {
     return { ok: false, error: String(err?.message || `Failed to publish to ${params.platform}.`), at };
   }
@@ -829,7 +1474,7 @@ async function dispatchSocialPlatformPost(params: {
   return { ok: false, error: 'Unsupported platform.', at };
 }
 
-export async function runScheduledSocialPostsSweep(db: any): Promise<number> {
+export async function runScheduledSocialPostsSweep(db: any, appUrl?: string): Promise<number> {
   if (!db) return 0;
   try {
     const nowIso = new Date().toISOString();
@@ -858,14 +1503,23 @@ export async function runScheduledSocialPostsSweep(db: any): Promise<number> {
         }
         const config = safeJsonParse<Record<string, any>>(conn.config_json, {});
         const secret = safeJsonParse<Record<string, any>>(conn.secret_json, {});
-        const res = await dispatchSocialPlatformPost({
-          platform,
-          accountId: conn.account_id || '',
-          config,
-          secret,
-          content: post.content,
-          mediaUrl: post.media_url || undefined,
-        });
+        const res =
+          platform === 'bluesky'
+            ? await publishAtprotoPost({
+                db,
+                row: conn,
+                appUrl,
+                content: post.content,
+                mediaUrl: post.media_url || undefined,
+              })
+            : await dispatchSocialPlatformPost({
+                platform,
+                accountId: conn.account_id || '',
+                config,
+                secret,
+                content: post.content,
+                mediaUrl: post.media_url || undefined,
+              });
         results[platform] = res;
         if (res.ok) successCount += 1;
       }
@@ -930,33 +1584,96 @@ export async function handleIntegrationsRoutes(params: {
   } = params;
 
   const isOAuthCallback =
-    url.pathname === '/auth/social/callback' || url.pathname === '/auth/social/callback/';
+    url.pathname === '/callback' ||
+    url.pathname === '/callback/' ||
+    url.pathname === '/auth/social/callback' ||
+    url.pathname === '/auth/social/callback/';
   const isApiIntegrations = url.pathname.startsWith('/api/integrations/');
   if (!isOAuthCallback && !isApiIntegrations) return null;
+
+  // 0. Meta Webhook Verification (GET /callback?hub.mode=subscribe&hub.verify_token=...&hub.challenge=...)
+  if (
+    isOAuthCallback &&
+    request.method === 'GET' &&
+    url.searchParams.has('hub.mode') &&
+    url.searchParams.has('hub.challenge')
+  ) {
+    const mode = url.searchParams.get('hub.mode') || '';
+    const token = url.searchParams.get('hub.verify_token') || '';
+    const challenge = url.searchParams.get('hub.challenge') || '';
+    const expectedToken = String(env.META_VERIFY_TOKEN || DEFAULT_META_VERIFY_TOKEN).trim();
+    if (mode === 'subscribe' && expectedToken && timingSafeEqualStr(token, expectedToken)) {
+      return new Response(challenge, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    return new Response('Forbidden', { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+  }
+
+  // 0b. Meta Webhook Event Delivery (POST /callback)
+  if (isOAuthCallback && request.method === 'POST') {
+    const rawBody = await request.text().catch(() => '');
+    const sigHeader = request.headers.get('X-Hub-Signature-256') || '';
+    const metaSecret = String(env.META_APP_SECRET || '').trim();
+    if (metaSecret && sigHeader.startsWith('sha256=')) {
+      const key = await crypto.subtle.importKey(
+        'raw',
+        new TextEncoder().encode(metaSecret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign']
+      );
+      const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(rawBody));
+      const expectedHex =
+        'sha256=' +
+        Array.from(new Uint8Array(mac))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      if (!timingSafeEqualStr(sigHeader.toLowerCase(), expectedHex.toLowerCase())) {
+        return jsonResponse({ ok: false, error: 'Invalid webhook signature.' }, 403, corsHeaders);
+      }
+    }
+    return jsonResponse({ ok: true }, 200, corsHeaders);
+  }
 
   if (db) {
     await ensureIntegrationsD1Tables(db, executeD1Batch);
   }
 
-  // 1. OAuth Popup Callback (/auth/social/callback)
+  // 1. OAuth Popup Callback (/callback and /auth/social/callback)
   if (isOAuthCallback && request.method === 'GET') {
     const code = url.searchParams.get('code') || '';
     const state = url.searchParams.get('state') || '';
     const oauthErr = url.searchParams.get('error_description') || url.searchParams.get('error') || '';
 
-    const renderCallbackHtml = (payload: Record<string, unknown>, message: string) => {
+    const renderCallbackHtml = (
+      payload: Record<string, unknown>,
+      message: string,
+      targetOrigin?: string
+    ) => {
       const safeJson = JSON.stringify(payload)
         .replace(/</g, '\\u003c')
         .replace(/>/g, '\\u003e')
         .replace(/&/g, '\\u0026');
-      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Briivu Authorization</title></head><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f8fafc;color:#0f172a;"><div style="text-align:center;padding:24px;max-width:380px;"><h2 style="margin:0 0 8px;font-size:18px;">${escapeHtml(
+      const safeTargetOrigin =
+        targetOrigin && isAllowedOpenerOrigin(targetOrigin, env, url.origin)
+          ? JSON.stringify(targetOrigin)
+          : 'window.location.origin';
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Briivu Authorization</title></head><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f8fafc;color:#0f172a;"><div style="text-align:center;padding:24px;max-width:420px;"><h2 style="margin:0 0 8px;font-size:18px;">${escapeHtml(
         message
-      )}</h2><p style="margin:0;font-size:13px;color:#475569;">You can close this window now.</p></div><script>(function(){try{if(window.opener){window.opener.postMessage(${safeJson},window.location.origin);}}catch(e){}setTimeout(function(){window.close();},450);})();</script></body></html>`;
+      )}</h2><p style="margin:0;font-size:13px;color:#475569;">${escapeHtml(
+        String(payload.error || 'You can close this window now.')
+      )}</p></div><script>(function(){try{if(window.opener){window.opener.postMessage(${safeJson},${safeTargetOrigin});}}catch(e){}setTimeout(function(){window.close();},900);})();</script></body></html>`;
       return new Response(html, {
         status: 200,
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
+          'Set-Cookie': 'oauth_state_nonce=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None',
         },
       });
     };
@@ -983,17 +1700,24 @@ export async function handleIntegrationsRoutes(params: {
 
     await db.prepare(`DELETE FROM oauth_pending_states WHERE state = ?`).bind(state).run().catch(() => {});
 
+    const openerOrigin = stateRow?.opener_origin ? String(stateRow.opener_origin) : undefined;
     if (!stateRow || Number(stateRow.expires_at) < Date.now()) {
       return renderCallbackHtml(
         { type: 'OAUTH_AUTH_ERROR', error: 'OAuth state expired. Please try again.' },
-        'Session expired'
+        'Session expired',
+        openerOrigin
       );
     }
     const expectedNonceHash = await sha256Hex(cookieNonce);
-    if (!cookieNonce || expectedNonceHash !== stateRow.nonce_hash) {
+    if (!cookieNonce || !timingSafeEqualStr(expectedNonceHash, String(stateRow.nonce_hash || ''))) {
       return renderCallbackHtml(
-        { type: 'OAUTH_AUTH_ERROR', error: 'OAuth CSRF validation failed.' },
-        'Security validation failed'
+        {
+          type: 'OAUTH_AUTH_ERROR',
+          error:
+            'Browser cookie verification failed. Allow cookies for this site and open Briivu on the same domain, then try again.',
+        },
+        'Security validation failed',
+        openerOrigin
       );
     }
 
@@ -1001,14 +1725,72 @@ export async function handleIntegrationsRoutes(params: {
     const redirectUri = String(stateRow.redirect_uri);
     let accessToken = '';
     let refreshToken = '';
+    let expiresAt = 0;
 
     try {
+      if (provider === 'bluesky') {
+        const atRes = await completeAtprotoOAuthCallback({
+          db,
+          appUrl: env.APP_URL,
+          stateRow,
+          code,
+          iss: url.searchParams.get('iss') || undefined,
+        });
+        if (!atRes.ok) {
+          return renderCallbackHtml(
+            { type: 'OAUTH_AUTH_ERROR', error: atRes.error || 'Bluesky OAuth failed.' },
+            'Could not connect Bluesky',
+            openerOrigin
+          );
+        }
+        return renderCallbackHtml(
+          {
+            type: 'OAUTH_AUTH_SUCCESS',
+            provider: 'bluesky',
+            displayName: atRes.displayName || 'Bluesky',
+            accountHandle: atRes.handle || '',
+          },
+          'Bluesky connected to Briivu',
+          openerOrigin
+        );
+      }
+
+      const googleServiceId = isGoogleServiceProviderKey(String(stateRow.provider || ''));
+      if (googleServiceId) {
+        const gRes = await exchangeGoogleOAuthCallback({
+          db,
+          env,
+          stateRow,
+          code,
+          serviceId: googleServiceId,
+        });
+        if (!gRes.ok) {
+          return renderCallbackHtml(
+            { type: 'OAUTH_AUTH_ERROR', error: gRes.error || 'Google OAuth failed.' },
+            `Could not connect ${GOOGLE_SERVICE_LABELS[googleServiceId]}`,
+            openerOrigin
+          );
+        }
+        return renderCallbackHtml(
+          {
+            type: 'OAUTH_AUTH_SUCCESS',
+            provider: `google:${googleServiceId}`,
+            displayName: gRes.displayName || GOOGLE_SERVICE_LABELS[googleServiceId],
+            accountHandle: gRes.accountEmail || '',
+          },
+          `${GOOGLE_SERVICE_LABELS[googleServiceId]} connected to Briivu`,
+          openerOrigin
+        );
+      }
+
       if (provider === 'facebook' || provider === 'instagram' || provider === 'whatsapp') {
-        const clientId = String(env.META_APP_ID || '').trim();
-        const clientSecret = String(env.META_APP_SECRET || '').trim();
+        const { appId, appSecret } = getMetaCredentials(env);
+        if (!appId || !appSecret) {
+          throw new Error('META_APP_ID and META_APP_SECRET are not configured on the Cloudflare Worker.');
+        }
         const tokenUrl = new URL('https://graph.facebook.com/v21.0/oauth/access_token');
-        tokenUrl.searchParams.set('client_id', clientId);
-        tokenUrl.searchParams.set('client_secret', clientSecret);
+        tokenUrl.searchParams.set('client_id', appId);
+        tokenUrl.searchParams.set('client_secret', appSecret);
         tokenUrl.searchParams.set('redirect_uri', redirectUri);
         tokenUrl.searchParams.set('code', code);
         const tokenRes = await fetch(tokenUrl.toString());
@@ -1017,12 +1799,15 @@ export async function handleIntegrationsRoutes(params: {
           throw new Error(tokenJson?.error?.message || 'Meta OAuth token exchange failed.');
         }
         accessToken = tokenJson.access_token;
+        expiresAt = tokenJson.expires_in ? Date.now() + Number(tokenJson.expires_in) * 1000 : 0;
       } else if (provider === 'threads') {
-        const clientId = String(env.META_APP_ID || '').trim();
-        const clientSecret = String(env.META_APP_SECRET || '').trim();
+        const { appId, appSecret } = getThreadsCredentials(env);
+        if (!appId || !appSecret) {
+          throw new Error('THREADS_APP_ID/META_APP_ID and secret are not configured on the Cloudflare Worker.');
+        }
         const form = new URLSearchParams({
-          client_id: clientId,
-          client_secret: clientSecret,
+          client_id: appId,
+          client_secret: appSecret,
           grant_type: 'authorization_code',
           redirect_uri: redirectUri,
           code,
@@ -1038,8 +1823,11 @@ export async function handleIntegrationsRoutes(params: {
         }
         accessToken = tokenJson.access_token;
       } else if (provider === 'tiktok') {
-        const clientKey = String(env.TIKTOK_CLIENT_KEY || 'awlwq61f9b62x4x4').trim();
-        const clientSecret = String(env.TIKTOK_CLIENT_SECRET || 'hUrla8glbRFMLLYojh2cBxh8VJWtJ2g').trim();
+        const clientKey = String(env.TIKTOK_CLIENT_KEY || '').trim();
+        const clientSecret = String(env.TIKTOK_CLIENT_SECRET || '').trim();
+        if (!clientKey || !clientSecret) {
+          throw new Error('TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET must be configured on the Cloudflare Worker.');
+        }
         const form = new URLSearchParams({
           client_key: clientKey,
           client_secret: clientSecret,
@@ -1058,9 +1846,13 @@ export async function handleIntegrationsRoutes(params: {
         }
         accessToken = tokenJson.access_token;
         refreshToken = tokenJson.refresh_token || '';
+        expiresAt = tokenJson.expires_in ? Date.now() + Number(tokenJson.expires_in) * 1000 : 0;
       } else if (provider === 'youtube') {
-        const clientId = String(env.GOOGLE_WEB_CLIENT_ID || '97897075021-g672moeae0a7i2834ipcjpot5u7fur8e.apps.googleusercontent.com').trim();
+        const clientId = String(env.GOOGLE_WEB_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
         const clientSecret = String(env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim();
+        if (!clientSecret) {
+          throw new Error('GOOGLE_OAUTH_CLIENT_SECRET is not configured on the Cloudflare Worker.');
+        }
         const form = new URLSearchParams({
           code,
           client_id: clientId,
@@ -1079,11 +1871,93 @@ export async function handleIntegrationsRoutes(params: {
         }
         accessToken = tokenJson.access_token;
         refreshToken = tokenJson.refresh_token || '';
+        expiresAt = tokenJson.expires_in ? Date.now() + Number(tokenJson.expires_in) * 1000 : 0;
+      } else if (provider === 'linkedin') {
+        const clientId = String(env.LINKEDIN_CLIENT_ID || '').trim();
+        const clientSecret = String(env.LINKEDIN_CLIENT_SECRET || '').trim();
+        if (!clientId || !clientSecret) {
+          throw new Error('LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET are not configured on the Cloudflare Worker.');
+        }
+        const form = new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          client_id: clientId,
+          client_secret: clientSecret,
+          redirect_uri: redirectUri,
+        });
+        const tokenRes = await fetch('https://www.linkedin.com/oauth/v2/accessToken', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: form.toString(),
+        });
+        const tokenJson: any = await tokenRes.json().catch(() => ({}));
+        if (!tokenRes.ok || !tokenJson?.access_token) {
+          throw new Error(tokenJson?.error_description || 'LinkedIn OAuth exchange failed.');
+        }
+        accessToken = tokenJson.access_token;
+        refreshToken = tokenJson.refresh_token || '';
+        expiresAt = tokenJson.expires_in ? Date.now() + Number(tokenJson.expires_in) * 1000 : 0;
+      } else if (provider === 'pinterest') {
+        const appId = String(env.PINTEREST_APP_ID || '').trim();
+        const appSecret = getPinterestSecret(env);
+        if (!appId || !appSecret) {
+          throw new Error('PINTEREST_APP_ID and PINTEREST_APP_SECRET are required for Pinterest OAuth.');
+        }
+        const form = new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: redirectUri,
+        });
+        const tokenRes = await fetch('https://api.pinterest.com/v5/oauth/token', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Authorization: `Basic ${safeBase64(`${appId}:${appSecret}`)}`,
+          },
+          body: form.toString(),
+        });
+        const tokenJson: any = await tokenRes.json().catch(() => ({}));
+        if (!tokenRes.ok || !tokenJson?.access_token) {
+          throw new Error(tokenJson?.message || 'Pinterest OAuth exchange failed.');
+        }
+        accessToken = tokenJson.access_token;
+        refreshToken = tokenJson.refresh_token || '';
+        expiresAt = tokenJson.expires_in ? Date.now() + Number(tokenJson.expires_in) * 1000 : 0;
+      } else if (provider === 'tumblr') {
+        const { key, secret } = getTumblrCredentials(env);
+        if (!key || !secret) {
+          throw new Error('TUMBLR_CONSUMER_KEY and TUMBLR_CONSUMER_SECRET are not configured on the Cloudflare Worker.');
+        }
+        const form = new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          client_id: key,
+          client_secret: secret,
+          redirect_uri: redirectUri,
+        });
+        const tokenRes = await fetch('https://api.tumblr.com/v2/oauth2/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: form.toString(),
+        });
+        const tokenJson: any = await tokenRes.json().catch(() => ({}));
+        if (!tokenRes.ok || !tokenJson?.access_token) {
+          throw new Error(tokenJson?.error_description || tokenJson?.error || 'Tumblr OAuth exchange failed.');
+        }
+        accessToken = tokenJson.access_token;
+        refreshToken = tokenJson.refresh_token || '';
+        expiresAt = tokenJson.expires_in ? Date.now() + Number(tokenJson.expires_in) * 1000 : 0;
+      } else {
+        throw new Error(`OAuth callback is not supported for ${provider}.`);
       }
 
       const verified = await verifyAndExtractSocialProfile(provider, { accessToken });
       const nowIso = new Date().toISOString();
       const rowId = `int_${stateRow.user_email}_${provider}`;
+      const connCfg: Record<string, any> = {
+        authMethod: 'oauth',
+        ...(provider === 'tumblr' && verified.accountId ? { blogName: verified.accountId } : {}),
+      };
       await db
         .prepare(
           `INSERT INTO integrations_connections
@@ -1094,6 +1968,7 @@ export async function handleIntegrationsRoutes(params: {
              display_name = excluded.display_name,
              account_handle = excluded.account_handle,
              account_id = excluded.account_id,
+             config_json = excluded.config_json,
              secret_json = excluded.secret_json,
              analytics_json = COALESCE(excluded.analytics_json, analytics_json),
              last_synced_at = excluded.last_synced_at,
@@ -1106,8 +1981,8 @@ export async function handleIntegrationsRoutes(params: {
           verified.ok ? verified.displayName : `${provider} account`,
           verified.ok ? verified.accountHandle : '',
           verified.ok ? verified.accountId : '',
-          JSON.stringify({ authMethod: 'oauth' }),
-          JSON.stringify({ accessToken, refreshToken }),
+          JSON.stringify(connCfg),
+          JSON.stringify({ accessToken, refreshToken, expiresAt }),
           verified.analytics ? JSON.stringify(verified.analytics) : null,
           nowIso,
           nowIso
@@ -1121,12 +1996,14 @@ export async function handleIntegrationsRoutes(params: {
           displayName: verified.displayName || provider,
           accountHandle: verified.accountHandle || '',
         },
-        `${provider.toUpperCase()} connected to Briivu`
+        `${provider.toUpperCase()} connected to Briivu`,
+        openerOrigin
       );
     } catch (err: any) {
       return renderCallbackHtml(
         { type: 'OAUTH_AUTH_ERROR', error: String(err?.message || 'OAuth exchange failed') },
-        'Could not complete connection'
+        'Could not complete connection',
+        openerOrigin
       );
     }
   }
@@ -1193,15 +2070,23 @@ export async function handleIntegrationsRoutes(params: {
           accountName: row.display_name || undefined,
           handle: row.account_handle || undefined,
           externalAccountId: row.account_id || undefined,
-          pageOrChannelId: cfg.chatId || cfg.phoneNumberId || row.account_id || undefined,
+          pageOrChannelId: cfg.chatId || cfg.phoneNumberId || cfg.boardId || cfg.blogName || row.account_id || undefined,
+          instanceUrl: cfg.instanceUrl || undefined,
           hasSecret: Boolean(sec.accessToken),
-          secretHint: maskSecret(sec.accessToken),
+          secretHint: row.provider === 'bluesky' ? undefined : maskSecret(sec.accessToken),
           connectedAt: row.updated_at,
           lastAnalyticsSyncAt: row.last_synced_at || undefined,
           analytics: safeJsonParse<SocialAccountAnalytics | undefined>(row.analytics_json, undefined),
         });
+      } else if (row.category === 'google') {
+        // Collected separately below
       }
     }
+
+    const googleConnections: GoogleIntegrationConnection[] = (connRows?.results || [])
+      .filter((r: any) => r.category === 'google')
+      .map(mapGoogleRowToConnection)
+      .filter(Boolean) as GoogleIntegrationConnection[];
 
     const efrisMappings: EfrisProductMapping[] = (mapRows?.results || []).map((r: any) => ({
       productId: r.product_id,
@@ -1235,8 +2120,9 @@ export async function handleIntegrationsRoutes(params: {
       updatedAt: p.updated_at,
     }));
 
+    const configuredProviders = buildConfiguredProvidersSummary(env, url);
     return jsonResponse(
-      { ok: true, efrisConfig, efrisMappings, socialConnections, socialPosts },
+      { ok: true, efrisConfig, efrisMappings, socialConnections, googleConnections, socialPosts, configuredProviders },
       200,
       corsHeaders
     );
@@ -1503,24 +2389,64 @@ export async function handleIntegrationsRoutes(params: {
   // 7. GET /api/integrations/social/oauth/url
   if (url.pathname === '/api/integrations/social/oauth/url' && request.method === 'GET') {
     const platform = String(url.searchParams.get('platform') || '').trim() as SocialPlatformId;
-    if (!VALID_SOCIAL_PLATFORMS.has(platform) || platform === 'telegram') {
-      return jsonResponse({ ok: false, error: 'OAuth is not applicable for this platform.' }, 400, corsHeaders);
+    if (
+      !VALID_SOCIAL_PLATFORMS.has(platform) ||
+      platform === 'telegram' ||
+      platform === 'mastodon'
+    ) {
+      return jsonResponse({ ok: false, error: 'OAuth popup is not used for this platform. Use the direct form below.' }, 400, corsHeaders);
     }
 
-    const baseAppUrl = platform === 'youtube'
-      ? 'https://brivu.shapesmm7.workers.dev'
-      : String(env.APP_URL || url.origin).replace(/\/+$/, '');
-    const redirectUri = `${baseAppUrl}/auth/social/callback`;
+    const reqOrigin = request.headers.get('Origin') || '';
+    const openerOrigin = isAllowedOpenerOrigin(reqOrigin, env, url.origin) ? reqOrigin : '';
     const state = generateSecureToken(24);
     const nonce = generateSecureToken(24);
     const nonceHash = await sha256Hex(nonce);
 
+    if (platform === 'bluesky') {
+      const identifier = String(url.searchParams.get('identifier') || '').trim();
+      try {
+        const atStart = await startAtprotoOAuth({
+          db,
+          appUrl: env.APP_URL,
+          userEmail,
+          identifier,
+          openerOrigin: openerOrigin || undefined,
+          state,
+          nonceHash,
+        });
+        if (!atStart.ok || !atStart.authUrl) {
+          return jsonResponse(
+            { ok: false, error: atStart.error || 'Could not start Bluesky AT Protocol OAuth.' },
+            400,
+            corsHeaders
+          );
+        }
+        return jsonResponse(
+          { ok: true, authUrl: atStart.authUrl, redirectUri: atStart.redirectUri },
+          200,
+          corsHeaders,
+          {
+            'Set-Cookie': `oauth_state_nonce=${encodeURIComponent(nonce)}; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=None`,
+          }
+        );
+      } catch (err: any) {
+        return jsonResponse(
+          { ok: false, error: String(err?.message || 'Failed to discover AT Protocol server.') },
+          400,
+          corsHeaders
+        );
+      }
+    }
+
+    const redirectUri = getProviderRedirectUri(platform, env, url);
+
     let authUrl = '';
     if (platform === 'facebook' || platform === 'instagram' || platform === 'whatsapp') {
-      const clientId = String(env.META_APP_ID || '').trim();
-      if (!clientId) {
+      const { appId } = getMetaCredentials(env);
+      if (!appId) {
         return jsonResponse(
-          { ok: false, error: 'META_APP_ID is not configured on the server. Use Direct Token connect or add META_APP_ID.' },
+          { ok: false, error: 'META_APP_ID is not configured on the Cloudflare Worker yet. Add META_APP_ID and META_APP_SECRET in Cloudflare settings or use Direct Token connect.' },
           400,
           corsHeaders
         );
@@ -1532,30 +2458,37 @@ export async function handleIntegrationsRoutes(params: {
           ? 'instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement'
           : 'pages_manage_posts,pages_read_engagement,pages_show_list';
       const u = new URL('https://www.facebook.com/v21.0/dialog/oauth');
-      u.searchParams.set('client_id', clientId);
+      u.searchParams.set('client_id', appId);
       u.searchParams.set('redirect_uri', redirectUri);
       u.searchParams.set('state', state);
       u.searchParams.set('scope', scopes);
       u.searchParams.set('response_type', 'code');
       authUrl = u.toString();
     } else if (platform === 'threads') {
-      const clientId = String(env.META_APP_ID || '').trim();
-      if (!clientId) {
+      const { appId } = getThreadsCredentials(env);
+      if (!appId) {
         return jsonResponse(
-          { ok: false, error: 'META_APP_ID is not configured on the server. Use Direct Token connect or add META_APP_ID.' },
+          { ok: false, error: 'THREADS_APP_ID / META_APP_ID is not configured on the Cloudflare Worker yet. Add it in Cloudflare settings or use Direct Token connect.' },
           400,
           corsHeaders
         );
       }
       const u = new URL('https://threads.net/oauth/authorize');
-      u.searchParams.set('client_id', clientId);
+      u.searchParams.set('client_id', appId);
       u.searchParams.set('redirect_uri', redirectUri);
       u.searchParams.set('state', state);
       u.searchParams.set('scope', 'threads_basic,threads_content_publish,threads_manage_insights');
       u.searchParams.set('response_type', 'code');
       authUrl = u.toString();
     } else if (platform === 'tiktok') {
-      const clientKey = String(env.TIKTOK_CLIENT_KEY || 'awlwq61f9b62x4x4').trim();
+      const clientKey = String(env.TIKTOK_CLIENT_KEY || '').trim();
+      if (!clientKey) {
+        return jsonResponse(
+          { ok: false, error: 'TIKTOK_CLIENT_KEY is not configured on the Cloudflare Worker.' },
+          400,
+          corsHeaders
+        );
+      }
       const u = new URL('https://www.tiktok.com/v2/auth/authorize/');
       u.searchParams.set('client_key', clientKey);
       u.searchParams.set('redirect_uri', redirectUri);
@@ -1564,7 +2497,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('response_type', 'code');
       authUrl = u.toString();
     } else if (platform === 'youtube') {
-      const clientId = String(env.GOOGLE_WEB_CLIENT_ID || '97897075021-g672moeae0a7i2834ipcjpot5u7fur8e.apps.googleusercontent.com').trim();
+      const clientId = String(env.GOOGLE_WEB_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
       const u = new URL('https://accounts.google.com/o/oauth2/v2/auth');
       u.searchParams.set('client_id', clientId);
       u.searchParams.set('redirect_uri', redirectUri);
@@ -1574,15 +2507,69 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('access_type', 'offline');
       u.searchParams.set('prompt', 'consent');
       authUrl = u.toString();
+    } else if (platform === 'linkedin') {
+      const clientId = String(env.LINKEDIN_CLIENT_ID || '').trim();
+      if (!clientId) {
+        return jsonResponse(
+          { ok: false, error: 'LINKEDIN_CLIENT_ID is not configured on the Cloudflare Worker.' },
+          400,
+          corsHeaders
+        );
+      }
+      const u = new URL('https://www.linkedin.com/oauth/v2/authorization');
+      u.searchParams.set('response_type', 'code');
+      u.searchParams.set('client_id', clientId);
+      u.searchParams.set('redirect_uri', redirectUri);
+      u.searchParams.set('state', state);
+      u.searchParams.set('scope', 'openid profile email w_member_social');
+      authUrl = u.toString();
+    } else if (platform === 'pinterest') {
+      const appId = String(env.PINTEREST_APP_ID || '').trim();
+      const appSecret = getPinterestSecret(env);
+      if (!appId || !appSecret) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: env.PINTEREST_ACCESS_TOKEN
+              ? 'PINTEREST_APP_SECRET is not set yet. Click "Use Cloudflare Saved Token" to connect Pinterest immediately, or add PINTEREST_APP_SECRET in Cloudflare.'
+              : 'PINTEREST_APP_ID and PINTEREST_APP_SECRET are not configured on the Cloudflare Worker.',
+          },
+          400,
+          corsHeaders
+        );
+      }
+      const u = new URL('https://www.pinterest.com/oauth/');
+      u.searchParams.set('client_id', appId);
+      u.searchParams.set('redirect_uri', redirectUri);
+      u.searchParams.set('response_type', 'code');
+      u.searchParams.set('scope', 'user_accounts:read,boards:read,pins:read,pins:write');
+      u.searchParams.set('state', state);
+      authUrl = u.toString();
+    } else if (platform === 'tumblr') {
+      const { key, secret } = getTumblrCredentials(env);
+      if (!key || !secret) {
+        return jsonResponse(
+          { ok: false, error: 'TUMBLR_CONSUMER_KEY and TUMBLR_CONSUMER_SECRET are not configured on the Cloudflare Worker.' },
+          400,
+          corsHeaders
+        );
+      }
+      const u = new URL('https://www.tumblr.com/oauth2/authorize');
+      u.searchParams.set('client_id', key);
+      u.searchParams.set('response_type', 'code');
+      u.searchParams.set('scope', 'basic write offline_access');
+      u.searchParams.set('state', state);
+      u.searchParams.set('redirect_uri', redirectUri);
+      authUrl = u.toString();
     }
 
     const nowMs = Date.now();
     await db
       .prepare(
-        `INSERT INTO oauth_pending_states (state, nonce_hash, user_email, provider, redirect_uri, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO oauth_pending_states (state, nonce_hash, user_email, provider, redirect_uri, opener_origin, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .bind(state, nonceHash, userEmail, platform, redirectUri, nowMs, nowMs + 10 * 60 * 1000)
+      .bind(state, nonceHash, userEmail, platform, redirectUri, openerOrigin || null, nowMs, nowMs + 10 * 60 * 1000)
       .run();
 
     return jsonResponse(
@@ -1595,6 +2582,78 @@ export async function handleIntegrationsRoutes(params: {
     );
   }
 
+  // 7b. POST /api/integrations/social/connect-env (uses server-side saved token without exposing it to the frontend)
+  if (url.pathname === '/api/integrations/social/connect-env' && request.method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const platform = String(body.platform || '').trim() as SocialPlatformId;
+    if (platform !== 'pinterest') {
+      return jsonResponse({ ok: false, error: 'Server token connect is only available for Pinterest.' }, 400, corsHeaders);
+    }
+    const envToken = String(env.PINTEREST_ACCESS_TOKEN || '').trim();
+    if (!envToken) {
+      return jsonResponse({ ok: false, error: 'PINTEREST_ACCESS_TOKEN is not configured on the Cloudflare Worker.' }, 400, corsHeaders);
+    }
+    const verified = await verifyAndExtractSocialProfile('pinterest', {
+      accessToken: envToken,
+      handle: body.handle,
+      displayName: body.displayName,
+    });
+    if (!verified.ok) {
+      return jsonResponse({ ok: false, error: verified.error || 'Could not verify saved Pinterest token.' }, 400, corsHeaders);
+    }
+    const nowIso = new Date().toISOString();
+    const cfg = {
+      authMethod: 'token',
+      source: 'env',
+      boardId: body.boardId ? String(body.boardId).trim() : undefined,
+    };
+    await db
+      .prepare(
+        `INSERT INTO integrations_connections
+          (id, user_email, provider, category, status, display_name, account_handle, account_id, config_json, secret_json, analytics_json, last_synced_at, updated_at)
+         VALUES (?, ?, 'pinterest', 'social', 'connected', ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_email, provider) DO UPDATE SET
+           status = 'connected',
+           display_name = excluded.display_name,
+           account_handle = excluded.account_handle,
+           account_id = excluded.account_id,
+           config_json = excluded.config_json,
+           secret_json = excluded.secret_json,
+           analytics_json = COALESCE(excluded.analytics_json, analytics_json),
+           last_synced_at = excluded.last_synced_at,
+           updated_at = excluded.updated_at`
+      )
+      .bind(
+        `int_${userEmail}_pinterest`,
+        userEmail,
+        verified.displayName,
+        verified.accountHandle,
+        verified.accountId,
+        JSON.stringify(cfg),
+        JSON.stringify({ accessToken: envToken }),
+        verified.analytics ? JSON.stringify(verified.analytics) : null,
+        nowIso,
+        nowIso
+      )
+      .run();
+
+    const connection: SocialAccountConnection = {
+      platform: 'pinterest',
+      connected: true,
+      authMethod: 'token',
+      accountName: verified.displayName,
+      handle: verified.accountHandle,
+      externalAccountId: verified.accountId,
+      pageOrChannelId: cfg.boardId || verified.accountId,
+      hasSecret: true,
+      secretHint: maskSecret(envToken),
+      connectedAt: nowIso,
+      lastAnalyticsSyncAt: nowIso,
+      analytics: verified.analytics,
+    };
+    return jsonResponse({ ok: true, connection }, 200, corsHeaders);
+  }
+
   // 8. POST /api/integrations/social/connect
   if (url.pathname === '/api/integrations/social/connect' && request.method === 'POST') {
     const body: any = await request.json().catch(() => ({}));
@@ -1602,29 +2661,59 @@ export async function handleIntegrationsRoutes(params: {
     if (!VALID_SOCIAL_PLATFORMS.has(platform)) {
       return jsonResponse({ ok: false, error: 'Unsupported social platform.' }, 400, corsHeaders);
     }
+    if (platform === 'bluesky') {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'Bluesky uses official AT Protocol OAuth. API keys and app passwords are not permitted.',
+        },
+        400,
+        corsHeaders
+      );
+    }
     const accessToken = String(body.accessToken || '').trim();
+    const appPassword = String(body.appPassword || '').trim();
     if (!accessToken) {
-      return jsonResponse({ ok: false, error: 'Access token / Bot token is required.' }, 400, corsHeaders);
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'Access token / Bot token is required.',
+        },
+        400,
+        corsHeaders
+      );
     }
 
     const verified = await verifyAndExtractSocialProfile(platform, {
       accessToken,
+      appPassword: appPassword || undefined,
       accountId: body.accountId,
       handle: body.handle,
       displayName: body.displayName,
       chatId: body.chatId,
       phoneNumberId: body.phoneNumberId,
+      instanceUrl: body.instanceUrl,
     });
     if (!verified.ok) {
       return jsonResponse({ ok: false, error: verified.error || 'Verification failed.' }, 400, corsHeaders);
     }
 
+    const finalAccessToken = verified.accessTokenOverride || accessToken;
     const nowIso = new Date().toISOString();
     const cfg = {
       authMethod: 'token',
       chatId: body.chatId ? String(body.chatId).trim() : undefined,
       phoneNumberId: body.phoneNumberId ? String(body.phoneNumberId).trim() : undefined,
       defaultRecipient: body.defaultRecipient ? String(body.defaultRecipient).trim() : undefined,
+      instanceUrl: verified.instanceUrl || (body.instanceUrl ? String(body.instanceUrl).trim() : undefined),
+      boardId: body.boardId ? String(body.boardId).trim() : undefined,
+      blogName: body.blogName ? String(body.blogName).trim() : platform === 'tumblr' ? verified.accountId : undefined,
+    };
+
+    const secretPayload: Record<string, any> = {
+      accessToken: finalAccessToken,
+      ...(verified.refreshTokenOverride ? { refreshToken: verified.refreshTokenOverride } : {}),
+      ...(verified.expiresAtOverride ? { expiresAt: verified.expiresAtOverride } : {}),
     };
 
     await db
@@ -1651,7 +2740,7 @@ export async function handleIntegrationsRoutes(params: {
         verified.accountHandle,
         verified.accountId,
         JSON.stringify(cfg),
-        JSON.stringify({ accessToken }),
+        JSON.stringify(secretPayload),
         verified.analytics ? JSON.stringify(verified.analytics) : null,
         nowIso,
         nowIso
@@ -1665,9 +2754,10 @@ export async function handleIntegrationsRoutes(params: {
       accountName: verified.displayName,
       handle: verified.accountHandle,
       externalAccountId: verified.accountId,
-      pageOrChannelId: cfg.chatId || cfg.phoneNumberId || verified.accountId,
+      pageOrChannelId: cfg.chatId || cfg.phoneNumberId || cfg.boardId || cfg.blogName || verified.accountId,
+      instanceUrl: cfg.instanceUrl,
       hasSecret: true,
-      secretHint: maskSecret(accessToken),
+      secretHint: maskSecret(finalAccessToken),
       connectedAt: nowIso,
       lastAnalyticsSyncAt: nowIso,
       analytics: verified.analytics,
@@ -1682,6 +2772,16 @@ export async function handleIntegrationsRoutes(params: {
     const platform = String(body.platform || '').trim() as SocialPlatformId;
     if (!VALID_SOCIAL_PLATFORMS.has(platform)) {
       return jsonResponse({ ok: false, error: 'Invalid platform.' }, 400, corsHeaders);
+    }
+    if (platform === 'bluesky') {
+      const existingRow: any = await db
+        .prepare(`SELECT * FROM integrations_connections WHERE user_email = ? AND provider = 'bluesky' LIMIT 1`)
+        .bind(userEmail)
+        .first()
+        .catch(() => null);
+      if (existingRow) {
+        await revokeAtprotoSession(db, existingRow, env.APP_URL).catch(() => {});
+      }
     }
     await db
       .prepare(`DELETE FROM integrations_connections WHERE user_email = ? AND provider = ?`)
@@ -1776,15 +2876,29 @@ export async function handleIntegrationsRoutes(params: {
         continue;
       }
       const cfg = safeJsonParse<Record<string, any>>(conn.config_json, {});
-      const sec = safeJsonParse<Record<string, any>>(conn.secret_json, {});
-      const res = await dispatchSocialPlatformPost({
-        platform,
-        accountId: conn.account_id || '',
-        config: cfg,
-        secret: sec,
-        content,
-        mediaUrl: body.mediaUrl || undefined,
-      });
+      let res: { ok: boolean; externalPostId?: string; error?: string; at: string };
+      if (platform === 'bluesky') {
+        res = await publishAtprotoPost({
+          db,
+          row: conn,
+          appUrl: env.APP_URL,
+          content,
+          mediaUrl: body.mediaUrl || undefined,
+          mediaDataUrl: typeof body.mediaDataUrl === 'string' ? body.mediaDataUrl : undefined,
+          mediaMimeType: typeof body.mediaMimeType === 'string' ? body.mediaMimeType : undefined,
+          mediaAlt: typeof body.mediaAlt === 'string' ? body.mediaAlt : undefined,
+        });
+      } else {
+        const sec = await refreshSocialAccessTokenIfNeeded(db, conn, env);
+        res = await dispatchSocialPlatformPost({
+          platform,
+          accountId: conn.account_id || '',
+          config: cfg,
+          secret: sec,
+          content,
+          mediaUrl: body.mediaUrl || undefined,
+        });
+      }
       results[platform] = res;
       if (res.ok) successCount += 1;
     }
@@ -1885,18 +2999,6 @@ export async function handleIntegrationsRoutes(params: {
     for (const row of connRows?.results || []) {
       const platform = row.provider as SocialPlatformId;
       const cfg = safeJsonParse<Record<string, any>>(row.config_json, {});
-      const sec = safeJsonParse<Record<string, any>>(row.secret_json, {});
-      const live = sec.accessToken
-        ? await verifyAndExtractSocialProfile(platform, {
-            accessToken: sec.accessToken,
-            accountId: row.account_id,
-            handle: row.account_handle,
-            displayName: row.display_name,
-            chatId: cfg.chatId,
-            phoneNumberId: cfg.phoneNumberId,
-          })
-        : null;
-
       const prevAnalytics = safeJsonParse<SocialAccountAnalytics>(row.analytics_json, {
         followers: 0,
         reach: 0,
@@ -1905,6 +3007,52 @@ export async function handleIntegrationsRoutes(params: {
         clicks: 0,
         postsPublished: 0,
       });
+
+      if (platform === 'bluesky') {
+        const bsky = await fetchAtprotoAuthorPostsAndMetrics({
+          db,
+          row,
+          appUrl: env.APP_URL,
+          limit: 25,
+        }).catch(() => null);
+        const mergedBluesky: SocialAccountAnalytics = {
+          followers: bsky?.ok && bsky.analytics ? bsky.analytics.followers : prevAnalytics.followers || 0,
+          reach: 0,
+          impressions: 0,
+          engagements: bsky?.ok && bsky.analytics ? bsky.analytics.engagements : prevAnalytics.engagements || 0,
+          clicks: 0,
+          postsPublished: Math.max(
+            bsky?.ok && bsky.analytics ? bsky.analytics.postsPublished : prevAnalytics.postsPublished || 0,
+            postCountsByPlatform[platform] || 0
+          ),
+          likes: bsky?.ok && bsky.analytics ? bsky.analytics.likes : prevAnalytics.likes,
+          reposts: bsky?.ok && bsky.analytics ? bsky.analytics.reposts : prevAnalytics.reposts,
+          replies: bsky?.ok && bsky.analytics ? bsky.analytics.replies : prevAnalytics.replies,
+          quotes: bsky?.ok && bsky.analytics ? bsky.analytics.quotes : prevAnalytics.quotes,
+        };
+        updatedConnections.push({
+          platform,
+          connected: row.status === 'connected',
+          accountName: (bsky?.ok && bsky.displayName) || row.display_name,
+          handle: (bsky?.ok && bsky.handle) || row.account_handle,
+          externalAccountId: row.account_id,
+          analytics: mergedBluesky,
+        });
+        continue;
+      }
+
+      const sec = await refreshSocialAccessTokenIfNeeded(db, row, env);
+      const live = sec.accessToken
+        ? await verifyAndExtractSocialProfile(platform, {
+            accessToken: sec.accessToken,
+            accountId: row.account_id,
+            handle: row.account_handle,
+            displayName: row.display_name,
+            chatId: cfg.chatId,
+            phoneNumberId: cfg.phoneNumberId,
+            instanceUrl: cfg.instanceUrl,
+          })
+        : null;
 
       const mergedAnalytics: SocialAccountAnalytics = {
         followers: live?.ok && live.analytics ? live.analytics.followers : prevAnalytics.followers || 0,
@@ -1935,6 +3083,54 @@ export async function handleIntegrationsRoutes(params: {
     }
 
     return jsonResponse({ ok: true, analytics: updatedConnections, refreshedAt: nowIso }, 200, corsHeaders);
+  }
+
+  // 13. GET /api/integrations/bluesky/posts
+  if (url.pathname === '/api/integrations/bluesky/posts' && request.method === 'GET') {
+    const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit') || 20)));
+    const row: any = await db
+      .prepare(`SELECT * FROM integrations_connections WHERE user_email = ? AND provider = 'bluesky' LIMIT 1`)
+      .bind(userEmail)
+      .first();
+    if (!row || row.status !== 'connected') {
+      return jsonResponse({ ok: false, error: 'Bluesky is not connected via AT Protocol OAuth.' }, 404, corsHeaders);
+    }
+    const feedRes = await fetchAtprotoAuthorPostsAndMetrics({
+      db,
+      row,
+      appUrl: env.APP_URL,
+      limit,
+    });
+    if (!feedRes.ok) {
+      return jsonResponse({ ok: false, error: feedRes.error || 'Could not load Bluesky posts.' }, 502, corsHeaders);
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        posts: feedRes.posts,
+        analytics: feedRes.analytics,
+        displayName: feedRes.displayName || row.display_name,
+        handle: feedRes.handle || row.account_handle,
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  // 14. /api/integrations/google/* (All 10 Google Cloud APIs including Ads & AdSense)
+  if (url.pathname.startsWith('/api/integrations/google/')) {
+    const gRes = await handleGoogleIntegrationsRoutes({
+      request,
+      url,
+      env,
+      db,
+      userEmail,
+      corsHeaders,
+      generateSecureToken,
+      isAllowedOpenerOrigin,
+      sha256Hex,
+    });
+    if (gRes) return gRes;
   }
 
   return jsonResponse({ ok: false, error: 'Integration endpoint not found.' }, 404, corsHeaders);
