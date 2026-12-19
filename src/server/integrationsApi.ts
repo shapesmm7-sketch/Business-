@@ -2503,6 +2503,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('state', state);
       u.searchParams.set('scope', 'user.info.basic,user.info.stats,video.publish');
       u.searchParams.set('response_type', 'code');
+      u.searchParams.set('disable_auto_auth', '1');
       authUrl = u.toString();
     } else if (platform === 'youtube') {
       const clientId = String(env.GOOGLE_WEB_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
