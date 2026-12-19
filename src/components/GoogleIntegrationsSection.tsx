@@ -28,6 +28,7 @@ import {
   SocialConfiguredProviders,
 } from '../types';
 import { IntegrationsService } from '../services/integrationsService';
+import { AfpMonetizationPanel } from './AfpMonetizationPanel';
 
 interface GoogleServiceMeta {
   id: GoogleIntegrationId;
@@ -421,7 +422,13 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {adsServices.map(renderServiceCard)}
         </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+          Note: The standard Google AdSense API card above is for viewing your own AdSense account only. Platform revenue sharing (70% creator / 30% Brivu) uses the official <strong>AFP Transparent</strong> system below.
+        </p>
       </div>
+
+      {/* Official Google AdSense for Platforms (AFP Transparent) Monetization */}
+      <AfpMonetizationPanel business={business} onBanner={onBanner} />
 
       {/* All Google Cloud APIs */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">

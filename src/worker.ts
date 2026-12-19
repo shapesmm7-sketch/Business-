@@ -24,6 +24,10 @@ import {
   ATPROTO_JWKS_PATH,
   handleAtprotoPublicMetadataRoutes,
 } from './server/atprotoOAuth';
+import {
+  handleAfpAdsTxt,
+  handleAfpRoutes,
+} from './server/afpMonetizationApi';
 
 export interface Env {
   ASSETS: {
@@ -47,6 +51,12 @@ export interface Env {
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
   GOOGLE_MAPS_API_KEY?: string;
   GOOGLE_ADS_DEVELOPER_TOKEN?: string;
+  AFP_APPROVED?: string;
+  AFP_PLATFORM_ID?: string;
+  AFP_HOST_PUBLISHER_ID?: string;
+  AFP_SERVICE_ACCOUNT_JSON?: string;
+  AFP_CREATOR_SHARE_PERCENT?: string;
+  AFP_PLATFORM_SHARE_PERCENT?: string;
   META_APP_ID?: string;
   META_APP_SECRET?: string;
   META_VERIFY_TOKEN?: string;
@@ -4884,7 +4894,9 @@ export default {
     if (request.method === 'OPTIONS') {
       const reqHeaders = request.headers.get('Access-Control-Request-Headers');
       const reqOrigin = request.headers.get('Origin') || '';
-      const isIntPath = url.pathname.startsWith('/api/integrations/');
+      const isIntPath =
+        url.pathname.startsWith('/api/integrations/') ||
+        url.pathname.startsWith('/api/afp/');
       const allowedIntOrigin = isIntPath && reqOrigin && /^https:\/\/(briivu\.com|www\.briivu\.com|brivu\.shapesmm\.com|www\.brivu\.shapesmm\.com|brivu\.shapesmm7\.workers\.dev|ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app)$/i.test(reqOrigin)
         ? reqOrigin
         : isIntPath && reqOrigin && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin)
@@ -4959,6 +4971,48 @@ export default {
     ) {
       const atprotoRes = await handleAtprotoPublicMetadataRoutes(url, getD1Database(env), env.APP_URL);
       if (atprotoRes) return atprotoRes;
+    }
+
+    // 2.0 Dynamic Google AFP Transparent /ads.txt (publishes seller lines only after Google approval)
+    if (request.method === 'GET' && url.pathname === '/ads.txt') {
+      return await handleAfpAdsTxt(request, env, getD1Database(env));
+    }
+
+    // 2.1 Google AdSense for Platforms (AFP Transparent) API routes (/api/afp/*)
+    if (url.pathname.startsWith('/api/afp/')) {
+      const db = getD1Database(env);
+      const reqOrigin = request.headers.get('Origin') || '';
+      const allowedAfpOrigin =
+        reqOrigin &&
+        (/^https:\/\/(briivu\.com|www\.briivu\.com|brivu\.shapesmm\.com|www\.brivu\.shapesmm\.com|brivu\.shapesmm7\.workers\.dev|ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app)$/i.test(reqOrigin) ||
+          /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin) ||
+          (env.APP_URL && reqOrigin === String(env.APP_URL).replace(/\/+$/, '')))
+          ? reqOrigin
+          : '';
+      const afpCorsHeaders: Record<string, string> = allowedAfpOrigin
+        ? {
+            'Access-Control-Allow-Origin': allowedAfpOrigin,
+            'Access-Control-Allow-Credentials': 'true',
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Brivu-Session, X-User-Email, X-Admin-Secret',
+            Vary: 'Origin',
+          }
+        : {
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Brivu-Session, X-User-Email, X-Admin-Secret',
+          };
+      const afpRes = await handleAfpRoutes({
+        request,
+        url,
+        env,
+        db,
+        ctx,
+        corsHeaders: afpCorsHeaders,
+        resolveAuthenticatedSession,
+        isAdminLifetimeEmail,
+        verifyAdminSecretRequest,
+      });
+      if (afpRes) return afpRes;
     }
 
     // 2a. Integrations routes (/api/integrations/*, /callback, and /auth/social/callback)

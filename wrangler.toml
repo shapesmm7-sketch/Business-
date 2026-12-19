@@ -1,12 +1,14 @@
 name = "brivu"
 main = "src/worker.ts"
 compatibility_date = "2024-10-06"
+# Preserve all environment variables added in the Cloudflare Dashboard across GitHub deploys
+keep_vars = true
 
 [assets]
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/", "/qr", "/qr/*", "/menu", "/menu/*", "/api/*", "/callback", "/callback/*", "/auth/*", "/client-metadata.json", "/atproto-jwks.json"]
+run_worker_first = ["/", "/qr", "/qr/*", "/menu", "/menu/*", "/api/*", "/callback", "/callback/*", "/auth/*", "/client-metadata.json", "/atproto-jwks.json", "/ads.txt"]
 
 [build]
 command = "npm run build"

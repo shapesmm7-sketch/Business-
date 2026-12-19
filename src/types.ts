@@ -2769,5 +2769,184 @@ export interface SocialScheduledPost {
   updatedAt: string;
 }
 
+export type AfpOnboardingStatus =
+  | 'not_registered'
+  | 'pending_platform_approval'
+  | 'creating_subaccount'
+  | 'pending_review'
+  | 'needs_attention'
+  | 'approved'
+  | 'suspended'
+  | 'closed';
 
+export type AfpSiteReviewState =
+  | 'PENDING_PLATFORM_APPROVAL'
+  | 'REQUIRES_REVIEW'
+  | 'GETTING_READY'
+  | 'READY'
+  | 'NEEDS_ATTENTION'
+  | 'DISABLED';
 
+export interface AfpPlatformStatus {
+  approved: boolean;
+  configured: boolean;
+  liveAdsEnabled: boolean;
+  statusCode: 'pending_google_approval' | 'missing_configuration' | 'active';
+  statusLabel: string;
+  creatorSharePercent: number;
+  platformSharePercent: number;
+  hasPlatformId: boolean;
+  hasHostPublisherId: boolean;
+  hasServiceAccount: boolean;
+  hostPublisherIdHint?: string;
+  adsTxtUrl: string;
+  checklist: Array<{
+    key: string;
+    label: string;
+    ready: boolean;
+    detail: string;
+  }>;
+  disclosure: string;
+}
+
+export interface AfpPublisherAccount {
+  id: string;
+  userEmail: string;
+  googleAccountName?: string;
+  publisherId?: string;
+  displayName: string;
+  countryCode: string;
+  timeZone: string;
+  onboardingStatus: AfpOnboardingStatus;
+  policyAcceptedAt?: string;
+  adsEnabled: boolean;
+  paymentsStatus: string;
+  complianceNotes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AfpSiteType = 'brivu_page' | 'external_website';
+
+export interface AfpSiteRecord {
+  id: string;
+  userEmail: string;
+  publisherAccountId: string;
+  googleSiteName?: string;
+  siteType: AfpSiteType;
+  domain: string;
+  publicPageId?: string;
+  pageTitle?: string;
+  reviewState: AfpSiteReviewState;
+  adsTxtVerified: boolean;
+  adsEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AfpSiteSetupKit {
+  ok: boolean;
+  siteId: string;
+  siteType: AfpSiteType;
+  domain: string;
+  pageTitle?: string;
+  readyToDeploy: boolean;
+  reason?: string;
+  adClient?: string;
+  adHost?: string;
+  adSnippet: string;
+  adsTxtLines: string[];
+  adsTxtTargetUrl: string;
+  creatorSharePercent: number;
+  platformSharePercent: number;
+  instructions: string[];
+}
+
+export interface AfpAccountEventRecord {
+  id: string;
+  publisherAccountId: string;
+  userEmail: string;
+  eventType: string;
+  googleEventName?: string;
+  details?: Record<string, any>;
+  createdAt: string;
+}
+
+export interface AfpEarningsReportRow {
+  reportDate: string;
+  currency: string;
+  grossEarnings: number;
+  creatorShareEarnings: number;
+  platformCommissionEarnings: number;
+  impressions: number;
+  clicks: number;
+  pageViews: number;
+  pageViewsRpm: number;
+  source: string;
+  userEmail?: string;
+  publisherId?: string;
+}
+
+export interface AfpEarningsSummary {
+  currency: string;
+  range: '30d' | '90d' | '12m';
+  grossEarnings: number;
+  creatorShareEarnings: number;
+  platformCommissionEarnings: number;
+  impressions: number;
+  clicks: number;
+  pageViews: number;
+  averageRpm: number;
+  paymentStatus: string;
+  paymentModelNote: string;
+  lastSyncedAt?: string;
+}
+
+export interface AfpCreatorDashboard {
+  ok: boolean;
+  platform: AfpPlatformStatus;
+  isAdmin: boolean;
+  account: AfpPublisherAccount | null;
+  sites: AfpSiteRecord[];
+  events: AfpAccountEventRecord[];
+  earnings: {
+    summary: AfpEarningsSummary;
+    rows: AfpEarningsReportRow[];
+  };
+}
+
+export interface AfpAdminDashboard {
+  ok: boolean;
+  platform: AfpPlatformStatus;
+  totals: {
+    currency: string;
+    totalCreators: number;
+    pendingApprovalCount: number;
+    approvedAccountsCount: number;
+    suspendedOrClosedCount: number;
+    totalSites: number;
+    readySitesCount: number;
+    sitesNeedingReviewCount: number;
+    grossEarnings: number;
+    creatorShareTotal: number;
+    platformCommissionTotal: number;
+    impressions: number;
+    clicks: number;
+    pageViews: number;
+  };
+  accounts: AfpPublisherAccount[];
+  sites: AfpSiteRecord[];
+  recentReports: AfpEarningsReportRow[];
+  complianceNotes: string[];
+}
+
+export interface AfpPublicAdConfig {
+  enabled: boolean;
+  reason?: string;
+  adClient?: string;
+  adHost?: string;
+  publisherId?: string;
+  domain?: string;
+  creatorSharePercent?: number;
+  platformSharePercent?: number;
+}

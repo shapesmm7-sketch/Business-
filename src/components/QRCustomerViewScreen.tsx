@@ -46,6 +46,7 @@ import { StorageService } from '../services/storage';
 import { PhoneInputField } from './PhoneInputField';
 import { TouchZoomLightbox, LightboxImageItem } from './TouchZoomLightbox';
 import { CustomerSelfOrderView } from './CustomerSelfOrderView';
+import { AfpAdSlot } from './AfpAdSlot';
 import { t, formatNumber } from '../utils/i18n';
 
 export const cleanForbiddenWords = (text: string): string => {
@@ -2036,6 +2037,10 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                 );
               })()}
 
+              {!isMerchantPreview && (
+                <AfpAdSlot ownerEmail={page.userEmail || page.email} pageId={page.id} className="mt-4" />
+              )}
+
               {/* Footer */}
               <div className="pt-6 pb-4 text-center border-t border-slate-200 dark:border-slate-800">
                 <p className="text-xs text-slate-400 font-medium">Powered by Briivu</p>
@@ -2486,6 +2491,10 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
             </div>
           )}
 
+          {!isMerchantPreview && (
+            <AfpAdSlot ownerEmail={page.userEmail || page.email} pageId={page.id} className="mt-4" />
+          )}
+
           {/* Footer */}
           <div className="pt-6 pb-4 text-center border-t border-slate-200 dark:border-slate-800">
             <p className="text-xs text-slate-400 font-medium">Powered by Briivu</p>
@@ -2857,6 +2866,10 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                 </button>
               )}
             </div>
+          )}
+
+          {!isMerchantPreview && (
+            <AfpAdSlot ownerEmail={page.userEmail || page.email} pageId={page.id} className="mt-4" />
           )}
 
           {/* Footer */}
@@ -3691,6 +3704,9 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
               })}
             </div>
           </div>
+        )}
+        {!isMerchantPreview && (
+          <AfpAdSlot ownerEmail={page.userEmail || page.email} pageId={page.id} className="mt-6" />
         )}
       </div>
 
