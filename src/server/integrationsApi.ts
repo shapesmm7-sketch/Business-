@@ -1537,11 +1537,20 @@ async function verifyAndExtractSocialProfile(
     }
 
     if (platform === 'tiktok') {
-      const res = await fetch(
-        `https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,username,follower_count,likes_count,video_count`,
-        { headers: { Authorization: `Bearer ${token}` } }
+      const fetchTikTokUser = async (fields: string) => {
+        const res = await fetch(`https://open.tiktokapis.com/v2/user/info/?fields=${fields}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data: any = await res.json().catch(() => ({}));
+        return { res, data };
+      };
+
+      let { res, data } = await fetchTikTokUser(
+        'open_id,display_name,username,follower_count,likes_count,video_count'
       );
-      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || (data?.error?.code && data.error.code !== 'ok') || !data?.data?.user) {
+        ({ res, data } = await fetchTikTokUser('open_id,display_name,avatar_url'));
+      }
       const u = data?.data?.user;
       if (!res.ok || (data?.error?.code && data.error.code !== 'ok') || !u) {
         return {
@@ -4594,7 +4603,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('client_key', clientKey);
       u.searchParams.set('redirect_uri', redirectUri);
       u.searchParams.set('state', state);
-      u.searchParams.set('scope', 'user.info.basic,user.info.stats,video.publish');
+      u.searchParams.set('scope', 'user.info.basic,video.publish');
       u.searchParams.set('response_type', 'code');
       u.searchParams.set('disable_auto_auth', '1');
       authUrl = u.toString();
