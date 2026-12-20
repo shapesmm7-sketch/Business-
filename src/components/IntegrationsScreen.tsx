@@ -13,7 +13,6 @@ import {
   Loader2,
   Lock,
   MessageSquare,
-  PackageCheck,
   Plug,
   Plus,
   Quote,
@@ -34,8 +33,6 @@ import {
   BlueskyFeedPost,
   BusinessProfile,
   EfrisAccountConfig,
-  EfrisFiscalLog,
-  EfrisProductMapping,
   EfrisTaxCategory,
   GoogleIntegrationConnection,
   IntegrationsSectionKey,
@@ -46,14 +43,11 @@ import {
   VatSettings,
 } from '../types';
 import { StorageService } from '../services/storage';
-import {
-  IntegrationsService,
-  UGA_COMMODITY_CODES,
-  URA_MEASURE_UNITS,
-} from '../services/integrationsService';
+import { IntegrationsService } from '../services/integrationsService';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { GoogleIntegrationsSection } from './GoogleIntegrationsSection';
 import { SocialPlatformIcon } from './SocialPlatformIcon';
+import { EfrisWorkspace } from './EfrisWorkspace';
 
 interface IntegrationsScreenProps {
   business: BusinessProfile;
@@ -195,17 +189,8 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [vatPeriod, setVatPeriod] = useState<'month' | 'quarter'>('month');
   const [confirmBulkVat, setConfirmBulkVat] = useState<boolean>(false);
 
-  // Tax - URA EFRIS
+  // Tax - URA EFRIS (summary status for hub card)
   const [efrisConfig, setEfrisConfig] = useState<EfrisAccountConfig>(() => StorageService.getEfrisConfig());
-  const [efrisApiSecretInput, setEfrisApiSecretInput] = useState<string>('');
-  const [efrisMappings, setEfrisMappings] = useState<EfrisProductMapping[]>(() =>
-    IntegrationsService.buildMappingsFromInventory()
-  );
-  const [efrisLogs, setEfrisLogs] = useState<EfrisFiscalLog[]>(() => StorageService.getEfrisFiscalLogs());
-  const [efrisFilter, setEfrisFilter] = useState<'all' | 'pending' | 'synced' | 'error'>('all');
-  const [efrisSearch, setEfrisSearch] = useState<string>('');
-  const [isEfrisBusy, setIsEfrisBusy] = useState<boolean>(false);
-  const [syncingProductId, setSyncingProductId] = useState<string | null>(null);
 
   // Social Media
   const [socialConnections, setSocialConnections] = useState<SocialAccountConnection[]>(() =>
@@ -249,13 +234,11 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [scheduledDateTime, setScheduledDateTime] = useState<string>('');
   const [isPublishingPost, setIsPublishingPost] = useState<boolean>(false);
 
-  const inventoryProducts = useMemo(() => StorageService.getInventoryProducts(), [activeSection, efrisMappings]);
+  const inventoryProducts = useMemo(() => StorageService.getInventoryProducts(), [activeSection]);
 
   const reloadLocalIntegrations = () => {
     setVatSettings(StorageService.getVatSettings());
     setEfrisConfig(StorageService.getEfrisConfig());
-    setEfrisMappings(IntegrationsService.buildMappingsFromInventory());
-    setEfrisLogs(StorageService.getEfrisFiscalLogs());
     setSocialConnections(StorageService.getSocialConnections());
     setSocialPosts(StorageService.getSocialPosts());
   };
@@ -286,19 +269,6 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     () => IntegrationsService.computeUgandaVatLedger(vatPeriod),
     [vatPeriod, vatSettings]
   );
-
-  const filteredEfrisMappings = useMemo(() => {
-    const q = efrisSearch.trim().toLowerCase();
-    return efrisMappings.filter((m) => {
-      if (efrisFilter !== 'all' && m.syncStatus !== efrisFilter) return false;
-      if (!q) return true;
-      return (
-        m.productName.toLowerCase().includes(q) ||
-        (m.sku || '').toLowerCase().includes(q) ||
-        (m.commodityCode || '').toLowerCase().includes(q)
-      );
-    });
-  }, [efrisMappings, efrisFilter, efrisSearch]);
 
   const connectionByPlatform = useMemo(() => {
     const map = new Map<SocialPlatformId, SocialAccountConnection>();
@@ -340,85 +310,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const handleBulkApplyVat = () => {
     const count = IntegrationsService.bulkApplyVatRateToProducts(vatSettings.defaultVatRate);
     setConfirmBulkVat(false);
-    setEfrisMappings(IntegrationsService.buildMappingsFromInventory());
     showBanner('success', `Applied ${vatSettings.defaultVatRate}% VAT rate across ${count} stock product(s).`);
-  };
-
-  // Handlers: URA EFRIS
-  const handleConnectEfris = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsEfrisBusy(true);
-    const res = await IntegrationsService.connectEfrisAccount({
-      tin: efrisConfig.tin,
-      deviceNo: efrisConfig.deviceNo,
-      legalName: efrisConfig.legalName,
-      branchName: efrisConfig.branchName,
-      environment: efrisConfig.environment,
-      integrationMode: efrisConfig.integrationMode,
-      endpointUrl:
-        efrisConfig.endpointUrl || 'https://efristest.ura.go.ug/efrisws/ws/taapp/getInformation',
-      apiSecret: efrisApiSecretInput || undefined,
-      autoSyncProducts: efrisConfig.autoSyncProducts,
-      autoFiscalizeReceipts: efrisConfig.autoFiscalizeReceipts,
-    });
-    setIsEfrisBusy(false);
-    if (res.ok) {
-      setEfrisApiSecretInput('');
-      reloadLocalIntegrations();
-      showBanner('success', `URA EFRIS account TIN ${efrisConfig.tin} saved and connected.`);
-    } else {
-      showBanner('error', res.error || 'Could not save URA EFRIS credentials.');
-    }
-  };
-
-  const handleTestEfris = async () => {
-    setIsEfrisBusy(true);
-    const res = await IntegrationsService.testEfrisConnection();
-    setIsEfrisBusy(false);
-    reloadLocalIntegrations();
-    showBanner(res.ok ? 'success' : 'error', res.message);
-  };
-
-  const handleDisconnectEfris = async () => {
-    setIsEfrisBusy(true);
-    await IntegrationsService.disconnectEfrisAccount();
-    setIsEfrisBusy(false);
-    reloadLocalIntegrations();
-    showBanner('info', 'URA EFRIS account disconnected.');
-  };
-
-  const handleUpdateMappingField = (
-    productId: string,
-    patch: Partial<EfrisProductMapping>
-  ) => {
-    const next = efrisMappings.map((m) =>
-      m.productId === productId ? { ...m, ...patch, syncStatus: 'pending' as const } : m
-    );
-    setEfrisMappings(next);
-    const target = next.find((m) => m.productId === productId);
-    if (target) StorageService.saveEfrisProductMapping(target);
-  };
-
-  const handleSyncSingleProduct = async (mapping: EfrisProductMapping) => {
-    setSyncingProductId(mapping.productId);
-    const res = await IntegrationsService.syncProductsToEfris([mapping]);
-    setSyncingProductId(null);
-    reloadLocalIntegrations();
-    showBanner(res.ok ? 'success' : 'error', res.message);
-  };
-
-  const handleSyncAllPendingEfris = async () => {
-    const targets = efrisMappings.filter((m) => m.syncStatus !== 'synced');
-    const batch = targets.length > 0 ? targets : efrisMappings;
-    if (batch.length === 0) {
-      showBanner('info', 'Add products in Stock first before syncing to URA EFRIS.');
-      return;
-    }
-    setIsEfrisBusy(true);
-    const res = await IntegrationsService.syncProductsToEfris(batch);
-    setIsEfrisBusy(false);
-    reloadLocalIntegrations();
-    showBanner(res.ok ? 'success' : 'error', res.message);
   };
 
   const cancelPendingOAuth = () => {
@@ -1225,442 +1117,12 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           )}
 
           {taxTab === 'efris' && (
-            <div className="space-y-4">
-              <form
-                onSubmit={handleConnectEfris}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                        URA EFRIS Business Account (Uganda)
-                      </h2>
-                      <span
-                        className={`text-[11px] font-bold uppercase px-2 py-0.5 rounded ${
-                          efrisConfig.connected
-                            ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        {efrisConfig.connected ? 'Connected' : 'Not Connected'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Link your URA TIN and EFRIS Device No. so Briivu automatically maps &amp; pushes your products (T130 Goods Sync) to URA.
-                    </p>
-                  </div>
-
-                  {efrisConfig.connected && (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleTestEfris}
-                        disabled={isEfrisBusy}
-                        className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isEfrisBusy ? 'animate-spin' : ''}`} />
-                        <span>Test URA (T101)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDisconnectEfris}
-                        disabled={isEfrisBusy}
-                        className="px-3 py-2 rounded-lg border border-red-200 dark:border-red-900 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-                      >
-                        Disconnect
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      URA TIN (10 digits) *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={efrisConfig.tin}
-                      onChange={(e) =>
-                        setEfrisConfig((prev) => ({
-                          ...prev,
-                          tin: e.target.value.replace(/\D/g, '').slice(0, 10),
-                        }))
-                      }
-                      placeholder="1000123456"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      EFRIS Device / System No. *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={efrisConfig.deviceNo}
-                      onChange={(e) =>
-                        setEfrisConfig((prev) => ({ ...prev, deviceNo: e.target.value.trim() }))
-                      }
-                      placeholder="TCS1000123456001"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Taxpayer Legal Name
-                    </label>
-                    <input
-                      type="text"
-                      value={efrisConfig.legalName}
-                      onChange={(e) =>
-                        setEfrisConfig((prev) => ({ ...prev, legalName: e.target.value }))
-                      }
-                      placeholder={business.name || 'Registered business name'}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Environment
-                    </label>
-                    <select
-                      value={efrisConfig.environment}
-                      onChange={(e) => {
-                        const env = e.target.value === 'production' ? 'production' : 'sandbox';
-                        setEfrisConfig((prev) => ({
-                          ...prev,
-                          environment: env,
-                          endpointUrl:
-                            env === 'production'
-                              ? 'https://efris.ura.go.ug/efrisws/ws/taapp/getInformation'
-                              : 'https://efristest.ura.go.ug/efrisws/ws/taapp/getInformation',
-                        }));
-                      }}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
-                    >
-                      <option value="sandbox">URA Sandbox (efristest.ura.go.ug)</option>
-                      <option value="production">URA Live Production (efris.ura.go.ug)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      URA EFRIS Endpoint / Gateway URL (HTTPS)
-                    </label>
-                    <input
-                      type="url"
-                      value={efrisConfig.endpointUrl || ''}
-                      onChange={(e) =>
-                        setEfrisConfig((prev) => ({ ...prev, endpointUrl: e.target.value }))
-                      }
-                      placeholder="https://efristest.ura.go.ug/efrisws/ws/taapp/getInformation"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      EFRIS Private / Gateway API Secret{' '}
-                      {efrisConfig.hasApiSecret && (
-                        <span className="text-emerald-600 dark:text-emerald-400 font-mono">
-                          (Saved {efrisConfig.secretHint || '••••'})
-                        </span>
-                      )}
-                    </label>
-                    <input
-                      type="password"
-                      value={efrisApiSecretInput}
-                      onChange={(e) => setEfrisApiSecretInput(e.target.value)}
-                      placeholder={
-                        efrisConfig.hasApiSecret
-                          ? 'Leave blank to keep existing server secret'
-                          : 'Stored server-side only (never in browser)'
-                      }
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="flex items-center justify-between p-3 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 cursor-pointer">
-                    <div>
-                      <div className="text-xs font-bold text-slate-900 dark:text-white">
-                        Auto-Sync Briivu Products to URA
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Automatically register/update products in EFRIS whenever saved in Stock
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={efrisConfig.autoSyncProducts}
-                      onChange={(e) =>
-                        setEfrisConfig((prev) => ({ ...prev, autoSyncProducts: e.target.checked }))
-                      }
-                      className="w-4 h-4 accent-emerald-600"
-                    />
-                  </label>
-
-                  <label className="flex items-center justify-between p-3 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 cursor-pointer">
-                    <div>
-                      <div className="text-xs font-bold text-slate-900 dark:text-white">
-                        Auto-Fiscalize POS Receipts &amp; Invoices
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Attach URA fiscal tax classification to completed receipts
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={efrisConfig.autoFiscalizeReceipts}
-                      onChange={(e) =>
-                        setEfrisConfig((prev) => ({
-                          ...prev,
-                          autoFiscalizeReceipts: e.target.checked,
-                        }))
-                      }
-                      className="w-4 h-4 accent-emerald-600"
-                    />
-                  </label>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                    <Lock className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Secrets stay encrypted on Briivu server and never appear in client backups.</span>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={isEfrisBusy}
-                    className="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold flex items-center gap-2 transition-colors"
-                  >
-                    {isEfrisBusy && <Loader2 className="w-4 h-4 animate-spin" />}
-                    <span>{efrisConfig.connected ? 'Update EFRIS Account' : 'Connect URA EFRIS'}</span>
-                  </button>
-                </div>
-              </form>
-
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                      Briivu Products → URA EFRIS Goods Sync (T130)
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Assign URA UNSPSC commodity codes, measure units, and VAT categories, then sync automatically to URA.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleSyncAllPendingEfris}
-                    disabled={isEfrisBusy || efrisMappings.length === 0}
-                    className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-2 shrink-0 disabled:opacity-50"
-                  >
-                    <PackageCheck className="w-4 h-4" />
-                    <span>Sync Products to URA</span>
-                  </button>
-                </div>
-
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                  <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={efrisSearch}
-                      onChange={(e) => setEfrisSearch(e.target.value)}
-                      placeholder="Search product name, SKU, or UNSPSC code..."
-                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg text-xs font-semibold">
-                    {(['all', 'pending', 'synced', 'error'] as const).map((status) => (
-                      <button
-                        key={status}
-                        type="button"
-                        onClick={() => setEfrisFilter(status)}
-                        className={`px-2.5 py-1 rounded capitalize ${
-                          efrisFilter === status
-                            ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white'
-                            : 'text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        {status}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {efrisMappings.length === 0 ? (
-                  <div className="p-6 text-center border border-dashed border-slate-300 dark:border-slate-700 rounded-xl space-y-2">
-                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                      No stock products in Briivu yet
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Add products in Stock first and they will appear here ready for URA EFRIS auto-sync.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={onOpenInventoryStock}
-                      className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold"
-                    >
-                      Go to Stock Products
-                    </button>
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 uppercase text-[11px]">
-                        <tr>
-                          <th className="px-3 py-2.5">Product</th>
-                          <th className="px-3 py-2.5">URA UNSPSC Code</th>
-                          <th className="px-3 py-2.5">Unit</th>
-                          <th className="px-3 py-2.5">Tax</th>
-                          <th className="px-3 py-2.5 text-right">Price ({currency})</th>
-                          <th className="px-3 py-2.5">Status</th>
-                          <th className="px-3 py-2.5 text-right">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                        {filteredEfrisMappings.map((m) => (
-                          <tr key={m.productId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                            <td className="px-3 py-2.5 font-semibold text-slate-900 dark:text-white min-w-[140px]">
-                              <div>{m.productName}</div>
-                              {m.sku && <div className="text-[10px] text-slate-400 font-mono">{m.sku}</div>}
-                            </td>
-                            <td className="px-3 py-2.5 min-w-[190px]">
-                              <select
-                                value={m.commodityCode}
-                                onChange={(e) => {
-                                  const picked = UGA_COMMODITY_CODES.find((c) => c.code === e.target.value);
-                                  handleUpdateMappingField(m.productId, {
-                                    commodityCode: e.target.value,
-                                    commodityName: picked?.name || m.commodityName,
-                                  });
-                                }}
-                                className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                              >
-                                {UGA_COMMODITY_CODES.map((c) => (
-                                  <option key={c.code} value={c.code}>
-                                    {c.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </td>
-                            <td className="px-3 py-2.5 min-w-[130px]">
-                              <select
-                                value={m.measureUnitCode}
-                                onChange={(e) => {
-                                  const picked = URA_MEASURE_UNITS.find((u) => u.code === e.target.value);
-                                  handleUpdateMappingField(m.productId, {
-                                    measureUnitCode: e.target.value,
-                                    measureUnitLabel: picked?.label || m.measureUnitLabel,
-                                  });
-                                }}
-                                className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                              >
-                                {URA_MEASURE_UNITS.map((u) => (
-                                  <option key={u.code} value={u.code}>
-                                    {u.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </td>
-                            <td className="px-3 py-2.5 min-w-[125px]">
-                              <select
-                                value={m.taxCategory}
-                                onChange={(e) => {
-                                  const cat = e.target.value as EfrisTaxCategory;
-                                  handleUpdateMappingField(m.productId, {
-                                    taxCategory: cat,
-                                    taxRate: cat === 'ZERO_RATED' || cat === 'EXEMPT' ? 0 : 18,
-                                  });
-                                }}
-                                className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                              >
-                                <option value="STANDARD">Standard 18%</option>
-                                <option value="ZERO_RATED">Zero 0%</option>
-                                <option value="EXEMPT">Exempt</option>
-                                <option value="DEEMED">Deemed 18%</option>
-                              </select>
-                            </td>
-                            <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
-                              {Number(m.sellingPrice || 0).toLocaleString()}
-                            </td>
-                            <td className="px-3 py-2.5">
-                              <span
-                                className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                  m.syncStatus === 'synced'
-                                    ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
-                                    : m.syncStatus === 'error'
-                                    ? 'bg-red-100 dark:bg-red-900/50 text-red-700 dark:text-red-300'
-                                    : 'bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300'
-                                }`}
-                              >
-                                {m.syncStatus}
-                              </span>
-                              {m.lastError && (
-                                <div
-                                  className="text-[10px] text-red-600 dark:text-red-400 max-w-[150px] truncate"
-                                  title={m.lastError}
-                                >
-                                  {m.lastError}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-3 py-2.5 text-right">
-                              <button
-                                type="button"
-                                disabled={syncingProductId === m.productId}
-                                onClick={() => handleSyncSingleProduct(m)}
-                                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] disabled:opacity-50"
-                              >
-                                {syncingProductId === m.productId ? 'Syncing...' : 'Sync'}
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                {efrisLogs.length > 0 && (
-                  <div className="pt-2 space-y-2">
-                    <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Recent URA EFRIS Activity Log
-                    </div>
-                    <div className="max-h-40 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-                      {efrisLogs.slice(0, 12).map((log) => (
-                        <div key={log.id} className="px-3 py-2 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="font-mono font-bold text-slate-700 dark:text-slate-200 mr-2">
-                              {log.actionType}
-                            </span>
-                            <span className="text-slate-600 dark:text-slate-300">{log.message}</span>
-                          </div>
-                          <span
-                            className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded shrink-0 ${
-                              log.status === 'success'
-                                ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
-                                : 'bg-red-100 dark:bg-red-900/50 text-red-700 dark:text-red-300'
-                            }`}
-                          >
-                            {log.status}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
+            <EfrisWorkspace
+              business={business}
+              currency={currency}
+              onOpenInventoryStock={onOpenInventoryStock}
+              onBanner={showBanner}
+            />
           )}
         </div>
       )}

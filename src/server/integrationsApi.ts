@@ -1,7 +1,19 @@
 import {
   EfrisAccountConfig,
+  EfrisBranch,
+  EfrisCommodityCategory,
+  EfrisCustomsUnitItem,
+  EfrisDictionaryData,
   EfrisEnvironment,
+  EfrisExciseDutyItem,
+  EfrisInvoiceItemInput,
+  EfrisInvoiceRecord,
+  EfrisPayWayOption,
   EfrisProductMapping,
+  EfrisTaxCategory,
+  EfrisTinLookupResult,
+  EfrisUnitOption,
+  GoogleIntegrationConnection,
   SocialAccountAnalytics,
   SocialAccountConnection,
   SocialConfiguredProviders,
@@ -9,6 +21,31 @@ import {
   SocialPostStatus,
   SocialScheduledPost,
 } from '../types';
+import {
+  buildT109InvoicePayload,
+  buildT110CreditNotePayload,
+  buildT130GoodsPayload,
+  buildT131StockPayload,
+  callEfrisInterface,
+  DEFAULT_EFRIS_PRODUCTION_URL,
+  DEFAULT_EFRIS_QR_PREFIX,
+  DEFAULT_EFRIS_SANDBOX_URL,
+  EfrisConnectionConfig,
+  formatEfrisEatDate,
+  formatEfrisEatTimestamp,
+  isValidDeliveryTermsCode,
+  resolveDefaultEfrisUrl,
+  round2,
+  truncate2,
+  validateRsaPrivateKeyPem,
+  validateT109ExportPieceUnit,
+  validateT130CustomsUnits,
+} from './efrisClient';
+import {
+  URA_CUSTOMS_PACKAGE_UNITS,
+  URA_CUSTOMS_SUPPLEMENTARY_UNITS,
+  URA_DELIVERY_TERMS,
+} from '../data/uraCustomsUnits';
 import {
   ATPROTO_CLIENT_METADATA_PATH,
   completeAtprotoOAuthCallback,
@@ -26,7 +63,6 @@ import {
   isGoogleServiceProviderKey,
   mapGoogleRowToConnection,
 } from './googleIntegrationsApi';
-import { GoogleIntegrationConnection } from '../types';
 
 export interface IntegrationsEnv {
   APP_URL?: string;
@@ -67,7 +103,7 @@ export interface IntegrationsEnv {
 
 const DEFAULT_GOOGLE_WEB_CLIENT_ID =
   '97897075021-g672moeae0a7i2834ipcjpot5u7fur8e.apps.googleusercontent.com';
-const DEFAULT_WORKER_ORIGIN = 'https://brivu.shapesmm7.workers.dev';
+const DEFAULT_WORKER_ORIGIN = 'https://briivu.com';
 const DEFAULT_META_VERIFY_TOKEN = 'BRIVU_VERIFY_2026';
 
 const VALID_SOCIAL_PLATFORMS = new Set<SocialPlatformId>([
@@ -84,9 +120,6 @@ const VALID_SOCIAL_PLATFORMS = new Set<SocialPlatformId>([
   'bluesky',
   'mastodon',
 ]);
-
-const DEFAULT_EFRIS_SANDBOX_URL = 'https://efristest.ura.go.ug/efrisws/ws/taapp/getInformation';
-const DEFAULT_EFRIS_PRODUCTION_URL = 'https://efris.ura.go.ug/efrisws/ws/taapp/getInformation';
 
 export async function ensureIntegrationsD1Tables(
   db: any,
@@ -167,18 +200,83 @@ export async function ensureIntegrationsD1Tables(
         provider TEXT NOT NULL,
         redirect_uri TEXT NOT NULL,
         code_verifier TEXT,
+        launch_hash TEXT,
+        provider_auth_url TEXT,
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL
       )
     `),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_oauth_states_exp ON oauth_pending_states(expires_at)`),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS efris_cache (
+        cache_key TEXT PRIMARY KEY,
+        user_email TEXT NOT NULL,
+        cache_type TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        expires_at TEXT
+      )
+    `),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_efris_cache_user ON efris_cache(user_email, cache_type)`),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS efris_invoices (
+        id TEXT PRIMARY KEY,
+        user_email TEXT NOT NULL,
+        reference_no TEXT NOT NULL,
+        invoice_id TEXT,
+        invoice_no TEXT,
+        antifake_code TEXT,
+        qr_code TEXT,
+        invoice_kind TEXT NOT NULL,
+        invoice_type TEXT NOT NULL,
+        buyer_type TEXT NOT NULL,
+        buyer_tin TEXT,
+        buyer_nin_brn TEXT,
+        buyer_legal_name TEXT,
+        buyer_business_name TEXT,
+        buyer_email TEXT,
+        buyer_mobile_phone TEXT,
+        buyer_address TEXT,
+        currency TEXT NOT NULL,
+        payment_mode TEXT NOT NULL,
+        net_amount REAL DEFAULT 0,
+        tax_amount REAL DEFAULT 0,
+        gross_amount REAL DEFAULT 0,
+        issued_at TEXT NOT NULL,
+        status TEXT NOT NULL,
+        credit_note_ref_no TEXT,
+        credit_note_id TEXT,
+        credit_note_no TEXT,
+        credit_note_status TEXT,
+        items_json TEXT NOT NULL,
+        remarks TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_efris_invoices_user ON efris_invoices(user_email, created_at DESC)`),
+    db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_efris_invoices_user_ref ON efris_invoices(user_email, reference_no)`),
   ];
   await executeD1Batch(db, statements, 20);
-  // Safe additive migration for opener_origin used to target postMessage accurately
-  try {
-    await db.prepare(`ALTER TABLE oauth_pending_states ADD COLUMN opener_origin TEXT`).run();
-  } catch {
-    // Column already exists
+  // Safe additive migrations
+  const additiveMigrations = [
+    `ALTER TABLE oauth_pending_states ADD COLUMN opener_origin TEXT`,
+    `ALTER TABLE oauth_pending_states ADD COLUMN launch_hash TEXT`,
+    `ALTER TABLE oauth_pending_states ADD COLUMN provider_auth_url TEXT`,
+    `ALTER TABLE efris_product_mappings ADD COLUMN is_service INTEGER DEFAULT 0`,
+    `ALTER TABLE efris_product_mappings ADD COLUMN have_excise_tax TEXT DEFAULT '102'`,
+    `ALTER TABLE efris_product_mappings ADD COLUMN excise_duty_code TEXT`,
+    `ALTER TABLE efris_product_mappings ADD COLUMN excise_duty_name TEXT`,
+    `ALTER TABLE efris_product_mappings ADD COLUMN stock_qty REAL`,
+    `ALTER TABLE efris_product_mappings ADD COLUMN ura_goods_id TEXT`,
+  ];
+  for (const sql of additiveMigrations) {
+    try {
+      await db.prepare(sql).run();
+    } catch {
+      // Column already exists
+    }
   }
   await ensureAtprotoD1Tables(db);
 }
@@ -312,20 +410,36 @@ function isAllowedOpenerOrigin(origin: string, env: IntegrationsEnv, requestOrig
   return false;
 }
 
+function normalizeIntegrationsOrigin(raw?: string): string {
+  const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\/(brivu\.shapesmm7\.workers\.dev|(www\.)?brivu\.shapesmm\.com)$/i.test(trimmed)) {
+    return DEFAULT_WORKER_ORIGIN;
+  }
+  return trimmed;
+}
+
 function getProviderRedirectUri(
   platform: SocialPlatformId,
   env: IntegrationsEnv,
   url: URL
 ): string {
-  const defaultBase = String(env.APP_URL || DEFAULT_WORKER_ORIGIN || url.origin).replace(/\/+$/, '');
+  const defaultBase =
+    normalizeIntegrationsOrigin(env.APP_URL) ||
+    normalizeIntegrationsOrigin(url.origin) ||
+    DEFAULT_WORKER_ORIGIN;
   const cleanOverride = (raw?: string) =>
     String(raw || '')
       .trim()
       .replace(/\s+/g, '')
-      .replace(/\/auth\/social\/callback\/?$/i, '/callback');
+      .replace(/\/auth\/social\/callback\/?$/i, '/callback')
+      .replace(
+        /^https?:\/\/(brivu\.shapesmm7\.workers\.dev|(www\.)?brivu\.shapesmm\.com)(?=\/|$)/i,
+        DEFAULT_WORKER_ORIGIN
+      );
   switch (platform) {
     case 'youtube':
-      return cleanOverride(env.YOUTUBE_REDIRECT_URI) || `${DEFAULT_WORKER_ORIGIN}/callback`;
+      return cleanOverride(env.YOUTUBE_REDIRECT_URI) || `${defaultBase}/callback`;
     case 'tiktok':
       return cleanOverride(env.TIKTOK_REDIRECT_URI) || `${defaultBase}/callback`;
     case 'linkedin':
@@ -363,6 +477,39 @@ function getMetaCredentials(env: IntegrationsEnv): { appId: string; appSecret: s
   };
 }
 
+function sanitizeCredential(raw?: string): string {
+  return String(raw || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+}
+
+function getTikTokCredentials(env: IntegrationsEnv): {
+  clientKey: string;
+  clientSecret: string;
+  appId: string;
+} {
+  return {
+    clientKey: sanitizeCredential(env.TIKTOK_CLIENT_KEY).replace(/\s+/g, ''),
+    clientSecret: sanitizeCredential(env.TIKTOK_CLIENT_SECRET),
+    appId: sanitizeCredential(env.TIKTOK_APP_ID).replace(/\s+/g, ''),
+  };
+}
+
+function validateTikTokClientKey(clientKey: string, appId?: string): string | null {
+  if (!clientKey) {
+    return 'TIKTOK_CLIENT_KEY is not configured on the Cloudflare Worker.';
+  }
+  if (/^\d+$/.test(clientKey) || (appId && clientKey === appId)) {
+    return 'TIKTOK_CLIENT_KEY appears to be your numeric TikTok App ID instead of your Client key. Copy the alphanumeric "Client key" (starts with "aw" for Production or "sbaw" for Sandbox) from the TikTok Developer Portal into Cloudflare variable TIKTOK_CLIENT_KEY, then redeploy.';
+  }
+  if (!/^[a-zA-Z0-9_-]{8,64}$/.test(clientKey)) {
+    return 'TIKTOK_CLIENT_KEY contains invalid characters or length. Paste only the plain alphanumeric Client key from the TikTok Developer Portal (no quotes, spaces, or prefixes) into Cloudflare variable TIKTOK_CLIENT_KEY, then redeploy.';
+  }
+  return null;
+}
+
 function getThreadsCredentials(env: IntegrationsEnv): { appId: string; appSecret: string } {
   return {
     appId: String(env.THREADS_APP_ID || env.META_APP_ID || '').trim(),
@@ -385,10 +532,11 @@ function buildConfiguredProvidersSummary(
   const threads = getThreadsCredentials(env);
   const tumblr = getTumblrCredentials(env);
   const pinSecret = getPinterestSecret(env);
+  const tiktok = getTikTokCredentials(env);
   return {
     metaOAuth: Boolean(meta.appId && meta.appSecret),
     threadsOAuth: Boolean(threads.appId && threads.appSecret),
-    tiktokOAuth: Boolean(String(env.TIKTOK_CLIENT_KEY || '').trim() && String(env.TIKTOK_CLIENT_SECRET || '').trim()),
+    tiktokOAuth: Boolean(tiktok.clientKey && tiktok.clientSecret && !validateTikTokClientKey(tiktok.clientKey, tiktok.appId)),
     youtubeOAuth: Boolean(
       String(env.GOOGLE_WEB_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim() &&
         String(env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim()
@@ -408,7 +556,7 @@ function buildConfiguredProvidersSummary(
     ),
     googleMapsEnvKey: Boolean(String(env.GOOGLE_MAPS_API_KEY || '').trim()),
     googleAdsEnvDeveloperToken: Boolean(String(env.GOOGLE_ADS_DEVELOPER_TOKEN || '').trim()),
-    callbackUrl: `${String(env.APP_URL || DEFAULT_WORKER_ORIGIN || url.origin).replace(/\/+$/, '')}/callback`,
+    callbackUrl: `${normalizeIntegrationsOrigin(env.APP_URL) || normalizeIntegrationsOrigin(url.origin) || DEFAULT_WORKER_ORIGIN}/callback`,
     youtubeCallbackUrl: getProviderRedirectUri('youtube', env, url),
     blueskyOAuth: true,
     blueskyClientMetadataUrl: `${getAtprotoClientOrigin(env.APP_URL)}${ATPROTO_CLIENT_METADATA_PATH}`,
@@ -436,8 +584,7 @@ async function refreshSocialAccessTokenIfNeeded(
     let nextExpiresAt = 0;
 
     if (platform === 'tiktok') {
-      const clientKey = String(env.TIKTOK_CLIENT_KEY || '').trim();
-      const clientSecret = String(env.TIKTOK_CLIENT_SECRET || '').trim();
+      const { clientKey, clientSecret } = getTikTokCredentials(env);
       if (!clientKey || !clientSecret) return sec;
       const res = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
         method: 'POST',
@@ -568,146 +715,544 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
   }
 }
 
-function mapEfrisTaxRateCode(taxCategory: string): { rateCode: string; taxRate: string } {
-  switch (taxCategory) {
+function assertSafeEfrisUrl(rawUrl: string, label = 'EFRIS endpoint'): void {
+  const check = validateSafeExternalHttpsUrl(rawUrl);
+  if (!check.valid) {
+    throw new Error(check.error || `Unsafe ${label} URL.`);
+  }
+}
+
+function mapClientTaxCategory(cat?: string): 'STANDARD' | 'ZERO' | 'EXEMPT' | 'DEEMED' {
+  switch (String(cat || 'STANDARD').toUpperCase()) {
     case 'ZERO_RATED':
-      return { rateCode: '02', taxRate: '0' };
+    case 'ZERO':
+      return 'ZERO';
     case 'EXEMPT':
-      return { rateCode: '03', taxRate: '-' };
+      return 'EXEMPT';
     case 'DEEMED':
-      return { rateCode: '04', taxRate: '0.18' };
+      return 'DEEMED';
     case 'STANDARD':
     default:
-      return { rateCode: '01', taxRate: '0.18' };
+      return 'STANDARD';
   }
 }
 
-function formatEfrisTimestamp(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(
-    d.getUTCHours()
-  )}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+function mapDomainTaxCategory(rateStr?: string, isZeroRate?: boolean, isExempt?: boolean): EfrisTaxCategory {
+  if (isExempt || rateStr === '-') return 'EXEMPT';
+  if (isZeroRate || rateStr === '0' || rateStr === '0.0' || rateStr === '0.00') return 'ZERO_RATED';
+  return 'STANDARD';
 }
 
-async function callEfrisEndpoint(params: {
-  endpointUrl: string;
-  interfaceCode: 'T101' | 'T103' | 'T130' | 'T109';
-  tin: string;
-  deviceNo: string;
-  apiKey?: string;
-  contentObj: unknown;
-}): Promise<{
-  ok: boolean;
-  httpStatus?: number;
-  returnCode?: string;
-  returnMessage?: string;
-  raw?: any;
-  error?: string;
-}> {
-  const urlCheck = validateSafeExternalHttpsUrl(params.endpointUrl);
-  if (!urlCheck.valid || !urlCheck.normalized) {
-    return { ok: false, error: urlCheck.error || 'Unsafe EFRIS URL.' };
-  }
+function maskRsaKeyHint(pem?: string | null): string | undefined {
+  const clean = String(pem || '').trim();
+  if (!clean) return undefined;
+  const check = validateRsaPrivateKeyPem(clean);
+  if (!check.valid) return 'RSA key saved (invalid)';
+  return `RSA-${check.keyBits} (${(check.format || 'pkcs8').toUpperCase()})`;
+}
 
-  const contentJson = JSON.stringify(params.contentObj ?? {});
-  const contentB64 = btoa(unescape(encodeURIComponent(contentJson)));
-  const envelope = {
-    data: {
-      content: contentB64,
-      signature: '',
-      dataDescription: {
-        codeType: '0',
-        encryptCode: '0',
-        zipCode: '0',
-      },
-    },
-    globalInfo: {
-      appId: 'AP04',
-      version: '1.1.20191201',
-      dataExchangeId: `${Date.now()}${Math.floor(Math.random() * 1000)}`,
-      interfaceCode: params.interfaceCode,
-      requestCode: 'TP',
-      requestTime: formatEfrisTimestamp(),
-      responseCode: 'TA',
-      userName: 'admin',
-      deviceMAC: 'FFFFFFFFFFFF',
-      deviceNo: params.deviceNo,
-      tin: params.tin,
-      brn: '',
-      taxpayerID: '1',
-      longitude: '32.5825',
-      latitude: '0.3476',
-      agentType: '0',
-      extendField: {
-        responseDateFormat: 'dd/MM/yyyy',
-        responseTimeFormat: 'dd/MM/yyyy HH:mm:ss',
-      },
-    },
-    returnStateInfo: {
-      returnCode: '',
-      returnMessage: '',
-    },
+function sanitizeEfrisConfig(
+  row: any,
+  cfg: Record<string, any>,
+  sec: Record<string, any>
+): EfrisAccountConfig {
+  const env: EfrisEnvironment = cfg.environment === 'production' ? 'production' : 'sandbox';
+  const mode =
+    cfg.integrationMode === 'efris_middleware' ? 'efris_middleware' : 'system_to_system';
+  const rsaPem = sec.rsaPrivateKeyPem || sec.privateKey || '';
+  return {
+    connected: row ? row.status === 'connected' : Boolean(cfg.connected),
+    environment: env,
+    integrationMode: mode,
+    tin: cfg.tin || '',
+    deviceNo: cfg.deviceNo || '',
+    ninBrn: cfg.ninBrn || undefined,
+    taxpayerId: cfg.taxpayerId || '1',
+    legalName: cfg.legalName || row?.display_name || '',
+    businessName: cfg.businessName || cfg.legalName || '',
+    branchId: cfg.branchId || undefined,
+    branchName: cfg.branchName || 'Main Branch',
+    branchCode: cfg.branchCode || undefined,
+    emailAddress: cfg.emailAddress || undefined,
+    mobilePhone: cfg.mobilePhone || undefined,
+    linePhone: cfg.linePhone || undefined,
+    address: cfg.address || undefined,
+    placeOfBusiness: cfg.placeOfBusiness || undefined,
+    vatRegistered: cfg.vatRegistered !== false,
+    operatorName: cfg.operatorName || 'Admin',
+    longitude: cfg.longitude || '32.5825',
+    latitude: cfg.latitude || '0.3476',
+    endpointUrl: cfg.endpointUrl || resolveDefaultEfrisUrl(env),
+    autoSyncProducts: cfg.autoSyncProducts ?? true,
+    autoFiscalizeReceipts: cfg.autoFiscalizeReceipts ?? true,
+    hasApiSecret: Boolean(sec.apiKey),
+    secretHint: maskSecret(sec.apiKey),
+    hasRsaPrivateKey: Boolean(rsaPem),
+    rsaKeyHint: maskRsaKeyHint(rsaPem),
+    qrCodeUrlPrefix: cfg.qrCodeUrlPrefix || DEFAULT_EFRIS_QR_PREFIX,
+    dictionaryVersion: cfg.dictionaryVersion || undefined,
+    commodityCategoryVersion: cfg.commodityCategoryVersion || undefined,
+    exciseDutyVersion: cfg.exciseDutyVersion || undefined,
+    taxpayerBranchVersion: cfg.taxpayerBranchVersion || undefined,
+    goodsStockLimit: cfg.goodsStockLimit || undefined,
+    lastTestedAt: cfg.lastTestedAt || undefined,
+    lastSyncAt: row?.last_synced_at || cfg.lastSyncAt || undefined,
+    statusMessage: cfg.statusMessage || undefined,
+    updatedAt: row?.updated_at || new Date().toISOString(),
   };
+}
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
+function buildConnectionConfigFromD1(
+  cfg: Record<string, any>,
+  sec: Record<string, any>
+): EfrisConnectionConfig {
+  const environment: EfrisEnvironment = cfg.environment === 'production' ? 'production' : 'sandbox';
+  const mode =
+    cfg.integrationMode === 'efris_middleware' ? 'efris_middleware' : 'system_to_system';
+  return {
+    environment,
+    mode,
+    endpointUrl: cfg.endpointUrl || resolveDefaultEfrisUrl(environment),
+    tin: String(cfg.tin || ''),
+    deviceNo: String(cfg.deviceNo || ''),
+    ninBrn: cfg.ninBrn || '',
+    taxpayerId: cfg.taxpayerId || '1',
+    legalName: cfg.legalName || '',
+    businessName: cfg.businessName || cfg.legalName || '',
+    branchId: cfg.branchId || '',
+    branchName: cfg.branchName || '',
+    branchCode: cfg.branchCode || '',
+    emailAddress: cfg.emailAddress || '',
+    mobilePhone: cfg.mobilePhone || '',
+    linePhone: cfg.linePhone || '',
+    address: cfg.address || '',
+    placeOfBusiness: cfg.placeOfBusiness || '',
+    longitude: cfg.longitude || '32.5825',
+    latitude: cfg.latitude || '0.3476',
+    vatRegistered: cfg.vatRegistered !== false,
+    operatorName: cfg.operatorName || 'Admin',
+    apiKey: sec.apiKey || '',
+    rsaPrivateKeyPem: sec.rsaPrivateKeyPem || sec.privateKey || '',
+    qrCodeUrlPrefix: cfg.qrCodeUrlPrefix || DEFAULT_EFRIS_QR_PREFIX,
   };
-  if (params.apiKey && params.apiKey.trim()) {
-    headers.Authorization = `Bearer ${params.apiKey.trim()}`;
-    headers['X-EFRIS-API-Key'] = params.apiKey.trim();
-  }
+}
 
-  const ctrl = new AbortController();
-  const timeout = setTimeout(() => ctrl.abort(), 9000);
+async function loadUserEfrisConnection(
+  db: any,
+  userEmail: string
+): Promise<{
+  row: any;
+  cfg: Record<string, any>;
+  sec: Record<string, any>;
+  clientConfig: EfrisConnectionConfig;
+} | null> {
+  const row: any = await db
+    .prepare(`SELECT * FROM integrations_connections WHERE user_email = ? AND provider = 'efris' LIMIT 1`)
+    .bind(userEmail)
+    .first();
+  if (!row) return null;
+  const cfg = safeJsonParse<Record<string, any>>(row.config_json, {});
+  const sec = safeJsonParse<Record<string, any>>(row.secret_json, {});
+  return { row, cfg, sec, clientConfig: buildConnectionConfigFromD1(cfg, sec) };
+}
+
+function mapInvoiceRow(r: any): EfrisInvoiceRecord {
+  return {
+    id: r.id,
+    referenceNo: r.reference_no,
+    invoiceId: r.invoice_id || undefined,
+    invoiceNo: r.invoice_no || undefined,
+    antifakeCode: r.antifake_code || undefined,
+    qrCode: r.qr_code || undefined,
+    invoiceKind: r.invoice_kind === '2' ? '2' : '1',
+    invoiceType: (r.invoice_type as EfrisInvoiceRecord['invoiceType']) || '1',
+    buyerType: (r.buyer_type as EfrisInvoiceRecord['buyerType']) || '1',
+    buyerTin: r.buyer_tin || undefined,
+    buyerNinBrn: r.buyer_nin_brn || undefined,
+    buyerLegalName: r.buyer_legal_name || undefined,
+    buyerBusinessName: r.buyer_business_name || undefined,
+    buyerEmail: r.buyer_email || undefined,
+    buyerMobilePhone: r.buyer_mobile_phone || undefined,
+    buyerAddress: r.buyer_address || undefined,
+    currency: r.currency || 'UGX',
+    paymentMode: r.payment_mode || '102',
+    netAmount: Number(r.net_amount || 0),
+    taxAmount: Number(r.tax_amount || 0),
+    grossAmount: Number(r.gross_amount || 0),
+    issuedAt: r.issued_at,
+    status: (r.status as EfrisInvoiceRecord['status']) || 'fiscalized',
+    creditNoteRefNo: r.credit_note_ref_no || undefined,
+    creditNoteId: r.credit_note_id || undefined,
+    creditNoteNo: r.credit_note_no || undefined,
+    creditNoteStatus: r.credit_note_status || undefined,
+    items: safeJsonParse<EfrisInvoiceItemInput[]>(r.items_json, []),
+    remarks: r.remarks || undefined,
+    errorMessage: r.error_message || undefined,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at || undefined,
+  };
+}
+
+function mapProductMappingRow(r: any): EfrisProductMapping {
+  return {
+    productId: r.product_id,
+    productName: r.product_name,
+    sku: r.sku || r.product_id,
+    commodityCode: r.commodity_code || '50202300',
+    commodityName: r.commodity_name || 'General Retail & Consumer Goods',
+    measureUnitCode: r.measure_unit_code || '101',
+    measureUnitLabel: r.measure_unit_label || 'Piece (pcs)',
+    taxCategory: r.tax_category || 'STANDARD',
+    isService: Boolean(r.is_service),
+    haveExciseTax: r.have_excise_tax === '101' ? '101' : '102',
+    exciseDutyCode: r.excise_duty_code || undefined,
+    exciseDutyName: r.excise_duty_name || undefined,
+    stockQty: r.stock_qty === null || r.stock_qty === undefined ? undefined : Number(r.stock_qty),
+    sellingPrice: Number(r.selling_price || 0),
+    taxRate: Number(r.tax_rate ?? 18),
+    uraGoodsCode: r.ura_goods_code || undefined,
+    uraGoodsId: r.ura_goods_id || undefined,
+    syncStatus: r.sync_status || 'pending',
+    lastSyncedAt: r.last_synced_at || undefined,
+    lastError: r.last_error || undefined,
+  };
+}
+
+async function readEfrisCache<T>(db: any, cacheKey: string): Promise<T | null> {
   try {
-    const res = await fetch(urlCheck.normalized, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(envelope),
-      signal: ctrl.signal,
-    });
-    const text = await res.text().catch(() => '');
-    let json: any = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
-    }
-    const returnCode = json?.returnStateInfo?.returnCode;
-    const returnMessage =
-      json?.returnStateInfo?.returnMessage ||
-      json?.message ||
-      json?.error ||
-      (res.ok ? 'Responded' : `HTTP ${res.status}`);
-
-    const accepted =
-      res.ok &&
-      (returnCode === '00' ||
-        returnCode === undefined ||
-        json?.ok === true ||
-        json?.success === true);
-
-    return {
-      ok: Boolean(accepted),
-      httpStatus: res.status,
-      returnCode: returnCode ? String(returnCode) : undefined,
-      returnMessage: String(returnMessage || ''),
-      raw: json,
-      ...(accepted ? {} : { error: `${returnCode ? `[${returnCode}] ` : ''}${returnMessage}` }),
-    };
-  } catch (err: any) {
-    return {
-      ok: false,
-      error:
-        err?.name === 'AbortError'
-          ? 'URA EFRIS endpoint timed out after 9 seconds.'
-          : String(err?.message || 'Failed to reach URA EFRIS endpoint.'),
-    };
-  } finally {
-    clearTimeout(timeout);
+    const row: any = await db
+      .prepare(`SELECT payload_json FROM efris_cache WHERE cache_key = ? LIMIT 1`)
+      .bind(cacheKey)
+      .first();
+    return row?.payload_json ? safeJsonParse<T | null>(row.payload_json, null) : null;
+  } catch {
+    return null;
   }
+}
+
+async function writeEfrisCache(
+  db: any,
+  cacheKey: string,
+  userEmail: string,
+  cacheType: string,
+  payload: unknown
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO efris_cache (cache_key, user_email, cache_type, payload_json, updated_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, NULL)
+       ON CONFLICT(cache_key) DO UPDATE SET
+         payload_json = excluded.payload_json,
+         updated_at = excluded.updated_at`
+    )
+    .bind(cacheKey, userEmail, cacheType, JSON.stringify(payload), nowIso)
+    .run();
+}
+
+function normalizeCommodityCategory(raw: any): EfrisCommodityCategory | null {
+  const code = String(raw?.commodityCategoryCode || raw?.code || '').trim();
+  const name = String(raw?.commodityCategoryName || raw?.name || '').trim();
+  if (!code || !name) return null;
+  const isZeroRate = raw?.isZeroRate === '101' || raw?.isZeroRate === true;
+  const isExempt = raw?.isExempt === '101' || raw?.isExempt === true;
+  const rate = raw?.rate !== undefined ? String(raw.rate) : '';
+  return {
+    code,
+    name,
+    parentCode: raw?.parentCode ? String(raw.parentCode) : undefined,
+    level: raw?.commodityCategoryLevel ? String(raw.commodityCategoryLevel) : undefined,
+    rate,
+    taxCategory: mapDomainTaxCategory(rate, isZeroRate, isExempt),
+    isLeafNode: raw?.isLeafNode === '101' || raw?.isLeafNode === true || raw?.isLeafNode === '1',
+    isService: raw?.serviceMark === '101' || raw?.serviceMark === true,
+    isZeroRate,
+    isExempt,
+    excisable: raw?.excisable === '101' || raw?.excisable === true,
+    enabled: raw?.enableStatusCode !== '0' && raw?.enableStatusCode !== 0,
+  };
+}
+
+async function syncUserDictionariesFromUra(
+  db: any,
+  userEmail: string,
+  cfg: Record<string, any>,
+  clientConfig: EfrisConnectionConfig
+): Promise<{
+  dictionaries: EfrisDictionaryData;
+  categories: EfrisCommodityCategory[];
+  versions: Record<string, string | undefined>;
+  warnings: string[];
+}> {
+  const warnings: string[] = [];
+  const dictCacheKey = `efris_dict:${userEmail}:${clientConfig.environment}`;
+  const catCacheKey = `efris_cats:${userEmail}:${clientConfig.environment}`;
+
+  let units: EfrisUnitOption[] = [];
+  let payWays: EfrisPayWayOption[] = [];
+  let currencies: Array<{ code: string; name: string }> = [];
+  let customsPackUnits: EfrisUnitOption[] = [];
+  let customsPieceUnits: EfrisUnitOption[] = [];
+  let deliveryTerms: Array<{ code: string; name: string }> = [];
+  let branches: EfrisBranch[] = [];
+  let exciseDuties: EfrisExciseDutyItem[] = [];
+  let categories: EfrisCommodityCategory[] = [];
+  let creditNoteMaxDays: number | undefined;
+
+  const t115 = await callEfrisInterface<any>(clientConfig, 'T115', null, {
+    db,
+    userEmail,
+    validateUrl: assertSafeEfrisUrl,
+  });
+  if (t115.ok && t115.data) {
+    if (Array.isArray(t115.data.rateUnit)) {
+      units = t115.data.rateUnit
+        .filter((u: any) => u?.value && u?.name)
+        .map((u: any) => ({
+          code: String(u.value),
+          label: `${String(u.name)} (${String(u.value)})`,
+          name: String(u.name),
+        }));
+    }
+    if (Array.isArray(t115.data.customsPackUnitList)) {
+      customsPackUnits = t115.data.customsPackUnitList
+        .filter((u: any) => u?.value && u?.name)
+        .map((u: any) => ({
+          code: String(u.value).trim(),
+          label: `${String(u.name)} (${String(u.value).trim()})`,
+          name: String(u.name),
+        }));
+    }
+    if (Array.isArray(t115.data.customsPieceUnitList)) {
+      customsPieceUnits = t115.data.customsPieceUnitList
+        .filter((u: any) => u?.value && u?.name)
+        .map((u: any) => ({
+          code: String(u.value).trim(),
+          label: `${String(u.name)} (${String(u.value).trim()})`,
+          name: String(u.name),
+        }));
+    }
+    if (Array.isArray(t115.data.deliveryTerms)) {
+      deliveryTerms = t115.data.deliveryTerms
+        .filter((d: any) => d?.value && d?.name)
+        .map((d: any) => ({
+          code: String(d.value).trim().toUpperCase(),
+          name: String(d.name).trim(),
+        }));
+    }
+    if (Array.isArray(t115.data.payWay)) {
+      payWays = t115.data.payWay
+        .filter((p: any) => p?.value && p?.name)
+        .map((p: any) => ({
+          code: String(p.value),
+          label: String(p.name),
+        }));
+    }
+    if (Array.isArray(t115.data.currencyType)) {
+      currencies = t115.data.currencyType
+        .filter((c: any) => c?.value && c?.name)
+        .map((c: any) => ({
+          code: String(c.value),
+          name: String(c.name),
+        }));
+    }
+    if (t115.data.creditNoteMaximumInvoicingDays?.value) {
+      const parsedDays = Number(t115.data.creditNoteMaximumInvoicingDays.value);
+      if (Number.isFinite(parsedDays) && parsedDays > 0) creditNoteMaxDays = parsedDays;
+    }
+  } else {
+    warnings.push(`T115: ${t115.returnMessage || 'Failed'}`);
+  }
+
+  // Merge/backfill live T115 customs dictionaries with official URA catalogs (ensures completeness in sandbox/offline mode)
+  const existingPackCodes = new Set(customsPackUnits.map((u) => u.code.toUpperCase()));
+  for (const u of URA_CUSTOMS_PACKAGE_UNITS) {
+    const code = u.code.toUpperCase();
+    if (!existingPackCodes.has(code)) {
+      customsPackUnits.push({ code, label: `${u.name} (${code})`, name: u.name });
+      existingPackCodes.add(code);
+    }
+  }
+  const existingPieceCodes = new Set(customsPieceUnits.map((u) => u.code.toUpperCase()));
+  for (const u of URA_CUSTOMS_SUPPLEMENTARY_UNITS) {
+    const code = u.code.toUpperCase();
+    if (!existingPieceCodes.has(code)) {
+      customsPieceUnits.push({ code, label: `${u.name} (${code})`, name: u.name });
+      existingPieceCodes.add(code);
+    }
+  }
+  const existingDeliveryCodes = new Set(deliveryTerms.map((t) => t.code.toUpperCase()));
+  for (const t of URA_DELIVERY_TERMS) {
+    const code = t.code.toUpperCase();
+    if (!existingDeliveryCodes.has(code)) {
+      deliveryTerms.push({ code, name: t.name });
+      existingDeliveryCodes.add(code);
+    }
+  }
+
+  // T124 paginated commodity categories (max 6 pages x 100 in a single worker invocation)
+  try {
+    const collected: EfrisCommodityCategory[] = [];
+    for (let pageNo = 1; pageNo <= 6; pageNo++) {
+      const t124 = await callEfrisInterface<any>(
+        clientConfig,
+        'T124',
+        { pageNo: String(pageNo), pageSize: '100' },
+        { db, userEmail, validateUrl: assertSafeEfrisUrl }
+      );
+      if (!t124.ok || !t124.data) {
+        if (pageNo === 1) {
+          // Fallback to T123 full list
+          const t123 = await callEfrisInterface<any[]>(clientConfig, 'T123', null, {
+            db,
+            userEmail,
+            validateUrl: assertSafeEfrisUrl,
+          });
+          if (t123.ok && Array.isArray(t123.data)) {
+            for (const row of t123.data) {
+              const norm = normalizeCommodityCategory(row);
+              if (norm) collected.push(norm);
+            }
+          } else {
+            warnings.push(`T124/T123: ${t124.returnMessage || 'Failed'}`);
+          }
+        }
+        break;
+      }
+      const records = Array.isArray(t124.data.records) ? t124.data.records : [];
+      for (const row of records) {
+        const norm = normalizeCommodityCategory(row);
+        if (norm) collected.push(norm);
+      }
+      const pageCount = Number(t124.data.page?.pageCount || 1);
+      if (pageNo >= pageCount || records.length < 100) break;
+    }
+    categories = collected;
+  } catch (err: any) {
+    warnings.push(`Categories: ${err?.message || 'Failed'}`);
+  }
+
+  try {
+    const t125 = await callEfrisInterface<any>(clientConfig, 'T125', null, {
+      db,
+      userEmail,
+      validateUrl: assertSafeEfrisUrl,
+    });
+    const rawList = Array.isArray(t125.data?.exciseDutyList)
+      ? t125.data.exciseDutyList
+      : Array.isArray(t125.data)
+      ? t125.data
+      : [];
+    if (t125.ok && rawList.length > 0) {
+      exciseDuties = rawList
+        .filter((e: any) => e?.exciseDutyCode && e?.goodService)
+        .map((e: any) => {
+          const detail = Array.isArray(e.exciseDutyDetailsList) ? e.exciseDutyDetailsList[0] : null;
+          return {
+            id: e.id ? String(e.id) : undefined,
+            exciseDutyCode: String(e.exciseDutyCode),
+            goodService: String(e.goodService),
+            rateText: e.rateText ? String(e.rateText) : undefined,
+            rate: detail?.rate ? String(detail.rate) : undefined,
+            unit: detail?.unit ? String(detail.unit) : undefined,
+            currency: detail?.currency ? String(detail.currency) : undefined,
+            type: detail?.type ? String(detail.type) : undefined,
+            isLeafNode: e.isLeafNode === '1' || e.isLeafNode === '101' || e.isLeafNode === true,
+          };
+        });
+    } else if (!t125.ok) {
+      warnings.push(`T125: ${t125.returnMessage || 'Failed'}`);
+    }
+  } catch (err: any) {
+    warnings.push(`T125: ${err?.message || 'Failed'}`);
+  }
+
+  try {
+    const t138 = await callEfrisInterface<any[]>(clientConfig, 'T138', null, {
+      db,
+      userEmail,
+      validateUrl: assertSafeEfrisUrl,
+    });
+    if (t138.ok && Array.isArray(t138.data)) {
+      branches = t138.data
+        .filter((b: any) => b?.branchId && b?.branchName)
+        .map((b: any) => ({
+          branchId: String(b.branchId),
+          branchName: String(b.branchName),
+          branchCode: b.branchCode ? String(b.branchCode) : undefined,
+        }));
+    } else if (!t138.ok) {
+      warnings.push(`T138: ${t138.returnMessage || 'Failed'}`);
+    }
+  } catch (err: any) {
+    warnings.push(`T138: ${err?.message || 'Failed'}`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const versions = {
+    dictionaryVersion: cfg.dictionaryVersion,
+    commodityCategoryVersion: cfg.commodityCategoryVersion,
+    exciseDutyVersion: cfg.exciseDutyVersion,
+    taxpayerBranchVersion: cfg.taxpayerBranchVersion,
+  };
+
+  const dictionaries: EfrisDictionaryData = {
+    units,
+    payWays,
+    currencies,
+    branches,
+    exciseDuties,
+    customsPackUnits,
+    customsPieceUnits,
+    deliveryTerms,
+    categoriesCount: categories.length,
+    catalogTotalCount: 144375,
+    creditNoteMaxDays,
+    ...versions,
+    syncedAt: nowIso,
+  };
+
+  await writeEfrisCache(db, dictCacheKey, userEmail, 'dictionaries', dictionaries);
+  if (categories.length > 0) {
+    await writeEfrisCache(db, catCacheKey, userEmail, 'categories', categories);
+  }
+
+  return { dictionaries, categories, versions, warnings };
+}
+
+function hydrateConfigFromT103(cfg: Record<string, any>, t103Data: any): Record<string, any> {
+  if (!t103Data || typeof t103Data !== 'object') return cfg;
+  const tp = t103Data.taxpayer || {};
+  const br = t103Data.taxpayerBranch || {};
+  const taxTypes = Array.isArray(t103Data.taxType) ? t103Data.taxType : [];
+  const hasVat = taxTypes.length > 0
+    ? taxTypes.some((t: any) => String(t?.taxTypeCode) === '301' || /value added/i.test(String(t?.taxTypeName || '')))
+    : cfg.vatRegistered;
+  return {
+    ...cfg,
+    taxpayerId: tp.id ? String(tp.id) : cfg.taxpayerId || '1',
+    ninBrn: tp.ninBrn ? String(tp.ninBrn) : cfg.ninBrn,
+    legalName: tp.legalName ? String(tp.legalName) : cfg.legalName,
+    businessName: tp.businessName ? String(tp.businessName) : cfg.businessName || cfg.legalName,
+    emailAddress: tp.contactEmail || br.contactEmail || cfg.emailAddress,
+    mobilePhone: tp.contactMobile || br.contactMobile || cfg.mobilePhone,
+    linePhone: tp.contactNumber || br.contactNumber || cfg.linePhone,
+    placeOfBusiness: br.placeOfBusiness || tp.placeOfBusiness || cfg.placeOfBusiness,
+    address: cfg.address || br.placeOfBusiness || tp.placeOfBusiness,
+    branchCode: br.branchCode ? String(br.branchCode) : cfg.branchCode,
+    branchName: br.branchName ? String(br.branchName) : cfg.branchName,
+    vatRegistered: hasVat ?? cfg.vatRegistered ?? true,
+    qrCodeUrlPrefix: t103Data.qrCodeURL ? String(t103Data.qrCodeURL) : cfg.qrCodeUrlPrefix || DEFAULT_EFRIS_QR_PREFIX,
+    dictionaryVersion: t103Data.dictionaryVersion ? String(t103Data.dictionaryVersion) : cfg.dictionaryVersion,
+    commodityCategoryVersion: t103Data.commodityCategoryVersion
+      ? String(t103Data.commodityCategoryVersion)
+      : cfg.commodityCategoryVersion,
+    exciseDutyVersion: t103Data.exciseDutyVersion ? String(t103Data.exciseDutyVersion) : cfg.exciseDutyVersion,
+    taxpayerBranchVersion: t103Data.taxpayerBranchVersion
+      ? String(t103Data.taxpayerBranchVersion)
+      : cfg.taxpayerBranchVersion,
+    goodsStockLimit: t103Data.goodsStockLimit ? String(t103Data.goodsStockLimit) : cfg.goodsStockLimit,
+  };
 }
 
 async function verifyAndExtractSocialProfile(
@@ -1648,6 +2193,73 @@ export async function handleIntegrationsRoutes(params: {
     await ensureIntegrationsD1Tables(db, executeD1Batch);
   }
 
+  // 0c. First-party OAuth Launch Redirector (sets SameSite=Lax cookie inside popup / Chrome Custom Tab before provider redirect)
+  if (url.pathname === '/api/integrations/oauth/launch' && request.method === 'GET') {
+    const state = url.searchParams.get('state') || '';
+    const launchToken = url.searchParams.get('t') || '';
+
+    const renderLaunchError = (title: string, detail: string) => {
+      const returnUrl = `${DEFAULT_WORKER_ORIGIN}/`;
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Briivu Authorization</title></head><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f8fafc;color:#0f172a;"><div style="text-align:center;padding:24px;max-width:420px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;box-shadow:0 4px 20px rgba(15,23,42,0.06);"><h2 style="margin:0 0 8px;font-size:18px;">${escapeHtml(title)}</h2><p style="margin:0 0 18px;font-size:13px;color:#475569;">${escapeHtml(detail)}</p><a href="${escapeHtml(returnUrl)}" style="display:inline-block;padding:10px 18px;background:#0284c7;color:#fff;text-decoration:none;border-radius:10px;font-size:14px;font-weight:600;">Return to Briivu</a></div></body></html>`;
+      return new Response(html, {
+        status: 400,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    };
+
+    if (!db || !state || !launchToken) {
+      return renderLaunchError('Authorization link incomplete', 'Please return to Briivu and try connecting again.');
+    }
+
+    const row: any = await db
+      .prepare(`SELECT * FROM oauth_pending_states WHERE state = ? LIMIT 1`)
+      .bind(state)
+      .first()
+      .catch(() => null);
+
+    const expectedLaunchHash = row?.launch_hash ? String(row.launch_hash) : '';
+    const providedLaunchHash = await sha256Hex(launchToken);
+    const providerAuthUrl = row?.provider_auth_url ? String(row.provider_auth_url) : '';
+
+    if (
+      !row ||
+      Number(row.expires_at) < Date.now() ||
+      !expectedLaunchHash ||
+      !providerAuthUrl.startsWith('https://') ||
+      !timingSafeEqualStr(providedLaunchHash, expectedLaunchHash)
+    ) {
+      return renderLaunchError('Authorization session expired', 'Please return to Briivu and tap Connect again.');
+    }
+
+    const freshNonce = generateSecureToken(24);
+    const freshNonceHash = await sha256Hex(freshNonce);
+    const upd: any = await db
+      .prepare(
+        `UPDATE oauth_pending_states
+         SET nonce_hash = ?, launch_hash = NULL, provider_auth_url = NULL
+         WHERE state = ? AND launch_hash = ?`
+      )
+      .bind(freshNonceHash, state, expectedLaunchHash)
+      .run()
+      .catch(() => null);
+
+    if (upd?.meta && Number(upd.meta.changes || 0) === 0) {
+      return renderLaunchError('Authorization link already used', 'Please return to Briivu and tap Connect again.');
+    }
+
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: providerAuthUrl,
+        'Cache-Control': 'no-store',
+        'Set-Cookie': `oauth_state_nonce=${encodeURIComponent(freshNonce)}; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax`,
+      },
+    });
+  }
+
   // 1. OAuth Popup Callback (/callback and /auth/social/callback)
   if (isOAuthCallback && request.method === 'GET') {
     const code = url.searchParams.get('code') || '';
@@ -1663,21 +2275,52 @@ export async function handleIntegrationsRoutes(params: {
         .replace(/</g, '\\u003c')
         .replace(/>/g, '\\u003e')
         .replace(/&/g, '\\u0026');
+      const isSuccess = payload.type === 'OAUTH_AUTH_SUCCESS';
+      const returnBase =
+        targetOrigin && isAllowedOpenerOrigin(targetOrigin, env, url.origin)
+          ? targetOrigin
+          : DEFAULT_WORKER_ORIGIN;
+      let returnUrl = `${DEFAULT_WORKER_ORIGIN}/`;
+      try {
+        const ret = new URL(returnBase);
+        ret.searchParams.set('integrations_oauth', isSuccess ? 'success' : 'error');
+        if (payload.provider) {
+          ret.searchParams.set('provider', String(payload.provider));
+        }
+        if (!isSuccess && payload.error) {
+          ret.searchParams.set('oauth_error', String(payload.error).slice(0, 180));
+        }
+        returnUrl = ret.toString();
+      } catch {
+        returnUrl = `${DEFAULT_WORKER_ORIGIN}/`;
+      }
+      const safeReturnUrlJson = JSON.stringify(returnUrl)
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e')
+        .replace(/&/g, '\\u0026');
       const safeTargetOrigin =
         targetOrigin && isAllowedOpenerOrigin(targetOrigin, env, url.origin)
           ? JSON.stringify(targetOrigin)
           : 'window.location.origin';
-      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Briivu Authorization</title></head><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f8fafc;color:#0f172a;"><div style="text-align:center;padding:24px;max-width:420px;"><h2 style="margin:0 0 8px;font-size:18px;">${escapeHtml(
+      const badgeBg = isSuccess ? '#ecfdf5' : '#fef2f2';
+      const badgeFg = isSuccess ? '#059669' : '#dc2626';
+      const badgeSymbol = isSuccess ? '&#10003;' : '!';
+      const subtitle = isSuccess
+        ? 'Returning you to Briivu...'
+        : String(payload.error || 'Please try connecting again.');
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Briivu Authorization</title></head><body style="font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px;background:#f8fafc;color:#0f172a;"><div style="text-align:center;padding:28px 24px;max-width:420px;width:100%;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;box-shadow:0 4px 20px rgba(15,23,42,0.06);"><div style="width:48px;height:48px;border-radius:9999px;background:${badgeBg};color:${badgeFg};display:inline-flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;margin-bottom:14px;">${badgeSymbol}</div><h2 style="margin:0 0 8px;font-size:18px;line-height:1.3;">${escapeHtml(
         message
-      )}</h2><p style="margin:0;font-size:13px;color:#475569;">${escapeHtml(
-        String(payload.error || 'You can close this window now.')
-      )}</p></div><script>(function(){try{if(window.opener){window.opener.postMessage(${safeJson},${safeTargetOrigin});}}catch(e){}setTimeout(function(){window.close();},900);})();</script></body></html>`;
+      )}</h2><p style="margin:0 0 18px;font-size:13px;line-height:1.5;color:#475569;">${escapeHtml(
+        subtitle
+      )}</p><a href="${escapeHtml(
+        returnUrl
+      )}" style="display:inline-block;padding:10px 18px;background:#0284c7;color:#ffffff;text-decoration:none;border-radius:10px;font-size:14px;font-weight:600;">Return to Briivu</a><p style="margin:12px 0 0;font-size:11px;color:#94a3b8;">If you opened this from the Briivu app, you can also tap the close (X) button.</p></div><script>(function(){var payload=${safeJson};var targetOrigin=${safeTargetOrigin};var returnUrl=${safeReturnUrlJson};var hasOpener=false;try{if(window.opener&&!window.opener.closed){hasOpener=true;window.opener.postMessage(payload,targetOrigin);}}catch(e){}try{if(typeof BroadcastChannel!=='undefined'){var bc=new BroadcastChannel('briivu_oauth_channel');bc.postMessage(payload);bc.close();}}catch(e){}if(hasOpener){setTimeout(function(){try{window.close();}catch(e){}},450);}setTimeout(function(){if(!window.closed){if(${isSuccess ? 'true' : 'false'}){window.location.replace(returnUrl);}}},1100);})();</script></body></html>`;
       return new Response(html, {
         status: 200,
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
-          'Set-Cookie': 'oauth_state_nonce=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None',
+          'Set-Cookie': 'oauth_state_nonce=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax',
         },
       });
     };
@@ -1830,10 +2473,12 @@ export async function handleIntegrationsRoutes(params: {
         }
         accessToken = tokenJson.access_token;
       } else if (provider === 'tiktok') {
-        const clientKey = String(env.TIKTOK_CLIENT_KEY || '').trim();
-        const clientSecret = String(env.TIKTOK_CLIENT_SECRET || '').trim();
-        if (!clientKey || !clientSecret) {
-          throw new Error('TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET must be configured on the Cloudflare Worker.');
+        const { clientKey, clientSecret, appId } = getTikTokCredentials(env);
+        const keyErr = validateTikTokClientKey(clientKey, appId);
+        if (keyErr || !clientSecret) {
+          throw new Error(
+            keyErr || 'TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET must be configured on the Cloudflare Worker.'
+          );
         }
         const form = new URLSearchParams({
           client_key: clientKey,
@@ -2043,32 +2688,20 @@ export async function handleIntegrationsRoutes(params: {
       .prepare(`SELECT * FROM social_posts WHERE user_email = ? ORDER BY created_at DESC LIMIT 100`)
       .bind(userEmail)
       .all();
+    const invRows: any = await db
+      .prepare(`SELECT * FROM efris_invoices WHERE user_email = ? ORDER BY created_at DESC LIMIT 50`)
+      .bind(userEmail)
+      .all()
+      .catch(() => ({ results: [] }));
 
-    let efrisConfig: Partial<EfrisAccountConfig> | null = null;
+    let efrisConfig: EfrisAccountConfig | null = null;
     const socialConnections: SocialAccountConnection[] = [];
 
     for (const row of connRows?.results || []) {
       const cfg = safeJsonParse<Record<string, any>>(row.config_json, {});
       const sec = safeJsonParse<Record<string, any>>(row.secret_json, {});
       if (row.provider === 'efris') {
-        efrisConfig = {
-          connected: row.status === 'connected',
-          tin: cfg.tin || '',
-          deviceNo: cfg.deviceNo || '',
-          legalName: cfg.legalName || row.display_name || '',
-          branchName: cfg.branchName || 'Main Branch',
-          environment: (cfg.environment as EfrisEnvironment) || 'sandbox',
-          integrationMode:
-            cfg.integrationMode === 'efris_middleware' ? 'efris_middleware' : 'system_to_system',
-          endpointUrl: cfg.endpointUrl || DEFAULT_EFRIS_SANDBOX_URL,
-          autoSyncProducts: cfg.autoSyncProducts ?? true,
-          autoFiscalizeReceipts: cfg.autoFiscalizeReceipts ?? true,
-          hasApiSecret: Boolean(sec.apiKey || sec.privateKey),
-          secretHint: maskSecret(sec.apiKey || sec.privateKey),
-          lastTestedAt: cfg.lastTestedAt,
-          lastSyncAt: row.last_synced_at || undefined,
-          statusMessage: cfg.statusMessage,
-        };
+        efrisConfig = sanitizeEfrisConfig(row, cfg, sec);
       } else if (VALID_SOCIAL_PLATFORMS.has(row.provider as SocialPlatformId)) {
         socialConnections.push({
           platform: row.provider as SocialPlatformId,
@@ -2085,8 +2718,6 @@ export async function handleIntegrationsRoutes(params: {
           lastAnalyticsSyncAt: row.last_synced_at || undefined,
           analytics: safeJsonParse<SocialAccountAnalytics | undefined>(row.analytics_json, undefined),
         });
-      } else if (row.category === 'google') {
-        // Collected separately below
       }
     }
 
@@ -2095,22 +2726,34 @@ export async function handleIntegrationsRoutes(params: {
       .map(mapGoogleRowToConnection)
       .filter(Boolean) as GoogleIntegrationConnection[];
 
-    const efrisMappings: EfrisProductMapping[] = (mapRows?.results || []).map((r: any) => ({
-      productId: r.product_id,
-      productName: r.product_name,
-      sku: r.sku || r.product_id,
-      commodityCode: r.commodity_code || '50202300',
-      commodityName: r.commodity_name || 'General Retail & Consumer Goods',
-      measureUnitCode: r.measure_unit_code || '101',
-      measureUnitLabel: r.measure_unit_label || 'Piece (pcs)',
-      taxCategory: r.tax_category,
-      sellingPrice: Number(r.selling_price || 0),
-      taxRate: Number(r.tax_rate ?? 18),
-      uraGoodsCode: r.ura_goods_code || undefined,
-      syncStatus: r.sync_status,
-      lastSyncedAt: r.last_synced_at || undefined,
-      lastError: r.last_error || undefined,
-    }));
+    const prodMetaMap =
+      (await readEfrisCache<
+        Record<
+          string,
+          {
+            havePieceUnit?: '101' | '102';
+            pieceMeasureUnit?: string;
+            pieceUnitPrice?: number;
+            packageScaledValue?: number;
+            pieceScaledValue?: number;
+            haveCustomsUnit?: '101' | '102';
+            customsUnitList?: EfrisCustomsUnitItem[];
+          }
+        >
+      >(db, `efris_prod_meta:${userEmail}`)) || {};
+
+    const efrisMappings: EfrisProductMapping[] = (mapRows?.results || []).map((row: any) => {
+      const base = mapProductMappingRow(row);
+      const extra = prodMetaMap[base.productId];
+      return extra ? { ...base, ...extra } : base;
+    });
+    const efrisInvoices: EfrisInvoiceRecord[] = (invRows?.results || []).map(mapInvoiceRow);
+
+    const dictEnv = efrisConfig?.environment || 'sandbox';
+    const efrisDictionaries = await readEfrisCache<EfrisDictionaryData>(
+      db,
+      `efris_dict:${userEmail}:${dictEnv}`
+    );
 
     const socialPosts: SocialScheduledPost[] = (postRows?.results || []).map((p: any) => ({
       id: p.id,
@@ -2129,7 +2772,17 @@ export async function handleIntegrationsRoutes(params: {
 
     const configuredProviders = buildConfiguredProvidersSummary(env, url);
     return jsonResponse(
-      { ok: true, efrisConfig, efrisMappings, socialConnections, googleConnections, socialPosts, configuredProviders },
+      {
+        ok: true,
+        efrisConfig,
+        efrisMappings,
+        efrisInvoices,
+        efrisDictionaries,
+        socialConnections,
+        googleConnections,
+        socialPosts,
+        configuredProviders,
+      },
       200,
       corsHeaders
     );
@@ -2140,14 +2793,10 @@ export async function handleIntegrationsRoutes(params: {
     const body: any = await request.json().catch(() => ({}));
     const tin = String(body.tin || '').replace(/\s+/g, '').trim();
     const deviceNo = String(body.deviceNo || '').trim();
-    const legalName = String(body.legalName || '').trim();
-    const branchName = String(body.branchName || 'Main Branch').trim() || 'Main Branch';
     const environment: EfrisEnvironment = body.environment === 'production' ? 'production' : 'sandbox';
     const integrationMode =
       body.integrationMode === 'efris_middleware' ? 'efris_middleware' : 'system_to_system';
-    const endpointUrl =
-      String(body.endpointUrl || '').trim() ||
-      (environment === 'production' ? DEFAULT_EFRIS_PRODUCTION_URL : DEFAULT_EFRIS_SANDBOX_URL);
+    const endpointUrl = String(body.endpointUrl || '').trim() || resolveDefaultEfrisUrl(environment);
 
     if (!/^\d{10}$/.test(tin)) {
       return jsonResponse({ ok: false, error: 'Uganda TIN must be exactly 10 digits.' }, 400, corsHeaders);
@@ -2156,38 +2805,136 @@ export async function handleIntegrationsRoutes(params: {
       return jsonResponse({ ok: false, error: 'URA EFRIS Device / System No. is required.' }, 400, corsHeaders);
     }
     const urlCheck = validateSafeExternalHttpsUrl(endpointUrl);
-    if (!urlCheck.valid) {
-      return jsonResponse({ ok: false, error: urlCheck.error }, 400, corsHeaders);
+    if (!urlCheck.valid || !urlCheck.normalized) {
+      return jsonResponse({ ok: false, error: urlCheck.error || 'Invalid EFRIS endpoint URL.' }, 400, corsHeaders);
     }
 
     const existing: any = await db
-      .prepare(`SELECT secret_json FROM integrations_connections WHERE user_email = ? AND provider = 'efris' LIMIT 1`)
+      .prepare(`SELECT config_json, secret_json, last_synced_at FROM integrations_connections WHERE user_email = ? AND provider = 'efris' LIMIT 1`)
       .bind(userEmail)
       .first();
+    const prevCfg = safeJsonParse<Record<string, any>>(existing?.config_json, {});
     const prevSecret = safeJsonParse<Record<string, any>>(existing?.secret_json, {});
+
+    const incomingPem = String(body.rsaPrivateKeyPem ?? body.privateKey ?? '').trim();
+    const rsaPrivateKeyPem = incomingPem || prevSecret.rsaPrivateKeyPem || prevSecret.privateKey || '';
+
+    if (integrationMode === 'system_to_system') {
+      if (!rsaPrivateKeyPem) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'Direct URA System-to-System Online mode requires a 2048-bit RSA Private Key (PEM).',
+          },
+          400,
+          corsHeaders
+        );
+      }
+      const keyCheck = validateRsaPrivateKeyPem(rsaPrivateKeyPem);
+      if (!keyCheck.valid) {
+        return jsonResponse({ ok: false, error: keyCheck.error || 'Invalid RSA private key PEM.' }, 400, corsHeaders);
+      }
+    }
+
+    const incomingApiKey = String(body.apiSecret ?? body.apiKey ?? '').trim();
     const newSecret = {
-      apiKey:
-        body.apiSecret !== undefined && String(body.apiSecret).trim()
-          ? String(body.apiSecret).trim()
-          : prevSecret.apiKey || '',
-      privateKey:
-        body.privateKey !== undefined && String(body.privateKey).trim()
-          ? String(body.privateKey).trim()
-          : prevSecret.privateKey || '',
+      apiKey: incomingApiKey || prevSecret.apiKey || '',
+      rsaPrivateKeyPem,
     };
 
     const nowIso = new Date().toISOString();
-    const cfg = {
+    let cfg: Record<string, any> = {
+      ...prevCfg,
       tin,
       deviceNo,
-      legalName,
-      branchName,
+      ninBrn: String(body.ninBrn ?? prevCfg.ninBrn ?? '').trim(),
+      taxpayerId: String(body.taxpayerId ?? prevCfg.taxpayerId ?? '1').trim() || '1',
+      legalName: String(body.legalName ?? prevCfg.legalName ?? '').trim(),
+      businessName: String(body.businessName ?? body.legalName ?? prevCfg.businessName ?? '').trim(),
+      branchId: String(body.branchId ?? prevCfg.branchId ?? '').trim(),
+      branchName: String(body.branchName ?? prevCfg.branchName ?? 'Main Branch').trim() || 'Main Branch',
+      branchCode: String(body.branchCode ?? prevCfg.branchCode ?? '').trim(),
+      emailAddress: String(body.emailAddress ?? prevCfg.emailAddress ?? '').trim(),
+      mobilePhone: String(body.mobilePhone ?? prevCfg.mobilePhone ?? '').trim(),
+      linePhone: String(body.linePhone ?? prevCfg.linePhone ?? '').trim(),
+      address: String(body.address ?? prevCfg.address ?? '').trim(),
+      placeOfBusiness: String(body.placeOfBusiness ?? prevCfg.placeOfBusiness ?? '').trim(),
+      vatRegistered: body.vatRegistered !== undefined ? Boolean(body.vatRegistered) : (prevCfg.vatRegistered ?? true),
+      operatorName: String(body.operatorName ?? prevCfg.operatorName ?? 'Admin').trim() || 'Admin',
+      longitude: String(body.longitude ?? prevCfg.longitude ?? '32.5825').trim() || '32.5825',
+      latitude: String(body.latitude ?? prevCfg.latitude ?? '0.3476').trim() || '0.3476',
       environment,
       integrationMode,
       endpointUrl: urlCheck.normalized,
-      autoSyncProducts: Boolean(body.autoSyncProducts ?? true),
-      autoFiscalizeReceipts: Boolean(body.autoFiscalizeReceipts ?? true),
+      autoSyncProducts: Boolean(body.autoSyncProducts ?? prevCfg.autoSyncProducts ?? true),
+      autoFiscalizeReceipts: Boolean(body.autoFiscalizeReceipts ?? prevCfg.autoFiscalizeReceipts ?? true),
     };
+
+    const clientConfig = buildConnectionConfigFromD1(cfg, newSecret);
+    const warnings: string[] = [];
+    let verified = false;
+    let dictionaries: EfrisDictionaryData | null = null;
+
+    if (body.skipVerify !== true) {
+      try {
+        const t101 = await callEfrisInterface<{ currentTime?: string }>(clientConfig, 'T101', null, {
+          db,
+          userEmail,
+          validateUrl: assertSafeEfrisUrl,
+        });
+        if (!t101.ok) {
+          warnings.push(`T101 check: [${t101.returnCode}] ${t101.returnMessage}`);
+        } else {
+          verified = true;
+          const serverTime = t101.data?.currentTime || '';
+          cfg.statusMessage = serverTime
+            ? `Connected to URA EFRIS (server time ${serverTime})`
+            : 'Connected to URA EFRIS.';
+          cfg.lastTestedAt = nowIso;
+
+          // Fetch T104 symmetric key (Online mode) and T103 profile metadata
+          try {
+            const t103 = await callEfrisInterface<any>(clientConfig, 'T103', null, {
+              db,
+              userEmail,
+              validateUrl: assertSafeEfrisUrl,
+            });
+            if (t103.ok && t103.data) {
+              cfg = hydrateConfigFromT103(cfg, t103.data);
+            } else {
+              warnings.push(`T103 sign-in: [${t103.returnCode}] ${t103.returnMessage}`);
+            }
+          } catch (t103Err: any) {
+            warnings.push(`T103/T104: ${t103Err?.message || 'Could not fetch taxpayer profile'}`);
+          }
+
+          if (body.syncDictionaries !== false && verified) {
+            try {
+              const syncRes = await syncUserDictionariesFromUra(
+                db,
+                userEmail,
+                cfg,
+                buildConnectionConfigFromD1(cfg, newSecret)
+              );
+              dictionaries = syncRes.dictionaries;
+              if (syncRes.warnings.length > 0) warnings.push(...syncRes.warnings);
+            } catch (dictErr: any) {
+              warnings.push(`Dictionaries: ${dictErr?.message || 'Skipped'}`);
+            }
+          }
+        }
+      } catch (err: any) {
+        warnings.push(`Verification: ${err?.message || 'Could not reach URA endpoint'}`);
+      }
+    }
+
+    if (!cfg.statusMessage) {
+      cfg.statusMessage = verified
+        ? 'Verified with URA EFRIS.'
+        : warnings.length > 0
+        ? `Saved locally. ${warnings[0]}`
+        : 'Credentials saved.';
+    }
 
     await db
       .prepare(
@@ -2206,7 +2953,7 @@ export async function handleIntegrationsRoutes(params: {
       .bind(
         `int_${userEmail}_efris`,
         userEmail,
-        legalName || `TIN ${tin}`,
+        cfg.legalName || `TIN ${tin}`,
         tin,
         deviceNo,
         JSON.stringify(cfg),
@@ -2215,16 +2962,24 @@ export async function handleIntegrationsRoutes(params: {
       )
       .run();
 
+    const safeConfig = sanitizeEfrisConfig(
+      { status: 'connected', display_name: cfg.legalName, updated_at: nowIso, last_synced_at: existing?.last_synced_at },
+      cfg,
+      newSecret
+    );
+
     return jsonResponse(
       {
         ok: true,
-        config: {
-          connected: true,
-          ...cfg,
-          hasApiSecret: Boolean(newSecret.apiKey || newSecret.privateKey),
-          secretHint: maskSecret(newSecret.apiKey || newSecret.privateKey),
-          updatedAt: nowIso,
-        },
+        verified,
+        warnings,
+        config: safeConfig,
+        dictionaries,
+        message: verified
+          ? 'Connected and verified with URA EFRIS.'
+          : warnings.length > 0
+          ? `Credentials saved. ${warnings.join(' · ')}`
+          : 'Credentials saved.',
       },
       200,
       corsHeaders
@@ -2233,36 +2988,76 @@ export async function handleIntegrationsRoutes(params: {
 
   // 4. POST /api/integrations/efris/test
   if (url.pathname === '/api/integrations/efris/test' && request.method === 'POST') {
-    const conn: any = await db
-      .prepare(`SELECT * FROM integrations_connections WHERE user_email = ? AND provider = 'efris' LIMIT 1`)
-      .bind(userEmail)
-      .first();
-    if (!conn) {
+    const loaded = await loadUserEfrisConnection(db, userEmail);
+    if (!loaded) {
       return jsonResponse({ ok: false, error: 'Save your URA EFRIS account details first.' }, 404, corsHeaders);
     }
-    const cfg = safeJsonParse<Record<string, any>>(conn.config_json, {});
-    const sec = safeJsonParse<Record<string, any>>(conn.secret_json, {});
-    const res = await callEfrisEndpoint({
-      endpointUrl: cfg.endpointUrl || DEFAULT_EFRIS_SANDBOX_URL,
-      interfaceCode: 'T101',
-      tin: cfg.tin || '',
-      deviceNo: cfg.deviceNo || '',
-      apiKey: sec.apiKey,
-      contentObj: {},
-    });
+
     const nowIso = new Date().toISOString();
-    const statusMessage = res.ok
-      ? `URA EFRIS responded (${res.returnMessage || 'OK'}).`
-      : res.error || 'Could not reach URA EFRIS.';
-    const nextCfg = { ...cfg, lastTestedAt: nowIso, statusMessage };
+    let t101Res;
+    try {
+      t101Res = await callEfrisInterface<{ currentTime?: string }>(loaded.clientConfig, 'T101', null, {
+        db,
+        userEmail,
+        validateUrl: assertSafeEfrisUrl,
+      });
+    } catch (err: any) {
+      return jsonResponse({ ok: false, message: err?.message || 'Could not reach URA EFRIS.' }, 502, corsHeaders);
+    }
+
+    let nextCfg: Record<string, any> = { ...loaded.cfg, lastTestedAt: nowIso };
+    let hydrated = false;
+    let keyRefreshed = false;
+    let extraNote = '';
+
+    if (t101Res.ok) {
+      try {
+        const t103Res = await callEfrisInterface<any>(loaded.clientConfig, 'T103', null, {
+          db,
+          userEmail,
+          validateUrl: assertSafeEfrisUrl,
+          forceKeyRefresh: true,
+        });
+        keyRefreshed = Boolean(t103Res.keyRefreshed);
+        if (t103Res.ok && t103Res.data) {
+          nextCfg = hydrateConfigFromT103(nextCfg, t103Res.data);
+          hydrated = true;
+        } else {
+          extraNote = ` (T103: [${t103Res.returnCode}] ${t103Res.returnMessage})`;
+        }
+      } catch (t103Err: any) {
+        extraNote = ` (T104/T103: ${t103Err?.message || 'Key exchange failed'})`;
+      }
+    }
+
+    const serverTime = t101Res.data?.currentTime;
+    const statusMessage = t101Res.ok
+      ? `URA EFRIS online${serverTime ? ` · Server time: ${serverTime}` : ''}${hydrated ? ' · Taxpayer profile synced' : ''}${extraNote}`
+      : `[${t101Res.returnCode}] ${t101Res.returnMessage}`;
+
+    nextCfg.statusMessage = statusMessage;
     await db
       .prepare(`UPDATE integrations_connections SET config_json = ?, updated_at = ? WHERE user_email = ? AND provider = 'efris'`)
       .bind(JSON.stringify(nextCfg), nowIso, userEmail)
       .run();
 
+    const safeConfig = sanitizeEfrisConfig(
+      { ...loaded.row, updated_at: nowIso },
+      nextCfg,
+      loaded.sec
+    );
+
     return jsonResponse(
-      { ok: res.ok, returnCode: res.returnCode, message: statusMessage },
-      res.ok ? 200 : 502,
+      {
+        ok: t101Res.ok,
+        returnCode: t101Res.returnCode,
+        serverTime,
+        keyRefreshed,
+        hydrated,
+        config: safeConfig,
+        message: statusMessage,
+      },
+      t101Res.ok ? 200 : 502,
       corsHeaders
     );
   }
@@ -2275,58 +3070,155 @@ export async function handleIntegrationsRoutes(params: {
       return jsonResponse({ ok: false, error: 'No products selected for URA EFRIS sync.' }, 400, corsHeaders);
     }
 
-    const conn: any = await db
-      .prepare(`SELECT * FROM integrations_connections WHERE user_email = ? AND provider = 'efris' LIMIT 1`)
-      .bind(userEmail)
-      .first();
-    if (!conn || conn.status !== 'connected') {
+    const loaded = await loadUserEfrisConnection(db, userEmail);
+    if (!loaded || loaded.row.status !== 'connected') {
       return jsonResponse({ ok: false, error: 'Connect your URA EFRIS account first.' }, 400, corsHeaders);
     }
 
-    const cfg = safeJsonParse<Record<string, any>>(conn.config_json, {});
-    const sec = safeJsonParse<Record<string, any>>(conn.secret_json, {});
-    const t130Items = mappings.map((m) => {
-      const rateInfo = mapEfrisTaxRateCode(m.taxCategory || 'STANDARD');
-      return {
-        operationType: m.uraGoodsCode ? '102' : '101',
-        goodsName: String(m.productName || '').slice(0, 200),
-        goodsCode: String(m.sku || m.productId || '').slice(0, 50),
-        measureUnit: String(m.measureUnitCode || '101'),
-        unitPrice: String(Number(m.sellingPrice || 0)),
-        currency: '101',
-        commodityCategoryId: String(m.commodityCode || '50202300'),
-        haveExciseTax: '102',
-        stockPrewarning: '5',
-        havePieceUnit: '102',
-        goodsTypeCode: '101',
-        taxRateCode: rateInfo.rateCode,
-        taxRate: rateInfo.taxRate,
-      };
-    });
+    const catCacheKey = `efris_cats:${userEmail}:${loaded.clientConfig.environment}`;
+    const dictCacheKey = `efris_dict:${userEmail}:${loaded.clientConfig.environment}`;
+    const prodMetaKey = `efris_prod_meta:${userEmail}`;
+    const cachedCategories = (await readEfrisCache<EfrisCommodityCategory[]>(db, catCacheKey)) || [];
+    const cachedDict = await readEfrisCache<EfrisDictionaryData>(db, dictCacheKey);
+    const liveCustomsCodes = new Set<string>(
+      [...(cachedDict?.customsPackUnits || []), ...(cachedDict?.customsPieceUnits || [])]
+        .map((u) => String(u.code || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    const catByCode = new Map(cachedCategories.map((c) => [c.code, c]));
 
-    const efrisRes = await callEfrisEndpoint({
-      endpointUrl: cfg.endpointUrl || DEFAULT_EFRIS_SANDBOX_URL,
-      interfaceCode: 'T130',
-      tin: cfg.tin || '',
-      deviceNo: cfg.deviceNo || '',
-      apiKey: sec.apiKey,
-      contentObj: t130Items,
-    });
+    // Validate 8-digit UNSPSC commodity code, leaf node, and v23.7+ customsUnitList rules
+    for (const m of mappings) {
+      const code = String(m.commodityCode || '').trim();
+      if (!/^\d{8}$/.test(code)) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: `Product "${m.productName}" needs a valid 8-digit URA commodity category code (got "${code || 'empty'}").`,
+          },
+          400,
+          corsHeaders
+        );
+      }
+      const cat = catByCode.get(code);
+      if (cat && !cat.isLeafNode) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: `Category ${cat.code} (${cat.name}) is a parent node. Choose a leaf commodity category code (URA error 619).`,
+          },
+          400,
+          corsHeaders
+        );
+      }
+      if (cat && cat.enabled === false) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: `Category ${cat.code} (${cat.name}) is disabled by URA (URA error 618).`,
+          },
+          400,
+          corsHeaders
+        );
+      }
+      const isService = Boolean(m.isService ?? cat?.isService);
+      if (!isService && m.haveCustomsUnit === '101') {
+        const customsErr = validateT130CustomsUnits(
+          m.haveCustomsUnit,
+          m.customsUnitList,
+          liveCustomsCodes
+        );
+        if (customsErr) {
+          return jsonResponse(
+            { ok: false, error: `${m.productName}: ${customsErr}` },
+            400,
+            corsHeaders
+          );
+        }
+      }
+    }
+
+    const t130Payload = buildT130GoodsPayload(
+      mappings.map((m) => {
+        const cat = catByCode.get(String(m.commodityCode || '').trim());
+        const isService = Boolean(m.isService ?? cat?.isService);
+        const haveExciseTax =
+          (m.haveExciseTax === '101' || cat?.excisable) && m.exciseDutyCode ? '101' : '102';
+        const havePieceUnit: '101' | '102' = m.havePieceUnit === '101' ? '101' : '102';
+        const haveCustomsUnit: '101' | '102' =
+          !isService && m.haveCustomsUnit === '101' && Array.isArray(m.customsUnitList) && m.customsUnitList.length > 0
+            ? '101'
+            : '102';
+        return {
+          operationType: m.uraGoodsCode || m.uraGoodsId ? '102' : '101',
+          goodsName: String(m.productName || ''),
+          goodsCode: String(m.uraGoodsCode || m.sku || m.productId || ''),
+          measureUnit: String(m.measureUnitCode || '101'),
+          unitPrice: Number(m.sellingPrice || 0),
+          currencyCode: '101',
+          commodityCategoryId: String(m.commodityCode || '50202300'),
+          haveExciseTax,
+          exciseDutyCode: haveExciseTax === '101' ? m.exciseDutyCode : undefined,
+          description: String(m.productName || ''),
+          stockPrewarning: isService ? 0 : 5,
+          isService,
+          havePieceUnit,
+          pieceMeasureUnit: havePieceUnit === '101' ? m.pieceMeasureUnit : undefined,
+          pieceUnitPrice: havePieceUnit === '101' ? m.pieceUnitPrice : undefined,
+          packageScaledValue: havePieceUnit === '101' ? m.packageScaledValue : undefined,
+          pieceScaledValue: havePieceUnit === '101' ? m.pieceScaledValue : undefined,
+          haveCustomsUnit,
+          customsUnitList: haveCustomsUnit === '101' ? m.customsUnitList : undefined,
+        };
+      })
+    );
+
+    let efrisRes;
+    try {
+      efrisRes = await callEfrisInterface<any[]>(loaded.clientConfig, 'T130', t130Payload, {
+        db,
+        userEmail,
+        validateUrl: assertSafeEfrisUrl,
+      });
+    } catch (err: any) {
+      return jsonResponse({ ok: false, error: err?.message || 'URA EFRIS T130 request failed.' }, 502, corsHeaders);
+    }
+
+    // Per URA v24.0.1 T130 spec: empty/null response means all items succeeded; array items indicate failures
+    const failuresByCode = new Map<string, string>();
+    if (Array.isArray(efrisRes.data)) {
+      for (const item of efrisRes.data) {
+        if (item?.goodsCode && item?.returnCode && item.returnCode !== '00') {
+          failuresByCode.set(
+            String(item.goodsCode),
+            `[${item.returnCode}] ${item.returnMessage || 'Rejected by URA'}`
+          );
+        }
+      }
+    }
 
     const nowIso = new Date().toISOString();
-    const updatedMappings: EfrisProductMapping[] = mappings.map((m) => ({
-      ...m,
-      syncStatus: efrisRes.ok ? 'synced' : 'error',
-      lastSyncedAt: efrisRes.ok ? nowIso : m.lastSyncedAt,
-      lastError: efrisRes.ok ? undefined : efrisRes.error || 'EFRIS sync rejected',
-    }));
+    let successCount = 0;
+    const updatedMappings: EfrisProductMapping[] = mappings.map((m) => {
+      const gCode = String(m.uraGoodsCode || m.sku || m.productId || '');
+      const itemErr = failuresByCode.get(gCode);
+      const isOk = efrisRes.ok && !itemErr;
+      if (isOk) successCount += 1;
+      return {
+        ...m,
+        uraGoodsCode: isOk ? gCode : m.uraGoodsCode,
+        syncStatus: isOk ? 'synced' : 'error',
+        lastSyncedAt: isOk ? nowIso : m.lastSyncedAt,
+        lastError: isOk ? undefined : itemErr || `[${efrisRes.returnCode}] ${efrisRes.returnMessage}`,
+      };
+    });
 
     const stmts = updatedMappings.map((m) =>
       db
         .prepare(
           `INSERT INTO efris_product_mappings
-            (id, user_email, product_id, product_name, sku, commodity_code, commodity_name, measure_unit_code, measure_unit_label, tax_category, selling_price, tax_rate, ura_goods_code, sync_status, last_synced_at, last_error, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, user_email, product_id, product_name, sku, commodity_code, commodity_name, measure_unit_code, measure_unit_label, tax_category, is_service, have_excise_tax, excise_duty_code, excise_duty_name, stock_qty, selling_price, tax_rate, ura_goods_code, ura_goods_id, sync_status, last_synced_at, last_error, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(user_email, product_id) DO UPDATE SET
              product_name = excluded.product_name,
              sku = excluded.sku,
@@ -2335,8 +3227,15 @@ export async function handleIntegrationsRoutes(params: {
              measure_unit_code = excluded.measure_unit_code,
              measure_unit_label = excluded.measure_unit_label,
              tax_category = excluded.tax_category,
+             is_service = excluded.is_service,
+             have_excise_tax = excluded.have_excise_tax,
+             excise_duty_code = excluded.excise_duty_code,
+             excise_duty_name = excluded.excise_duty_name,
+             stock_qty = COALESCE(excluded.stock_qty, efris_product_mappings.stock_qty),
              selling_price = excluded.selling_price,
              tax_rate = excluded.tax_rate,
+             ura_goods_code = COALESCE(excluded.ura_goods_code, efris_product_mappings.ura_goods_code),
+             ura_goods_id = COALESCE(excluded.ura_goods_id, efris_product_mappings.ura_goods_id),
              sync_status = excluded.sync_status,
              last_synced_at = excluded.last_synced_at,
              last_error = excluded.last_error,
@@ -2353,9 +3252,15 @@ export async function handleIntegrationsRoutes(params: {
           m.measureUnitCode,
           m.measureUnitLabel || '',
           m.taxCategory,
+          m.isService ? 1 : 0,
+          m.haveExciseTax === '101' ? '101' : '102',
+          m.exciseDutyCode || null,
+          m.exciseDutyName || null,
+          m.stockQty === undefined ? null : Number(m.stockQty),
           Number(m.sellingPrice || 0),
           Number(m.taxRate ?? 18),
           m.uraGoodsCode || null,
+          m.uraGoodsId || null,
           m.syncStatus,
           m.lastSyncedAt || null,
           m.lastError || null,
@@ -2364,22 +3269,42 @@ export async function handleIntegrationsRoutes(params: {
     );
     await executeD1Batch(db, stmts, 25);
 
-    if (efrisRes.ok) {
+    // Persist optional customs/piece unit metadata in efris_cache (avoids breaking unmigrated tables)
+    const existingMeta = (await readEfrisCache<Record<string, any>>(db, prodMetaKey)) || {};
+    for (const m of updatedMappings) {
+      existingMeta[m.productId] = {
+        havePieceUnit: m.havePieceUnit || '102',
+        pieceMeasureUnit: m.pieceMeasureUnit || undefined,
+        pieceUnitPrice: m.pieceUnitPrice,
+        packageScaledValue: m.packageScaledValue,
+        pieceScaledValue: m.pieceScaledValue,
+        haveCustomsUnit: m.haveCustomsUnit || '102',
+        customsUnitList: Array.isArray(m.customsUnitList) ? m.customsUnitList : undefined,
+      };
+    }
+    await writeEfrisCache(db, prodMetaKey, userEmail, 'product_customs_meta', existingMeta).catch(() => {});
+
+    if (successCount > 0) {
       await db
         .prepare(`UPDATE integrations_connections SET last_synced_at = ?, updated_at = ? WHERE user_email = ? AND provider = 'efris'`)
         .bind(nowIso, nowIso, userEmail)
         .run();
     }
 
+    const allOk = successCount === updatedMappings.length;
     return jsonResponse(
       {
-        ok: efrisRes.ok,
+        ok: allOk,
         mappings: updatedMappings,
-        message: efrisRes.ok
-          ? `Synced ${updatedMappings.length} product(s) to URA EFRIS.`
-          : efrisRes.error || 'URA EFRIS sync failed.',
+        successCount,
+        failureCount: updatedMappings.length - successCount,
+        message: allOk
+          ? `Synced ${successCount} product(s) to URA EFRIS (T130).`
+          : `Synced ${successCount}/${updatedMappings.length} product(s). ${
+              failuresByCode.size > 0 ? Array.from(failuresByCode.values())[0] : efrisRes.returnMessage
+            }`,
       },
-      efrisRes.ok ? 200 : 502,
+      allOk ? 200 : successCount > 0 ? 207 : 502,
       corsHeaders
     );
   }
@@ -2390,7 +3315,1096 @@ export async function handleIntegrationsRoutes(params: {
       .prepare(`DELETE FROM integrations_connections WHERE user_email = ? AND provider = 'efris'`)
       .bind(userEmail)
       .run();
+    await db
+      .prepare(`DELETE FROM efris_cache WHERE user_email = ? AND cache_type = 'aes_key'`)
+      .bind(userEmail)
+      .run()
+      .catch(() => {});
     return jsonResponse({ ok: true }, 200, corsHeaders);
+  }
+
+  // 6b. POST /api/integrations/efris/sync-dictionaries
+  if (url.pathname === '/api/integrations/efris/sync-dictionaries' && request.method === 'POST') {
+    const loaded = await loadUserEfrisConnection(db, userEmail);
+    if (!loaded) {
+      return jsonResponse({ ok: false, error: 'Connect your URA EFRIS account first.' }, 400, corsHeaders);
+    }
+    try {
+      const res = await syncUserDictionariesFromUra(db, userEmail, loaded.cfg, loaded.clientConfig);
+      return jsonResponse(
+        {
+          ok: true,
+          dictionaries: res.dictionaries,
+          categoriesSample: res.categories.slice(0, 50),
+          warnings: res.warnings,
+          message: `Synced ${res.dictionaries.units.length} units, ${res.categories.length} commodity categories, ${res.dictionaries.exciseDuties.length} excise codes, and ${res.dictionaries.branches.length} branches.`,
+        },
+        200,
+        corsHeaders
+      );
+    } catch (err: any) {
+      return jsonResponse(
+        { ok: false, error: err?.message || 'Failed to sync URA dictionaries.' },
+        502,
+        corsHeaders
+      );
+    }
+  }
+
+  // 6c. GET /api/integrations/efris/categories
+  if (url.pathname === '/api/integrations/efris/categories' && request.method === 'GET') {
+    const loaded = await loadUserEfrisConnection(db, userEmail);
+    const envName = loaded?.clientConfig.environment || 'sandbox';
+    const query = String(url.searchParams.get('q') || '').trim().toLowerCase();
+    const leafOnly = url.searchParams.get('leafOnly') !== '0';
+    const limit = Math.min(200, Math.max(10, Number(url.searchParams.get('limit') || 60)));
+
+    const cached = (await readEfrisCache<EfrisCommodityCategory[]>(
+      db,
+      `efris_cats:${userEmail}:${envName}`
+    )) || [];
+
+    const filtered = cached.filter((c) => {
+      if (leafOnly && !c.isLeafNode) return false;
+      if (c.enabled === false) return false;
+      if (!query) return true;
+      return (
+        c.code.toLowerCase().includes(query) ||
+        c.name.toLowerCase().includes(query)
+      );
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        categories: filtered.slice(0, limit),
+        total: filtered.length,
+        cachedTotal: cached.length,
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  // 6d. POST /api/integrations/efris/lookup-tin (T119 + T137)
+  if (url.pathname === '/api/integrations/efris/lookup-tin' && request.method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const tin = String(body.tin || '').replace(/\s+/g, '').trim();
+    const ninBrn = String(body.ninBrn || '').trim();
+    const commodityCategoryCode = String(body.commodityCategoryCode || '').trim();
+
+    if (!tin && !ninBrn) {
+      return jsonResponse({ ok: false, error: 'Provide a TIN or NIN/BRN to verify.' }, 400, corsHeaders);
+    }
+
+    const loaded = await loadUserEfrisConnection(db, userEmail);
+    if (!loaded || loaded.row.status !== 'connected') {
+      return jsonResponse({ ok: false, error: 'Connect your URA EFRIS account first.' }, 400, corsHeaders);
+    }
+
+    try {
+      const t119 = await callEfrisInterface<any>(
+        loaded.clientConfig,
+        'T119',
+        { tin, ninBrn },
+        { db, userEmail, validateUrl: assertSafeEfrisUrl }
+      );
+      if (!t119.ok || !t119.data?.taxpayer) {
+        return jsonResponse(
+          { ok: false, error: `[${t119.returnCode}] ${t119.returnMessage || 'Taxpayer not found.'}` },
+          404,
+          corsHeaders
+        );
+      }
+
+      const tp = t119.data.taxpayer;
+      const result: EfrisTinLookupResult = {
+        tin: String(tp.tin || tin),
+        ninBrn: tp.ninBrn ? String(tp.ninBrn) : undefined,
+        legalName: String(tp.legalName || tp.businessName || ''),
+        businessName: tp.businessName ? String(tp.businessName) : undefined,
+        taxpayerType: tp.taxpayerType ? String(tp.taxpayerType) : undefined,
+        governmentTIN: tp.governmentTIN ? String(tp.governmentTIN) : undefined,
+        address: tp.address ? String(tp.address) : undefined,
+        contactEmail: tp.contactEmail ? String(tp.contactEmail) : undefined,
+        contactNumber: tp.contactNumber ? String(tp.contactNumber) : undefined,
+        taxpayerStatus: tp.taxpayerStatus ? String(tp.taxpayerStatus) : undefined,
+      };
+
+      // Also check T137 exempt / deemed taxpayer status
+      try {
+        const t137 = await callEfrisInterface<any>(
+          loaded.clientConfig,
+          'T137',
+          { tin: result.tin, commodityCategoryCode },
+          { db, userEmail, validateUrl: assertSafeEfrisUrl }
+        );
+        if (t137.ok && t137.data) {
+          result.exemption = {
+            taxpayerType: t137.data.taxpayerType ? String(t137.data.taxpayerType) : undefined,
+            exemptType: t137.data.exemptType ? String(t137.data.exemptType) : undefined,
+            deemedAndExemptProjectList: Array.isArray(t137.data.deemedAndExemptProjectList)
+              ? t137.data.deemedAndExemptProjectList.map((p: any) => ({
+                  projectId: String(p.projectId || ''),
+                  projectName: String(p.projectName || ''),
+                  deemedExemptCode: String(p.deemedExemptCode || ''),
+                  commodityCategoryCode: p.commodityCategoryCode ? String(p.commodityCategoryCode) : undefined,
+                  currency: p.currency ? String(p.currency) : undefined,
+                  currentAmount: p.currentAmount ? String(p.currentAmount) : undefined,
+                }))
+              : [],
+          };
+        }
+      } catch {
+        // Non-fatal; T119 succeeded
+      }
+
+      return jsonResponse({ ok: true, taxpayer: result }, 200, corsHeaders);
+    } catch (err: any) {
+      return jsonResponse({ ok: false, error: err?.message || 'TIN lookup failed.' }, 502, corsHeaders);
+    }
+  }
+
+  // 6e. POST /api/integrations/efris/inquire-goods (T127 + T128)
+  if (url.pathname === '/api/integrations/efris/inquire-goods' && request.method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const loaded = await loadUserEfrisConnection(db, userEmail);
+    if (!loaded || loaded.row.status !== 'connected') {
+      return jsonResponse({ ok: false, error: 'Connect your URA EFRIS account first.' }, 400, corsHeaders);
+    }
+
+    try {
+      const t127 = await callEfrisInterface<any>(
+        loaded.clientConfig,
+        'T127',
+        {
+          goodsCode: String(body.goodsCode || '').trim(),
+          goodsName: String(body.goodsName || '').trim(),
+          commodityCategoryName: String(body.commodityCategoryName || '').trim(),
+          combineKeywords: String(body.keywords || '').trim(),
+          pageNo: String(Math.max(1, Number(body.pageNo || 1))),
+          pageSize: String(Math.min(50, Math.max(1, Number(body.pageSize || 25)))),
+          branchId: loaded.clientConfig.branchId || '',
+          goodsTypeCode: '101',
+          queryType: '1',
+        },
+        { db, userEmail, validateUrl: assertSafeEfrisUrl }
+      );
+
+      if (!t127.ok) {
+        return jsonResponse(
+          { ok: false, error: `[${t127.returnCode}] ${t127.returnMessage || 'Goods inquiry failed.'}` },
+          502,
+          corsHeaders
+        );
+      }
+
+      const records = Array.isArray(t127.data?.records) ? t127.data.records : [];
+      const enriched = await Promise.all(
+        records.slice(0, 25).map(async (item: any) => {
+          let stock = item?.stock !== undefined ? Number(item.stock) : undefined;
+          if (item?.id && item?.serviceMark !== '101' && body.includeStock === true) {
+            try {
+              const t128 = await callEfrisInterface<any>(
+                loaded.clientConfig,
+                'T128',
+                { id: String(item.id), branchId: loaded.clientConfig.branchId || '' },
+                { db, userEmail, validateUrl: assertSafeEfrisUrl }
+              );
+              if (t128.ok && t128.data?.stock !== undefined) {
+                stock = Number(t128.data.stock);
+              }
+            } catch {
+              // Keep T127 stock value
+            }
+          }
+          return {
+            uraGoodsId: String(item.id || ''),
+            goodsCode: String(item.goodsCode || ''),
+            goodsName: String(item.goodsName || ''),
+            commodityCategoryCode: String(item.commodityCategoryCode || ''),
+            commodityCategoryName: String(item.commodityCategoryName || ''),
+            measureUnit: String(item.measureUnit || '101'),
+            unitPrice: Number(item.unitPrice || 0),
+            stock,
+            isService: item.serviceMark === '101',
+            haveExciseTax: item.haveExciseTax === '101' ? '101' : '102',
+            exciseDutyCode: item.exciseDutyCode ? String(item.exciseDutyCode) : undefined,
+            exciseDutyName: item.exciseDutyName ? String(item.exciseDutyName) : undefined,
+            taxCategory: mapDomainTaxCategory(
+              item.taxRate ? String(item.taxRate) : undefined,
+              item.isZeroRate === '101',
+              item.isExempt === '101'
+            ),
+            statusCode: String(item.statusCode || '101'),
+          };
+        })
+      );
+
+      return jsonResponse(
+        { ok: true, records: enriched, page: t127.data?.page || null },
+        200,
+        corsHeaders
+      );
+    } catch (err: any) {
+      return jsonResponse({ ok: false, error: err?.message || 'Goods inquiry failed.' }, 502, corsHeaders);
+    }
+  }
+
+  // 6f. POST /api/integrations/efris/stock-maintain (T131)
+  if (url.pathname === '/api/integrations/efris/stock-maintain' && request.method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const operationType: '101' | '102' = body.operationType === '102' ? '102' : '101';
+    const items: any[] = Array.isArray(body.items) ? body.items : [];
+    if (items.length === 0) {
+      return jsonResponse({ ok: false, error: 'Add at least one product for stock adjustment.' }, 400, corsHeaders);
+    }
+
+    const loaded = await loadUserEfrisConnection(db, userEmail);
+    if (!loaded || loaded.row.status !== 'connected') {
+      return jsonResponse({ ok: false, error: 'Connect your URA EFRIS account first.' }, 400, corsHeaders);
+    }
+
+    // Prevent URA error 682: service products cannot operate inventory
+    for (const it of items) {
+      const lookupKey = String(it.productId || it.goodsCode || it.sku || '').trim();
+      if (!lookupKey) continue;
+      const mapped: any = await db
+        .prepare(
+          `SELECT product_name, is_service FROM efris_product_mappings
+           WHERE user_email = ? AND (product_id = ? OR ura_goods_code = ? OR sku = ?) LIMIT 1`
+        )
+        .bind(userEmail, lookupKey, lookupKey, lookupKey)
+        .first()
+        .catch(() => null);
+      if (it.isService === true || Number(mapped?.is_service) === 1) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: `"${mapped?.product_name || lookupKey}" is classified as a service and cannot maintain inventory stock (URA error 682).`,
+          },
+          400,
+          corsHeaders
+        );
+      }
+    }
+
+    // Validate T131 rules from URA v24.0.1
+    const stockInType = body.stockInType as '101' | '102' | '103' | '104' | undefined;
+    const adjustType = String(body.adjustType || '').trim();
+    const remarks = String(body.remarks || '').trim();
+    if (operationType === '101') {
+      if (!stockInType || !['101', '102', '103', '104'].includes(stockInType)) {
+        return jsonResponse({ ok: false, error: 'Select a valid Stock-In type (101-104).' }, 400, corsHeaders);
+      }
+      if (stockInType === '103' && !String(body.productionBatchNo || '').trim()) {
+        return jsonResponse(
+          { ok: false, error: 'Production batch number is required for Manufacture/Assembling (103).' },
+          400,
+          corsHeaders
+        );
+      }
+      if (stockInType !== '103' && !String(body.supplierName || '').trim()) {
+        return jsonResponse({ ok: false, error: 'Supplier name is required for Stock-In.' }, 400, corsHeaders);
+      }
+    } else {
+      if (!adjustType) {
+        return jsonResponse({ ok: false, error: 'Select a Stock Reduction reason (adjustType).' }, 400, corsHeaders);
+      }
+      if (adjustType.includes('104') && !remarks) {
+        return jsonResponse(
+          { ok: false, error: 'Remarks are required when reduction reason is Others (104).' },
+          400,
+          corsHeaders
+        );
+      }
+    }
+
+    const payload = buildT131StockPayload({
+      operationType,
+      supplierTin: operationType === '101' && stockInType !== '103' ? String(body.supplierTin || '').trim() : '',
+      supplierName: operationType === '101' && stockInType !== '103' ? String(body.supplierName || '').trim() : '',
+      stockInType: operationType === '101' ? stockInType : undefined,
+      adjustType: operationType === '102' ? adjustType : undefined,
+      productionBatchNo: stockInType === '103' ? String(body.productionBatchNo || '').trim() : '',
+      productionDate: stockInType === '103' ? String(body.productionDate || formatEfrisEatDate()) : '',
+      branchId: loaded.clientConfig.branchId || '',
+      remarks,
+      stockInDate: String(body.stockInDate || formatEfrisEatDate()),
+      invoiceNo: String(body.invoiceNo || '').trim(),
+      items: items.map((it) => ({
+        commodityGoodsId: it.uraGoodsId ? String(it.uraGoodsId) : undefined,
+        goodsCode: String(it.goodsCode || it.sku || '').trim(),
+        measureUnit: String(it.measureUnitCode || it.measureUnit || '101'),
+        quantity: Math.abs(Number(it.quantity || 0)),
+        unitPrice: Math.max(0, Number(it.unitPrice || 0)),
+        remarks: String(it.remarks || remarks || '').trim(),
+      })),
+    });
+
+    try {
+      const t131 = await callEfrisInterface<any[]>(loaded.clientConfig, 'T131', payload, {
+        db,
+        userEmail,
+        validateUrl: assertSafeEfrisUrl,
+      });
+      const failedItems = Array.isArray(t131.data)
+        ? t131.data.filter((x: any) => x?.returnCode && x.returnCode !== '00')
+        : [];
+      const ok = t131.ok && failedItems.length === 0;
+
+      if (ok) {
+        const nowIso = new Date().toISOString();
+        for (const it of items) {
+          const delta = operationType === '101' ? Math.abs(Number(it.quantity || 0)) : -Math.abs(Number(it.quantity || 0));
+          const key = String(it.productId || it.goodsCode || '');
+          if (key) {
+            await db
+              .prepare(
+                `UPDATE efris_product_mappings
+                 SET stock_qty = MAX(0, COALESCE(stock_qty, 0) + ?), updated_at = ?
+                 WHERE user_email = ? AND (product_id = ? OR ura_goods_code = ? OR sku = ?)`
+              )
+              .bind(delta, nowIso, userEmail, key, key, key)
+              .run()
+              .catch(() => {});
+          }
+        }
+      }
+
+      return jsonResponse(
+        {
+          ok,
+          failedItems,
+          returnCode: t131.returnCode,
+          message: ok
+            ? `Stock ${operationType === '101' ? 'increased' : 'reduced'} on URA EFRIS (${items.length} item(s)).`
+            : failedItems.length > 0
+            ? `[${failedItems[0].returnCode}] ${failedItems[0].returnMessage || 'Stock update rejected.'}`
+            : `[${t131.returnCode}] ${t131.returnMessage}`,
+        },
+        ok ? 200 : 502,
+        corsHeaders
+      );
+    } catch (err: any) {
+      return jsonResponse({ ok: false, error: err?.message || 'Stock maintain request failed.' }, 502, corsHeaders);
+    }
+  }
+
+  // 6g. POST /api/integrations/efris/issue-invoice (T109)
+  if (url.pathname === '/api/integrations/efris/issue-invoice' && request.method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const rawItems: EfrisInvoiceItemInput[] = Array.isArray(body.items) ? body.items : [];
+    if (rawItems.length === 0) {
+      return jsonResponse({ ok: false, error: 'Invoice must contain at least one item.' }, 400, corsHeaders);
+    }
+
+    const loaded = await loadUserEfrisConnection(db, userEmail);
+    if (!loaded || loaded.row.status !== 'connected') {
+      return jsonResponse({ ok: false, error: 'Connect your URA EFRIS account first.' }, 400, corsHeaders);
+    }
+
+    const buyerType: '0' | '1' | '2' | '3' =
+      body.buyerType === '0' || body.buyerType === '2' || body.buyerType === '3'
+        ? body.buyerType
+        : '1';
+    if ((buyerType === '0' || buyerType === '3') && !String(body.buyerTin || '').trim()) {
+      return jsonResponse(
+        { ok: false, error: 'Buyer TIN is mandatory for B2B and B2G invoices (URA error 2246/3082).' },
+        400,
+        corsHeaders
+      );
+    }
+
+    const referenceNo =
+      String(body.referenceNo || '').trim().slice(0, 50) ||
+      `BRV-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+    // Idempotency check: prevent duplicate fiscalization of the same referenceNo
+    const existingInv: any = await db
+      .prepare(`SELECT * FROM efris_invoices WHERE user_email = ? AND reference_no = ? LIMIT 1`)
+      .bind(userEmail, referenceNo)
+      .first()
+      .catch(() => null);
+    if (existingInv && existingInv.status === 'fiscalized' && existingInv.invoice_no) {
+      return jsonResponse(
+        { ok: true, duplicate: true, invoice: mapInvoiceRow(existingInv), message: 'Invoice already fiscalized.' },
+        200,
+        corsHeaders
+      );
+    }
+
+    const currency = String(body.currency || 'UGX').trim().toUpperCase().slice(0, 10) || 'UGX';
+    const paymentMode = String(body.paymentMode || '102').trim() || '102';
+    const remarks = String(body.remarks || 'Issued via Briivu').trim().slice(0, 500);
+    const invoiceIndustryCode = String(body.invoiceIndustryCode || '101').trim() || '101';
+    const isExportInvoice = invoiceIndustryCode === '102';
+    const deliveryTermsCode = String(body.deliveryTermsCode || '').trim().toUpperCase();
+
+    // Validate URA EFRIS v24.0.1 Export invoice requirements (errors 2834, 3155-3187)
+    if (isExportInvoice) {
+      if (!String(body.buyerLegalName || '').trim()) {
+        return jsonResponse(
+          { ok: false, error: 'Buyer legal name is mandatory for Export invoices (URA error 2834).' },
+          400,
+          corsHeaders
+        );
+      }
+      if (!deliveryTermsCode) {
+        return jsonResponse(
+          { ok: false, error: 'Select delivery terms (Incoterms, e.g. CIF, FOB) for Export invoices (URA error 3156).' },
+          400,
+          corsHeaders
+        );
+      }
+      if (deliveryTermsCode.length > 3 || !isValidDeliveryTermsCode(deliveryTermsCode)) {
+        return jsonResponse(
+          { ok: false, error: `Invalid delivery terms "${deliveryTermsCode}" (URA error 3157).` },
+          400,
+          corsHeaders
+        );
+      }
+
+      const dictCacheKey = `efris_dict:${userEmail}:${loaded.clientConfig.environment}`;
+      const cachedDict = await readEfrisCache<EfrisDictionaryData>(db, dictCacheKey);
+      const livePieceCodes = new Set<string>(
+        [...(cachedDict?.customsPieceUnits || []), ...(cachedDict?.customsPackUnits || [])]
+          .map((u) => String(u.code || '').trim().toUpperCase())
+          .filter(Boolean)
+      );
+      const liveRateUnitCodes = new Set<string>(
+        (cachedDict?.units || []).map((u) => String(u.code || '').trim().toUpperCase()).filter(Boolean)
+      );
+
+      for (const it of rawItems) {
+        const w = Number(it.totalWeight);
+        if (!Number.isFinite(w) || w <= 0) {
+          return jsonResponse(
+            { ok: false, error: `Total weight (KGM) > 0 is mandatory for export line "${it.item}" (URA errors 3158/3178/3179).` },
+            400,
+            corsHeaders
+          );
+        }
+        const pq = Number(it.pieceQty);
+        if (!Number.isFinite(pq) || pq <= 0) {
+          return jsonResponse(
+            { ok: false, error: `Piece quantity > 0 is mandatory for export line "${it.item}" (URA errors 3172/3183/3184).` },
+            400,
+            corsHeaders
+          );
+        }
+        const pieceErr = validateT109ExportPieceUnit(
+          String(it.pieceMeasureUnit || ''),
+          livePieceCodes,
+          liveRateUnitCodes
+        );
+        if (pieceErr) {
+          return jsonResponse(
+            { ok: false, error: `${pieceErr} (Line "${it.item}")` },
+            400,
+            corsHeaders
+          );
+        }
+      }
+    }
+
+    const t109Payload = buildT109InvoicePayload({
+      config: loaded.clientConfig,
+      referenceNo,
+      currency,
+      buyerType,
+      buyerTin: String(body.buyerTin || '').trim(),
+      buyerNinBrn: String(body.buyerNinBrn || '').trim(),
+      buyerPassportNum: String(body.buyerPassportNum || '').trim(),
+      buyerLegalName: String(body.buyerLegalName || '').trim(),
+      buyerBusinessName: String(body.buyerBusinessName || body.buyerLegalName || '').trim(),
+      buyerAddress: String(body.buyerAddress || '').trim(),
+      buyerEmail: String(body.buyerEmail || '').trim(),
+      buyerMobilePhone: String(body.buyerMobilePhone || '').trim(),
+      buyerCitizenship: String(body.buyerCitizenship || '').trim(),
+      invoiceIndustryCode,
+      deliveryTermsCode: isExportInvoice ? deliveryTermsCode : undefined,
+      paymentMode,
+      remarks,
+      operator: String(body.operator || loaded.clientConfig.operatorName || 'Admin').trim(),
+      items: rawItems.map((it) => ({
+        item: String(it.item || '').trim(),
+        itemCode: String(it.itemCode || it.productId || '').trim(),
+        qty: Math.max(0.0001, Number(it.qty || 1)),
+        unitOfMeasure: String(it.unitOfMeasure || '101'),
+        unitPrice: Math.max(0, Number(it.unitPrice || 0)),
+        taxCategory: mapClientTaxCategory(it.taxCategory),
+        goodsCategoryId: String(it.goodsCategoryId || '50202300'),
+        goodsCategoryName: it.goodsCategoryName || '',
+        discountAmount: it.discountAmount ? Number(it.discountAmount) : undefined,
+        deemedExemptCode: it.deemedExemptCode,
+        vatProjectId: it.vatProjectId,
+        vatProjectName: it.vatProjectName,
+        exciseFlag: isExportInvoice ? '2' : it.exciseFlag,
+        exciseDutyCode: isExportInvoice ? undefined : it.exciseDutyCode,
+        exciseDutyName: isExportInvoice ? undefined : it.exciseDutyName,
+        exciseRate: isExportInvoice ? undefined : it.exciseRate,
+        exciseRule: isExportInvoice ? undefined : it.exciseRule,
+        exciseTax: isExportInvoice ? undefined : it.exciseTax,
+        totalWeight: isExportInvoice ? Number(it.totalWeight || 0) : undefined,
+        pieceQty: isExportInvoice ? Number(it.pieceQty || 0) : undefined,
+        pieceMeasureUnit: isExportInvoice ? String(it.pieceMeasureUnit || '').trim().toUpperCase() : undefined,
+        hsCode: it.hsCode ? String(it.hsCode).trim() : undefined,
+        hsName: it.hsName ? String(it.hsName).trim() : undefined,
+      })),
+    });
+
+    const summaryObj = (t109Payload.summary as Record<string, unknown>) || {};
+    const basicObj = (t109Payload.basicInformation as Record<string, unknown>) || {};
+    const nowIso = new Date().toISOString();
+    const recordId = existingInv?.id || `efinv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    let t109Res;
+    try {
+      t109Res = await callEfrisInterface<any>(loaded.clientConfig, 'T109', t109Payload, {
+        db,
+        userEmail,
+        validateUrl: assertSafeEfrisUrl,
+      });
+    } catch (err: any) {
+      return jsonResponse({ ok: false, error: err?.message || 'URA EFRIS T109 failed.' }, 502, corsHeaders);
+    }
+
+    const respBasic = t109Res.data?.basicInformation || {};
+    const respSummary = t109Res.data?.summary || {};
+    const invoiceId = respBasic.invoiceId ? String(respBasic.invoiceId) : undefined;
+    const invoiceNo = respBasic.invoiceNo ? String(respBasic.invoiceNo) : undefined;
+    const antifakeCode = respBasic.antifakeCode ? String(respBasic.antifakeCode) : undefined;
+    const qrCode = respSummary.qrCode ? String(respSummary.qrCode) : undefined;
+    const ok = t109Res.ok && Boolean(invoiceNo);
+    const errorMessage = ok ? undefined : `[${t109Res.returnCode}] ${t109Res.returnMessage}`;
+
+    const invoiceRecord: EfrisInvoiceRecord = {
+      id: recordId,
+      referenceNo,
+      invoiceId,
+      invoiceNo,
+      antifakeCode,
+      qrCode,
+      invoiceKind: basicObj.invoiceKind === '2' ? '2' : '1',
+      invoiceType: '1',
+      invoiceIndustryCode,
+      deliveryTermsCode: isExportInvoice ? deliveryTermsCode : undefined,
+      buyerType,
+      buyerTin: String(body.buyerTin || '').trim() || undefined,
+      buyerNinBrn: String(body.buyerNinBrn || '').trim() || undefined,
+      buyerLegalName: String(body.buyerLegalName || (buyerType === '1' ? 'Walk-in Customer' : '')).trim() || undefined,
+      buyerBusinessName: String(body.buyerBusinessName || '').trim() || undefined,
+      buyerEmail: String(body.buyerEmail || '').trim() || undefined,
+      buyerMobilePhone: String(body.buyerMobilePhone || '').trim() || undefined,
+      buyerAddress: String(body.buyerAddress || '').trim() || undefined,
+      currency,
+      paymentMode,
+      netAmount: Number(summaryObj.netAmount || 0),
+      taxAmount: Number(summaryObj.taxAmount || 0),
+      grossAmount: Number(summaryObj.grossAmount || 0),
+      issuedAt: String(basicObj.issuedDate || formatEfrisEatTimestamp()),
+      status: ok ? 'fiscalized' : 'error',
+      items: rawItems.map((it, idx) => ({
+        ...it,
+        orderNumber: String(idx),
+        qty: Number(it.qty || 1),
+        unitPrice: Number(it.unitPrice || 0),
+      })),
+      remarks,
+      errorMessage,
+      createdAt: existingInv?.created_at || nowIso,
+      updatedAt: nowIso,
+    };
+
+    await db
+      .prepare(
+        `INSERT INTO efris_invoices
+          (id, user_email, reference_no, invoice_id, invoice_no, antifake_code, qr_code, invoice_kind, invoice_type, buyer_type, buyer_tin, buyer_nin_brn, buyer_legal_name, buyer_business_name, buyer_email, buyer_mobile_phone, buyer_address, currency, payment_mode, net_amount, tax_amount, gross_amount, issued_at, status, items_json, remarks, error_message, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_email, reference_no) DO UPDATE SET
+           invoice_id = excluded.invoice_id,
+           invoice_no = excluded.invoice_no,
+           antifake_code = excluded.antifake_code,
+           qr_code = excluded.qr_code,
+           net_amount = excluded.net_amount,
+           tax_amount = excluded.tax_amount,
+           gross_amount = excluded.gross_amount,
+           status = excluded.status,
+           error_message = excluded.error_message,
+           updated_at = excluded.updated_at`
+      )
+      .bind(
+        invoiceRecord.id,
+        userEmail,
+        invoiceRecord.referenceNo,
+        invoiceRecord.invoiceId || null,
+        invoiceRecord.invoiceNo || null,
+        invoiceRecord.antifakeCode || null,
+        invoiceRecord.qrCode || null,
+        invoiceRecord.invoiceKind,
+        invoiceRecord.invoiceType,
+        invoiceRecord.buyerType,
+        invoiceRecord.buyerTin || null,
+        invoiceRecord.buyerNinBrn || null,
+        invoiceRecord.buyerLegalName || null,
+        invoiceRecord.buyerBusinessName || null,
+        invoiceRecord.buyerEmail || null,
+        invoiceRecord.buyerMobilePhone || null,
+        invoiceRecord.buyerAddress || null,
+        invoiceRecord.currency,
+        invoiceRecord.paymentMode,
+        invoiceRecord.netAmount,
+        invoiceRecord.taxAmount,
+        invoiceRecord.grossAmount,
+        invoiceRecord.issuedAt,
+        invoiceRecord.status,
+        JSON.stringify(invoiceRecord.items),
+        invoiceRecord.remarks || null,
+        invoiceRecord.errorMessage || null,
+        invoiceRecord.createdAt,
+        nowIso
+      )
+      .run();
+
+    // Decrement tracked EFRIS stock locally on success
+    if (ok) {
+      for (const it of rawItems) {
+        const key = String(it.productId || it.itemCode || '');
+        if (key) {
+          await db
+            .prepare(
+              `UPDATE efris_product_mappings
+               SET stock_qty = CASE WHEN stock_qty IS NOT NULL THEN MAX(0, stock_qty - ?) ELSE NULL END, updated_at = ?
+               WHERE user_email = ? AND (product_id = ? OR ura_goods_code = ? OR sku = ?)`
+            )
+            .bind(Math.abs(Number(it.qty || 1)), nowIso, userEmail, key, key, key)
+            .run()
+            .catch(() => {});
+        }
+      }
+    }
+
+    return jsonResponse(
+      {
+        ok,
+        invoice: invoiceRecord,
+        message: ok
+          ? `Fiscalized! FDN: ${invoiceNo}`
+          : errorMessage || 'Invoice fiscalization rejected by URA.',
+      },
+      ok ? 200 : 502,
+      corsHeaders
+    );
+  }
+
+  // 6h. GET /api/integrations/efris/invoices
+  if (url.pathname === '/api/integrations/efris/invoices' && request.method === 'GET') {
+    const limit = Math.min(200, Math.max(10, Number(url.searchParams.get('limit') || 50)));
+    const rows: any = await db
+      .prepare(`SELECT * FROM efris_invoices WHERE user_email = ? ORDER BY created_at DESC LIMIT ?`)
+      .bind(userEmail, limit)
+      .all();
+    return jsonResponse(
+      { ok: true, invoices: (rows?.results || []).map(mapInvoiceRow) },
+      200,
+      corsHeaders
+    );
+  }
+
+  // 6i. POST /api/integrations/efris/query-ura-invoices (T106 / T108)
+  if (url.pathname === '/api/integrations/efris/query-ura-invoices' && request.method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const loaded = await loadUserEfrisConnection(db, userEmail);
+    if (!loaded || loaded.row.status !== 'connected') {
+      return jsonResponse({ ok: false, error: 'Connect your URA EFRIS account first.' }, 400, corsHeaders);
+    }
+
+    try {
+      const fdn = String(body.invoiceNo || '').trim();
+      if (fdn && body.detail === true) {
+        const t108 = await callEfrisInterface<any>(
+          loaded.clientConfig,
+          'T108',
+          { invoiceNo: fdn },
+          { db, userEmail, validateUrl: assertSafeEfrisUrl }
+        );
+        return jsonResponse(
+          {
+            ok: t108.ok,
+            detail: t108.data,
+            message: t108.ok ? 'Loaded fiscal document details.' : `[${t108.returnCode}] ${t108.returnMessage}`,
+          },
+          t108.ok ? 200 : 502,
+          corsHeaders
+        );
+      }
+
+      const t106 = await callEfrisInterface<any>(
+        loaded.clientConfig,
+        'T106',
+        {
+          invoiceNo: fdn,
+          buyerTin: String(body.buyerTin || '').trim(),
+          buyerLegalName: String(body.buyerLegalName || '').trim(),
+          invoiceType: String(body.invoiceType || '').trim(),
+          invoiceKind: String(body.invoiceKind || (loaded.clientConfig.vatRegistered === false ? '2' : '1')),
+          startDate: String(body.startDate || '').trim(),
+          endDate: String(body.endDate || '').trim(),
+          pageNo: String(Math.max(1, Number(body.pageNo || 1))),
+          pageSize: String(Math.min(50, Math.max(1, Number(body.pageSize || 20)))),
+          queryType: '1',
+        },
+        { db, userEmail, validateUrl: assertSafeEfrisUrl }
+      );
+      return jsonResponse(
+        {
+          ok: t106.ok,
+          records: Array.isArray(t106.data?.records) ? t106.data.records : [],
+          page: t106.data?.page || null,
+          message: t106.ok ? 'Fetched live URA fiscal records.' : `[${t106.returnCode}] ${t106.returnMessage}`,
+        },
+        t106.ok ? 200 : 502,
+        corsHeaders
+      );
+    } catch (err: any) {
+      return jsonResponse({ ok: false, error: err?.message || 'URA query failed.' }, 502, corsHeaders);
+    }
+  }
+
+  // 6j. POST /api/integrations/efris/credit-note (apply T110, status T111/T112/T108, cancel T114, void T120)
+  if (url.pathname === '/api/integrations/efris/credit-note' && request.method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const action = String(body.action || 'apply').trim();
+    const invoiceRecordId = String(body.invoiceRecordId || '').trim();
+
+    const loaded = await loadUserEfrisConnection(db, userEmail);
+    if (!loaded || loaded.row.status !== 'connected') {
+      return jsonResponse({ ok: false, error: 'Connect your URA EFRIS account first.' }, 400, corsHeaders);
+    }
+
+    const invRow: any = invoiceRecordId
+      ? await db
+          .prepare(`SELECT * FROM efris_invoices WHERE user_email = ? AND id = ? LIMIT 1`)
+          .bind(userEmail, invoiceRecordId)
+          .first()
+      : body.oriInvoiceNo
+      ? await db
+          .prepare(`SELECT * FROM efris_invoices WHERE user_email = ? AND invoice_no = ? LIMIT 1`)
+          .bind(userEmail, String(body.oriInvoiceNo).trim())
+          .first()
+      : null;
+
+    if (!invRow) {
+      return jsonResponse({ ok: false, error: 'Original fiscalized invoice not found.' }, 404, corsHeaders);
+    }
+    const inv = mapInvoiceRow(invRow);
+    const nowIso = new Date().toISOString();
+
+    try {
+      if (action === 'apply') {
+        if (!inv.invoiceId || !inv.invoiceNo) {
+          return jsonResponse({ ok: false, error: 'Original invoice is missing URA invoiceId/FDN.' }, 400, corsHeaders);
+        }
+        const reasonCode = (['101', '102', '103', '104', '105'].includes(String(body.reasonCode))
+          ? String(body.reasonCode)
+          : '101') as '101' | '102' | '103' | '104' | '105';
+        const reason = String(body.reason || '').trim();
+        if (reasonCode === '105' && !reason) {
+          return jsonResponse({ ok: false, error: 'Please specify a reason for code 105 (Others).' }, 400, corsHeaders);
+        }
+
+        const t110Items = inv.items.map((it, idx) => {
+          const qty = Math.max(0.0001, Number(it.qty || 1));
+          const unitPrice = Math.max(0, Number(it.unitPrice || 0));
+          const lineTotal = truncate2(qty * unitPrice);
+          const isZero = it.taxCategory === 'ZERO_RATED';
+          const isExempt = it.taxCategory === 'EXEMPT';
+          const isDeemed = it.taxCategory === 'DEEMED';
+          const rateNum = isZero || isExempt || inv.invoiceKind === '2' ? 0 : 0.18;
+          const taxAmt = rateNum > 0 ? round2(lineTotal - lineTotal / (1 + rateNum)) : 0;
+          return {
+            item: isDeemed ? `${it.item} (Deemed)` : it.item,
+            itemCode: it.itemCode,
+            qty,
+            unitOfMeasure: it.unitOfMeasure || '101',
+            unitPrice,
+            total: lineTotal,
+            taxRate: isExempt ? '-' : rateNum > 0 ? '0.18' : '0',
+            tax: taxAmt,
+            orderNumber: it.orderNumber ?? String(idx),
+            deemedFlag: (isDeemed ? '1' : '2') as '1' | '2',
+            exciseFlag: (it.exciseFlag === '1' ? '1' : '2') as '1' | '2',
+            goodsCategoryId: it.goodsCategoryId || '50202300',
+            goodsCategoryName: it.goodsCategoryName || '',
+            taxCategoryCode: isExempt ? '03' : isZero ? '02' : isDeemed ? '04' : '01',
+            taxCategory: isExempt ? 'Exempt' : isZero ? 'Zero' : isDeemed ? 'Deemed' : 'Standard',
+          };
+        });
+
+        const payload = buildT110CreditNotePayload({
+          config: loaded.clientConfig,
+          oriInvoiceId: inv.invoiceId,
+          oriInvoiceNo: inv.invoiceNo,
+          reasonCode,
+          reason,
+          currency: inv.currency,
+          sellersReferenceNo: `CN-${inv.referenceNo}`.slice(0, 50),
+          remarks: String(body.remarks || reason || 'Credit note via Briivu'),
+          buyerDetails: {
+            buyerType: inv.buyerType,
+            buyerTin: inv.buyerTin,
+            buyerNinBrn: inv.buyerNinBrn,
+            buyerLegalName: inv.buyerLegalName,
+            buyerBusinessName: inv.buyerBusinessName,
+            buyerAddress: inv.buyerAddress,
+            buyerEmail: inv.buyerEmail,
+            buyerMobilePhone: inv.buyerMobilePhone,
+          },
+          items: t110Items,
+        });
+
+        const t110 = await callEfrisInterface<{ referenceNo?: string }>(loaded.clientConfig, 'T110', payload, {
+          db,
+          userEmail,
+          validateUrl: assertSafeEfrisUrl,
+        });
+        if (!t110.ok || !t110.data?.referenceNo) {
+          return jsonResponse(
+            { ok: false, error: `[${t110.returnCode}] ${t110.returnMessage || 'Credit note rejected.'}` },
+            502,
+            corsHeaders
+          );
+        }
+
+        const refNo = String(t110.data.referenceNo);
+        const nextStatus = inv.buyerType === '1' ? 'credited' : 'credit_pending';
+        await db
+          .prepare(
+            `UPDATE efris_invoices
+             SET status = ?, credit_note_ref_no = ?, credit_note_status = ?, updated_at = ?
+             WHERE id = ? AND user_email = ?`
+          )
+          .bind(nextStatus, refNo, inv.buyerType === '1' ? '101' : '102', nowIso, inv.id, userEmail)
+          .run();
+
+        const updatedInv: EfrisInvoiceRecord = {
+          ...inv,
+          status: nextStatus,
+          creditNoteRefNo: refNo,
+          creditNoteStatus: inv.buyerType === '1' ? '101' : '102',
+          updatedAt: nowIso,
+        };
+        return jsonResponse(
+          {
+            ok: true,
+            invoice: updatedInv,
+            referenceNo: refNo,
+            message:
+              inv.buyerType === '1'
+                ? `B2C Credit Note submitted (Ref: ${refNo}). Poll status to fetch CNN.`
+                : `B2B/B2G Credit Note application submitted (Ref: ${refNo}). Awaiting URA approval.`,
+          },
+          200,
+          corsHeaders
+        );
+      }
+
+      if (action === 'status') {
+        const refNo = String(body.referenceNo || inv.creditNoteRefNo || '').trim();
+        if (!refNo && !inv.invoiceNo) {
+          return jsonResponse({ ok: false, error: 'Missing credit note reference number.' }, 400, corsHeaders);
+        }
+        const t111 = await callEfrisInterface<any>(
+          loaded.clientConfig,
+          'T111',
+          {
+            referenceNo: refNo,
+            oriInvoiceNo: inv.invoiceNo || '',
+            queryType: '1',
+            pageNo: '1',
+            pageSize: '10',
+          },
+          { db, userEmail, validateUrl: assertSafeEfrisUrl }
+        );
+        if (!t111.ok) {
+          return jsonResponse(
+            { ok: false, error: `[${t111.returnCode}] ${t111.returnMessage}` },
+            502,
+            corsHeaders
+          );
+        }
+        const rec = Array.isArray(t111.data?.records) ? t111.data.records[0] : null;
+        if (!rec) {
+          return jsonResponse({ ok: true, invoice: inv, message: 'No credit note record found yet on URA.' }, 200, corsHeaders);
+        }
+
+        const approveStatus = String(rec.approveStatus || '');
+        const appId = rec.id ? String(rec.id) : inv.creditNoteId;
+        let refundInvoiceNo = rec.invoiceNo ? String(rec.invoiceNo) : inv.creditNoteNo;
+
+        if (approveStatus === '101' && appId && !refundInvoiceNo) {
+          const t112 = await callEfrisInterface<any>(
+            loaded.clientConfig,
+            'T112',
+            { id: appId },
+            { db, userEmail, validateUrl: assertSafeEfrisUrl }
+          );
+          if (t112.ok && t112.data?.refundInvoiceNo) {
+            refundInvoiceNo = String(t112.data.refundInvoiceNo);
+          }
+        }
+
+        let detailQr: string | undefined;
+        if (approveStatus === '101' && refundInvoiceNo) {
+          const t108 = await callEfrisInterface<any>(
+            loaded.clientConfig,
+            'T108',
+            { invoiceNo: refundInvoiceNo },
+            { db, userEmail, validateUrl: assertSafeEfrisUrl }
+          ).catch(() => null);
+          if (t108?.ok && t108.data?.summary?.qrCode) {
+            detailQr = String(t108.data.summary.qrCode);
+          }
+        }
+
+        const nextStatus: EfrisInvoiceRecord['status'] =
+          approveStatus === '101'
+            ? 'credited'
+            : approveStatus === '103' || approveStatus === '104'
+            ? 'fiscalized'
+            : 'credit_pending';
+
+        await db
+          .prepare(
+            `UPDATE efris_invoices
+             SET status = ?, credit_note_id = ?, credit_note_no = ?, credit_note_status = ?, updated_at = ?
+             WHERE id = ? AND user_email = ?`
+          )
+          .bind(nextStatus, appId || null, refundInvoiceNo || null, approveStatus, nowIso, inv.id, userEmail)
+          .run();
+
+        const statusLabel =
+          approveStatus === '101'
+            ? `Approved${refundInvoiceNo ? ` (CNN: ${refundInvoiceNo})` : ''}`
+            : approveStatus === '102'
+            ? 'Submitted (pending URA review)'
+            : approveStatus === '103'
+            ? 'Rejected'
+            : approveStatus === '104'
+            ? 'Voided'
+            : approveStatus;
+
+        return jsonResponse(
+          {
+            ok: true,
+            invoice: {
+              ...inv,
+              status: nextStatus,
+              creditNoteId: appId,
+              creditNoteNo: refundInvoiceNo,
+              creditNoteStatus: approveStatus,
+              updatedAt: nowIso,
+            },
+            creditNoteQrCode: detailQr,
+            message: `Credit note status: ${statusLabel}`,
+          },
+          200,
+          corsHeaders
+        );
+      }
+
+      if (action === 'cancel') {
+        if (!inv.invoiceId || !inv.creditNoteNo) {
+          return jsonResponse(
+            { ok: false, error: 'Credit note must be approved with a CNN before cancelling (T114).' },
+            400,
+            corsHeaders
+          );
+        }
+        const reasonCode = ['101', '102', '103'].includes(String(body.reasonCode))
+          ? String(body.reasonCode)
+          : '101';
+        const t114 = await callEfrisInterface<any>(
+          loaded.clientConfig,
+          'T114',
+          {
+            oriInvoiceId: inv.invoiceId,
+            invoiceNo: inv.creditNoteNo,
+            invoiceApplyCategoryCode: '104',
+            reasonCode,
+            reason: String(body.reason || 'Credit note cancelled via Briivu').slice(0, 1024),
+          },
+          { db, userEmail, validateUrl: assertSafeEfrisUrl }
+        );
+        if (!t114.ok) {
+          return jsonResponse(
+            { ok: false, error: `[${t114.returnCode}] ${t114.returnMessage}` },
+            502,
+            corsHeaders
+          );
+        }
+        await db
+          .prepare(
+            `UPDATE efris_invoices SET status = 'fiscalized', credit_note_status = '104', updated_at = ? WHERE id = ? AND user_email = ?`
+          )
+          .bind(nowIso, inv.id, userEmail)
+          .run();
+        return jsonResponse(
+          {
+            ok: true,
+            invoice: { ...inv, status: 'fiscalized', creditNoteStatus: '104', updatedAt: nowIso },
+            message: 'Approved credit note cancelled on URA EFRIS.',
+          },
+          200,
+          corsHeaders
+        );
+      }
+
+      if (action === 'void') {
+        const businessKey = String(body.businessKey || inv.creditNoteId || '').trim();
+        const referenceNo = String(body.referenceNo || inv.creditNoteRefNo || '').trim();
+        if (!businessKey || !referenceNo) {
+          return jsonResponse(
+            { ok: false, error: 'Poll status first so URA application ID (businessKey) is available to void (T120).' },
+            400,
+            corsHeaders
+          );
+        }
+        const t120 = await callEfrisInterface<any>(
+          loaded.clientConfig,
+          'T120',
+          { businessKey, referenceNo },
+          { db, userEmail, validateUrl: assertSafeEfrisUrl }
+        );
+        if (!t120.ok) {
+          return jsonResponse(
+            { ok: false, error: `[${t120.returnCode}] ${t120.returnMessage}` },
+            502,
+            corsHeaders
+          );
+        }
+        await db
+          .prepare(
+            `UPDATE efris_invoices SET status = 'fiscalized', credit_note_status = '104', updated_at = ? WHERE id = ? AND user_email = ?`
+          )
+          .bind(nowIso, inv.id, userEmail)
+          .run();
+        return jsonResponse(
+          {
+            ok: true,
+            invoice: { ...inv, status: 'fiscalized', creditNoteStatus: '104', updatedAt: nowIso },
+            message: 'Pending credit note application voided on URA EFRIS.',
+          },
+          200,
+          corsHeaders
+        );
+      }
+
+      return jsonResponse({ ok: false, error: `Unsupported credit note action: ${action}` }, 400, corsHeaders);
+    } catch (err: any) {
+      return jsonResponse({ ok: false, error: err?.message || 'Credit note request failed.' }, 502, corsHeaders);
+    }
   }
 
   // 7. GET /api/integrations/social/oauth/url
@@ -2409,6 +4423,14 @@ export async function handleIntegrationsRoutes(params: {
     const state = generateSecureToken(24);
     const nonce = generateSecureToken(24);
     const nonceHash = await sha256Hex(nonce);
+
+    const launchToken = generateSecureToken(24);
+    const launchHash = await sha256Hex(launchToken);
+    const launchBase =
+      normalizeIntegrationsOrigin(env.APP_URL) ||
+      normalizeIntegrationsOrigin(url.origin) ||
+      DEFAULT_WORKER_ORIGIN;
+    const launchUrl = `${launchBase}/api/integrations/oauth/launch?state=${encodeURIComponent(state)}&t=${encodeURIComponent(launchToken)}`;
 
     if (platform === 'bluesky') {
       const identifier = String(url.searchParams.get('identifier') || '').trim();
@@ -2429,8 +4451,12 @@ export async function handleIntegrationsRoutes(params: {
             corsHeaders
           );
         }
+        await db
+          .prepare(`UPDATE oauth_pending_states SET launch_hash = ?, provider_auth_url = ? WHERE state = ?`)
+          .bind(launchHash, atStart.authUrl, state)
+          .run();
         return jsonResponse(
-          { ok: true, authUrl: atStart.authUrl, redirectUri: atStart.redirectUri },
+          { ok: true, authUrl: launchUrl, directAuthUrl: atStart.authUrl, redirectUri: atStart.redirectUri },
           200,
           corsHeaders,
           {
@@ -2489,13 +4515,10 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('response_type', 'code');
       authUrl = u.toString();
     } else if (platform === 'tiktok') {
-      const clientKey = String(env.TIKTOK_CLIENT_KEY || '').trim();
-      if (!clientKey) {
-        return jsonResponse(
-          { ok: false, error: 'TIKTOK_CLIENT_KEY is not configured on the Cloudflare Worker.' },
-          400,
-          corsHeaders
-        );
+      const { clientKey, appId } = getTikTokCredentials(env);
+      const keyErr = validateTikTokClientKey(clientKey, appId);
+      if (keyErr) {
+        return jsonResponse({ ok: false, error: keyErr }, 400, corsHeaders);
       }
       const u = new URL('https://www.tiktok.com/v2/auth/authorize/');
       u.searchParams.set('client_key', clientKey);
@@ -2575,14 +4598,25 @@ export async function handleIntegrationsRoutes(params: {
     const nowMs = Date.now();
     await db
       .prepare(
-        `INSERT INTO oauth_pending_states (state, nonce_hash, user_email, provider, redirect_uri, opener_origin, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO oauth_pending_states (state, nonce_hash, user_email, provider, redirect_uri, opener_origin, launch_hash, provider_auth_url, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .bind(state, nonceHash, userEmail, platform, redirectUri, openerOrigin || null, nowMs, nowMs + 10 * 60 * 1000)
+      .bind(
+        state,
+        nonceHash,
+        userEmail,
+        platform,
+        redirectUri,
+        openerOrigin || null,
+        launchHash,
+        authUrl,
+        nowMs,
+        nowMs + 10 * 60 * 1000
+      )
       .run();
 
     return jsonResponse(
-      { ok: true, authUrl, redirectUri },
+      { ok: true, authUrl: launchUrl, directAuthUrl: authUrl, redirectUri },
       200,
       corsHeaders,
       {

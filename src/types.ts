@@ -1805,6 +1805,8 @@ export interface AppBackupData {
   vatSettings?: VatSettings;
   efrisConfig?: EfrisAccountConfig;
   efrisMappings?: EfrisProductMapping[];
+  efrisInvoices?: EfrisInvoiceRecord[];
+  efrisDictionaries?: EfrisDictionaryData | null;
   efrisLogs?: EfrisFiscalLog[];
   socialConnections?: SocialAccountConnection[];
   socialPosts?: SocialScheduledPost[];
@@ -2580,18 +2582,47 @@ export interface EfrisAccountConfig {
   environment: EfrisEnvironment;
   tin: string;
   deviceNo: string;
+  ninBrn?: string;
+  taxpayerId?: string;
   legalName: string;
+  businessName?: string;
+  branchId?: string;
   branchName?: string;
+  branchCode?: string;
+  emailAddress?: string;
+  mobilePhone?: string;
+  linePhone?: string;
+  address?: string;
+  placeOfBusiness?: string;
+  vatRegistered?: boolean;
+  operatorName?: string;
+  longitude?: string;
+  latitude?: string;
   endpointUrl?: string;
   integrationMode: 'system_to_system' | 'efris_middleware';
   autoSyncProducts: boolean;
   autoFiscalizeReceipts: boolean;
   hasApiSecret?: boolean;
   secretHint?: string;
+  hasRsaPrivateKey?: boolean;
+  rsaKeyHint?: string;
+  qrCodeUrlPrefix?: string;
+  dictionaryVersion?: string;
+  commodityCategoryVersion?: string;
+  exciseDutyVersion?: string;
+  taxpayerBranchVersion?: string;
+  goodsStockLimit?: string;
   lastTestedAt?: string;
   lastSyncAt?: string;
   statusMessage?: string;
   updatedAt: string;
+}
+
+export interface EfrisCustomsUnitItem {
+  customsMeasureUnit: string;
+  customsUnitPrice: number;
+  packageScaledValueCustoms: number;
+  customsScaledValue: number;
 }
 
 export interface EfrisProductMapping {
@@ -2603,18 +2634,39 @@ export interface EfrisProductMapping {
   measureUnitCode: string;
   measureUnitLabel: string;
   taxCategory: EfrisTaxCategory;
+  isService?: boolean;
+  haveExciseTax?: '101' | '102';
   exciseDutyCode?: string;
+  exciseDutyName?: string;
+  havePieceUnit?: '101' | '102';
+  pieceMeasureUnit?: string;
+  pieceUnitPrice?: number;
+  packageScaledValue?: number;
+  pieceScaledValue?: number;
+  haveCustomsUnit?: '101' | '102';
+  customsUnitList?: EfrisCustomsUnitItem[];
+  stockQty?: number;
   sellingPrice: number;
   taxRate: number;
   syncStatus: 'synced' | 'pending' | 'needs_mapping' | 'error';
   uraGoodsCode?: string;
+  uraGoodsId?: string;
   lastSyncedAt?: string;
   lastError?: string;
 }
 
 export interface EfrisFiscalLog {
   id: string;
-  actionType: 'connect' | 'test' | 'product_sync' | 'fiscal_receipt';
+  actionType:
+    | 'connect'
+    | 'test'
+    | 'product_sync'
+    | 'fiscal_receipt'
+    | 'dictionary_sync'
+    | 'stock_maintain'
+    | 'credit_note'
+    | 'tin_lookup'
+    | 'goods_inquiry';
   referenceId?: string;
   referenceNumber?: string;
   status: 'success' | 'queued' | 'error';
@@ -2622,6 +2674,165 @@ export interface EfrisFiscalLog {
   verificationCode?: string;
   message: string;
   createdAt: string;
+}
+
+export interface EfrisCommodityCategory {
+  code: string;
+  name: string;
+  parentCode?: string;
+  level?: string;
+  rate?: string;
+  taxCategory: EfrisTaxCategory;
+  isLeafNode: boolean;
+  isService: boolean;
+  isZeroRate?: boolean;
+  isExempt?: boolean;
+  excisable?: boolean;
+  enabled?: boolean;
+  description?: string;
+  segmentName?: string;
+  familyName?: string;
+  source?: 'ura_live' | 'ura_catalog';
+}
+
+export interface EfrisUnitOption {
+  code: string;
+  label: string;
+  name?: string;
+}
+
+export interface EfrisPayWayOption {
+  code: string;
+  label: string;
+}
+
+export interface EfrisBranch {
+  branchId: string;
+  branchName: string;
+  branchCode?: string;
+}
+
+export interface EfrisExciseDutyItem {
+  id?: string;
+  exciseDutyCode: string;
+  goodService: string;
+  rateText?: string;
+  rate?: string;
+  unit?: string;
+  currency?: string;
+  type?: string;
+  isLeafNode?: boolean;
+}
+
+export interface EfrisDictionaryData {
+  units: EfrisUnitOption[];
+  payWays: EfrisPayWayOption[];
+  currencies: Array<{ code: string; name: string }>;
+  branches: EfrisBranch[];
+  exciseDuties: EfrisExciseDutyItem[];
+  customsPackUnits?: EfrisUnitOption[];
+  customsPieceUnits?: EfrisUnitOption[];
+  deliveryTerms?: Array<{ code: string; name: string }>;
+  categoriesCount: number;
+  catalogTotalCount?: number;
+  creditNoteMaxDays?: number;
+  dictionaryVersion?: string;
+  commodityCategoryVersion?: string;
+  exciseDutyVersion?: string;
+  taxpayerBranchVersion?: string;
+  syncedAt?: string;
+}
+
+export interface EfrisTinLookupResult {
+  tin: string;
+  ninBrn?: string;
+  legalName: string;
+  businessName?: string;
+  taxpayerType?: string; // '201' Individual | '202' Non-Individual
+  governmentTIN?: string; // '1' Yes | '0' No
+  address?: string;
+  contactEmail?: string;
+  contactNumber?: string;
+  taxpayerStatus?: string;
+  exemption?: {
+    taxpayerType?: string; // '101' normal | '102' exempt | '103' deemed | '104' both
+    exemptType?: string; // '101' VAT | '102' Excise | '103' Both
+    deemedAndExemptProjectList?: Array<{
+      projectId: string;
+      projectName: string;
+      deemedExemptCode: string;
+      commodityCategoryCode?: string;
+      currency?: string;
+      currentAmount?: string;
+    }>;
+  };
+}
+
+export interface EfrisInvoiceItemInput {
+  productId?: string;
+  item: string;
+  itemCode: string;
+  qty: number;
+  unitOfMeasure: string;
+  unitOfMeasureLabel?: string;
+  unitPrice: number;
+  taxCategory: EfrisTaxCategory;
+  goodsCategoryId: string;
+  goodsCategoryName?: string;
+  discountAmount?: number;
+  orderNumber?: string;
+  deemedFlag?: '1' | '2';
+  exciseFlag?: '1' | '2';
+  exciseDutyCode?: string;
+  exciseDutyName?: string;
+  exciseRate?: string;
+  exciseRule?: '1' | '2';
+  exciseTax?: number;
+  deemedExemptCode?: string;
+  vatProjectId?: string;
+  vatProjectName?: string;
+  totalWeight?: number;
+  pieceQty?: number;
+  pieceMeasureUnit?: string;
+  hsCode?: string;
+  hsName?: string;
+}
+
+export interface EfrisInvoiceRecord {
+  id: string;
+  referenceNo: string;
+  invoiceId?: string;
+  invoiceNo?: string;
+  antifakeCode?: string;
+  qrCode?: string;
+  invoiceKind: '1' | '2'; // '1' Tax Invoice | '2' Receipt
+  invoiceType: '1' | '2' | '4' | '5';
+  invoiceIndustryCode?: string; // '101' General | '102' Export | etc.
+  deliveryTermsCode?: string; // Incoterms for Export invoices ('CIF', 'FOB', etc.)
+  buyerType: '0' | '1' | '2' | '3';
+  buyerTin?: string;
+  buyerNinBrn?: string;
+  buyerLegalName?: string;
+  buyerBusinessName?: string;
+  buyerEmail?: string;
+  buyerMobilePhone?: string;
+  buyerAddress?: string;
+  currency: string;
+  paymentMode: string;
+  netAmount: number;
+  taxAmount: number;
+  grossAmount: number;
+  issuedAt: string;
+  status: 'fiscalized' | 'credit_pending' | 'credited' | 'cancelled' | 'error';
+  creditNoteRefNo?: string;
+  creditNoteId?: string;
+  creditNoteNo?: string;
+  creditNoteStatus?: string;
+  items: EfrisInvoiceItemInput[];
+  remarks?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export type SocialPlatformId =

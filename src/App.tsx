@@ -575,8 +575,26 @@ export function App() {
       const photoIdParam = params.get('photo') || params.get('photoId');
       const itemIdParam = params.get('item') || params.get('itemId');
       const tabParam = params.get('tab');
+      const integrationsOAuthParam = params.get('integrations_oauth');
+      const integrationsProviderParam = params.get('provider') || '';
 
       const hasCustomerParam = Boolean(qrPageId || photoIdParam || itemIdParam || tabParam || isCustomerPathFromUrl());
+
+      if (!hasCustomerParam && integrationsOAuthParam) {
+        params.delete('integrations_oauth');
+        params.delete('provider');
+        params.delete('oauth_error');
+        const nextSearch = params.toString();
+        const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
+        try {
+          window.history.replaceState({}, '', cleanUrl);
+        } catch {}
+        setIntegrationsInitialTab(
+          integrationsProviderParam.startsWith('google:') ? 'google' : 'hub'
+        );
+        setActiveScreen('integrations');
+        void IntegrationsService.fetchIntegrationsStatus();
+      }
 
       if (hasCustomerParam) {
         if (photoIdParam) {

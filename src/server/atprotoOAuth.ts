@@ -1,6 +1,6 @@
 import { BlueskyFeedPost, SocialAccountAnalytics } from '../types';
 
-export const ATPROTO_DEFAULT_ORIGIN = 'https://brivu.shapesmm7.workers.dev';
+export const ATPROTO_DEFAULT_ORIGIN = 'https://briivu.com';
 export const ATPROTO_CLIENT_METADATA_PATH = '/client-metadata.json';
 export const ATPROTO_JWKS_PATH = '/atproto-jwks.json';
 export const ATPROTO_REDIRECT_URI = `${ATPROTO_DEFAULT_ORIGIN}/callback`;
@@ -72,11 +72,14 @@ export function getAtprotoClientOrigin(appUrl?: string): string {
   const raw = String(appUrl || ATPROTO_DEFAULT_ORIGIN).trim().replace(/\/+$/, '');
   try {
     const u = new URL(raw);
-    if (u.protocol === 'https:' && u.hostname === 'brivu.shapesmm7.workers.dev') {
+    if (
+      u.protocol === 'https:' &&
+      (u.hostname === 'briivu.com' || u.hostname === 'www.briivu.com')
+    ) {
       return u.origin;
     }
   } catch {
-    // Fallback to registered Worker origin
+    // Fallback to registered Briivu domain origin
   }
   return ATPROTO_DEFAULT_ORIGIN;
 }

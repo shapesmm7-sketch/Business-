@@ -10,9 +10,12 @@ import { BrivuAuthService } from './brivuAuthService';
 
 function getWorkerBaseUrl(): string {
   const cfg = StorageService.getCloudflareConfig();
-  let base = String(cfg?.workerUrl || 'https://brivu.shapesmm7.workers.dev').trim().replace(/\/+$/, '');
-  if (!base || /localhost|127\.0\.0\.1/i.test(base)) {
-    base = 'https://brivu.shapesmm7.workers.dev';
+  let base = String(cfg?.workerUrl || 'https://briivu.com').trim().replace(/\/+$/, '');
+  if (
+    !base ||
+    /localhost|127\.0\.0\.1|brivu\.shapesmm7\.workers\.dev|brivu\.shapesmm\.com/i.test(base)
+  ) {
+    base = 'https://briivu.com';
   }
   return base;
 }

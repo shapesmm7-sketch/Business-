@@ -11,7 +11,7 @@ export interface GoogleIntegrationsEnv {
 
 const DEFAULT_GOOGLE_WEB_CLIENT_ID =
   '97897075021-g672moeae0a7i2834ipcjpot5u7fur8e.apps.googleusercontent.com';
-const DEFAULT_WORKER_ORIGIN = 'https://brivu.shapesmm7.workers.dev';
+const DEFAULT_WORKER_ORIGIN = 'https://briivu.com';
 
 export const VALID_GOOGLE_SERVICES = new Set<GoogleIntegrationId>([
   'google-hotels',
@@ -133,15 +133,29 @@ export function getGoogleClientSecret(env: GoogleIntegrationsEnv): string {
     .replace(/^['"]|['"]$/g, '');
 }
 
+function normalizeGoogleWorkerOrigin(raw?: string): string {
+  const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\/(brivu\.shapesmm7\.workers\.dev|(www\.)?brivu\.shapesmm\.com)$/i.test(trimmed)) {
+    return DEFAULT_WORKER_ORIGIN;
+  }
+  return trimmed;
+}
+
 export function getGoogleCallbackUri(env: GoogleIntegrationsEnv, url?: URL): string {
   const override = String(env.YOUTUBE_REDIRECT_URI || '')
     .trim()
     .replace(/\s+/g, '')
-    .replace(/\/auth\/social\/callback\/?$/i, '/callback');
+    .replace(/\/auth\/social\/callback\/?$/i, '/callback')
+    .replace(
+      /^https?:\/\/(brivu\.shapesmm7\.workers\.dev|(www\.)?brivu\.shapesmm\.com)(?=\/|$)/i,
+      DEFAULT_WORKER_ORIGIN
+    );
   if (override && /^https:\/\//i.test(override)) return override;
-  const base = String(env.APP_URL || DEFAULT_WORKER_ORIGIN || url?.origin || DEFAULT_WORKER_ORIGIN)
-    .trim()
-    .replace(/\/+$/, '');
+  const base =
+    normalizeGoogleWorkerOrigin(env.APP_URL) ||
+    normalizeGoogleWorkerOrigin(url?.origin) ||
+    DEFAULT_WORKER_ORIGIN;
   return `${base}/callback`;
 }
 
@@ -450,19 +464,38 @@ export async function handleGoogleIntegrationsRoutes(params: {
     const state = generateSecureToken(24);
     const nonce = generateSecureToken(24);
     const nonceHash = await sha256Hex(nonce);
+    const launchToken = generateSecureToken(24);
+    const launchHash = await sha256Hex(launchToken);
     const nowMs = Date.now();
+
+    const authUrl = buildGoogleOAuthUrl({ serviceId, env, state, redirectUri });
+    const launchBase =
+      normalizeGoogleWorkerOrigin(env.APP_URL) ||
+      normalizeGoogleWorkerOrigin(url.origin) ||
+      DEFAULT_WORKER_ORIGIN;
+    const launchUrl = `${launchBase}/api/integrations/oauth/launch?state=${encodeURIComponent(state)}&t=${encodeURIComponent(launchToken)}`;
 
     await db
       .prepare(
-        `INSERT INTO oauth_pending_states (state, nonce_hash, user_email, provider, redirect_uri, opener_origin, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO oauth_pending_states (state, nonce_hash, user_email, provider, redirect_uri, opener_origin, launch_hash, provider_auth_url, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .bind(state, nonceHash, userEmail, `google:${serviceId}`, redirectUri, openerOrigin || null, nowMs, nowMs + 10 * 60 * 1000)
+      .bind(
+        state,
+        nonceHash,
+        userEmail,
+        `google:${serviceId}`,
+        redirectUri,
+        openerOrigin || null,
+        launchHash,
+        authUrl,
+        nowMs,
+        nowMs + 10 * 60 * 1000
+      )
       .run();
 
-    const authUrl = buildGoogleOAuthUrl({ serviceId, env, state, redirectUri });
     return sanitizeJsonResponse(
-      { ok: true, authUrl, redirectUri },
+      { ok: true, authUrl: launchUrl, directAuthUrl: authUrl, redirectUri },
       200,
       corsHeaders,
       {

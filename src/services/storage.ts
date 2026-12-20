@@ -100,8 +100,10 @@ import {
   ActivityLogEntry,
   VatSettings,
   EfrisAccountConfig,
-  EfrisProductMapping,
+  EfrisDictionaryData,
   EfrisFiscalLog,
+  EfrisInvoiceRecord,
+  EfrisProductMapping,
   SocialPlatformId,
   SocialAccountConnection,
   SocialScheduledPost,
@@ -240,6 +242,8 @@ const STORAGE_KEYS = {
   EFRIS_CONFIG: 'brivu_efris_config_v1',
   EFRIS_MAPPINGS: 'brivu_efris_mappings_v1',
   EFRIS_LOGS: 'brivu_efris_logs_v1',
+  EFRIS_INVOICES: 'brivu_efris_invoices_v1',
+  EFRIS_DICTIONARIES: 'brivu_efris_dictionaries_v1',
   SOCIAL_CONNECTIONS: 'brivu_social_connections_v1',
   SOCIAL_POSTS: 'brivu_social_posts_v1',
 };
@@ -1872,6 +1876,8 @@ export const StorageService = {
       efrisConfig: this.getEfrisConfig(),
       efrisMappings: this.getEfrisProductMappings(),
       efrisLogs: this.getEfrisFiscalLogs(),
+      efrisInvoices: this.getEfrisInvoices(),
+      efrisDictionaries: this.getEfrisDictionaries(),
       socialConnections: this.getSocialConnections(),
       socialPosts: this.getSocialPosts(),
     };
@@ -3296,13 +3302,28 @@ export const StorageService = {
         writeToStorage(STORAGE_KEYS.VAT_SETTINGS, backupData.vatSettings);
       }
       if (backupData.efrisConfig && typeof backupData.efrisConfig === 'object') {
-        writeToStorage(STORAGE_KEYS.EFRIS_CONFIG, backupData.efrisConfig);
+        const raw = backupData.efrisConfig as unknown as Record<string, unknown>;
+        const {
+          rsaPrivateKeyPem: _rsa,
+          privateKey: _pk,
+          apiSecret: _sec,
+          apiKey: _ak,
+          aesKey: _aes,
+          ...safeCfg
+        } = raw;
+        writeToStorage(STORAGE_KEYS.EFRIS_CONFIG, safeCfg);
       }
       if (Array.isArray(backupData.efrisMappings)) {
         writeToStorage(STORAGE_KEYS.EFRIS_MAPPINGS, backupData.efrisMappings);
       }
       if (Array.isArray(backupData.efrisLogs)) {
         writeToStorage(STORAGE_KEYS.EFRIS_LOGS, backupData.efrisLogs.slice(0, 200));
+      }
+      if (Array.isArray(backupData.efrisInvoices)) {
+        writeToStorage(STORAGE_KEYS.EFRIS_INVOICES, backupData.efrisInvoices.slice(0, 200));
+      }
+      if (backupData.efrisDictionaries && typeof backupData.efrisDictionaries === 'object') {
+        writeToStorage(STORAGE_KEYS.EFRIS_DICTIONARIES, backupData.efrisDictionaries);
       }
       if (Array.isArray(backupData.socialConnections)) {
         writeToStorage(STORAGE_KEYS.SOCIAL_CONNECTIONS, backupData.socialConnections);
@@ -5329,6 +5350,9 @@ export const StorageService = {
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      if ((newSale as { documentType?: string }).documentType !== 'quotation') {
+        window.dispatchEvent(new CustomEvent('brivu_efris_sale_completed', { detail: newSale }));
+      }
     }
 
     return newSale;
@@ -5414,6 +5438,9 @@ export const StorageService = {
     this.syncStaffSaleForInventorySale(newSale);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      if ((newSale as { documentType?: string }).documentType !== 'quotation') {
+        window.dispatchEvent(new CustomEvent('brivu_efris_sale_completed', { detail: newSale }));
+      }
     }
     return newSale;
   },
@@ -12712,7 +12739,7 @@ export const StorageService = {
 
   getEfrisConfig(): EfrisAccountConfig {
     const prof = this.getProfile();
-    return readFromStorage<EfrisAccountConfig>(STORAGE_KEYS.EFRIS_CONFIG, {
+    const stored = readFromStorage<EfrisAccountConfig>(STORAGE_KEYS.EFRIS_CONFIG, {
       connected: false,
       environment: 'sandbox',
       tin: prof.taxNumber || '',
@@ -12721,16 +12748,37 @@ export const StorageService = {
       branchName: 'Main Branch',
       endpointUrl: 'https://efristest.ura.go.ug/efrisws/ws/taapp/getInformation',
       integrationMode: 'system_to_system',
+      vatRegistered: true,
       autoSyncProducts: true,
       autoFiscalizeReceipts: true,
       hasApiSecret: false,
+      hasRsaPrivateKey: false,
       updatedAt: new Date().toISOString(),
     });
+    const raw = stored as unknown as Record<string, unknown>;
+    const {
+      rsaPrivateKeyPem: _rsa,
+      privateKey: _pk,
+      apiSecret: _sec,
+      apiKey: _ak,
+      aesKey: _aes,
+      ...safe
+    } = raw;
+    return safe as unknown as EfrisAccountConfig;
   },
 
   saveEfrisConfig(cfg: EfrisAccountConfig): boolean {
+    const raw = cfg as unknown as Record<string, unknown>;
+    const {
+      rsaPrivateKeyPem: _rsa,
+      privateKey: _pk,
+      apiSecret: _sec,
+      apiKey: _ak,
+      aesKey: _aes,
+      ...clean
+    } = raw;
     const safeCfg: EfrisAccountConfig = {
-      ...cfg,
+      ...(clean as unknown as EfrisAccountConfig),
       updatedAt: new Date().toISOString(),
     };
     const ok = writeToStorage(STORAGE_KEYS.EFRIS_CONFIG, safeCfg);
@@ -12779,6 +12827,42 @@ export const StorageService = {
       window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
     }
     return logItem;
+  },
+
+  getEfrisInvoices(): EfrisInvoiceRecord[] {
+    const raw = readFromStorage<EfrisInvoiceRecord[]>(STORAGE_KEYS.EFRIS_INVOICES, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  saveEfrisInvoices(invoices: EfrisInvoiceRecord[]): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.EFRIS_INVOICES, invoices.slice(0, 200));
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
+    }
+    return ok;
+  },
+
+  saveEfrisInvoice(invoice: EfrisInvoiceRecord): boolean {
+    const list = this.getEfrisInvoices();
+    const idx = list.findIndex((x) => x.id === invoice.id || x.referenceNo === invoice.referenceNo);
+    const next = idx >= 0
+      ? list.map((x, i) => (i === idx ? invoice : x))
+      : [invoice, ...list];
+    next.sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+    return this.saveEfrisInvoices(next);
+  },
+
+  getEfrisDictionaries(): EfrisDictionaryData | null {
+    const raw = readFromStorage<EfrisDictionaryData | null>(STORAGE_KEYS.EFRIS_DICTIONARIES, null);
+    return raw && typeof raw === 'object' ? raw : null;
+  },
+
+  saveEfrisDictionaries(dict: EfrisDictionaryData | null): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.EFRIS_DICTIONARIES, dict);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
+    }
+    return ok;
   },
 
   getSocialConnections(): SocialAccountConnection[] {
