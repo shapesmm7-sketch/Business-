@@ -107,7 +107,8 @@ const DEFAULT_GOOGLE_WEB_CLIENT_ID =
 const DEFAULT_WORKER_ORIGIN = 'https://briivu.com';
 const DEFAULT_META_APP_ID = '29421983497452868';
 const DEFAULT_META_INSTAGRAM_CONFIG_ID = '4365874440211047';
-const DEFAULT_META_VERIFY_TOKEN = 'BRIVU_VERIFY_2026';
+const DEFAULT_META_VERIFY_TOKEN = 'BRIIVU_VERIFY_2026';
+const LEGACY_META_VERIFY_TOKEN = 'BRIVU_VERIFY_2026';
 
 const VALID_SOCIAL_PLATFORMS = new Set<SocialPlatformId>([
   'whatsapp',
@@ -2223,7 +2224,10 @@ export async function handleIntegrationsRoutes(params: {
     const token = url.searchParams.get('hub.verify_token') || '';
     const challenge = url.searchParams.get('hub.challenge') || '';
     const expectedToken = String(env.META_VERIFY_TOKEN || DEFAULT_META_VERIFY_TOKEN).trim();
-    if (mode === 'subscribe' && expectedToken && timingSafeEqualStr(token, expectedToken)) {
+    const tokenMatched =
+      (expectedToken && timingSafeEqualStr(token, expectedToken)) ||
+      (!env.META_VERIFY_TOKEN && timingSafeEqualStr(token, LEGACY_META_VERIFY_TOKEN));
+    if (mode === 'subscribe' && tokenMatched) {
       return new Response(challenge, {
         status: 200,
         headers: {

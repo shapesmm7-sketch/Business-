@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  BookOpen,
   CalendarClock,
   Check,
   Cloud,
@@ -201,6 +202,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [configuredProviders, setConfiguredProviders] = useState<SocialConfiguredProviders>({});
   const [connectModalPlatform, setConnectModalPlatform] = useState<SocialPlatformMeta | null>(null);
   const [manageConnectedPlatform, setManageConnectedPlatform] = useState<SocialPlatformMeta | null>(null);
+  const [guidelinesModalPlatform, setGuidelinesModalPlatform] = useState<SocialPlatformMeta | null>(null);
   const [tokenForm, setTokenForm] = useState({
     accessToken: '',
     appPassword: '',
@@ -1218,38 +1220,48 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                       <p className="text-xs text-slate-600 dark:text-slate-400">{meta.subtitle}</p>
                     </div>
 
-                    <div className="flex items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                      {conn ? (
-                        <button
-                          type="button"
-                          onClick={() => setManageConnectedPlatform(meta)}
-                          className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Connected</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => openSocialConnectModal(meta)}
-                          className="flex-1 py-2 px-3 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold transition-colors cursor-pointer"
-                        >
-                          Connect {meta.name}
-                        </button>
-                      )}
-                      {conn && meta.id === 'bluesky' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSocialTab('analytics');
-                            void handleLoadBlueskyPosts();
-                          }}
-                          className="px-2.5 py-2 rounded-lg border border-sky-200 dark:border-sky-800 text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-xs font-bold cursor-pointer"
-                          title="View Bluesky Posts & Engagement"
-                        >
-                          Posts
-                        </button>
-                      )}
+                    <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                      <div className="flex items-center gap-2">
+                        {conn ? (
+                          <button
+                            type="button"
+                            onClick={() => setManageConnectedPlatform(meta)}
+                            className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Connected</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openSocialConnectModal(meta)}
+                            className="flex-1 py-2 px-3 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            Connect {meta.name}
+                          </button>
+                        )}
+                        {conn && meta.id === 'bluesky' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSocialTab('analytics');
+                              void handleLoadBlueskyPosts();
+                            }}
+                            className="px-2.5 py-2 rounded-lg border border-sky-200 dark:border-sky-800 text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-xs font-bold cursor-pointer"
+                            title="View Bluesky Posts & Engagement"
+                          >
+                            Posts
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setGuidelinesModalPlatform(meta)}
+                        className="w-full py-1.5 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/70 text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <BookOpen className="w-3 h-3" />
+                        <span>View Guidelines</span>
+                      </button>
                     </div>
                   </div>
                 );
@@ -1823,6 +1835,223 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           )}
         </div>
       )}
+
+      {/* =================================================================== */}
+      {/* PLATFORM CONNECTION GUIDELINES MODAL                                */}
+      {/* =================================================================== */}
+      {guidelinesModalPlatform && (() => {
+        const GUIDE_MAP: Record<SocialPlatformId, { steps: string[]; troubleshooting: string[] }> = {
+          threads: {
+            steps: [
+              'Tap Connect Threads and sign in with your Threads / Instagram account on the web page.',
+              'Approve the permissions requested for Briivu to publish posts and read insights.',
+              'Wait until you are redirected back to Briivu and the button turns green (Connected).',
+            ],
+            troubleshooting: [
+              'Opens the Threads app instead of Chrome? On Android go to Settings → Apps → Threads → Set as default (Open by default) and turn OFF "Open supported links".',
+              'Need to switch accounts? Open threads.net (and instagram.com if needed) in Chrome, log out, then sign in with the account you want.',
+              'If asked to accept an invite, open Threads Settings → Account → Website permissions → Invites.',
+            ],
+          },
+          instagram: {
+            steps: [
+              'Ensure your Instagram account is a Business or Creator account linked to a Facebook Page.',
+              'Tap Connect Instagram and sign in with your Meta / Facebook account.',
+              'Select your Instagram account and Page, approve permissions, and return to Briivu.',
+            ],
+            troubleshooting: [
+              'No Instagram account shown? Convert your account to Professional (Business or Creator) in the Instagram app and link it to a Facebook Page.',
+              'Make sure you select both your Instagram account and its linked Facebook Page during sign-in.',
+            ],
+          },
+          facebook: {
+            steps: [
+              'Sign in with a Facebook account that is an Admin of the Facebook Page you want to manage.',
+              'Tap Connect Facebook, choose your Page(s), and approve all requested publishing permissions.',
+              'Wait for Briivu to redirect back and show the green Connected status.',
+            ],
+            troubleshooting: [
+              'If the Facebook app opens instead of Chrome on Android, go to Settings → Apps → Facebook → Open by default and turn OFF "Open supported links".',
+              'Only personal profiles appear? Make sure your account has Full Control / Admin access on the Facebook Page.',
+            ],
+          },
+          tiktok: {
+            steps: [
+              'Make sure you are signed into the right TikTok account in your mobile browser (tiktok.com).',
+              'Tap Connect TikTok, review permissions, and tap Authorize.',
+              'Wait for TikTok to redirect back to Briivu until the button shows Connected.',
+            ],
+            troubleshooting: [
+              'Wrong account opens? Open tiktok.com in Chrome, log out, and sign into the TikTok account you want to connect first.',
+              'If the TikTok app intercepts sign-in on Android, disable "Open supported links" in Settings → Apps → TikTok → Open by default.',
+            ],
+          },
+          youtube: {
+            steps: [
+              'Tap Connect YouTube and choose the Google account that owns your YouTube channel.',
+              'If prompted with multiple channels or Brand Accounts, select the exact channel you want to connect.',
+              'Tap Allow so Briivu can read channel subscribers, views, and video counts.',
+            ],
+            troubleshooting: [
+              'See a warning screen before signing in? Tap Advanced → Go to Briivu to continue.',
+              'Stats show 0? Confirm the selected Google account actually has a YouTube channel created.',
+            ],
+          },
+          whatsapp: {
+            steps: [
+              'Get your WhatsApp Business Phone Number ID and Permanent Access Token from your Meta Business account.',
+              'Tap Connect WhatsApp in Briivu and paste your Phone Number ID, Access Token, and optional default recipient number.',
+              'Tap Verify & Connect to confirm your details.',
+            ],
+            troubleshooting: [
+              'Temporary tokens expire after 24 hours — use a permanent access token from Meta Business Settings.',
+              'Include the country code (without + or spaces) for phone numbers.',
+              'Double-check there are no extra spaces when pasting your token.',
+            ],
+          },
+          telegram: {
+            steps: [
+              'Message @BotFather on Telegram and send /newbot to create a bot and copy its Bot Token.',
+              'Add your bot as an Administrator inside your Telegram channel or group.',
+              'Tap Connect Telegram in Briivu, paste the Bot Token and your Channel @username (or numeric Chat ID), then verify.',
+            ],
+            troubleshooting: [
+              'Posts fail to send? Make sure your bot is added as an Admin with "Post Messages" permission in the channel.',
+              'For private channels, use the numeric Chat ID (usually starts with -100...).',
+            ],
+          },
+          linkedin: {
+            steps: [
+              'Tap Connect LinkedIn and sign in with your LinkedIn account.',
+              'Approve the profile and publishing permissions requested for Briivu.',
+              'Wait until you return to Briivu and the status updates to Connected.',
+            ],
+            troubleshooting: [
+              'If login opens the LinkedIn app instead of Chrome, turn OFF "Open supported links" in Settings → Apps → LinkedIn → Open by default.',
+              'Make sure you approve all requested permissions during sign-in.',
+            ],
+          },
+          pinterest: {
+            steps: [
+              'Tap Connect Pinterest and sign in to your Pinterest Business account.',
+              'Allow access so Briivu can list boards and publish pins.',
+              'Wait to be redirected back to Briivu until Connected appears.',
+            ],
+            troubleshooting: [
+              'If your browser opens the Pinterest app, disable "Open supported links" for Pinterest in phone app settings.',
+              'Switch to a Pinterest Business account if your boards do not appear.',
+            ],
+          },
+          tumblr: {
+            steps: [
+              'Tap Connect Tumblr and sign in to the Tumblr account managing your blog.',
+              'Approve Briivu access to publish posts and fetch blog metrics.',
+              'Return to Briivu and confirm the card displays Connected.',
+            ],
+            troubleshooting: [
+              'If you manage multiple blogs, make sure your intended blog is selected when publishing.',
+            ],
+          },
+          bluesky: {
+            steps: [
+              'In Bluesky, open Settings → Privacy and security → App passwords and create a new App Password.',
+              'Tap Connect Bluesky in Briivu and either sign in directly or enter your handle (e.g. name.bsky.social) and App Password.',
+              'Wait for verification to complete until Connected appears.',
+            ],
+            troubleshooting: [
+              'Do NOT use your main Bluesky login password when using direct connect — always generate an App Password.',
+              'Enter your full handle including .bsky.social (or your custom domain).',
+            ],
+          },
+          mastodon: {
+            steps: [
+              'Enter your Mastodon server URL (for example, https://mastodon.social).',
+              'In your Mastodon account, open Preferences → Development → New application to generate an access token with read & write scopes.',
+              'Paste your instance URL and access token in Briivu and tap Verify & Connect.',
+            ],
+            troubleshooting: [
+              'Include https:// before your instance domain (e.g. https://mastodon.social).',
+              'Make sure both read and write:statuses scopes are checked when creating the token.',
+            ],
+          },
+        };
+        const guide = GUIDE_MAP[guidelinesModalPlatform.id];
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl max-h-[85vh] overflow-y-auto">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <SocialPlatformIcon platform={guidelinesModalPlatform.id} size="md" />
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                      {guidelinesModalPlatform.name} Guidelines
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      How to connect &amp; fix common issues
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGuidelinesModalPlatform(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                  How to Connect
+                </h4>
+                <ol className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 list-decimal pl-4">
+                  {guide.steps.map((step, idx) => (
+                    <li key={idx} className="leading-relaxed">
+                      {step}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                  Common Problems &amp; Fixes
+                </h4>
+                <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 list-disc pl-4">
+                  {guide.troubleshooting.map((tip, idx) => (
+                    <li key={idx} className="leading-relaxed">
+                      {tip}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                {!connectionByPlatform.get(guidelinesModalPlatform.id) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = guidelinesModalPlatform;
+                      setGuidelinesModalPlatform(null);
+                      openSocialConnectModal(target);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Connect {guidelinesModalPlatform.name}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setGuidelinesModalPlatform(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* =================================================================== */}
       {/* CONNECTED ACCOUNT MANAGE / DISCONNECT MODAL                         */}
