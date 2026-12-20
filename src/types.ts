@@ -312,6 +312,21 @@ export interface AppSettings {
   stockDisplayMode?: StockDisplayMode;
   expiryWarningDays?: number;
   expiryCriticalDays?: number;
+  autoCashRegisterEnabled?: boolean;
+  staffShiftSchedules?: StaffShiftSchedule[];
+}
+
+export interface StaffShiftSchedule {
+  id: string;
+  workerId?: string;
+  staffName: string;
+  startTime: string; // HH:mm (24h)
+  endTime: string;   // HH:mm (24h)
+  defaultFloat?: number;
+  registerName?: string;
+  branchId?: string;
+  branchName?: string;
+  enabled: boolean;
 }
 
 export type StockDisplayMode = 'breakdown' | 'base' | 'both';
@@ -2363,7 +2378,7 @@ export interface BusinessStore {
   updatedAt: string;
 }
 
-export type StockTransferStatus = 'Pending' | 'In Transit' | 'Completed' | 'Cancelled';
+export type StockTransferStatus = 'Draft' | 'Pending' | 'In Transit' | 'Completed' | 'Cancelled';
 
 export interface StockTransferRecord {
   id: string;
@@ -2375,6 +2390,10 @@ export interface StockTransferRecord {
   quantityInUnit: number;
   conversionToBase: number;
   baseUnitsTransferred: number;
+  fromBranchId?: string;
+  fromBranchName?: string;
+  toBranchId?: string;
+  toBranchName?: string;
   fromStoreId?: string;
   fromStoreName: string;
   toStoreId?: string;
@@ -2409,7 +2428,7 @@ export interface ReturnedItemRecord {
 
 export interface CashRegisterMovement {
   id: string;
-  type: 'cash_in' | 'cash_out';
+  type: 'cash_in' | 'cash_out' | 'cash_drop';
   amount: number;
   reason: string;
   actorName?: string;
@@ -2425,8 +2444,18 @@ export interface CashRegisterSession {
   openingFloat: number;
   openedAt: string;
   openedByName: string;
+  assignedWorkerId?: string;
+  scheduledStartTime?: string; // HH:mm
+  scheduledEndTime?: string;   // HH:mm
+  scheduledEndAt?: string;     // ISO timestamp for editable closing deadline
+  autoOpened?: boolean;
+  autoClosed?: boolean;
   closedAt?: string;
   closedByName?: string;
+  totalCashSales?: number;
+  totalCashIn?: number;
+  totalCashOut?: number;
+  totalCashDrops?: number;
   expectedClosingCash?: number;
   actualCountedCash?: number;
   variance?: number;

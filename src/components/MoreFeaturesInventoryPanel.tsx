@@ -5,6 +5,8 @@ import {
   Building2,
   Check,
   Edit3,
+  Eye,
+  FileText,
   Lock,
   MapPin,
   Package,
@@ -150,12 +152,17 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
   const [stDefault, setStDefault] = useState(false);
   const [stActive, setStActive] = useState(true);
   const [stNotes, setStNotes] = useState('');
+  const [viewingStoreId, setViewingStoreId] = useState<string | null>(null);
 
   // ==================== 6. STOCK TRANSFERS STATE ====================
   const [showTransferForm, setShowTransferForm] = useState(false);
+  const [editingTransferId, setEditingTransferId] = useState<string | null>(null);
+  const [transferTab, setTransferTab] = useState<'all' | 'drafts' | 'active' | 'completed'>('all');
   const [trProductId, setTrProductId] = useState('');
   const [trUnitId, setTrUnitId] = useState('');
   const [trQty, setTrQty] = useState('1');
+  const [trFromBranchId, setTrFromBranchId] = useState('');
+  const [trToBranchId, setTrToBranchId] = useState('');
   const [trFromStoreId, setTrFromStoreId] = useState('');
   const [trToStoreId, setTrToStoreId] = useState('');
   const [trStatus, setTrStatus] = useState<StockTransferStatus>('Completed');
@@ -358,10 +365,9 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
     showToast(editingStoreId ? 'Store updated.' : 'Store created.');
   };
 
-  const handleCreateTransfer = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!adminPerms.add) {
-      showToast('Your admin role does not allow creating stock transfers.');
+  const submitTransfer = (overrideStatus?: StockTransferStatus) => {
+    if (editingTransferId ? !adminPerms.edit : !adminPerms.add) {
+      showToast('Your admin role does not allow saving stock transfers.');
       return;
     }
     if (!trSelectedProduct || !trSelectedUnit) {
@@ -374,28 +380,54 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
       showToast('Select both source and destination stores.');
       return;
     }
-    const res = StorageService.createStockTransfer({
+    const fromBranch = branches.find((b) => b.id === trFromBranchId);
+    const toBranch = branches.find((b) => b.id === trToBranchId);
+    const finalStatus: StockTransferStatus = overrideStatus || trStatus;
+
+    const payload = {
       productId: trSelectedProduct.id,
       unitName: trSelectedUnit.unitName,
       quantityInUnit: Number(trQty),
       conversionToBase: trSelectedUnit.conversionToBase,
+      fromBranchId: fromBranch?.id || undefined,
+      fromBranchName: fromBranch?.name || undefined,
+      toBranchId: toBranch?.id || undefined,
+      toBranchName: toBranch?.name || undefined,
       fromStoreId: fromStore.id,
       fromStoreName: fromStore.name,
       toStoreId: toStore.id,
       toStoreName: toStore.name,
-      status: trStatus,
+      status: finalStatus,
       date: trDate,
       notes: trNotes.trim() || undefined,
-    });
+    };
+
+    const res = editingTransferId
+      ? StorageService.updateStockTransfer(editingTransferId, payload)
+      : StorageService.createStockTransfer(payload);
+
     if (!res.success) {
       showToast(res.error || 'Transfer failed.');
       return;
     }
     setShowTransferForm(false);
+    setEditingTransferId(null);
     setTrQty('1');
     setTrNotes('');
+    if (finalStatus === 'Draft') {
+      setTransferTab('drafts');
+    }
     reloadAll();
-    showToast(`Transfer ${res.transfer?.referenceNumber} recorded.`);
+    showToast(
+      finalStatus === 'Draft'
+        ? `Transfer ${res.transfer?.referenceNumber} saved as draft.`
+        : `Transfer ${res.transfer?.referenceNumber} ${editingTransferId ? 'updated' : 'recorded'} (${finalStatus}).`
+    );
+  };
+
+  const handleCreateTransfer = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitTransfer();
   };
 
   const handleApplyAdjustment = (e: React.FormEvent) => {
@@ -1387,6 +1419,315 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
 
   // 5. STORES
   if (feature === 'stores') {
+    const viewingStore = viewingStoreId ? stores.find((st) => st.id === viewingStoreId) || null : null;
+
+    if (viewingStore) {
+      const stockMap = viewingStore.stockByProduct || {};
+      const storePurchases = purchases.filter((p) => {
+        if (p.storeId === viewingStore.id) return true;
+        if (Array.isArray(p.storeSplits) && p.storeSplits.some((sp) => sp.storeId === viewingStore.id)) return true;
+        if (
+          Array.isArray(p.items) &&
+          p.items.some(
+            (it) =>
+              Array.isArray(it.allocatedToStores) &&
+              it.allocatedToStores.some((sp) => sp.storeId === viewingStore.id)
+          )
+        ) {
+          return true;
+        }
+        return false;
+      });
+
+      const purchasedByProduct: Record<string, number> = {};
+      const productIdSet = new Set<string>(Object.keys(stockMap));
+      storePurchases.forEach((p) => {
+        if (Array.isArray(p.items) && p.items.length > 0) {
+          p.items.forEach((it) => {
+            if (!it.productId) return;
+            const splits = (it.allocatedToStores || []).filter((sp) => sp.storeId === viewingStore.id);
+            splits.forEach((sp) => {
+              productIdSet.add(it.productId);
+              const addedBase = sp.baseUnits ?? sp.quantityInUnit * (it.conversionToBase || 1);
+              purchasedByProduct[it.productId] = (purchasedByProduct[it.productId] || 0) + Number(addedBase || 0);
+            });
+          });
+        } else if (p.productId) {
+          if (p.storeId === viewingStore.id) {
+            productIdSet.add(p.productId);
+            purchasedByProduct[p.productId] =
+              (purchasedByProduct[p.productId] || 0) + Number(p.baseUnitsAdded || p.quantityInUnit * (p.conversionToBase || 1) || 0);
+          } else {
+            const splits = (p.storeSplits || []).filter((sp) => sp.storeId === viewingStore.id);
+            splits.forEach((sp) => {
+              productIdSet.add(p.productId);
+              const addedBase = sp.baseUnits ?? sp.quantityInUnit * (p.conversionToBase || 1);
+              purchasedByProduct[p.productId] = (purchasedByProduct[p.productId] || 0) + Number(addedBase || 0);
+            });
+          }
+        }
+      });
+
+      const storeProducts = Array.from(productIdSet)
+        .map((pid) => {
+          const prod = products.find((p) => p.id === pid);
+          if (!prod) return null;
+          const rawQty =
+            stockMap[pid] !== undefined
+              ? Number(stockMap[pid])
+              : purchasedByProduct[pid] !== undefined
+              ? Number(purchasedByProduct[pid])
+              : viewingStore.isDefault
+              ? Number(prod.quantity || 0)
+              : 0;
+          const qty = roundStockQty(Math.max(0, rawQty));
+          const costVal = roundStockQty(qty * Number(prod.costPrice || 0));
+          const sellVal = roundStockQty(qty * Number(prod.sellingPrice || 0));
+          const lowThreshold = getProductLowStockThreshold(prod);
+          return {
+            product: prod,
+            qty,
+            costVal,
+            sellVal,
+            isLow: qty <= lowThreshold,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .sort((a, b) => b.qty - a.qty);
+
+      const totalUnits = roundStockQty(storeProducts.reduce((sum, r) => sum + r.qty, 0));
+      const totalCostValue = storeProducts.reduce((sum, r) => sum + r.costVal, 0);
+      const totalSellValue = storeProducts.reduce((sum, r) => sum + r.sellVal, 0);
+      const potentialProfit = totalSellValue - totalCostValue;
+      const totalPurchasesValue = storePurchases.reduce((sum, p) => {
+        if (p.storeId === viewingStore.id) return sum + Number(p.totalCost || 0);
+        const splitMatch = (p.storeSplits || []).find((sp) => sp.storeId === viewingStore.id);
+        if (splitMatch && p.quantityInUnit > 0) {
+          return sum + Number(p.totalCost || 0) * (splitMatch.quantityInUnit / p.quantityInUnit);
+        }
+        return sum;
+      }, 0);
+
+      const storeTransfers = transfers.filter(
+        (t) => t.fromStoreId === viewingStore.id || t.toStoreId === viewingStore.id
+      );
+
+      return (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setViewingStoreId(null)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Stores</span>
+            </button>
+            {adminPerms.edit && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingStoreId(viewingStore.id);
+                  setStName(viewingStore.name);
+                  setStCode(viewingStore.code || '');
+                  setStBranchId(viewingStore.branchId || '');
+                  setStLocation(viewingStore.location || '');
+                  setStManager(viewingStore.managerName || '');
+                  setStDefault(Boolean(viewingStore.isDefault));
+                  setStActive(viewingStore.isActive !== false);
+                  setStNotes(viewingStore.notes || '');
+                  setViewingStoreId(null);
+                  setShowStoreForm(true);
+                }}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Edit Store</span>
+              </button>
+            )}
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Warehouse className="w-5 h-5 text-[#0E6A33]" />
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-white">{viewingStore.name}</h3>
+              {viewingStore.code && (
+                <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                  {viewingStore.code}
+                </span>
+              )}
+              {viewingStore.isDefault && (
+                <span className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300">
+                  Default
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {[
+                viewingStore.branchName ? `Branch: ${viewingStore.branchName}` : '',
+                viewingStore.location,
+                viewingStore.managerName ? `Keeper: ${viewingStore.managerName}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ') || 'Active store location'}
+            </p>
+          </div>
+
+          {/* Analytics Summary */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3">
+              <div className="text-[11px] font-bold text-slate-500">Products in Store</div>
+              <div className="text-lg font-black text-slate-900 dark:text-white">{storeProducts.length}</div>
+              <div className="text-[10px] text-slate-400">{totalUnits} total base units</div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3">
+              <div className="text-[11px] font-bold text-slate-500">Stock Cost Value</div>
+              <div className="text-base font-black text-slate-900 dark:text-white">
+                {formatCurrency(totalCostValue, currency)}
+              </div>
+              <div className="text-[10px] text-slate-400">At purchase cost</div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3">
+              <div className="text-[11px] font-bold text-slate-500">Expected Sales Value</div>
+              <div className="text-base font-black text-[#0E6A33] dark:text-emerald-400">
+                {formatCurrency(totalSellValue, currency)}
+              </div>
+              <div className="text-[10px] text-emerald-600">
+                Est. Margin: {formatCurrency(potentialProfit, currency)}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3">
+              <div className="text-[11px] font-bold text-slate-500">Purchases Assigned</div>
+              <div className="text-lg font-black text-indigo-600 dark:text-indigo-400">{storePurchases.length}</div>
+              <div className="text-[10px] text-slate-400">{formatCurrency(totalPurchasesValue, currency)}</div>
+            </div>
+          </div>
+
+          {/* Products in Store */}
+          <div className="space-y-2">
+            <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 px-1">
+              Products in {viewingStore.name} ({storeProducts.length})
+            </h4>
+            {storeProducts.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-6 text-center text-xs text-slate-500">
+                No products or stock allocated to this store yet. Assign stock via Purchases or Stock Transfers.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {storeProducts.map(({ product, qty, costVal, sellVal, isLow }) => (
+                  <div
+                    key={product.id}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <Package className="w-4 h-4 text-[#0E6A33]" />
+                        <span className="text-sm font-extrabold text-slate-900 dark:text-white">{product.name}</span>
+                        {product.itemId && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
+                            #{product.itemId}
+                          </span>
+                        )}
+                        {isLow && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-rose-50 dark:bg-rose-950/60 text-rose-600">
+                            Low Stock
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        Cost: {formatCurrency(Number(product.costPrice || 0), currency)} · Sell:{' '}
+                        {formatCurrency(Number(product.sellingPrice || 0), currency)} per {getProductBaseUnit(product)}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-sm font-black text-slate-900 dark:text-white">
+                        {qty} {getProductBaseUnit(product)}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Val: {formatCurrency(sellVal, currency)} (Cost: {formatCurrency(costVal, currency)})
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Purchases Assigned to Store */}
+          <div className="space-y-2">
+            <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 px-1">
+              Purchases Assigned ({storePurchases.length})
+            </h4>
+            {storePurchases.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-5 text-center text-xs text-slate-500">
+                No purchases recorded for this store yet.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {storePurchases.map((p) => (
+                  <div
+                    key={p.id}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="text-sm font-extrabold text-slate-900 dark:text-white">{p.productName}</div>
+                      <div className="text-xs text-slate-500">
+                        {p.quantityInUnit} {p.unitName}
+                        {p.supplierName ? ` · Supplier: ${p.supplierName}` : ''}
+                        {p.date ? ` · ${p.date}` : ''}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-sm font-black text-[#0E6A33] dark:text-emerald-400">
+                        {formatCurrency(Number(p.totalCost || 0), currency)}
+                      </div>
+                      {p.status && (
+                        <span className="text-[10px] font-bold text-slate-500">{p.status}</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Stock Transfers History for Store */}
+          {storeTransfers.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 px-1">
+                Stock Transfers ({storeTransfers.length})
+              </h4>
+              <div className="space-y-2">
+                {storeTransfers.map((t) => {
+                  const isIncoming = t.toStoreId === viewingStore.id;
+                  return (
+                    <div
+                      key={t.id}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-extrabold text-slate-900 dark:text-white">{t.productName}</span>
+                        <div className="text-slate-500">
+                          {t.referenceNumber} · {t.fromStoreName} &rarr; {t.toStoreName} · {t.date}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <span className={`font-black ${isIncoming ? 'text-[#0E6A33]' : 'text-orange-600'}`}>
+                          {isIncoming ? '+' : '-'}
+                          {t.quantityInUnit} {t.unitName}
+                        </span>
+                        <div className="text-[10px] text-slate-500">{t.status}</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     return (
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
@@ -1531,6 +1872,14 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                   )}
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setViewingStoreId(s.id)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>View</span>
+                  </button>
                   {adminPerms.edit && (
                     <button
                       type="button"
@@ -1575,25 +1924,45 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
 
   // 6. STOCK TRANSFERS
   if (feature === 'stock_transfers') {
+    const draftTransfers = transfers.filter((t) => t.status === 'Draft');
+    const activeTransfers = transfers.filter((t) => t.status === 'Pending' || t.status === 'In Transit');
+    const completedTransfers = transfers.filter((t) => t.status === 'Completed' || t.status === 'Cancelled');
+    const visibleTransfers =
+      transferTab === 'drafts'
+        ? draftTransfers
+        : transferTab === 'active'
+        ? activeTransfers
+        : transferTab === 'completed'
+        ? completedTransfers
+        : transfers;
+
     return (
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Stock Transfers ({transfers.length})</h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Move inventory between stores and warehouses.</p>
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              Stock Transfers ({transfers.length})
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Move inventory between branches, stores, and warehouses, or save transfers as drafts.
+            </p>
           </div>
           {adminPerms.add && (
             <button
               type="button"
               onClick={() => {
+                setEditingTransferId(null);
                 if (!trProductId && products[0]) {
                   setTrProductId(products[0].id);
                   const norm = normalizeProductUnits(products[0]);
                   const baseCfg = norm.unitConfigs.find((u) => u.isBase) || norm.unitConfigs[0];
                   setTrUnitId(baseCfg?.id || '');
                 }
+                if (!trFromBranchId && branches[0]) setTrFromBranchId(branches[0].id);
+                if (!trToBranchId && (branches[1] || branches[0])) setTrToBranchId((branches[1] || branches[0]).id);
                 if (!trFromStoreId && stores[0]) setTrFromStoreId(stores[0].id);
                 if (!trToStoreId && stores[1]) setTrToStoreId(stores[1].id);
+                setTrStatus('Completed');
                 setShowTransferForm((v) => !v);
               }}
               className="px-3.5 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
@@ -1604,9 +1973,32 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
           )}
         </div>
 
-        {stores.length < 2 && (
+        {/* Status & Draft Tabs */}
+        <div className="grid grid-cols-4 gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl">
+          {([
+            { id: 'all', label: `All (${transfers.length})` },
+            { id: 'drafts', label: `Drafts (${draftTransfers.length})` },
+            { id: 'active', label: `Active (${activeTransfers.length})` },
+            { id: 'completed', label: `Done (${completedTransfers.length})` },
+          ] as const).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setTransferTab(tab.id)}
+              className={`py-2 px-1 rounded-xl text-[11px] font-extrabold transition cursor-pointer ${
+                transferTab === tab.id
+                  ? 'bg-white dark:bg-slate-900 text-[#0E6A33] dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {stores.length < 2 && branches.length < 2 && (
           <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-2xl p-3 text-xs text-amber-800 dark:text-amber-300">
-            Tip: Add a second store in <strong>Stores</strong> so you can transfer stock between two locations.
+            Tip: Add a second branch or store so you can transfer stock between two locations.
           </div>
         )}
 
@@ -1616,8 +2008,17 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
             className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-xs"
           >
             <div className="flex items-center justify-between">
-              <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">Create Stock Transfer</h4>
-              <button type="button" onClick={() => setShowTransferForm(false)} className="p-1 text-slate-400 cursor-pointer">
+              <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                {editingTransferId ? 'Edit Stock Transfer' : 'Create Stock Transfer'}
+              </h4>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTransferForm(false);
+                  setEditingTransferId(null);
+                }}
+                className="p-1 text-slate-400 cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1668,6 +2069,41 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
               />
             </div>
 
+            {/* From Branch / To Branch */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-500">From Branch</label>
+                <select
+                  value={trFromBranchId}
+                  onChange={(e) => setTrFromBranchId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                >
+                  <option value="">-- Source Branch --</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-500">To Branch</label>
+                <select
+                  value={trToBranchId}
+                  onChange={(e) => setTrToBranchId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                >
+                  <option value="">-- Destination Branch --</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* From Store / To Store / Status */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-slate-500">From Store</label>
@@ -1708,9 +2144,10 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                   onChange={(e) => setTrStatus(e.target.value as StockTransferStatus)}
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
                 >
-                  <option value="Completed">Completed</option>
-                  <option value="In Transit">In Transit</option>
+                  <option value="Draft">Draft</option>
                   <option value="Pending">Pending</option>
+                  <option value="In Transit">In Transit</option>
+                  <option value="Completed">Completed</option>
                 </select>
               </div>
             </div>
@@ -1731,24 +2168,36 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
               />
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <button
-                type="submit"
-                className="px-5 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold cursor-pointer"
+                type="button"
+                onClick={() => submitTransfer('Draft')}
+                className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
               >
-                Record Transfer
+                <FileText className="w-3.5 h-3.5" />
+                <span>Save as Draft</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => submitTransfer('Completed')}
+                className="px-5 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Complete Transfer</span>
               </button>
             </div>
           </form>
         )}
 
-        {transfers.length === 0 ? (
+        {visibleTransfers.length === 0 ? (
           <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center text-xs text-slate-500">
-            No stock transfers recorded yet.
+            {transferTab === 'drafts'
+              ? 'No draft stock transfers saved yet.'
+              : 'No stock transfers recorded in this section yet.'}
           </div>
         ) : (
           <div className="space-y-2.5">
-            {transfers.map((t) => (
+            {visibleTransfers.map((t) => (
               <div
                 key={t.id}
                 className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex items-start justify-between gap-3"
@@ -1761,6 +2210,8 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                       className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
                         t.status === 'Completed'
                           ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                          : t.status === 'Draft'
+                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                           : t.status === 'Cancelled'
                           ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
                           : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
@@ -1769,12 +2220,46 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                       {t.status}
                     </span>
                   </div>
+                  {(t.fromBranchName || t.toBranchName) && (
+                    <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
+                      Branch: {t.fromBranchName || 'Default'} &rarr; {t.toBranchName || 'Default'}
+                    </div>
+                  )}
                   <div className="text-xs text-slate-600 dark:text-slate-300 font-semibold">
                     {t.quantityInUnit} {t.unitName} · {t.fromStoreName} &rarr; {t.toStoreName} · {t.date}
                   </div>
+                  {t.notes && <div className="text-[11px] text-slate-400 italic">{t.notes}</div>}
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {adminPerms.edit && t.status === 'Draft' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingTransferId(t.id);
+                        setTrProductId(t.productId);
+                        const prod = products.find((p) => p.id === t.productId);
+                        if (prod) {
+                          const norm = normalizeProductUnits(prod);
+                          const unitMatch = norm.unitConfigs.find((u) => u.unitName === t.unitName) || norm.unitConfigs[0];
+                          setTrUnitId(unitMatch?.id || '');
+                        }
+                        setTrQty(String(t.quantityInUnit));
+                        setTrFromBranchId(t.fromBranchId || '');
+                        setTrToBranchId(t.toBranchId || '');
+                        setTrFromStoreId(t.fromStoreId || '');
+                        setTrToStoreId(t.toStoreId || '');
+                        setTrStatus(t.status);
+                        setTrDate(t.date);
+                        setTrNotes(t.notes || '');
+                        setShowTransferForm(true);
+                      }}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      title="Edit draft"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   {adminPerms.edit && t.status !== 'Completed' && t.status !== 'Cancelled' && (
                     <button
                       type="button"

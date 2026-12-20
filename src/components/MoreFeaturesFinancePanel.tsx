@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   CalendarRange,
   CheckCircle2,
+  Clock,
   Download,
   Edit3,
   Lock,
@@ -32,6 +33,7 @@ import {
   PaymentMethod,
   SalesLead,
   SalesLeadStage,
+  StaffShiftSchedule,
   StockDisplayMode,
 } from '../types';
 import { StorageService } from '../services/storage';
@@ -108,16 +110,21 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
   // ==================== 1. REGISTER CASH STATE ====================
   const [showOpenRegForm, setShowOpenRegForm] = useState(false);
   const [regName, setRegName] = useState('Main Till');
+  const [regWorkerId, setRegWorkerId] = useState('');
+  const [regCashierName, setRegCashierName] = useState('');
   const [regBranchId, setRegBranchId] = useState('');
-  const [regFloat, setRegFloat] = useState('0');
+  const [regFloat, setRegFloat] = useState('');
+  const [regEndTime, setRegEndTime] = useState('');
   const [regNotes, setRegNotes] = useState('');
   const [moveSessionId, setMoveSessionId] = useState<string | null>(null);
-  const [moveType, setMoveType] = useState<'cash_in' | 'cash_out'>('cash_in');
+  const [moveType, setMoveType] = useState<'cash_in' | 'cash_out' | 'cash_drop'>('cash_in');
   const [moveAmount, setMoveAmount] = useState('');
   const [moveReason, setMoveReason] = useState('');
   const [closeSessionId, setCloseSessionId] = useState<string | null>(null);
   const [countedCash, setCountedCash] = useState('');
   const [closeNotes, setCloseNotes] = useState('');
+  const [editEndSessionId, setEditEndSessionId] = useState<string | null>(null);
+  const [editEndTimeValue, setEditEndTimeValue] = useState('');
 
   // ==================== 2. SALES LEADS STATE ====================
   const [leadStageFilter, setLeadStageFilter] = useState<'ALL' | SalesLeadStage>('ALL');
@@ -129,11 +136,12 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
   const [leadEmail, setLeadEmail] = useState('');
   const [leadCompany, setLeadCompany] = useState('');
   const [leadSource, setLeadSource] = useState('Walk-in');
-  const [leadValue, setLeadValue] = useState('0');
+  const [leadValue, setLeadValue] = useState('');
   const [leadStage, setLeadStage] = useState<SalesLeadStage>('New');
   const [leadStaffId, setLeadStaffId] = useState('');
   const [leadFollowUp, setLeadFollowUp] = useState('');
   const [leadNotes, setLeadNotes] = useState('');
+  const [confirmConvertLead, setConfirmConvertLead] = useState<SalesLead | null>(null);
 
   // ==================== 3. CASH FLOW STATE ====================
   const [cfPeriod, setCfPeriod] = useState<'today' | 'month' | 'fy' | 'all'>('month');
@@ -172,6 +180,17 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
   const [cfgExpWarnDays, setCfgExpWarnDays] = useState(String(settings.expiryWarningDays ?? 90));
   const [cfgExpCritDays, setCfgExpCritDays] = useState(String(settings.expiryCriticalDays ?? 30));
   const [cfgFooter, setCfgFooter] = useState(settings.customFooter || business.customFooter || '');
+  const [cfgAutoRegEnabled, setCfgAutoRegEnabled] = useState(Boolean(settings.autoCashRegisterEnabled));
+  const [cfgShiftSchedules, setCfgShiftSchedules] = useState<StaffShiftSchedule[]>(() =>
+    Array.isArray(settings.staffShiftSchedules) ? settings.staffShiftSchedules : []
+  );
+  const [newShiftWorkerId, setNewShiftWorkerId] = useState('');
+  const [newShiftName, setNewShiftName] = useState('');
+  const [newShiftStart, setNewShiftStart] = useState('08:00');
+  const [newShiftEnd, setNewShiftEnd] = useState('19:00');
+  const [newShiftFloat, setNewShiftFloat] = useState('');
+  const [newShiftRegName, setNewShiftRegName] = useState('');
+  const [newShiftBranchId, setNewShiftBranchId] = useState('');
 
   // ==================== 6. FINANCIAL YEAR STATE ====================
   const [showFyForm, setShowFyForm] = useState(false);
@@ -188,36 +207,8 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
   const [logModuleFilter, setLogModuleFilter] = useState('ALL');
   const [logActionFilter, setLogActionFilter] = useState('ALL');
 
-  const computeCashSalesSince = (openedAtIso: string): number => {
-    const openedMs = new Date(openedAtIso).getTime();
-    const sales = StorageService.getInventorySales();
-    const receipts = StorageService.getReceipts();
-    const orders = StorageService.getOrders();
-
-    const salesSum = sales
-      .filter((s) => new Date(s.createdAt || s.date).getTime() >= openedMs && !s.sourceOrderId)
-      .reduce((sum, s) => sum + Number(s.totalPrice || 0), 0);
-
-    const receiptCashSum = receipts
-      .filter(
-        (r) =>
-          r.documentType !== 'quotation' &&
-          r.paymentMethod === 'Cash' &&
-          new Date(r.createdAt).getTime() >= openedMs &&
-          Number(r.amountPaid || 0) > 0
-      )
-      .reduce((sum, r) => sum + Number(r.amountPaid || 0), 0);
-
-    const orderCashSum = orders
-      .filter(
-        (o) =>
-          o.paymentStatus === 'paid' &&
-          (o.paymentMethod || 'Cash') === 'Cash' &&
-          new Date(o.paymentVerifiedAt || o.completedAt || o.updatedAt || o.createdAt).getTime() >= openedMs
-      )
-      .reduce((sum, o) => sum + Number(o.amountPaid || o.totalAmount || 0), 0);
-
-    return roundCurrency(salesSum + receiptCashSum + orderCashSum);
+  const computeCashSalesSince = (openedAtIso: string, closedAtIso?: string): number => {
+    return StorageService.computeCashSalesBetween(openedAtIso, closedAtIso);
   };
 
   // ==================== CASH FLOW COMPUTATION ====================
@@ -369,6 +360,28 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
   if (feature === 'register_cash') {
     const openSessions = sessions.filter((s) => s.status === 'open');
     const closedSessions = sessions.filter((s) => s.status === 'closed');
+    const formatDateTime = (iso?: string) => {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      return d.toLocaleString(undefined, {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    };
+
+    const computeScheduledEndIso = (endHHmm: string, fromDate = new Date()): string | undefined => {
+      if (!/^\d{2}:\d{2}$/.test(endHHmm)) return undefined;
+      const [hh, mm] = endHHmm.split(':').map(Number);
+      const endDt = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate(), hh, mm, 0, 0);
+      if (endDt.getTime() <= fromDate.getTime()) {
+        endDt.setDate(endDt.getDate() + 1);
+      }
+      return endDt.toISOString();
+    };
 
     return (
       <div className="space-y-4">
@@ -378,7 +391,7 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
               Register Cash ({openSessions.length} Open)
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Track till opening float, pay-ins, cash drops, and closing variance.
+              Track staff shifts, opening float, cash sales, cash in/out, cash drops, and closing totals.
             </p>
           </div>
           {adminPerms.add && (
@@ -398,16 +411,30 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
             onSubmit={(e) => {
               e.preventDefault();
               if (!adminPerms.add) return;
+              const selectedWorker = workers.find((w) => w.id === regWorkerId);
+              const cashier = regCashierName.trim() || selectedWorker?.name || '';
+              if (!cashier) {
+                showToast('Please enter your name or choose a worker from the list.');
+                return;
+              }
               const br = branches.find((b) => b.id === regBranchId);
+              const scheduledEndAt = regEndTime ? computeScheduledEndIso(regEndTime) : undefined;
               StorageService.openCashRegister({
                 registerName: regName.trim() || 'Main Till',
                 openingFloat: Number(regFloat) || 0,
+                openedByName: cashier,
+                assignedWorkerId: selectedWorker?.id,
+                scheduledEndTime: regEndTime || undefined,
+                scheduledEndAt,
                 branchId: br?.id,
                 branchName: br?.name,
                 notes: regNotes.trim() || undefined,
               });
               setShowOpenRegForm(false);
-              setRegFloat('0');
+              setRegFloat('');
+              setRegWorkerId('');
+              setRegCashierName('');
+              setRegEndTime('');
               setRegNotes('');
               reloadAll();
               showToast('Cash register opened.');
@@ -420,45 +447,122 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input
-                type="text"
-                value={regName}
-                onChange={(e) => setRegName(e.target.value)}
-                placeholder="Register / Till Name *"
-                className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
-                required
-              />
-              <input
-                type="number"
-                min="0"
-                step="any"
-                value={regFloat}
-                onChange={(e) => setRegFloat(e.target.value)}
-                placeholder={`Opening Float (${currency})`}
-                className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
-              />
-              <select
-                value={regBranchId}
-                onChange={(e) => setRegBranchId(e.target.value)}
-                className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
-              >
-                <option value="">All / Default Branch</option>
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-500">Choose from Existing Workers</label>
+                <select
+                  value={regWorkerId}
+                  onChange={(e) => {
+                    const wid = e.target.value;
+                    setRegWorkerId(wid);
+                    const w = workers.find((x) => x.id === wid);
+                    if (w) {
+                      setRegCashierName(w.name);
+                      const sch = (settings.staffShiftSchedules || []).find(
+                        (sc) => sc.enabled && (sc.workerId === w.id || sc.staffName.toLowerCase() === w.name.toLowerCase())
+                      );
+                      if (sch) {
+                        if (sch.endTime) setRegEndTime(sch.endTime);
+                        if (sch.registerName) setRegName(sch.registerName);
+                        if (sch.defaultFloat && !regFloat) setRegFloat(String(sch.defaultFloat));
+                        if (sch.branchId) setRegBranchId(sch.branchId);
+                      }
+                    }
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                >
+                  <option value="">-- Select Worker (or type name below) --</option>
+                  {workers.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name} {w.role ? `(${w.role})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-500">Cashier / Staff Name *</label>
+                <input
+                  type="text"
+                  value={regCashierName}
+                  onChange={(e) => {
+                    setRegCashierName(e.target.value);
+                    if (regWorkerId) {
+                      const w = workers.find((x) => x.id === regWorkerId);
+                      if (w && w.name !== e.target.value) setRegWorkerId('');
+                    }
+                  }}
+                  placeholder="Enter your name or pick a worker"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                  required
+                />
+              </div>
             </div>
-            <div className="flex items-center justify-between gap-3">
-              <input
-                type="text"
-                value={regNotes}
-                onChange={(e) => setRegNotes(e.target.value)}
-                placeholder="Shift notes (optional)"
-                className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-              />
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-500">Register / Till Name *</label>
+                <input
+                  type="text"
+                  value={regName}
+                  onChange={(e) => setRegName(e.target.value)}
+                  placeholder="Main Till"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-500">Opening Float ({currency})</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={regFloat}
+                  onChange={(e) => setRegFloat(e.target.value)}
+                  placeholder="Enter opening float"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-500">Branch</label>
+                <select
+                  value={regBranchId}
+                  onChange={(e) => setRegBranchId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                >
+                  <option value="">All / Default Branch</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-500">Auto-Close Time (Optional)</label>
+                <input
+                  type="time"
+                  value={regEndTime}
+                  onChange={(e) => setRegEndTime(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-500">Shift Notes (Optional)</label>
+                <input
+                  type="text"
+                  value={regNotes}
+                  onChange={(e) => setRegNotes(e.target.value)}
+                  placeholder="Shift notes (optional)"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end">
               <button
                 type="submit"
                 className="px-5 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold cursor-pointer"
@@ -471,9 +575,10 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
 
         {openSessions.map((s) => {
           const cashSales = computeCashSalesSince(s.openedAt);
-          const payIns = (s.movements || []).filter((m) => m.type === 'cash_in').reduce((sum, m) => sum + m.amount, 0);
-          const cashOuts = (s.movements || []).filter((m) => m.type === 'cash_out').reduce((sum, m) => sum + m.amount, 0);
-          const expected = roundCurrency(s.openingFloat + cashSales + payIns - cashOuts);
+          const cashIns = roundCurrency((s.movements || []).filter((m) => m.type === 'cash_in').reduce((sum, m) => sum + m.amount, 0));
+          const cashOuts = roundCurrency((s.movements || []).filter((m) => m.type === 'cash_out').reduce((sum, m) => sum + m.amount, 0));
+          const cashDrops = roundCurrency((s.movements || []).filter((m) => m.type === 'cash_drop').reduce((sum, m) => sum + m.amount, 0));
+          const expected = roundCurrency(s.openingFloat + cashSales + cashIns - cashOuts - cashDrops);
 
           return (
             <div
@@ -482,26 +587,98 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-emerald-100 dark:bg-emerald-950 text-[#0E6A33] dark:text-emerald-300">
                       Open Shift
                     </span>
+                    {s.autoOpened && (
+                      <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">
+                        Auto-Opened
+                      </span>
+                    )}
                     <span className="text-sm font-extrabold text-slate-900 dark:text-white">{s.registerName}</span>
                     {s.branchName && <span className="text-xs text-slate-500">· {s.branchName}</span>}
                   </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    Opened by {s.openedByName} · {new Date(s.openedAt).toLocaleString()}
+                  <div className="text-[11px] text-slate-500 mt-1 space-y-0.5">
+                    <div>
+                      Staff: <strong className="text-slate-700 dark:text-slate-200">{s.openedByName}</strong> · Started:{' '}
+                      {formatDateTime(s.openedAt)}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3 text-amber-600" />
+                        Closing Time:{' '}
+                        <strong className="text-slate-700 dark:text-slate-200">
+                          {s.scheduledEndTime
+                            ? `${s.scheduledEndTime}${s.scheduledEndAt ? ` (${new Date(s.scheduledEndAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})` : ''}`
+                            : 'Manual (no auto-close)'}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (editEndSessionId === s.id) {
+                            setEditEndSessionId(null);
+                          } else {
+                            setEditEndSessionId(s.id);
+                            setEditEndTimeValue(s.scheduledEndTime || '19:00');
+                          }
+                        }}
+                        className="px-2 py-0.5 rounded-md border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 text-[10px] font-extrabold cursor-pointer hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                      >
+                        Change Closing Time
+                      </button>
+                    </div>
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="text-[11px] font-bold text-slate-500">Expected Drawer</div>
+                <div className="text-right shrink-0">
+                  <div className="text-[11px] font-bold text-slate-500">Expected Total</div>
                   <div className="text-lg font-black text-[#0E6A33] dark:text-emerald-400">
                     {formatCurrency(expected, currency)}
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              {editEndSessionId === s.id && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!editEndTimeValue) return;
+                    const newEndAt = computeScheduledEndIso(editEndTimeValue, new Date(Math.max(Date.now(), new Date(s.openedAt).getTime())));
+                    StorageService.updateCashRegisterClosingTime(s.id, editEndTimeValue, newEndAt);
+                    setEditEndSessionId(null);
+                    reloadAll();
+                    showToast(`Closing time updated to ${editEndTimeValue}.`);
+                  }}
+                  className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 rounded-xl p-3 flex flex-wrap items-center gap-2"
+                >
+                  <label className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                    New Closing Time:
+                  </label>
+                  <input
+                    type="time"
+                    value={editEndTimeValue}
+                    onChange={(e) => setEditEndTimeValue(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                    required
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg bg-[#0E6A33] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    Save Time
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditEndSessionId(null)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </form>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
                 <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5">
                   <div className="text-slate-500">Opening Float</div>
                   <div className="font-extrabold text-slate-900 dark:text-white">{formatCurrency(s.openingFloat, currency)}</div>
@@ -511,12 +688,16 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                   <div className="font-extrabold text-[#0E6A33] dark:text-emerald-400">+{formatCurrency(cashSales, currency)}</div>
                 </div>
                 <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5">
-                  <div className="text-slate-500">Pay-Ins</div>
-                  <div className="font-extrabold text-emerald-700 dark:text-emerald-400">+{formatCurrency(payIns, currency)}</div>
+                  <div className="text-slate-500">Cash In</div>
+                  <div className="font-extrabold text-emerald-700 dark:text-emerald-400">+{formatCurrency(cashIns, currency)}</div>
                 </div>
                 <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5">
-                  <div className="text-slate-500">Cash Drops / Out</div>
-                  <div className="font-extrabold text-rose-600">-{formatCurrency(cashOuts, currency)}</div>
+                  <div className="text-slate-500">Cash Out</div>
+                  <div className="font-extrabold text-orange-600 dark:text-orange-400">-{formatCurrency(cashOuts, currency)}</div>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5 col-span-2 sm:col-span-1">
+                  <div className="text-slate-500">Cash Drops</div>
+                  <div className="font-extrabold text-rose-600 dark:text-rose-400">-{formatCurrency(cashDrops, currency)}</div>
                 </div>
               </div>
 
@@ -530,7 +711,7 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                     }}
                     className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-extrabold text-slate-700 dark:text-slate-200 cursor-pointer"
                   >
-                    + Pay-In / Cash Drop
+                    + Cash In / Out / Drop
                   </button>
                 )}
                 {adminPerms.edit && (
@@ -569,11 +750,12 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <select
                       value={moveType}
-                      onChange={(e) => setMoveType(e.target.value as 'cash_in' | 'cash_out')}
+                      onChange={(e) => setMoveType(e.target.value as 'cash_in' | 'cash_out' | 'cash_drop')}
                       className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
                     >
                       <option value="cash_in">Cash In (Pay-In)</option>
-                      <option value="cash_out">Cash Out (Drop / Payout)</option>
+                      <option value="cash_out">Cash Out (Payout)</option>
+                      <option value="cash_drop">Cash Drop (Safe Drop)</option>
                     </select>
                     <input
                       type="number"
@@ -610,6 +792,10 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                     StorageService.closeCashRegister(s.id, {
                       expectedClosingCash: expected,
                       actualCountedCash: Number(countedCash) || 0,
+                      totalCashSales: cashSales,
+                      totalCashIn: cashIns,
+                      totalCashOut: cashOuts,
+                      totalCashDrops: cashDrops,
                       notes: closeNotes,
                     });
                     setCloseSessionId(null);
@@ -657,51 +843,128 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
         )}
 
         {closedSessions.length > 0 && (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 px-1">
               Closed Shifts ({closedSessions.length})
             </h4>
-            {closedSessions.map((s) => (
-              <div
-                key={s.id}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-3"
-              >
-                <div>
-                  <div className="text-sm font-extrabold text-slate-900 dark:text-white">{s.registerName}</div>
-                  <div className="text-xs text-slate-500">
-                    Closed {s.closedAt ? new Date(s.closedAt).toLocaleString() : ''} · Expected{' '}
-                    {formatCurrency(s.expectedClosingCash || 0, currency)} · Counted{' '}
-                    {formatCurrency(s.actualCountedCash || 0, currency)}
+            {closedSessions.map((s) => {
+              const mv = s.movements || [];
+              const sCashIn =
+                s.totalCashIn ??
+                roundCurrency(mv.filter((m) => m.type === 'cash_in').reduce((sum, m) => sum + m.amount, 0));
+              const sCashOut =
+                s.totalCashOut ??
+                roundCurrency(mv.filter((m) => m.type === 'cash_out').reduce((sum, m) => sum + m.amount, 0));
+              const sCashDrops =
+                s.totalCashDrops ??
+                roundCurrency(mv.filter((m) => m.type === 'cash_drop').reduce((sum, m) => sum + m.amount, 0));
+              const sCashSales =
+                s.totalCashSales ?? computeCashSalesSince(s.openedAt, s.closedAt);
+              const totalAmount = s.actualCountedCash ?? s.expectedClosingCash ?? 0;
+
+              return (
+                <div
+                  key={s.id}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-extrabold text-slate-900 dark:text-white">{s.registerName}</span>
+                        <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                          Closed
+                        </span>
+                        {s.autoClosed && (
+                          <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
+                            Auto-Closed
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-600 dark:text-slate-300">
+                        Staff: <strong>{s.openedByName}</strong>
+                        {s.branchName ? ` · ${s.branchName}` : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Started: <strong>{formatDateTime(s.openedAt)}</strong> · Closed:{' '}
+                        <strong>{formatDateTime(s.closedAt)}</strong>
+                      </div>
+                    </div>
+                    <div className="flex items-start gap-2 shrink-0">
+                      <div className="text-right">
+                        <div className="text-[10px] font-bold uppercase text-slate-400">Total Amount</div>
+                        <div className="text-base font-black text-slate-900 dark:text-white">
+                          {formatCurrency(totalAmount, currency)}
+                        </div>
+                        <div
+                          className={`text-[11px] font-extrabold ${
+                            (s.variance || 0) === 0
+                              ? 'text-[#0E6A33]'
+                              : (s.variance || 0) > 0
+                              ? 'text-indigo-600'
+                              : 'text-rose-600'
+                          }`}
+                        >
+                          Var: {(s.variance || 0) >= 0 ? '+' : ''}
+                          {formatCurrency(s.variance || 0, currency)}
+                        </div>
+                      </div>
+                      {adminPerms.delete && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            StorageService.deleteCashRegisterSession(s.id);
+                            reloadAll();
+                          }}
+                          className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
+                    <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
+                      <div className="text-[10px] text-slate-500">Total Amount</div>
+                      <div className="font-extrabold text-slate-900 dark:text-white">
+                        {formatCurrency(totalAmount, currency)}
+                      </div>
+                    </div>
+                    <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
+                      <div className="text-[10px] text-slate-500">Opening Float</div>
+                      <div className="font-extrabold text-slate-900 dark:text-white">
+                        {formatCurrency(s.openingFloat, currency)}
+                      </div>
+                    </div>
+                    <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
+                      <div className="text-[10px] text-slate-500">Cash Sales</div>
+                      <div className="font-extrabold text-[#0E6A33] dark:text-emerald-400">
+                        +{formatCurrency(sCashSales, currency)}
+                      </div>
+                    </div>
+                    <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
+                      <div className="text-[10px] text-slate-500">Cash In</div>
+                      <div className="font-extrabold text-emerald-700 dark:text-emerald-400">
+                        +{formatCurrency(sCashIn, currency)}
+                      </div>
+                    </div>
+                    <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
+                      <div className="text-[10px] text-slate-500">Cash Out</div>
+                      <div className="font-extrabold text-orange-600 dark:text-orange-400">
+                        -{formatCurrency(sCashOut, currency)}
+                      </div>
+                    </div>
+                    <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
+                      <div className="text-[10px] text-slate-500">Cash Drops</div>
+                      <div className="font-extrabold text-rose-600 dark:text-rose-400">
+                        -{formatCurrency(sCashDrops, currency)}
+                      </div>
+                    </div>
+                  </div>
+                  {s.notes && <div className="text-[11px] text-slate-500 italic">{s.notes}</div>}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span
-                    className={`text-xs font-black ${
-                      (s.variance || 0) === 0
-                        ? 'text-[#0E6A33]'
-                        : (s.variance || 0) > 0
-                        ? 'text-indigo-600'
-                        : 'text-rose-600'
-                    }`}
-                  >
-                    {(s.variance || 0) >= 0 ? '+' : ''}
-                    {formatCurrency(s.variance || 0, currency)}
-                  </span>
-                  {adminPerms.delete && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        StorageService.deleteCashRegisterSession(s.id);
-                        reloadAll();
-                      }}
-                      className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -758,7 +1021,7 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                   setLeadEmail('');
                   setLeadCompany('');
                   setLeadSource('Walk-in');
-                  setLeadValue('0');
+                  setLeadValue('');
                   setLeadStage('New');
                   setLeadStaffId('');
                   setLeadFollowUp('');
@@ -884,20 +1147,30 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
               </select>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                type="date"
-                value={leadFollowUp}
-                onChange={(e) => setLeadFollowUp(e.target.value)}
-                title="Follow-up date"
-                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-              />
-              <input
-                type="text"
-                value={leadNotes}
-                onChange={(e) => setLeadNotes(e.target.value)}
-                placeholder="Notes"
-                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-              />
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  Follow-up Date
+                </label>
+                <input
+                  type="date"
+                  value={leadFollowUp}
+                  onChange={(e) => setLeadFollowUp(e.target.value)}
+                  title="Follow-up date"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  Notes
+                </label>
+                <input
+                  type="text"
+                  value={leadNotes}
+                  onChange={(e) => setLeadNotes(e.target.value)}
+                  placeholder="Add lead notes..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                />
+              </div>
             </div>
             <div className="flex justify-end">
               <button
@@ -960,7 +1233,10 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                     <div className="text-xs text-slate-500">
                       {lead.phone}
                       {lead.source ? ` · ${lead.source}` : ''}
-                      {lead.followUpDate ? ` · Follow-up: ${lead.followUpDate}` : ''}
+                    </div>
+                    <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 mt-1 flex items-center gap-1">
+                      <CalendarRange className="w-3 h-3" />
+                      <span>Follow-up Date: {lead.followUpDate || 'Not scheduled'}</span>
                     </div>
                   </div>
                   <div className="text-right shrink-0">
@@ -991,11 +1267,7 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                     {adminPerms.edit && !lead.convertedCustomerId && (
                       <button
                         type="button"
-                        onClick={() => {
-                          StorageService.convertSalesLeadToCustomer(lead.id);
-                          reloadAll();
-                          showToast(`"${lead.name}" converted to Client.`);
-                        }}
+                        onClick={() => setConfirmConvertLead(lead)}
                         className="px-2.5 py-1.5 rounded-lg bg-[#0E6A33] text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
                       >
                         <UserCheck className="w-3 h-3" />
@@ -1012,7 +1284,7 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                           setLeadEmail(lead.email || '');
                           setLeadCompany(lead.company || '');
                           setLeadSource(lead.source || 'Walk-in');
-                          setLeadValue(String(lead.expectedValue || 0));
+                          setLeadValue(lead.expectedValue ? String(lead.expectedValue) : '');
                           setLeadStage(lead.stage);
                           setLeadStaffId(lead.assignedStaffId || '');
                           setLeadFollowUp(lead.followUpDate || '');
@@ -1040,6 +1312,43 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {confirmConvertLead && (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-xl">
+              <div className="space-y-1.5">
+                <h4 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  Convert Lead to Client?
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Are you sure you want to convert <strong>{confirmConvertLead.name}</strong> to a client?
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmConvertLead(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = confirmConvertLead;
+                    StorageService.convertSalesLeadToCustomer(target.id);
+                    setConfirmConvertLead(null);
+                    reloadAll();
+                    showToast(`"${target.name}" converted to Client.`);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold cursor-pointer"
+                >
+                  Yes, Convert
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -1456,15 +1765,18 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
             expiryWarningDays: Math.max(1, Number(cfgExpWarnDays) || 90),
             expiryCriticalDays: Math.max(1, Number(cfgExpCritDays) || 30),
             customFooter: cfgFooter,
+            autoCashRegisterEnabled: cfgAutoRegEnabled,
+            staffShiftSchedules: cfgShiftSchedules,
           };
           onUpdateSettings(updatedSettings);
           if (business.currency !== cfgCurrency || business.customFooter !== cfgFooter) {
             onUpdateBusiness({ ...business, currency: cfgCurrency, customFooter: cfgFooter });
           }
+          StorageService.processAutoCashRegisters(updatedSettings);
           StorageService.logActivity({
             module: 'Configurations',
             action: 'edited',
-            summary: `Updated business configurations (Currency: ${cfgCurrency}, Tax: ${cfgTaxRate}%)`,
+            summary: `Updated business configurations (Currency: ${cfgCurrency}, Tax: ${cfgTaxRate}%, Auto-Register: ${cfgAutoRegEnabled ? 'ON' : 'OFF'})`,
           });
           reloadAll();
           showToast('Configurations saved.');
@@ -1645,6 +1957,227 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
             placeholder="Custom Receipt / Invoice Footer Message"
             className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
           />
+        </div>
+
+        {/* Auto Cash Register & Staff Shift Schedules */}
+        <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2">
+                <Clock className="w-4 h-4 text-[#0E6A33]" />
+                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Auto Cash Register &amp; Staff Shifts
+                </h4>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                When turned on, Briivu automatically opens a cash register for each scheduled staff shift and closes it at their shift end time with recorded sales. Users can still adjust the closing time on an open register if a replacement delays.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={!adminPerms.edit}
+              onClick={() => setCfgAutoRegEnabled((v) => !v)}
+              className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition ${
+                cfgAutoRegEnabled
+                  ? 'bg-[#0E6A33] text-white'
+                  : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {cfgAutoRegEnabled ? 'Auto-Register: ON' : 'Auto-Register: OFF'}
+            </button>
+          </div>
+
+          <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-2xl p-3 space-y-3">
+            <div className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
+              Staff Shift Schedules ({cfgShiftSchedules.length})
+            </div>
+
+            {cfgShiftSchedules.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No staff shifts configured yet. Add a worker below to set their working start and end time.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {cfgShiftSchedules.map((sch) => (
+                  <div
+                    key={sch.id}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={sch.enabled}
+                          disabled={!adminPerms.edit}
+                          onChange={(e) =>
+                            setCfgShiftSchedules((prev) =>
+                              prev.map((row) => (row.id === sch.id ? { ...row, enabled: e.target.checked } : row))
+                            )
+                          }
+                        />
+                        <span className="font-extrabold text-slate-900 dark:text-white">{sch.staffName}</span>
+                      </label>
+                      {sch.registerName && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                          {sch.registerName}
+                        </span>
+                      )}
+                      {sch.branchName && (
+                        <span className="text-[10px] text-slate-500">· {sch.branchName}</span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex items-center gap-1">
+                        <span className="text-[10px] text-slate-500">Start</span>
+                        <input
+                          type="time"
+                          value={sch.startTime}
+                          disabled={!adminPerms.edit}
+                          onChange={(e) =>
+                            setCfgShiftSchedules((prev) =>
+                              prev.map((row) => (row.id === sch.id ? { ...row, startTime: e.target.value } : row))
+                            )
+                          }
+                          className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <span className="text-[10px] text-slate-500">End</span>
+                        <input
+                          type="time"
+                          value={sch.endTime}
+                          disabled={!adminPerms.edit}
+                          onChange={(e) =>
+                            setCfgShiftSchedules((prev) =>
+                              prev.map((row) => (row.id === sch.id ? { ...row, endTime: e.target.value } : row))
+                            )
+                          }
+                          className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                        />
+                      </div>
+                      {adminPerms.edit && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCfgShiftSchedules((prev) => prev.filter((row) => row.id !== sch.id))
+                          }
+                          className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 cursor-pointer"
+                          title="Remove shift"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {adminPerms.edit && (
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+                <select
+                  value={newShiftWorkerId}
+                  onChange={(e) => {
+                    const wid = e.target.value;
+                    setNewShiftWorkerId(wid);
+                    const w = workers.find((x) => x.id === wid);
+                    if (w) setNewShiftName(w.name);
+                  }}
+                  className="sm:col-span-2 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                >
+                  <option value="">Pick Staff / Worker...</option>
+                  {workers.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name} {w.role ? `(${w.role})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={newShiftName}
+                  onChange={(e) => setNewShiftName(e.target.value)}
+                  placeholder="Or type staff name"
+                  className="sm:col-span-2 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                />
+                <input
+                  type="time"
+                  value={newShiftStart}
+                  onChange={(e) => setNewShiftStart(e.target.value)}
+                  title="Shift start time"
+                  className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                />
+                <input
+                  type="time"
+                  value={newShiftEnd}
+                  onChange={(e) => setNewShiftEnd(e.target.value)}
+                  title="Shift end time"
+                  className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                />
+                <input
+                  type="text"
+                  value={newShiftRegName}
+                  onChange={(e) => setNewShiftRegName(e.target.value)}
+                  placeholder="Till name (optional)"
+                  className="sm:col-span-2 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={newShiftFloat}
+                  onChange={(e) => setNewShiftFloat(e.target.value)}
+                  placeholder={`Default float (${currency})`}
+                  className="sm:col-span-2 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                />
+                <select
+                  value={newShiftBranchId}
+                  onChange={(e) => setNewShiftBranchId(e.target.value)}
+                  className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                >
+                  <option value="">Default Branch</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const name = newShiftName.trim();
+                    if (!name) {
+                      showToast('Select or enter a staff name for the shift.');
+                      return;
+                    }
+                    const br = branches.find((b) => b.id === newShiftBranchId);
+                    setCfgShiftSchedules((prev) => [
+                      ...prev,
+                      {
+                        id: `shf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                        workerId: newShiftWorkerId || undefined,
+                        staffName: name,
+                        startTime: newShiftStart || '08:00',
+                        endTime: newShiftEnd || '19:00',
+                        defaultFloat: Number(newShiftFloat) || 0,
+                        registerName: newShiftRegName.trim() || undefined,
+                        branchId: br?.id,
+                        branchName: br?.name,
+                        enabled: true,
+                      },
+                    ]);
+                    setNewShiftWorkerId('');
+                    setNewShiftName('');
+                    setNewShiftFloat('');
+                    setNewShiftRegName('');
+                    showToast(`Added shift for ${name}. Click Save Configurations to apply.`);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-extrabold cursor-pointer"
+                >
+                  + Add Shift
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {adminPerms.edit && (

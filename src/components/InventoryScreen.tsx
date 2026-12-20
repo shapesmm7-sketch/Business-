@@ -13853,8 +13853,27 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             {sale.customerName && <span>Client: <strong className="text-slate-600 dark:text-slate-300">{sale.customerName}</strong></span>}
                             {sale.customerName && !isTransportMode && !isServicesMode && sale.quantity > 1 && <span>•</span>}
                             {!isTransportMode && !isServicesMode && sale.quantity > 0 && <span>({currency} {sale.sellingPrice.toLocaleString()} / {sale.unitName || 'unit'})</span>}
-                            {(isTransportMode || isServicesMode) && (sale.date || sale.createdAt) && (
-                              <span>{sale.customerName ? '• ' : ''}{sale.date || sale.createdAt.slice(0, 10)}</span>
+                            {(sale.createdAt || sale.date) && (
+                              <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 font-medium">
+                                {(sale.customerName || (!isTransportMode && !isServicesMode && sale.quantity > 0)) ? '• ' : ''}
+                                {(() => {
+                                  const raw = sale.createdAt || sale.date;
+                                  const d = new Date(raw);
+                                  if (Number.isNaN(d.getTime())) return sale.date || raw;
+                                  const datePart = d.toLocaleDateString('en-GB', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                    year: 'numeric',
+                                  });
+                                  const hasTime = typeof sale.createdAt === 'string' && sale.createdAt.includes('T');
+                                  if (!hasTime) return datePart;
+                                  const timePart = d.toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  });
+                                  return `${datePart}, ${timePart}`;
+                                })()}
+                              </span>
                             )}
                           </div>
                         </div>

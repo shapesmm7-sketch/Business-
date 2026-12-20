@@ -1417,6 +1417,20 @@ export function App() {
     };
   }, [refreshData]);
 
+  // Automatic cash register shift scheduler (auto-open & auto-close shifts on configured times)
+  useEffect(() => {
+    const runAutoRegisters = () => {
+      try {
+        StorageService.processAutoCashRegisters();
+      } catch {
+        // non-blocking
+      }
+    };
+    runAutoRegisters();
+    const timer = window.setInterval(runAutoRegisters, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   // App Lock Lifecycle: automatically enforce auto-lock on app launch, background/resume, reload, or visibility change
   useEffect(() => {
     let lastBackgroundTimestamp = 0;

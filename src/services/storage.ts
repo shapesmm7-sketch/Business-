@@ -11588,6 +11588,10 @@ export const StorageService = {
     unitName: string;
     quantityInUnit: number;
     conversionToBase: number;
+    fromBranchId?: string;
+    fromBranchName?: string;
+    toBranchId?: string;
+    toBranchName?: string;
     fromStoreId?: string;
     fromStoreName: string;
     toStoreId?: string;
@@ -11602,13 +11606,16 @@ export const StorageService = {
     const qty = Number(input.quantityInUnit);
     const conv = Math.max(0.0001, Number(input.conversionToBase) || 1);
     if (!Number.isFinite(qty) || qty <= 0) return { success: false, error: 'Transfer quantity must be greater than 0.' };
-    if (input.fromStoreName.trim().toLowerCase() === input.toStoreName.trim().toLowerCase()) {
-      return { success: false, error: 'Source and destination stores must be different.' };
+    const status: StockTransferStatus = input.status || 'Completed';
+    const sameStore = input.fromStoreName.trim().toLowerCase() === input.toStoreName.trim().toLowerCase();
+    const sameBranch =
+      (input.fromBranchName || '').trim().toLowerCase() === (input.toBranchName || '').trim().toLowerCase();
+    if (status !== 'Draft' && sameStore && sameBranch) {
+      return { success: false, error: 'Source and destination branch/store must be different.' };
     }
 
     const baseUnitsTransferred = toBaseUnits(qty, conv);
     const now = new Date().toISOString();
-    const status: StockTransferStatus = input.status || 'Completed';
     const actor = this.getActiveActorContext();
 
     const transfer: StockTransferRecord = this.stampActiveBranch({
@@ -11620,6 +11627,10 @@ export const StorageService = {
       quantityInUnit: qty,
       conversionToBase: conv,
       baseUnitsTransferred,
+      fromBranchId: input.fromBranchId || undefined,
+      fromBranchName: input.fromBranchName?.trim() || undefined,
+      toBranchId: input.toBranchId || undefined,
+      toBranchName: input.toBranchName?.trim() || undefined,
       fromStoreId: input.fromStoreId,
       fromStoreName: input.fromStoreName.trim(),
       toStoreId: input.toStoreId,
@@ -11641,11 +11652,85 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.STOCK_TRANSFERS, next);
     this.logActivity({
       module: 'Stock Transfers',
-      action: 'transferred',
-      summary: `${qty} ${input.unitName} of ${prod.name} (${transfer.fromStoreName} -> ${transfer.toStoreName}) [${status}]`,
+      action: status === 'Draft' ? 'added' : 'transferred',
+      summary: `${qty} ${input.unitName} of ${prod.name} (${transfer.fromBranchName ? `${transfer.fromBranchName} / ` : ''}${transfer.fromStoreName} -> ${transfer.toBranchName ? `${transfer.toBranchName} / ` : ''}${transfer.toStoreName}) [${status}]`,
     });
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
     return { success: true, transfer };
+  },
+
+  updateStockTransfer(
+    id: string,
+    input: {
+      productId: string;
+      unitName: string;
+      quantityInUnit: number;
+      conversionToBase: number;
+      fromBranchId?: string;
+      fromBranchName?: string;
+      toBranchId?: string;
+      toBranchName?: string;
+      fromStoreId?: string;
+      fromStoreName: string;
+      toStoreId?: string;
+      toStoreName: string;
+      status?: StockTransferStatus;
+      date?: string;
+      notes?: string;
+    }
+  ): { success: boolean; transfer?: StockTransferRecord; error?: string } {
+    const raw = readFromStorage<StockTransferRecord[]>(STORAGE_KEYS.STOCK_TRANSFERS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const existing = list.find((t) => t.id === id);
+    if (!existing) return { success: false, error: 'Transfer not found.' };
+    const prod = this.getInventoryProducts().find((p) => p.id === input.productId);
+    if (!prod) return { success: false, error: 'Product not found.' };
+    const qty = Number(input.quantityInUnit);
+    const conv = Math.max(0.0001, Number(input.conversionToBase) || 1);
+    if (!Number.isFinite(qty) || qty <= 0) return { success: false, error: 'Transfer quantity must be greater than 0.' };
+    const status: StockTransferStatus = input.status || existing.status;
+    const sameStore = input.fromStoreName.trim().toLowerCase() === input.toStoreName.trim().toLowerCase();
+    const sameBranch =
+      (input.fromBranchName || '').trim().toLowerCase() === (input.toBranchName || '').trim().toLowerCase();
+    if (status !== 'Draft' && sameStore && sameBranch) {
+      return { success: false, error: 'Source and destination branch/store must be different.' };
+    }
+
+    const updated: StockTransferRecord = {
+      ...existing,
+      productId: prod.id,
+      productName: prod.name,
+      unitName: input.unitName,
+      quantityInUnit: qty,
+      conversionToBase: conv,
+      baseUnitsTransferred: toBaseUnits(qty, conv),
+      fromBranchId: input.fromBranchId || undefined,
+      fromBranchName: input.fromBranchName?.trim() || undefined,
+      toBranchId: input.toBranchId || undefined,
+      toBranchName: input.toBranchName?.trim() || undefined,
+      fromStoreId: input.fromStoreId,
+      fromStoreName: input.fromStoreName.trim(),
+      toStoreId: input.toStoreId,
+      toStoreName: input.toStoreName.trim(),
+      status,
+      date: input.date || existing.date,
+      notes: input.notes?.trim() || undefined,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (existing.status !== 'Completed' && updated.status === 'Completed') {
+      this.applyTransferToStores(updated);
+    }
+
+    const next = list.map((t) => (t.id === id ? updated : t));
+    writeToStorage(STORAGE_KEYS.STOCK_TRANSFERS, next);
+    this.logActivity({
+      module: 'Stock Transfers',
+      action: 'edited',
+      summary: `Updated transfer ${updated.referenceNumber} [${updated.status}]`,
+    });
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    return { success: true, transfer: updated };
   },
 
   applyTransferToStores(transfer: StockTransferRecord): void {
@@ -11852,9 +11937,54 @@ export const StorageService = {
     return this.filterByBranch(Array.isArray(raw) ? raw : []);
   },
 
+  computeCashSalesBetween(openedAtIso: string, closedAtIso?: string): number {
+    const openedMs = new Date(openedAtIso).getTime();
+    const closedMs = closedAtIso ? new Date(closedAtIso).getTime() : Number.POSITIVE_INFINITY;
+    const inWindow = (iso?: string) => {
+      if (!iso) return false;
+      const ms = new Date(iso).getTime();
+      return Number.isFinite(ms) && ms >= openedMs && ms <= closedMs;
+    };
+
+    const sales = this.getInventorySales();
+    const receipts = this.getReceipts();
+    const orders = this.getOrders();
+
+    const salesSum = sales
+      .filter((s) => inWindow(s.createdAt || s.date) && !s.sourceOrderId && (!s.paymentMethod || s.paymentMethod === 'Cash'))
+      .reduce((sum, s) => sum + Number(s.totalPrice || 0), 0);
+
+    const receiptCashSum = receipts
+      .filter(
+        (r) =>
+          r.documentType !== 'quotation' &&
+          r.paymentMethod === 'Cash' &&
+          inWindow(r.createdAt) &&
+          Number(r.amountPaid || 0) > 0
+      )
+      .reduce((sum, r) => sum + Number(r.amountPaid || 0), 0);
+
+    const orderCashSum = orders
+      .filter(
+        (o) =>
+          o.paymentStatus === 'paid' &&
+          (o.paymentMethod || 'Cash') === 'Cash' &&
+          inWindow(o.paymentVerifiedAt || o.completedAt || o.updatedAt || o.createdAt)
+      )
+      .reduce((sum, o) => sum + Number(o.amountPaid || o.totalAmount || 0), 0);
+
+    return roundCurrency(salesSum + receiptCashSum + orderCashSum);
+  },
+
   openCashRegister(input: {
     registerName: string;
     openingFloat: number;
+    openedByName?: string;
+    assignedWorkerId?: string;
+    scheduledStartTime?: string;
+    scheduledEndTime?: string;
+    scheduledEndAt?: string;
+    autoOpened?: boolean;
     branchId?: string;
     branchName?: string;
     notes?: string;
@@ -11871,7 +12001,12 @@ export const StorageService = {
       status: 'open',
       openingFloat: roundCurrency(Math.max(0, Number(input.openingFloat) || 0)),
       openedAt: now,
-      openedByName: actor.actorName,
+      openedByName: input.openedByName?.trim() || actor.actorName,
+      assignedWorkerId: input.assignedWorkerId || undefined,
+      scheduledStartTime: input.scheduledStartTime || undefined,
+      scheduledEndTime: input.scheduledEndTime || undefined,
+      scheduledEndAt: input.scheduledEndAt || undefined,
+      autoOpened: input.autoOpened || undefined,
       movements: [],
       notes: input.notes?.trim() || undefined,
     });
@@ -11881,41 +12016,107 @@ export const StorageService = {
     this.logActivity({
       module: 'Register Cash',
       action: 'added',
-      summary: `Opened register "${session.registerName}" with float ${session.openingFloat}`,
+      summary: `${session.autoOpened ? 'Auto-opened' : 'Opened'} register "${session.registerName}" by ${session.openedByName} with float ${session.openingFloat}`,
     });
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
     return session;
   },
 
-  addCashRegisterMovement(sessionId: string, movement: { type: 'cash_in' | 'cash_out'; amount: number; reason: string }): boolean {
+  addCashRegisterMovement(
+    sessionId: string,
+    movement: { type: 'cash_in' | 'cash_out' | 'cash_drop'; amount: number; reason: string }
+  ): boolean {
     const raw = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
     const list = Array.isArray(raw) ? raw : [];
     const target = list.find((s) => s.id === sessionId && s.status === 'open');
     if (!target) return false;
     const amt = roundCurrency(Math.max(0, Number(movement.amount) || 0));
     if (amt <= 0) return false;
+    const defaultReason =
+      movement.type === 'cash_in'
+        ? 'Cash added'
+        : movement.type === 'cash_drop'
+        ? 'Cash drop to safe'
+        : 'Cash payout / out';
     const entry: CashRegisterMovement = {
       id: `cmov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       type: movement.type,
       amount: amt,
-      reason: movement.reason.trim() || (movement.type === 'cash_in' ? 'Cash added' : 'Cash drop / payout'),
+      reason: movement.reason.trim() || defaultReason,
       actorName: this.getActiveActorContext().actorName,
       at: new Date().toISOString(),
     };
     const next = list.map((s) => (s.id === sessionId ? { ...s, movements: [entry, ...(s.movements || [])] } : s));
     const ok = writeToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, next);
     if (ok) {
+      const label = movement.type === 'cash_in' ? 'Cash In' : movement.type === 'cash_drop' ? 'Cash Drop' : 'Cash Out';
       this.logActivity({
         module: 'Register Cash',
         action: 'adjusted',
-        summary: `${movement.type === 'cash_in' ? 'Cash In' : 'Cash Out'} (${amt}) in "${target.registerName}": ${entry.reason}`,
+        summary: `${label} (${amt}) in "${target.registerName}": ${entry.reason}`,
       });
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
     }
     return ok;
   },
 
-  closeCashRegister(sessionId: string, input: { expectedClosingCash: number; actualCountedCash: number; notes?: string }): boolean {
+  updateCashRegisterClosingTime(
+    sessionId: string,
+    newScheduledEndTime: string,
+    newScheduledEndAt?: string
+  ): boolean {
+    const raw = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const target = list.find((s) => s.id === sessionId && s.status === 'open');
+    if (!target) return false;
+
+    let computedEndAt = newScheduledEndAt;
+    if (!computedEndAt && /^\d{2}:\d{2}$/.test(newScheduledEndTime)) {
+      const [hh, mm] = newScheduledEndTime.split(':').map(Number);
+      const base = new Date(target.openedAt);
+      const endDt = new Date(base.getFullYear(), base.getMonth(), base.getDate(), hh, mm, 0, 0);
+      if (endDt.getTime() <= base.getTime()) {
+        endDt.setDate(endDt.getDate() + 1);
+      }
+      computedEndAt = endDt.toISOString();
+    }
+
+    const next = list.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            scheduledEndTime: newScheduledEndTime || undefined,
+            scheduledEndAt: computedEndAt || undefined,
+          }
+        : s
+    );
+    const ok = writeToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, next);
+    if (ok) {
+      this.logActivity({
+        module: 'Register Cash',
+        action: 'edited',
+        summary: `Updated closing time for "${target.registerName}" to ${newScheduledEndTime}`,
+      });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  closeCashRegister(
+    sessionId: string,
+    input: {
+      expectedClosingCash: number;
+      actualCountedCash: number;
+      totalCashSales?: number;
+      totalCashIn?: number;
+      totalCashOut?: number;
+      totalCashDrops?: number;
+      autoClosed?: boolean;
+      closedByName?: string;
+      closedAt?: string;
+      notes?: string;
+    }
+  ): boolean {
     const raw = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
     const list = Array.isArray(raw) ? raw : [];
     const target = list.find((s) => s.id === sessionId && s.status === 'open');
@@ -11923,13 +12124,31 @@ export const StorageService = {
     const expected = roundCurrency(Number(input.expectedClosingCash) || 0);
     const actual = roundCurrency(Math.max(0, Number(input.actualCountedCash) || 0));
     const variance = roundCurrency(actual - expected);
+    const closedAt = input.closedAt || new Date().toISOString();
+    const movements = target.movements || [];
+    const cashIn =
+      input.totalCashIn ??
+      roundCurrency(movements.filter((m) => m.type === 'cash_in').reduce((sum, m) => sum + m.amount, 0));
+    const cashOut =
+      input.totalCashOut ??
+      roundCurrency(movements.filter((m) => m.type === 'cash_out').reduce((sum, m) => sum + m.amount, 0));
+    const cashDrops =
+      input.totalCashDrops ??
+      roundCurrency(movements.filter((m) => m.type === 'cash_drop').reduce((sum, m) => sum + m.amount, 0));
+    const cashSales = input.totalCashSales ?? this.computeCashSalesBetween(target.openedAt, closedAt);
+
     const next = list.map((s) =>
       s.id === sessionId
         ? {
             ...s,
             status: 'closed' as const,
-            closedAt: new Date().toISOString(),
-            closedByName: this.getActiveActorContext().actorName,
+            closedAt,
+            closedByName: input.closedByName || this.getActiveActorContext().actorName,
+            autoClosed: input.autoClosed || undefined,
+            totalCashSales: roundCurrency(cashSales),
+            totalCashIn: roundCurrency(cashIn),
+            totalCashOut: roundCurrency(cashOut),
+            totalCashDrops: roundCurrency(cashDrops),
             expectedClosingCash: expected,
             actualCountedCash: actual,
             variance,
@@ -11942,11 +12161,99 @@ export const StorageService = {
       this.logActivity({
         module: 'Register Cash',
         action: 'edited',
-        summary: `Closed register "${target.registerName}" (Counted: ${actual}, Variance: ${variance})`,
+        summary: `${input.autoClosed ? 'Auto-closed' : 'Closed'} register "${target.registerName}" (Sales: ${cashSales}, Expected: ${expected}, Counted: ${actual}, Variance: ${variance})`,
       });
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
     }
     return ok;
+  },
+
+  processAutoCashRegisters(settingsOverride?: AppSettings): { openedCount: number; closedCount: number } {
+    const settings = settingsOverride || this.getSettings();
+    const now = new Date();
+    const nowMs = now.getTime();
+    let closedCount = 0;
+    let openedCount = 0;
+
+    // 1. Auto-close any open registers whose scheduledEndAt has been reached
+    const rawSessions = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
+    const sessions = Array.isArray(rawSessions) ? rawSessions : [];
+    for (const s of sessions) {
+      if (s.status !== 'open' || !s.scheduledEndAt) continue;
+      const endMs = new Date(s.scheduledEndAt).getTime();
+      if (Number.isFinite(endMs) && nowMs >= endMs) {
+        const cashSales = this.computeCashSalesBetween(s.openedAt, s.scheduledEndAt);
+        const movements = s.movements || [];
+        const cashIn = roundCurrency(movements.filter((m) => m.type === 'cash_in').reduce((sum, m) => sum + m.amount, 0));
+        const cashOut = roundCurrency(movements.filter((m) => m.type === 'cash_out').reduce((sum, m) => sum + m.amount, 0));
+        const cashDrops = roundCurrency(movements.filter((m) => m.type === 'cash_drop').reduce((sum, m) => sum + m.amount, 0));
+        const expected = roundCurrency(s.openingFloat + cashSales + cashIn - cashOut - cashDrops);
+        const ok = this.closeCashRegister(s.id, {
+          expectedClosingCash: expected,
+          actualCountedCash: expected,
+          totalCashSales: cashSales,
+          totalCashIn: cashIn,
+          totalCashOut: cashOut,
+          totalCashDrops: cashDrops,
+          autoClosed: true,
+          closedByName: 'Auto-Close (Shift End)',
+          closedAt: s.scheduledEndAt,
+          notes: s.notes
+            ? `${s.notes} · Automatically closed at shift end (${s.scheduledEndTime || ''})`
+            : `Automatically closed at shift end (${s.scheduledEndTime || ''})`,
+        });
+        if (ok) closedCount += 1;
+      }
+    }
+
+    // 2. Auto-open registers for enabled staff shift schedules if autoCashRegisterEnabled is ON
+    if (settings.autoCashRegisterEnabled && Array.isArray(settings.staffShiftSchedules)) {
+      const latestSessions = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
+      const allSessions = Array.isArray(latestSessions) ? latestSessions : [];
+
+      for (const sch of settings.staffShiftSchedules) {
+        if (!sch.enabled || !sch.staffName?.trim()) continue;
+        if (!/^\d{2}:\d{2}$/.test(sch.startTime) || !/^\d{2}:\d{2}$/.test(sch.endTime)) continue;
+
+        const [sh, sm] = sch.startTime.split(':').map(Number);
+        const [eh, em] = sch.endTime.split(':').map(Number);
+        const startDt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), sh, sm, 0, 0);
+        const endDt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), eh, em, 0, 0);
+        if (endDt.getTime() <= startDt.getTime()) {
+          endDt.setDate(endDt.getDate() + 1);
+        }
+
+        if (nowMs >= startDt.getTime() && nowMs < endDt.getTime()) {
+          const alreadyExists = allSessions.some((s) => {
+            const matchWorker = sch.workerId
+              ? s.assignedWorkerId === sch.workerId
+              : s.openedByName.trim().toLowerCase() === sch.staffName.trim().toLowerCase();
+            if (!matchWorker) return false;
+            const openedMs = new Date(s.openedAt).getTime();
+            return openedMs >= startDt.getTime() - 60000 && openedMs <= endDt.getTime();
+          });
+
+          if (!alreadyExists) {
+            this.openCashRegister({
+              registerName: sch.registerName?.trim() || `${sch.staffName.trim()}'s Till`,
+              openingFloat: Math.max(0, Number(sch.defaultFloat) || 0),
+              openedByName: sch.staffName.trim(),
+              assignedWorkerId: sch.workerId,
+              scheduledStartTime: sch.startTime,
+              scheduledEndTime: sch.endTime,
+              scheduledEndAt: endDt.toISOString(),
+              autoOpened: true,
+              branchId: sch.branchId,
+              branchName: sch.branchName,
+              notes: `Auto-opened for scheduled shift (${sch.startTime} - ${sch.endTime})`,
+            });
+            openedCount += 1;
+          }
+        }
+      }
+    }
+
+    return { openedCount, closedCount };
   },
 
   deleteCashRegisterSession(id: string): boolean {
