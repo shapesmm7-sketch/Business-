@@ -16,9 +16,101 @@ import {
   Layers,
   ExternalLink,
   ArrowLeft,
+  Share2,
 } from 'lucide-react';
 
 export type LegalDocumentTab = 'privacy' | 'terms';
+
+interface ThirdPartyPlatformPolicy {
+  name: string;
+  category: string;
+  privacyUrl: string;
+  termsUrl: string;
+  note?: string;
+}
+
+const THIRD_PARTY_PLATFORM_POLICIES: ThirdPartyPlatformPolicy[] = [
+  {
+    name: 'Google (Workspace, Ads, Analytics & Cloud APIs)',
+    category: 'Drive, Gmail, Sheets, Ads, AdSense, Analytics, Maps, Business Profile, Merchant, Hotels & Classroom',
+    privacyUrl: 'https://policies.google.com/privacy',
+    termsUrl: 'https://policies.google.com/terms',
+  },
+  {
+    name: 'YouTube',
+    category: 'YouTube API Services',
+    privacyUrl: 'https://policies.google.com/privacy',
+    termsUrl: 'https://www.youtube.com/t/terms',
+    note: 'Briivu uses YouTube API Services to display channel stats and publish authorized content.',
+  },
+  {
+    name: 'WhatsApp',
+    category: 'WhatsApp Business Cloud API (Meta)',
+    privacyUrl: 'https://www.whatsapp.com/legal/privacy-policy',
+    termsUrl: 'https://www.whatsapp.com/legal/terms-of-service',
+  },
+  {
+    name: 'Facebook',
+    category: 'Meta Graph & Pages API',
+    privacyUrl: 'https://www.facebook.com/privacy/policy/',
+    termsUrl: 'https://www.facebook.com/terms.php',
+  },
+  {
+    name: 'Instagram',
+    category: 'Instagram Platform API (Meta)',
+    privacyUrl: 'https://privacycenter.instagram.com/policy/',
+    termsUrl: 'https://help.instagram.com/581066165581870',
+  },
+  {
+    name: 'Threads',
+    category: 'Threads API (Meta)',
+    privacyUrl: 'https://help.instagram.com/515230437301944',
+    termsUrl: 'https://help.instagram.com/769983657850450',
+  },
+  {
+    name: 'TikTok',
+    category: 'TikTok Login Kit & Content Posting API',
+    privacyUrl: 'https://www.tiktok.com/legal/page/row/privacy-policy/en',
+    termsUrl: 'https://www.tiktok.com/legal/page/row/terms-of-service/en',
+  },
+  {
+    name: 'Telegram',
+    category: 'Telegram Bot API',
+    privacyUrl: 'https://telegram.org/privacy',
+    termsUrl: 'https://telegram.org/tos',
+  },
+  {
+    name: 'LinkedIn',
+    category: 'LinkedIn Marketing & Share API',
+    privacyUrl: 'https://www.linkedin.com/legal/privacy-policy',
+    termsUrl: 'https://www.linkedin.com/legal/user-agreement',
+  },
+  {
+    name: 'Pinterest',
+    category: 'Pinterest API v5',
+    privacyUrl: 'https://policy.pinterest.com/en/privacy-policy',
+    termsUrl: 'https://policy.pinterest.com/en/terms-of-service',
+  },
+  {
+    name: 'Tumblr',
+    category: 'Tumblr API v2',
+    privacyUrl: 'https://www.tumblr.com/privacy',
+    termsUrl: 'https://www.tumblr.com/policy/en/terms-of-service',
+  },
+  {
+    name: 'Bluesky',
+    category: 'AT Protocol OAuth',
+    privacyUrl: 'https://bsky.social/about/support/privacy-policy',
+    termsUrl: 'https://bsky.social/about/support/tos',
+  },
+  {
+    name: 'Mastodon',
+    category: 'Federated ActivityPub Instance API',
+    privacyUrl: 'https://joinmastodon.org/privacy-policy',
+    termsUrl: 'https://joinmastodon.org/terms',
+    note: 'Individual Mastodon servers may also apply their own instance privacy policy and terms.',
+  },
+];
 
 interface PrivacyPolicyModalProps {
   isOpen: boolean;
@@ -51,6 +143,55 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
       document.title = tab === 'terms' ? 'Terms of Use | Briivu' : 'Privacy Policy | Briivu';
     }
   };
+
+  const renderPlatformDirectory = (mode: 'privacy' | 'terms') => (
+    <div className="rounded-2xl border border-slate-200 dark:border-slate-700/80 overflow-hidden bg-white dark:bg-slate-900/60">
+      <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700/80 flex items-center gap-1.5">
+        <Share2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+        <span className="font-bold text-[11px] text-slate-800 dark:text-slate-100">
+          {mode === 'privacy'
+            ? 'Official Privacy Policies & Terms of Connected Platforms'
+            : 'Connected Platform Terms of Service & Privacy Policies'}
+        </span>
+      </div>
+      <div className="divide-y divide-slate-100 dark:divide-slate-800">
+        {THIRD_PARTY_PLATFORM_POLICIES.map((platform) => (
+          <div
+            key={platform.name}
+            className="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 text-[11px]"
+          >
+            <div className="min-w-0">
+              <div className="font-semibold text-slate-800 dark:text-slate-100">{platform.name}</div>
+              <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                {platform.category}
+                {platform.note ? ` — ${platform.note}` : ''}
+              </div>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <a
+                href={platform.privacyUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
+              >
+                <span>Privacy Policy</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+              <a
+                href={platform.termsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1"
+              >
+                <span>Terms of Use</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 
   const content = (
     <div
@@ -181,7 +322,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
                 </div>
                 <div className="flex items-center gap-1.5">
                   <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>Google Drive integration strictly optional</span>
+                  <span>Google Drive &amp; social connections strictly optional</span>
                 </div>
               </div>
             </div>
@@ -193,7 +334,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
                 <span>Scope &amp; Services Covered</span>
               </h3>
               <p>
-                This Privacy Policy applies to all applications, web services, hosted QR customer portals, and features operated under <strong>Briivu</strong> (<strong>https://briivu.com</strong>), including retail &amp; wholesale Point of Sale (POS), inventory &amp; multi-variant product tracking, supplier payables management, receipt/invoice/quotation creation, multi-branch operations, hospitality &amp; guest management, school &amp; transport sector workspaces, staff/worker &amp; assigned admin permissions, and QR code hosting (digital menus, rooms, events, websites, and social hubs).
+                This Privacy Policy applies to all applications, web services, hosted QR customer portals, and features operated under <strong>Briivu</strong> (<strong>https://briivu.com</strong>), including retail &amp; wholesale Point of Sale (POS), inventory &amp; multi-variant product tracking, supplier payables management, receipt/invoice/quotation creation, multi-branch operations, hospitality &amp; guest management, school &amp; transport sector workspaces, staff/worker &amp; assigned admin permissions, optional social media &amp; Google API integrations, and QR code hosting (digital menus, rooms, events, websites, and social hubs).
               </p>
             </div>
 
@@ -210,6 +351,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
                 <li><strong>Multi-Branch &amp; More Features Workspaces:</strong> Branch configurations, isolated branch inventories/records, assets, loyalty programs, gift cards, recurring invoices, budgets, tax rates, and reminders.</li>
                 <li><strong>Team, Sector &amp; Guest Records:</strong> Worker/staff profiles, assigned admin roles, customer/parent directories, student/transport logs, hospitality bookings, and guest check-in details.</li>
                 <li><strong>Public QR Hosting Content:</strong> Menus, room listings, event details, website links, social links, and storefront photos explicitly published by you for customer viewing on <strong>briivu.com</strong>.</li>
+                <li><strong>Connected Social &amp; Google Account Data:</strong> When you voluntarily link a third-party platform (such as YouTube, Facebook, Instagram, WhatsApp, Threads, TikTok, Telegram, LinkedIn, Pinterest, Tumblr, Bluesky, Mastodon, or Google APIs), Briivu processes only the authorized profile identifiers, account handles, page/channel IDs, encrypted OAuth tokens, content you choose to publish, and engagement metrics returned by that platform&apos;s official API.</li>
                 <li><strong>Device Security &amp; Preferences:</strong> App Lock PIN hashes, recovery phrases, dark mode, thermal printer pairing settings, and default startup page choices.</li>
               </ul>
             </div>
@@ -245,28 +387,69 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
                 <li><strong>Camera &amp; Media Library:</strong> Used strictly when you scan barcodes/QR codes or upload product, variant, staff, client, or business photos.</li>
                 <li><strong>Bluetooth, USB &amp; Local Network (LAN/Wi-Fi):</strong> Used exclusively to connect to and send ESC/POS print commands directly to your paired thermal receipt printers.</li>
                 <li><strong>Public QR Views &amp; Messaging:</strong> Content you publish to hosted QR links or dispatch via WhatsApp, email, or your device share sheet becomes visible to recipients and scanning customers.</li>
-                <li><strong>No Sale of Data:</strong> Briivu does not sell, rent, or broker your sales history, supplier pricing, or customer contact lists to advertisers or third parties.</li>
+                <li><strong>No Sale of Data:</strong> Briivu does not sell, rent, or broker your sales history, supplier pricing, connected social account data, or customer contact lists to advertisers or third parties.</li>
               </ul>
             </div>
 
             {/* Section 5 */}
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
                 <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">5</span>
+                <span>Third-Party Social Media &amp; Google API Integrations</span>
+              </h3>
+              <p className="text-[11px]">
+                Briivu lets business owners optionally connect social media channels and Google APIs to publish product updates, schedule posts, synchronize catalog details, send authorized messages, and view business analytics inside one dashboard. Access tokens and API credentials are stored securely server-side over HTTPS/TLS and are never sold or shared with unrelated third parties.
+              </p>
+              <ul className="list-disc list-inside space-y-1 pl-1 text-[11px]">
+                <li>
+                  <strong>Google API Services Limited Use:</strong> Briivu&apos;s use and transfer to any other app of information received from Google APIs (including Google Sign-In, Drive, Gmail, Sheets, Ads, AdSense, Analytics, Maps, Business Profile, Merchant Center, Hotels, Classroom, and YouTube) will adhere to the{' '}
+                  <a
+                    href="https://developers.google.com/terms/api-services-user-data-policy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-emerald-600 dark:text-emerald-400 underline"
+                  >
+                    Google API Services User Data Policy
+                  </a>
+                  , including the Limited Use requirements.
+                </li>
+                <li>
+                  <strong>Revoking Access &amp; Deleting Connected Data:</strong> You can disconnect any social or Google account at any time inside Briivu (<strong>Integrations → Disconnect</strong>), which deletes the stored token from our server. For Google/YouTube connections, you can also revoke Briivu&apos;s access directly via{' '}
+                  <a
+                    href="https://security.google.com/settings/security/permissions"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-emerald-600 dark:text-emerald-400 underline"
+                  >
+                    Google Security Settings
+                  </a>
+                  . Disconnecting removes stored tokens and stops future API calls; to request full deletion of any synced records, contact Briivu Support at <strong>briivu.com</strong>.
+                </li>
+                <li>
+                  <strong>Third-Party Data Practices:</strong> When you connect or publish to any platform below, that platform processes your data under its own independent privacy policy and terms:
+                </li>
+              </ul>
+              {renderPlatformDirectory('privacy')}
+            </div>
+
+            {/* Section 6 */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">6</span>
                 <span>Security, Worker Access &amp; Your Data Rights</span>
               </h3>
               <div className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700">
                 <Lock className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                 <p className="text-[11px]">
-                  All cloud transmissions use HTTPS/TLS encryption. Business owners control role-based permissions for cashiers, staff, and assigned admins, and may enable App PIN Lock at any time. You can export JSON backups, modify records, switch or delete branches, or purge stored account data at your discretion. Briivu is intended for commercial operators and does not knowingly collect data from children under 13.
+                  All cloud transmissions use HTTPS/TLS encryption. Business owners control role-based permissions for cashiers, staff, and assigned admins, and may enable App PIN Lock at any time. You can export JSON backups, modify records, switch or delete branches, disconnect third-party accounts, or purge stored account data at your discretion. Briivu is intended for commercial operators and does not knowingly collect data from children under 13.
                 </p>
               </div>
             </div>
 
-            {/* Section 6 */}
+            {/* Section 7 */}
             <div className="space-y-1.5">
               <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
-                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">6</span>
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">7</span>
                 <span>Official Policy URL &amp; Contact</span>
               </h3>
               <p className="text-[11px]">
@@ -367,21 +550,62 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
               </ul>
             </div>
 
-            {/* Section 5: Disclaimers, Liability & Backups */}
-            <div className="space-y-2">
+            {/* Section 5: Connected Social Media & Third-Party Platform Terms */}
+            <div className="space-y-2.5">
               <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
                 <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">5</span>
+                <span>Connected Social Media &amp; Third-Party Platform Terms</span>
+              </h3>
+              <p className="text-[11px]">
+                When you choose to link any social media, messaging, or Google service inside Briivu, your use of that integration is governed both by these Terms of Use and by the respective third-party platform&apos;s own Terms of Service, Developer Policies, and Community Guidelines. Briivu is not responsible for policy changes, account suspensions, rate limits, or API outages initiated by third-party platforms.
+              </p>
+              <ul className="list-disc list-inside space-y-1 pl-1 text-[11px]">
+                <li>
+                  <strong>YouTube API Services:</strong> By connecting your YouTube account through Briivu, you agree to be bound by the{' '}
+                  <a
+                    href="https://www.youtube.com/t/terms"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-sky-600 dark:text-sky-400 underline"
+                  >
+                    YouTube Terms of Service
+                  </a>{' '}
+                  and acknowledge the{' '}
+                  <a
+                    href="https://policies.google.com/privacy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-emerald-600 dark:text-emerald-400 underline"
+                  >
+                    Google Privacy Policy
+                  </a>
+                  .
+                </li>
+                <li>
+                  <strong>Content &amp; Messaging Compliance:</strong> You warrant that you own or hold permission for all media, captions, product listings, and recipient contacts published or messaged through Facebook, Instagram, WhatsApp, Threads, TikTok, Telegram, LinkedIn, Pinterest, Tumblr, Bluesky, Mastodon, or Google services, and that you will not send spam or prohibited content.
+                </li>
+                <li>
+                  <strong>Revocation:</strong> You may disconnect any linked account at any time under <strong>Integrations → Disconnect</strong>, or revoke permissions directly inside that platform&apos;s security settings.
+                </li>
+              </ul>
+              {renderPlatformDirectory('terms')}
+            </div>
+
+            {/* Section 6: Disclaimers, Liability & Backups */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">6</span>
                 <span>Service Availability, Backups &amp; Limitation of Liability</span>
               </h3>
               <p className="text-[11px]">
-                Briivu is provided on an &quot;as is&quot; and &quot;as available&quot; basis. While we maintain automated cloud backups for active subscribers and local JSON export tools (plus optional Google Drive export), Briivu does not guarantee uninterrupted third-party network, Bluetooth/USB hardware, or carrier availability. To the fullest extent permitted by law, Briivu is not liable for indirect, incidental, or consequential damages, lost profits, or data loss resulting from device failure, unsubscribed local cache clearing, or misuse.
+                Briivu is provided on an &quot;as is&quot; and &quot;as available&quot; basis. While we maintain automated cloud backups for active subscribers and local JSON export tools (plus optional Google Drive export), Briivu does not guarantee uninterrupted third-party network, Bluetooth/USB hardware, social platform API, or carrier availability. To the fullest extent permitted by law, Briivu is not liable for indirect, incidental, or consequential damages, lost profits, or data loss resulting from device failure, unsubscribed local cache clearing, or misuse.
               </p>
             </div>
 
-            {/* Section 6: Termination & Updates */}
+            {/* Section 7: Termination & Updates */}
             <div className="space-y-1.5">
               <h3 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center gap-2">
-                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">6</span>
+                <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center justify-center text-[10px] font-bold">7</span>
                 <span>Updates &amp; Official URL</span>
               </h3>
               <p className="text-[11px]">
