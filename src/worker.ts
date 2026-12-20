@@ -61,6 +61,7 @@ export interface Env {
   META_APP_SECRET?: string;
   META_VERIFY_TOKEN?: string;
   META_REDIRECT_URI?: string;
+  META_INSTAGRAM_CONFIG_ID?: string;
   THREADS_APP_ID?: string;
   THREADS_APP_SECRET?: string;
   THREADS_REDIRECT_URI?: string;

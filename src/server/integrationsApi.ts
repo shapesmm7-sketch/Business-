@@ -74,6 +74,7 @@ export interface IntegrationsEnv {
   META_APP_SECRET?: string;
   META_VERIFY_TOKEN?: string;
   META_REDIRECT_URI?: string;
+  META_INSTAGRAM_CONFIG_ID?: string;
   THREADS_APP_ID?: string;
   THREADS_APP_SECRET?: string;
   THREADS_REDIRECT_URI?: string;
@@ -104,6 +105,8 @@ export interface IntegrationsEnv {
 const DEFAULT_GOOGLE_WEB_CLIENT_ID =
   '97897075021-g672moeae0a7i2834ipcjpot5u7fur8e.apps.googleusercontent.com';
 const DEFAULT_WORKER_ORIGIN = 'https://briivu.com';
+const DEFAULT_META_APP_ID = '29421983497452868';
+const DEFAULT_META_INSTAGRAM_CONFIG_ID = '4365874440211047';
 const DEFAULT_META_VERIFY_TOKEN = 'BRIVU_VERIFY_2026';
 
 const VALID_SOCIAL_PLATFORMS = new Set<SocialPlatformId>([
@@ -470,10 +473,16 @@ function getTumblrCredentials(env: IntegrationsEnv): { key: string; secret: stri
   };
 }
 
-function getMetaCredentials(env: IntegrationsEnv): { appId: string; appSecret: string } {
+function getMetaCredentials(env: IntegrationsEnv): {
+  appId: string;
+  appSecret: string;
+  instagramConfigId: string;
+} {
   return {
-    appId: String(env.META_APP_ID || '').trim(),
-    appSecret: String(env.META_APP_SECRET || '').trim(),
+    appId: sanitizeCredential(env.META_APP_ID) || DEFAULT_META_APP_ID,
+    appSecret: sanitizeCredential(env.META_APP_SECRET),
+    instagramConfigId:
+      sanitizeCredential(env.META_INSTAGRAM_CONFIG_ID) || DEFAULT_META_INSTAGRAM_CONFIG_ID,
   };
 }
 
@@ -1392,6 +1401,55 @@ async function verifyAndExtractSocialProfile(
     }
 
     if (platform === 'instagram') {
+      if (!accountId) {
+        // Unified Facebook Login for Business returns a User Access Token; resolve linked IG Business account via /me/accounts
+        const pagesRes = await fetch(
+          `https://graph.facebook.com/v21.0/me/accounts?fields=id,name,instagram_business_account{id,username,followers_count,media_count}`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        const pagesData: any = await pagesRes.json().catch(() => ({}));
+        const pagesList: any[] = Array.isArray(pagesData?.data) ? pagesData.data : [];
+        const linkedIg = pagesList.find((p) => p?.instagram_business_account?.id)?.instagram_business_account;
+        if (linkedIg?.id) {
+          return {
+            ok: true,
+            displayName: displayName || (linkedIg.username ? `@${linkedIg.username}` : 'Instagram Business'),
+            accountHandle: handle || (linkedIg.username ? `@${linkedIg.username}` : String(linkedIg.id)),
+            accountId: String(linkedIg.id),
+            analytics: {
+              followers: Number(linkedIg.followers_count || 0) || 0,
+              reach: 0,
+              impressions: 0,
+              engagements: 0,
+              clicks: 0,
+              postsPublished: Number(linkedIg.media_count || 0) || 0,
+            },
+          };
+        }
+        // Fallback to /me profile (supports direct IG tokens or users whose page link isn't returned yet)
+        const meRes = await fetch(
+          `https://graph.facebook.com/v21.0/me?fields=id,username,name,followers_count,media_count`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        const meData: any = await meRes.json().catch(() => ({}));
+        if (meRes.ok && !meData?.error && meData?.id) {
+          return {
+            ok: true,
+            displayName: displayName || (meData.username ? `@${meData.username}` : meData.name || 'Instagram Business'),
+            accountHandle: handle || (meData.username ? `@${meData.username}` : meData.name || String(meData.id)),
+            accountId: String(meData.id),
+            analytics: {
+              followers: Number(meData.followers_count || 0) || 0,
+              reach: 0,
+              impressions: 0,
+              engagements: 0,
+              clicks: 0,
+              postsPublished: Number(meData.media_count || 0) || 0,
+            },
+          };
+        }
+      }
+
       const targetId = accountId || 'me';
       const res = await fetch(
         `https://graph.facebook.com/v21.0/${encodeURIComponent(targetId)}?fields=id,username,followers_count,media_count`,
@@ -4476,7 +4534,7 @@ export async function handleIntegrationsRoutes(params: {
 
     let authUrl = '';
     if (platform === 'facebook' || platform === 'instagram' || platform === 'whatsapp') {
-      const { appId } = getMetaCredentials(env);
+      const { appId, instagramConfigId } = getMetaCredentials(env);
       if (!appId) {
         return jsonResponse(
           { ok: false, error: 'META_APP_ID is not configured on the Cloudflare Worker yet. Add META_APP_ID and META_APP_SECRET in Cloudflare settings or use Direct Token connect.' },
@@ -4484,20 +4542,32 @@ export async function handleIntegrationsRoutes(params: {
           corsHeaders
         );
       }
-      const scopes =
-        platform === 'whatsapp'
-          ? 'whatsapp_business_management,whatsapp_business_messaging'
-          : platform === 'instagram'
-          ? 'instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement'
-          : 'pages_manage_posts,pages_read_engagement,pages_show_list';
-      const u = new URL('https://www.facebook.com/v21.0/dialog/oauth');
-      u.searchParams.set('client_id', appId);
-      u.searchParams.set('redirect_uri', redirectUri);
-      u.searchParams.set('state', state);
-      u.searchParams.set('scope', scopes);
-      u.searchParams.set('response_type', 'code');
-      u.searchParams.set('display', 'page');
-      authUrl = u.toString();
+      if (platform === 'instagram' && instagramConfigId) {
+        // Meta Facebook Login for Business — Instagram API (unified login)
+        const u = new URL('https://www.facebook.com/dialog/oauth');
+        u.searchParams.set('client_id', appId);
+        u.searchParams.set('config_id', instagramConfigId);
+        u.searchParams.set('display', 'popup');
+        u.searchParams.set('override_default_response_type', 'true');
+        u.searchParams.set('redirect_uri', redirectUri);
+        u.searchParams.set('response_type', 'code');
+        u.searchParams.set('state', state);
+        u.searchParams.set('prompt', 'login');
+        authUrl = u.toString();
+      } else {
+        const scopes =
+          platform === 'whatsapp'
+            ? 'whatsapp_business_management,whatsapp_business_messaging'
+            : 'pages_manage_posts,pages_read_engagement,pages_show_list';
+        const u = new URL('https://www.facebook.com/v21.0/dialog/oauth');
+        u.searchParams.set('client_id', appId);
+        u.searchParams.set('redirect_uri', redirectUri);
+        u.searchParams.set('state', state);
+        u.searchParams.set('scope', scopes);
+        u.searchParams.set('response_type', 'code');
+        u.searchParams.set('display', 'page');
+        authUrl = u.toString();
+      }
     } else if (platform === 'threads') {
       const { appId } = getThreadsCredentials(env);
       if (!appId) {
