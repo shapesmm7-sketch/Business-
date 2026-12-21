@@ -2861,6 +2861,7 @@ async function stripDeletedFileFromBusinessQrRows(
 export function isQrProtectedAssetKey(rawKey: string): boolean {
   const k = String(rawKey || '').toLowerCase();
   if (!k) return false;
+  if (k.startsWith('social-media/') || k.includes('/social-media/')) return false;
   if (k.includes('/menu/') || k.includes('/events/') || k.startsWith('menu-public/')) return true;
   const fname = k.split('/').pop() || '';
   // Never purge shared profile logo/signature or stock/customer/staff photos
@@ -5048,6 +5049,7 @@ export default {
         url,
         env,
         db,
+        bucket: getR2Bucket(env),
         ctx,
         corsHeaders: intCorsHeaders,
         executeD1Batch,
@@ -8824,14 +8826,46 @@ export default {
       }
 
       if (bucket && candidateKeys.length > 0) {
+        const rangeHdr = !isHeadRequest ? request.headers.get('Range') : null;
         for (const k of candidateKeys) {
           try {
+            if (rangeHdr && rangeHdr.startsWith('bytes=')) {
+              const headObj = await bucket.head(k);
+              if (headObj && typeof headObj.size === 'number' && headObj.size > 0) {
+                const totalSize = headObj.size;
+                const rm = /^bytes=(\d*)-(\d*)$/i.exec(rangeHdr.trim());
+                if (rm) {
+                  const start = rm[1] ? Number(rm[1]) : Math.max(0, totalSize - Number(rm[2] || 0));
+                  const end = rm[1] && rm[2] ? Math.min(totalSize - 1, Number(rm[2])) : totalSize - 1;
+                  if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && end < totalSize) {
+                    const length = end - start + 1;
+                    const rangedObj = await bucket.get(k, { range: { offset: start, length } });
+                    if (rangedObj) {
+                      const headers = new Headers(CORS_HEADERS);
+                      const contentType = headObj.httpMetadata?.contentType || 'application/octet-stream';
+                      headers.set('Content-Type', contentType);
+                      headers.set('Content-Disposition', 'inline');
+                      headers.set('X-Content-Type-Options', 'nosniff');
+                      headers.set('Accept-Ranges', 'bytes');
+                      headers.set('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+                      headers.set('Content-Length', String(length));
+                      headers.set('Alt-Svc', 'clear');
+                      if (headObj.httpEtag) headers.set('ETag', headObj.httpEtag);
+                      headers.set('Cache-Control', isMenuAsset ? 'no-cache, no-store, must-revalidate' : 'public, max-age=3600');
+                      return new Response(rangedObj.body, { status: 206, headers });
+                    }
+                  }
+                }
+              }
+            }
+
             const object = isHeadRequest ? await bucket.head(k) : await bucket.get(k);
             if (object) {
               const headers = new Headers(CORS_HEADERS);
               const contentType = object.httpMetadata?.contentType || 'application/octet-stream';
               headers.set('Content-Type', contentType);
               headers.set('Content-Disposition', 'inline');
+              headers.set('X-Content-Type-Options', 'nosniff');
               if (object.httpEtag) {
                 headers.set('ETag', object.httpEtag);
               }

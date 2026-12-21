@@ -5,7 +5,7 @@ export const ATPROTO_CLIENT_METADATA_PATH = '/client-metadata.json';
 export const ATPROTO_JWKS_PATH = '/atproto-jwks.json';
 export const ATPROTO_REDIRECT_URI = `${ATPROTO_DEFAULT_ORIGIN}/callback`;
 export const ATPROTO_SCOPE = 'atproto transition:generic';
-const MAX_MEDIA_BYTES = 10 * 1024 * 1024; // 10MB safe cap inside Worker
+const MAX_MEDIA_BYTES = 40 * 1024 * 1024; // 40MB safe cap inside Worker
 
 export interface AtprotoClientKeyRow {
   kid: string;
@@ -1084,7 +1084,19 @@ async function resolveMediaBytes(params: {
   mediaUrl?: string;
   mediaDataUrl?: string;
   mediaMimeType?: string;
+  mediaBytes?: Uint8Array;
 }): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
+  if (params.mediaBytes && params.mediaBytes.byteLength > 0) {
+    const mimeType = String(params.mediaMimeType || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    if (!mimeType.startsWith('image/') && !mimeType.startsWith('video/')) {
+      throw new Error('Only image or video files are supported for Bluesky media posts.');
+    }
+    if (params.mediaBytes.byteLength > MAX_MEDIA_BYTES) {
+      throw new Error('Media file exceeds the 40MB upload limit.');
+    }
+    return { bytes: params.mediaBytes, mimeType };
+  }
+
   if (params.mediaDataUrl && params.mediaDataUrl.startsWith('data:')) {
     const m = /^data:([^;,]+);base64,(.+)$/s.exec(params.mediaDataUrl);
     if (!m) throw new Error('Invalid uploaded media data format.');
@@ -1094,7 +1106,7 @@ async function resolveMediaBytes(params: {
     }
     const binStr = atob(m[2]);
     if (binStr.length > MAX_MEDIA_BYTES) {
-      throw new Error('Media file exceeds the 10MB upload limit.');
+      throw new Error('Media file exceeds the 40MB upload limit.');
     }
     const bytes = new Uint8Array(binStr.length);
     for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
@@ -1106,11 +1118,18 @@ async function resolveMediaBytes(params: {
     if (!check.valid || !check.normalized) {
       throw new Error(check.error || 'Media URL must be a valid public https:// link.');
     }
-    const res = await fetch(check.normalized);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 15000);
+    let res: Response;
+    try {
+      res = await fetch(check.normalized, { signal: ac.signal });
+    } finally {
+      clearTimeout(timer);
+    }
     if (!res.ok) throw new Error(`Could not download media URL (HTTP ${res.status}).`);
     const contentLen = Number(res.headers.get('content-length') || 0);
     if (contentLen > MAX_MEDIA_BYTES) {
-      throw new Error('Media file exceeds the 10MB upload limit.');
+      throw new Error('Media file exceeds the 40MB upload limit.');
     }
     const mimeType = (
       params.mediaMimeType ||
@@ -1125,7 +1144,7 @@ async function resolveMediaBytes(params: {
     }
     const buf = await res.arrayBuffer();
     if (buf.byteLength > MAX_MEDIA_BYTES) {
-      throw new Error('Media file exceeds the 10MB upload limit.');
+      throw new Error('Media file exceeds the 40MB upload limit.');
     }
     return { bytes: new Uint8Array(buf), mimeType };
   }
@@ -1142,6 +1161,7 @@ export async function publishAtprotoPost(params: {
   mediaDataUrl?: string;
   mediaMimeType?: string;
   mediaAlt?: string;
+  mediaBytes?: Uint8Array;
 }): Promise<{ ok: boolean; externalPostId?: string; error?: string; at: string }> {
   const at = new Date().toISOString();
   const fullText = params.content.trim().slice(0, 300);
@@ -1158,6 +1178,7 @@ export async function publishAtprotoPost(params: {
       mediaUrl: params.mediaUrl,
       mediaDataUrl: params.mediaDataUrl,
       mediaMimeType: params.mediaMimeType,
+      mediaBytes: params.mediaBytes,
     });
 
     if (media) {
@@ -1229,9 +1250,9 @@ export async function publishAtprotoPost(params: {
           };
         }
 
-        // Poll processing job briefly (up to ~15 seconds inside Worker)
-        for (let i = 0; i < 10 && !videoBlob && jobId; i++) {
-          await new Promise((r) => setTimeout(r, 1500));
+        // Poll processing job briefly (up to ~7 seconds inside Worker)
+        for (let i = 0; i < 6 && !videoBlob && jobId; i++) {
+          await new Promise((r) => setTimeout(r, 1200));
           const pollRes = await fetch(
             `https://video.bsky.app/xrpc/app.bsky.video.getJobStatus?jobId=${encodeURIComponent(jobId)}`,
             { headers: { Authorization: `Bearer ${svcJson.token}` } }

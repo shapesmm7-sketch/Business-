@@ -823,10 +823,19 @@ export const IntegrationsService = {
         StorageService.saveSocialConnections(data.socialConnections);
       }
       if (Array.isArray(data.socialPosts)) {
-        const mergedPosts = new Map<string, SocialScheduledPost>();
-        for (const lp of StorageService.getSocialPosts()) mergedPosts.set(lp.id, lp);
-        for (const rp of data.socialPosts) mergedPosts.set(rp.id, rp);
-        mergedPosts.forEach((p) => StorageService.saveSocialPost(p));
+        const deletedIds = new Set(StorageService.getDeletedSocialPostIds());
+        const serverPosts = (data.socialPosts as SocialScheduledPost[]).filter(
+          (rp) => rp && rp.id && !deletedIds.has(rp.id)
+        );
+        const serverIdSet = new Set(serverPosts.map((rp) => rp.id));
+        const nowMs = Date.now();
+        // Keep only brand-new local-only posts created within the last 60s that haven't settled yet
+        const pendingLocal = StorageService.getSocialPosts().filter((lp) => {
+          if (!lp?.id || serverIdSet.has(lp.id) || deletedIds.has(lp.id)) return false;
+          const createdMs = Date.parse(lp.createdAt || '');
+          return !Number.isNaN(createdMs) && nowMs - createdMs < 60000;
+        });
+        StorageService.saveSocialPosts([...pendingLocal, ...serverPosts]);
       }
 
       const googleConns: GoogleIntegrationConnection[] = Array.isArray(data.googleConnections)
@@ -1765,6 +1774,62 @@ export const IntegrationsService = {
     return true;
   },
 
+  async uploadSocialMedia(file: File): Promise<{
+    ok: boolean;
+    mediaUrl?: string;
+    mimeType?: string;
+    size?: number;
+    isVideo?: boolean;
+    error?: string;
+  }> {
+    const { headers, email } = getAuthHeaders();
+    if (!email) {
+      return { ok: false, error: 'Please sign in before uploading photos or videos.' };
+    }
+    const uploadHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+      if (k.toLowerCase() !== 'content-type') uploadHeaders[k] = v;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    try {
+      const formData = new FormData();
+      formData.append('file', file, file.name || 'media');
+      const res = await fetch(
+        `${getWorkerBaseUrl()}/api/integrations/social/upload-media?email=${encodeURIComponent(email)}`,
+        {
+          method: 'POST',
+          headers: uploadHeaders,
+          body: formData,
+          credentials: 'include',
+          signal: controller.signal,
+        }
+      );
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.mediaUrl) {
+        return {
+          ok: false,
+          error: data?.error || `Media upload failed (HTTP ${res.status}).`,
+        };
+      }
+      return {
+        ok: true,
+        mediaUrl: data.mediaUrl,
+        mimeType: data.mimeType || file.type,
+        size: Number(data.size || file.size),
+        isVideo: Boolean(data.isVideo),
+      };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { ok: false, error: 'Media upload timed out. Try a smaller file or stronger connection.' };
+      }
+      return { ok: false, error: String(err?.message || 'Unable to upload media file.') };
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
   async publishOrScheduleSocialPost(payload: {
     id?: string;
     platforms: SocialPlatformId[];
@@ -1778,15 +1843,21 @@ export const IntegrationsService = {
     mode: 'publish' | 'schedule' | 'draft';
     scheduledFor?: string;
   }): Promise<{ ok: boolean; post?: SocialScheduledPost; error?: string }> {
-    const { headers } = getAuthHeaders();
+    const { headers, email } = getAuthHeaders();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/social/publish`, {
+      const query = email ? `?email=${encodeURIComponent(email)}` : '';
+      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/social/publish${query}`, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
+        credentials: 'include',
+        signal: controller.signal,
       });
       const data: any = await res.json().catch(() => null);
       if (data?.post) {
+        StorageService.unmarkSocialPostDeleted(data.post.id);
         StorageService.saveSocialPost(data.post);
       }
       if (!res.ok || !data?.ok) {
@@ -1798,19 +1869,56 @@ export const IntegrationsService = {
       }
       return { ok: true, post: data.post };
     } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return {
+          ok: false,
+          error: 'Publishing timed out waiting on a social network. Check Queue to see which channels completed.',
+        };
+      }
       return { ok: false, error: String(err?.message || 'Unable to publish post.') };
+    } finally {
+      clearTimeout(timer);
     }
   },
 
-  async deleteSocialPost(id: string): Promise<boolean> {
-    const { headers } = getAuthHeaders();
+  async deleteSocialPost(id: string): Promise<{ ok: boolean; error?: string }> {
+    StorageService.deleteSocialPost(id);
+    const { headers, email } = getAuthHeaders();
+    const query = email ? `?email=${encodeURIComponent(email)}` : '';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
     try {
-      await fetch(`${getWorkerBaseUrl()}/api/integrations/social/posts/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers,
-      });
-    } catch {}
-    return StorageService.deleteSocialPost(id);
+      let res = await fetch(
+        `${getWorkerBaseUrl()}/api/integrations/social/posts/${encodeURIComponent(id)}${query}`,
+        {
+          method: 'DELETE',
+          headers,
+          credentials: 'include',
+          signal: controller.signal,
+        }
+      );
+      if (!res.ok) {
+        res = await fetch(`${getWorkerBaseUrl()}/api/integrations/social/posts/delete${query}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ id }),
+          credentials: 'include',
+          signal: controller.signal,
+        });
+      }
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok && res.status !== 404) {
+        return { ok: false, error: data?.error || `Delete failed (HTTP ${res.status}).` };
+      }
+      return { ok: true };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { ok: false, error: 'Delete request timed out, removed from local view.' };
+      }
+      return { ok: false, error: String(err?.message || 'Could not reach server to delete post.') };
+    } finally {
+      clearTimeout(timer);
+    }
   },
 
   async refreshSocialAnalytics(): Promise<{ ok: boolean; error?: string }> {

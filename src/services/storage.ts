@@ -13360,6 +13360,14 @@ export const StorageService = {
       : [];
   },
 
+  saveSocialPosts(posts: SocialScheduledPost[]): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.SOCIAL_POSTS, posts);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
+    }
+    return ok;
+  },
+
   saveSocialPost(post: SocialScheduledPost): boolean {
     const raw = readFromStorage<SocialScheduledPost[]>(STORAGE_KEYS.SOCIAL_POSTS, []);
     const list = Array.isArray(raw) ? raw : [];
@@ -13378,7 +13386,37 @@ export const StorageService = {
     return ok;
   },
 
+  getDeletedSocialPostIds(): string[] {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem('brivu_deleted_social_post_ids_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  },
+
+  markSocialPostDeleted(id: string): void {
+    if (typeof window === 'undefined' || !id) return;
+    try {
+      const existing = this.getDeletedSocialPostIds().filter((x) => x !== id);
+      const next = [id, ...existing].slice(0, 120);
+      window.localStorage.setItem('brivu_deleted_social_post_ids_v1', JSON.stringify(next));
+    } catch {}
+  },
+
+  unmarkSocialPostDeleted(id: string): void {
+    if (typeof window === 'undefined' || !id) return;
+    try {
+      const next = this.getDeletedSocialPostIds().filter((x) => x !== id);
+      window.localStorage.setItem('brivu_deleted_social_post_ids_v1', JSON.stringify(next));
+    } catch {}
+  },
+
   deleteSocialPost(id: string): boolean {
+    this.markSocialPostDeleted(id);
     const raw = readFromStorage<SocialScheduledPost[]>(STORAGE_KEYS.SOCIAL_POSTS, []);
     const next = (Array.isArray(raw) ? raw : []).filter((p) => p.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.SOCIAL_POSTS, next);

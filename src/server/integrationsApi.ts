@@ -363,7 +363,7 @@ function validateSafeExternalHttpsUrl(rawUrl: string): {
   if (parsed.protocol !== 'https:') {
     return { valid: false, error: 'Only secure https:// endpoints are allowed.' };
   }
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
     host === 'localhost' ||
     host === '127.0.0.1' ||
@@ -374,11 +374,143 @@ function validateSafeExternalHttpsUrl(rawUrl: string): {
     host.startsWith('169.254.') ||
     host.startsWith('10.') ||
     host.startsWith('192.168.') ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd') ||
+    host.startsWith('::ffff:') ||
     /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
   ) {
     return { valid: false, error: 'Internal or loopback endpoint URLs are not permitted.' };
   }
   return { valid: true, normalized: parsed.toString() };
+}
+
+const MAX_SOCIAL_MEDIA_BYTES = 40 * 1024 * 1024;
+
+async function fetchWithTimeout(
+  input: string | URL,
+  init?: RequestInit,
+  timeoutMs = 15000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...(init || {}), signal: controller.signal });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isVideoMedia(mimeType?: string, mediaUrl?: string): boolean {
+  const m = String(mimeType || '').toLowerCase();
+  if (m.startsWith('video/')) return true;
+  if (m.startsWith('image/')) return false;
+  const u = String(mediaUrl || '').toLowerCase().split('?')[0].split('#')[0];
+  return /\.(mp4|mov|webm|m4v|3gp|avi|mkv)$/.test(u);
+}
+
+function extForMimeType(mimeType: string): string {
+  const m = mimeType.toLowerCase();
+  if (m === 'image/jpeg' || m === 'image/jpg') return 'jpg';
+  if (m === 'image/png') return 'png';
+  if (m === 'image/webp') return 'webp';
+  if (m === 'image/gif') return 'gif';
+  if (m === 'video/mp4') return 'mp4';
+  if (m === 'video/quicktime') return 'mov';
+  if (m === 'video/webm') return 'webm';
+  if (m === 'video/3gpp') return '3gp';
+  return m.startsWith('video/') ? 'mp4' : 'jpg';
+}
+
+function extractSafeSocialR2Key(mediaUrl?: string): string {
+  if (!mediaUrl || !mediaUrl.includes('/api/files/')) return '';
+  const tail = mediaUrl.split('/api/files/')[1]?.split('?')[0]?.split('#')[0] || '';
+  if (!tail) return '';
+  let decoded = tail;
+  try {
+    decoded = decodeURIComponent(tail);
+  } catch {}
+  if (!decoded || decoded.includes('..') || (!decoded.startsWith('social-media/') && !decoded.startsWith('users/'))) {
+    return '';
+  }
+  return decoded;
+}
+
+async function resolveSharedMediaAsset(params: {
+  bucket?: any;
+  mediaUrl?: string;
+  mediaDataUrl?: string;
+  mediaMimeType?: string;
+}): Promise<{ mediaUrl?: string; mediaBytes?: Uint8Array; mediaMimeType?: string }> {
+  const cleanUrl = params.mediaUrl && validateSafeExternalHttpsUrl(params.mediaUrl).valid
+    ? params.mediaUrl.trim()
+    : undefined;
+  let mimeType = String(params.mediaMimeType || '').split(';')[0].trim().toLowerCase() || undefined;
+
+  if (params.mediaDataUrl && params.mediaDataUrl.startsWith('data:')) {
+    const m = /^data:([^;,]+);base64,(.+)$/s.exec(params.mediaDataUrl);
+    if (m && (m[1].toLowerCase().startsWith('image/') || m[1].toLowerCase().startsWith('video/'))) {
+      const bin = atob(m[2]);
+      if (bin.length <= MAX_SOCIAL_MEDIA_BYTES) {
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return { mediaUrl: cleanUrl, mediaBytes: bytes, mediaMimeType: m[1].toLowerCase() };
+      }
+    }
+  }
+
+  if (cleanUrl && params.bucket) {
+    const r2Key = extractSafeSocialR2Key(cleanUrl);
+    if (r2Key) {
+      try {
+        const obj = await params.bucket.get(r2Key);
+        if (obj) {
+          const objMime = String(obj.httpMetadata?.contentType || '').split(';')[0].trim().toLowerCase();
+          if (objMime && !mimeType) mimeType = objMime;
+          if (typeof obj.size !== 'number' || obj.size <= MAX_SOCIAL_MEDIA_BYTES) {
+            const buf = await obj.arrayBuffer();
+            if (buf.byteLength <= MAX_SOCIAL_MEDIA_BYTES) {
+              return { mediaUrl: cleanUrl, mediaBytes: new Uint8Array(buf), mediaMimeType: mimeType };
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+
+  return { mediaUrl: cleanUrl, mediaMimeType: mimeType };
+}
+
+async function fetchUrlMediaBytesIfNeeded(
+  mediaUrl?: string,
+  knownMime?: string
+): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
+  if (!mediaUrl) return null;
+  const check = validateSafeExternalHttpsUrl(mediaUrl);
+  if (!check.valid || !check.normalized) return null;
+  const res = await fetchWithTimeout(check.normalized, undefined, 15000);
+  if (!res.ok) return null;
+  const contentLen = Number(res.headers.get('content-length') || 0);
+  if (contentLen > MAX_SOCIAL_MEDIA_BYTES) return null;
+  const ct = (knownMime || res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (!ct.startsWith('image/') && !ct.startsWith('video/')) return null;
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength === 0 || buf.byteLength > MAX_SOCIAL_MEDIA_BYTES) return null;
+  return { bytes: new Uint8Array(buf), mimeType: ct };
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {
@@ -1775,6 +1907,9 @@ async function dispatchSocialPlatformPost(params: {
   secret: Record<string, any>;
   content: string;
   mediaUrl?: string;
+  mediaBytes?: Uint8Array;
+  mediaMimeType?: string;
+  mediaAlt?: string;
 }): Promise<{ ok: boolean; externalPostId?: string; error?: string; at: string }> {
   const at = new Date().toISOString();
   const token = String(params.secret?.accessToken || '').trim();
@@ -1782,6 +1917,21 @@ async function dispatchSocialPlatformPost(params: {
     return { ok: false, error: `No server credential stored for ${params.platform}.`, at };
   }
   const fullText = params.content.trim();
+  const hasHttpsUrl = Boolean(params.mediaUrl && validateSafeExternalHttpsUrl(params.mediaUrl).valid);
+  const hasMedia = Boolean(hasHttpsUrl || (params.mediaBytes && params.mediaBytes.byteLength > 0));
+  const videoPost = hasMedia && isVideoMedia(params.mediaMimeType, params.mediaUrl);
+  const resolvedMime =
+    params.mediaMimeType || (videoPost ? 'video/mp4' : 'image/jpeg');
+
+  const ensureBytes = async (): Promise<{ bytes: Uint8Array; mimeType: string } | null> => {
+    if (params.mediaBytes && params.mediaBytes.byteLength > 0) {
+      return { bytes: params.mediaBytes, mimeType: resolvedMime };
+    }
+    if (hasHttpsUrl && params.mediaUrl) {
+      return await fetchUrlMediaBytesIfNeeded(params.mediaUrl, params.mediaMimeType);
+    }
+    return null;
+  };
 
   try {
     if (params.platform === 'telegram') {
@@ -1789,18 +1939,48 @@ async function dispatchSocialPlatformPost(params: {
       if (!chatId) {
         return { ok: false, error: 'Telegram Channel / Group Chat ID is missing.', at };
       }
-      const isPhoto = Boolean(params.mediaUrl && /^https:\/\//i.test(params.mediaUrl));
-      const endpoint = isPhoto
-        ? `https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`
-        : `https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`;
-      const body = isPhoto
-        ? { chat_id: chatId, photo: params.mediaUrl, caption: fullText.slice(0, 1024) }
-        : { chat_id: chatId, text: fullText.slice(0, 4096) };
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      if (hasMedia) {
+        const endpoint = videoPost
+          ? `https://api.telegram.org/bot${encodeURIComponent(token)}/sendVideo`
+          : `https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`;
+        const mediaData = await ensureBytes();
+        let res: Response;
+        if (mediaData) {
+          const fd = new FormData();
+          fd.append('chat_id', chatId);
+          fd.append('caption', fullText.slice(0, 1024));
+          const ext = extForMimeType(mediaData.mimeType);
+          fd.append(
+            videoPost ? 'video' : 'photo',
+            new Blob([mediaData.bytes as unknown as BlobPart], { type: mediaData.mimeType }),
+            `briivu_post.${ext}`
+          );
+          res = await fetchWithTimeout(endpoint, { method: 'POST', body: fd }, 22000);
+        } else {
+          const body = videoPost
+            ? { chat_id: chatId, video: params.mediaUrl, caption: fullText.slice(0, 1024) }
+            : { chat_id: chatId, photo: params.mediaUrl, caption: fullText.slice(0, 1024) };
+          res = await fetchWithTimeout(
+            endpoint,
+            { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+            15000
+          );
+        }
+        const json: any = await res.json().catch(() => ({}));
+        if (!res.ok || !json?.ok) {
+          return { ok: false, error: json?.description || 'Telegram failed to publish post.', at };
+        }
+        return { ok: true, externalPostId: String(json.result?.message_id || ''), at };
+      }
+      const res = await fetchWithTimeout(
+        `https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: chatId, text: fullText.slice(0, 4096) }),
+        },
+        12000
+      );
       const json: any = await res.json().catch(() => ({}));
       if (!res.ok || !json?.ok) {
         return { ok: false, error: json?.description || 'Telegram failed to publish post.', at };
@@ -1810,19 +1990,85 @@ async function dispatchSocialPlatformPost(params: {
 
     if (params.platform === 'facebook') {
       const pageId = String(params.accountId || 'me').trim();
-      const usePhoto = Boolean(params.mediaUrl && /^https:\/\//i.test(params.mediaUrl));
-      const endpoint = usePhoto
-        ? `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/photos`
-        : `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`;
-      const body = usePhoto ? { url: params.mediaUrl, caption: fullText } : { message: fullText };
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      if (videoPost) {
+        const endpoint = `https://graph-video.facebook.com/v21.0/${encodeURIComponent(pageId)}/videos`;
+        const mediaData = await ensureBytes();
+        let res: Response;
+        if (mediaData) {
+          const fd = new FormData();
+          fd.append('description', fullText);
+          fd.append(
+            'source',
+            new Blob([mediaData.bytes as unknown as BlobPart], { type: mediaData.mimeType }),
+            `briivu_video.${extForMimeType(mediaData.mimeType)}`
+          );
+          res = await fetchWithTimeout(
+            endpoint,
+            { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd },
+            25000
+          );
+        } else {
+          res = await fetchWithTimeout(
+            endpoint,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ file_url: params.mediaUrl, description: fullText }),
+            },
+            20000
+          );
+        }
+        const json: any = await res.json().catch(() => ({}));
+        if (!res.ok || json?.error) {
+          return { ok: false, error: json?.error?.message || 'Facebook failed to upload video.', at };
+        }
+        return { ok: true, externalPostId: String(json.id || ''), at };
+      }
+
+      if (hasMedia) {
+        const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/photos`;
+        const mediaData = await ensureBytes();
+        let res: Response;
+        if (mediaData) {
+          const fd = new FormData();
+          fd.append('caption', fullText);
+          fd.append(
+            'source',
+            new Blob([mediaData.bytes as unknown as BlobPart], { type: mediaData.mimeType }),
+            `briivu_photo.${extForMimeType(mediaData.mimeType)}`
+          );
+          res = await fetchWithTimeout(
+            endpoint,
+            { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd },
+            20000
+          );
+        } else {
+          res = await fetchWithTimeout(
+            endpoint,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ url: params.mediaUrl, caption: fullText }),
+            },
+            15000
+          );
+        }
+        const json: any = await res.json().catch(() => ({}));
+        if (!res.ok || json?.error) {
+          return { ok: false, error: json?.error?.message || 'Facebook failed to publish photo.', at };
+        }
+        return { ok: true, externalPostId: String(json.post_id || json.id || ''), at };
+      }
+
+      const res = await fetchWithTimeout(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ message: fullText }),
         },
-        body: JSON.stringify(body),
-      });
+        12000
+      );
       const json: any = await res.json().catch(() => ({}));
       if (!res.ok || json?.error) {
         return { ok: false, error: json?.error?.message || 'Facebook failed to publish post.', at };
@@ -1833,28 +2079,63 @@ async function dispatchSocialPlatformPost(params: {
     if (params.platform === 'instagram') {
       const igId = String(params.accountId || '').trim();
       if (!igId) return { ok: false, error: 'Instagram Business Account ID is missing.', at };
-      if (!params.mediaUrl || !/^https:\/\//i.test(params.mediaUrl)) {
-        return { ok: false, error: 'Instagram Graph API requires a public https:// image URL.', at };
+      if (!hasHttpsUrl || !params.mediaUrl) {
+        return { ok: false, error: 'Please select an image or video from your device (or paste an HTTPS link) for Instagram.', at };
       }
-      const createRes = await fetch(
+      const containerPayload = videoPost
+        ? {
+            media_type: 'REELS',
+            video_url: params.mediaUrl,
+            caption: fullText.slice(0, 2200),
+          }
+        : {
+            image_url: params.mediaUrl,
+            caption: fullText.slice(0, 2200),
+          };
+      const createRes = await fetchWithTimeout(
         `https://graph.facebook.com/v21.0/${encodeURIComponent(igId)}/media`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ image_url: params.mediaUrl, caption: fullText.slice(0, 2200) }),
-        }
+          body: JSON.stringify(containerPayload),
+        },
+        15000
       );
       const createJson: any = await createRes.json().catch(() => ({}));
       if (!createRes.ok || createJson?.error || !createJson?.id) {
-        return { ok: false, error: createJson?.error?.message || 'Instagram media container error.', at };
+        return { ok: false, error: createJson?.error?.message || 'Instagram media upload error.', at };
       }
-      const pubRes = await fetch(
+
+      // Poll container readiness briefly so Meta finishes fetching/processing the image or reel
+      const maxPolls = videoPost ? 7 : 4;
+      for (let i = 0; i < maxPolls; i++) {
+        await new Promise((r) => setTimeout(r, videoPost ? 1800 : 1000));
+        const stRes = await fetchWithTimeout(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(createJson.id)}?fields=status_code,status`,
+          { headers: { Authorization: `Bearer ${token}` } },
+          8000
+        ).catch(() => null);
+        if (!stRes) continue;
+        const stJson: any = await stRes.json().catch(() => ({}));
+        const code = String(stJson?.status_code || '').toUpperCase();
+        if (code === 'FINISHED' || code === 'PUBLISHED') break;
+        if (code === 'ERROR' || code === 'EXPIRED') {
+          return {
+            ok: false,
+            error: stJson?.status || 'Instagram rejected the media file format or size.',
+            at,
+          };
+        }
+      }
+
+      const pubRes = await fetchWithTimeout(
         `https://graph.facebook.com/v21.0/${encodeURIComponent(igId)}/media_publish`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({ creation_id: createJson.id }),
-        }
+        },
+        15000
       );
       const pubJson: any = await pubRes.json().catch(() => ({}));
       if (!pubRes.ok || pubJson?.error) {
@@ -1865,29 +2146,53 @@ async function dispatchSocialPlatformPost(params: {
 
     if (params.platform === 'threads') {
       const threadsUserId = String(params.accountId || 'me').trim();
-      const useImage = Boolean(params.mediaUrl && /^https:\/\//i.test(params.mediaUrl));
-      const containerBody = useImage
-        ? { media_type: 'IMAGE', image_url: params.mediaUrl, text: fullText.slice(0, 500) }
-        : { media_type: 'TEXT', text: fullText.slice(0, 500) };
-      const createRes = await fetch(
+      const containerBody =
+        hasHttpsUrl && params.mediaUrl
+          ? videoPost
+            ? { media_type: 'VIDEO', video_url: params.mediaUrl, text: fullText.slice(0, 500) }
+            : { media_type: 'IMAGE', image_url: params.mediaUrl, text: fullText.slice(0, 500) }
+          : { media_type: 'TEXT', text: fullText.slice(0, 500) };
+      const createRes = await fetchWithTimeout(
         `https://graph.threads.net/v1.0/${encodeURIComponent(threadsUserId)}/threads`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify(containerBody),
-        }
+        },
+        15000
       );
       const createJson: any = await createRes.json().catch(() => ({}));
       if (!createRes.ok || createJson?.error || !createJson?.id) {
-        return { ok: false, error: createJson?.error?.message || 'Threads container error.', at };
+        return { ok: false, error: createJson?.error?.message || 'Threads media container error.', at };
       }
-      const pubRes = await fetch(
+
+      if (hasHttpsUrl) {
+        const maxPolls = videoPost ? 6 : 3;
+        for (let i = 0; i < maxPolls; i++) {
+          await new Promise((r) => setTimeout(r, videoPost ? 1600 : 900));
+          const stRes = await fetchWithTimeout(
+            `https://graph.threads.net/v1.0/${encodeURIComponent(createJson.id)}?fields=status,error_message`,
+            { headers: { Authorization: `Bearer ${token}` } },
+            8000
+          ).catch(() => null);
+          if (!stRes) continue;
+          const stJson: any = await stRes.json().catch(() => ({}));
+          const status = String(stJson?.status || '').toUpperCase();
+          if (status === 'FINISHED' || status === 'PUBLISHED') break;
+          if (status === 'ERROR' || status === 'EXPIRED') {
+            return { ok: false, error: stJson?.error_message || 'Threads could not process this media.', at };
+          }
+        }
+      }
+
+      const pubRes = await fetchWithTimeout(
         `https://graph.threads.net/v1.0/${encodeURIComponent(threadsUserId)}/threads_publish`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({ creation_id: createJson.id }),
-        }
+        },
+        15000
       );
       const pubJson: any = await pubRes.json().catch(() => ({}));
       if (!pubRes.ok || pubJson?.error) {
@@ -1906,18 +2211,36 @@ async function dispatchSocialPlatformPost(params: {
           at,
         };
       }
-      const res = await fetch(
+      const cleanRecipient = recipientPhone.replace(/[^\d]/g, '');
+      const msgBody =
+        hasHttpsUrl && params.mediaUrl
+          ? videoPost
+            ? {
+                messaging_product: 'whatsapp',
+                to: cleanRecipient,
+                type: 'video',
+                video: { link: params.mediaUrl, caption: fullText.slice(0, 1024) },
+              }
+            : {
+                messaging_product: 'whatsapp',
+                to: cleanRecipient,
+                type: 'image',
+                image: { link: params.mediaUrl, caption: fullText.slice(0, 1024) },
+              }
+          : {
+              messaging_product: 'whatsapp',
+              to: cleanRecipient,
+              type: 'text',
+              text: { preview_url: true, body: fullText.slice(0, 4096) },
+            };
+      const res = await fetchWithTimeout(
         `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            to: recipientPhone.replace(/[^\d]/g, ''),
-            type: 'text',
-            text: { preview_url: true, body: fullText.slice(0, 4096) },
-          }),
-        }
+          body: JSON.stringify(msgBody),
+        },
+        15000
       );
       const json: any = await res.json().catch(() => ({}));
       if (!res.ok || json?.error) {
@@ -1927,23 +2250,132 @@ async function dispatchSocialPlatformPost(params: {
     }
 
     if (params.platform === 'tiktok') {
-      if (!params.mediaUrl || !/^https:\/\//i.test(params.mediaUrl)) {
+      if (!hasMedia) {
         return {
           ok: false,
-          error: 'TikTok Content Posting API requires a public https:// photo or video URL.',
+          error: 'Please select a video or image from your device to post to TikTok.',
           at,
         };
       }
-      const res = await fetch(`https://open.tiktokapis.com/v2/post/publish/content/init/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          post_info: { title: params.content.slice(0, 150), privacy_level: 'PUBLIC_TO_EVERYONE' },
-          source_info: { source: 'PULL_FROM_URL', photo_images: [params.mediaUrl], photo_cover_index: 0 },
-          post_mode: 'DIRECT_POST',
-          media_type: 'PHOTO',
-        }),
-      });
+
+      // Query creator privacy options so both audited & unaudited TikTok apps pick a permitted privacy_level
+      let privacyLevel = 'PUBLIC_TO_EVERYONE';
+      try {
+        const ciRes = await fetchWithTimeout(
+          'https://open.tiktokapis.com/v2/post/publish/creator_info/query/',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          },
+          8000
+        );
+        const ciJson: any = await ciRes.json().catch(() => ({}));
+        const opts: string[] = Array.isArray(ciJson?.data?.privacy_level_options)
+          ? ciJson.data.privacy_level_options
+          : [];
+        if (opts.length > 0 && !opts.includes('PUBLIC_TO_EVERYONE')) {
+          privacyLevel = opts.includes('MUTUAL_FOLLOW_FRIENDS')
+            ? 'MUTUAL_FOLLOW_FRIENDS'
+            : opts.includes('SELF_ONLY')
+            ? 'SELF_ONLY'
+            : opts[0];
+        }
+      } catch {}
+
+      if (videoPost) {
+        const mediaData = await ensureBytes();
+        if (mediaData) {
+          const totalBytes = mediaData.bytes.byteLength;
+          const initRes = await fetchWithTimeout(
+            'https://open.tiktokapis.com/v2/post/publish/video/init/',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json; charset=UTF-8',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                post_info: {
+                  title: fullText.slice(0, 150),
+                  privacy_level: privacyLevel,
+                  disable_duet: false,
+                  disable_comment: false,
+                  disable_stitch: false,
+                },
+                source_info: {
+                  source: 'FILE_UPLOAD',
+                  video_size: totalBytes,
+                  chunk_size: totalBytes,
+                  total_chunk_count: 1,
+                },
+              }),
+            },
+            15000
+          );
+          const initJson: any = await initRes.json().catch(() => ({}));
+          const uploadUrl = initJson?.data?.upload_url;
+          if (!initRes.ok || !uploadUrl || (initJson?.error?.code && initJson.error.code !== 'ok')) {
+            return {
+              ok: false,
+              error: initJson?.error?.message || 'TikTok could not start video upload.',
+              at,
+            };
+          }
+          const putRes = await fetchWithTimeout(
+            uploadUrl,
+            {
+              method: 'PUT',
+              headers: {
+                'Content-Type': mediaData.mimeType || 'video/mp4',
+                'Content-Range': `bytes 0-${totalBytes - 1}/${totalBytes}`,
+                'Content-Length': String(totalBytes),
+              },
+              body: mediaData.bytes as unknown as BodyInit,
+            },
+            25000
+          );
+          if (!putRes.ok) {
+            return { ok: false, error: `TikTok video upload failed (HTTP ${putRes.status}).`, at };
+          }
+          return { ok: true, externalPostId: String(initJson?.data?.publish_id || ''), at };
+        }
+
+        const pullRes = await fetchWithTimeout(
+          'https://open.tiktokapis.com/v2/post/publish/video/init/',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              post_info: { title: fullText.slice(0, 150), privacy_level: privacyLevel },
+              source_info: { source: 'PULL_FROM_URL', video_url: params.mediaUrl },
+            }),
+          },
+          15000
+        );
+        const pullJson: any = await pullRes.json().catch(() => ({}));
+        if (!pullRes.ok || (pullJson?.error?.code && pullJson.error.code !== 'ok')) {
+          return { ok: false, error: pullJson?.error?.message || 'TikTok failed to publish video.', at };
+        }
+        return { ok: true, externalPostId: String(pullJson?.data?.publish_id || ''), at };
+      }
+
+      if (!hasHttpsUrl || !params.mediaUrl) {
+        return { ok: false, error: 'TikTok photo post requires an uploaded image URL.', at };
+      }
+      const res = await fetchWithTimeout(
+        'https://open.tiktokapis.com/v2/post/publish/content/init/',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            post_info: { title: fullText.slice(0, 150), privacy_level: privacyLevel },
+            source_info: { source: 'PULL_FROM_URL', photo_images: [params.mediaUrl], photo_cover_index: 0 },
+            post_mode: 'DIRECT_POST',
+            media_type: 'PHOTO',
+          }),
+        },
+        15000
+      );
       const json: any = await res.json().catch(() => ({}));
       if (!res.ok || (json?.error?.code && json.error.code !== 'ok')) {
         return { ok: false, error: json?.error?.message || 'TikTok failed to publish photo post.', at };
@@ -1952,11 +2384,56 @@ async function dispatchSocialPlatformPost(params: {
     }
 
     if (params.platform === 'youtube') {
-      return {
-        ok: false,
-        error: 'YouTube Data API v3 requires a video upload; Community text posts are not exposed via public API.',
-        at,
-      };
+      if (!videoPost) {
+        return {
+          ok: false,
+          error: 'Please select a video file from your device to upload to YouTube.',
+          at,
+        };
+      }
+      const mediaData = await ensureBytes();
+      if (!mediaData) {
+        return { ok: false, error: 'Could not read video file for YouTube upload.', at };
+      }
+      const boundary = `briivu_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const metadataJson = JSON.stringify({
+        snippet: {
+          title: fullText.slice(0, 95) || 'Briivu Video Update',
+          description: fullText.slice(0, 4900),
+        },
+        status: { privacyStatus: 'public' },
+      });
+      const enc = new TextEncoder();
+      const head = enc.encode(
+        `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadataJson}\r\n--${boundary}\r\nContent-Type: ${mediaData.mimeType}\r\n\r\n`
+      );
+      const tail = enc.encode(`\r\n--${boundary}--`);
+      const combined = new Uint8Array(head.byteLength + mediaData.bytes.byteLength + tail.byteLength);
+      combined.set(head, 0);
+      combined.set(mediaData.bytes, head.byteLength);
+      combined.set(tail, head.byteLength + mediaData.bytes.byteLength);
+
+      const res = await fetchWithTimeout(
+        'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`,
+          },
+          body: combined,
+        },
+        25000
+      );
+      const json: any = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.id) {
+        return {
+          ok: false,
+          error: json?.error?.message || `YouTube video upload failed (HTTP ${res.status}).`,
+          at,
+        };
+      }
+      return { ok: true, externalPostId: String(json.id), at };
     }
 
     if (params.platform === 'linkedin') {
@@ -1965,39 +2442,93 @@ async function dispatchSocialPlatformPost(params: {
         return { ok: false, error: 'LinkedIn Member ID is missing. Reconnect LinkedIn.', at };
       }
       const author = personId.startsWith('urn:li:') ? personId : `urn:li:person:${personId}`;
-      const hasUrl = Boolean(params.mediaUrl && /^https:\/\//i.test(params.mediaUrl));
+      let mediaCategory: 'NONE' | 'IMAGE' | 'VIDEO' | 'ARTICLE' = 'NONE';
+      let mediaItems: Array<Record<string, any>> | undefined;
+
+      if (hasMedia) {
+        const mediaData = await ensureBytes();
+        if (mediaData) {
+          const recipe = videoPost
+            ? 'urn:li:digitalmediaRecipe:feedshare-video'
+            : 'urn:li:digitalmediaRecipe:feedshare-image';
+          const regRes = await fetchWithTimeout(
+            'https://api.linkedin.com/v2/assets?action=registerUpload',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+                'X-Restli-Protocol-Version': '2.0.0',
+              },
+              body: JSON.stringify({
+                registerUploadRequest: {
+                  recipes: [recipe],
+                  owner: author,
+                  serviceRelationships: [
+                    { relationshipType: 'OWNER', identifier: 'urn:li:userGeneratedContent' },
+                  ],
+                },
+              }),
+            },
+            12000
+          );
+          const regJson: any = await regRes.json().catch(() => ({}));
+          const uploadMechanism =
+            regJson?.value?.uploadMechanism?.['com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest'];
+          const uploadUrl = uploadMechanism?.uploadUrl;
+          const assetUrn = regJson?.value?.asset;
+          if (regRes.ok && uploadUrl && assetUrn) {
+            const upRes = await fetchWithTimeout(
+              uploadUrl,
+              {
+                method: 'PUT',
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  'Content-Type': mediaData.mimeType,
+                },
+                body: mediaData.bytes as unknown as BodyInit,
+              },
+              22000
+            );
+            if (upRes.ok) {
+              mediaCategory = videoPost ? 'VIDEO' : 'IMAGE';
+              mediaItems = [{ status: 'READY', media: assetUrn }];
+            }
+          }
+        }
+        if (mediaCategory === 'NONE' && hasHttpsUrl && params.mediaUrl) {
+          mediaCategory = 'ARTICLE';
+          mediaItems = [{ status: 'READY', originalUrl: params.mediaUrl }];
+        }
+      }
+
       const payload = {
         author,
         lifecycleState: 'PUBLISHED',
         specificContent: {
           'com.linkedin.ugc.ShareContent': {
             shareCommentary: { text: fullText.slice(0, 3000) },
-            shareMediaCategory: hasUrl ? 'ARTICLE' : 'NONE',
-            ...(hasUrl
-              ? {
-                  media: [
-                    {
-                      status: 'READY',
-                      originalUrl: params.mediaUrl,
-                    },
-                  ],
-                }
-              : {}),
+            shareMediaCategory: mediaCategory,
+            ...(mediaItems ? { media: mediaItems } : {}),
           },
         },
         visibility: {
           'com.linkedin.ugc.MemberNetworkVisibility': 'PUBLIC',
         },
       };
-      const res = await fetch('https://api.linkedin.com/v2/ugcPosts', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'X-Restli-Protocol-Version': '2.0.0',
+      const res = await fetchWithTimeout(
+        'https://api.linkedin.com/v2/ugcPosts',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            'X-Restli-Protocol-Version': '2.0.0',
+          },
+          body: JSON.stringify(payload),
         },
-        body: JSON.stringify(payload),
-      });
+        15000
+      );
       const json: any = await res.json().catch(() => ({}));
       if (!res.ok) {
         return { ok: false, error: json?.message || `LinkedIn publish failed (HTTP ${res.status}).`, at };
@@ -2006,36 +2537,55 @@ async function dispatchSocialPlatformPost(params: {
     }
 
     if (params.platform === 'pinterest') {
-      if (!params.mediaUrl || !/^https:\/\//i.test(params.mediaUrl)) {
-        return { ok: false, error: 'Pinterest API requires a public https:// image URL to create a Pin.', at };
+      if (!hasMedia) {
+        return { ok: false, error: 'Please select an image from your device to create a Pinterest Pin.', at };
+      }
+      if (videoPost) {
+        return { ok: false, error: 'Pinterest Pins from Briivu currently support images (not videos).', at };
       }
       let boardId = String(params.config?.boardId || '').trim();
       if (!boardId) {
-        const bRes = await fetch('https://api.pinterest.com/v5/boards?page_size=1', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const bRes = await fetchWithTimeout(
+          'https://api.pinterest.com/v5/boards?page_size=1',
+          { headers: { Authorization: `Bearer ${token}` } },
+          10000
+        );
         const bJson: any = await bRes.json().catch(() => ({}));
         boardId = String(bJson?.items?.[0]?.id || '').trim();
       }
       if (!boardId) {
         return { ok: false, error: 'Create a Pinterest Board first (or enter a Board ID in channel settings).', at };
       }
-      const res = await fetch('https://api.pinterest.com/v5/pins', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          board_id: boardId,
-          title: fullText.slice(0, 100),
-          description: fullText.slice(0, 800),
-          media_source: {
-            source_type: 'image_url',
-            url: params.mediaUrl,
+      const mediaSource =
+        hasHttpsUrl && params.mediaUrl
+          ? { source_type: 'image_url', url: params.mediaUrl }
+          : params.mediaBytes
+          ? {
+              source_type: 'image_base64',
+              content_type: resolvedMime,
+              data: uint8ToBase64(params.mediaBytes),
+            }
+          : null;
+      if (!mediaSource) {
+        return { ok: false, error: 'Could not read image for Pinterest Pin.', at };
+      }
+      const res = await fetchWithTimeout(
+        'https://api.pinterest.com/v5/pins',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
           },
-        }),
-      });
+          body: JSON.stringify({
+            board_id: boardId,
+            title: fullText.slice(0, 100),
+            description: fullText.slice(0, 800),
+            media_source: mediaSource,
+          }),
+        },
+        15000
+      );
       const json: any = await res.json().catch(() => ({}));
       if (!res.ok || !json?.id) {
         return { ok: false, error: json?.message || `Pinterest publish failed (HTTP ${res.status}).`, at };
@@ -2049,13 +2599,13 @@ async function dispatchSocialPlatformPost(params: {
         return { ok: false, error: 'Tumblr blog name is missing. Reconnect Tumblr.', at };
       }
       const contentBlocks: Array<Record<string, any>> = [{ type: 'text', text: fullText }];
-      if (params.mediaUrl && /^https:\/\//i.test(params.mediaUrl)) {
+      if (hasHttpsUrl && params.mediaUrl) {
         contentBlocks.push({
-          type: 'image',
-          media: [{ url: params.mediaUrl }],
+          type: videoPost ? 'video' : 'image',
+          media: [{ url: params.mediaUrl, type: resolvedMime }],
         });
       }
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `https://api.tumblr.com/v2/blog/${encodeURIComponent(blogIdentifier)}/posts`,
         {
           method: 'POST',
@@ -2064,7 +2614,8 @@ async function dispatchSocialPlatformPost(params: {
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({ content: contentBlocks }),
-        }
+        },
+        15000
       );
       const json: any = await res.json().catch(() => ({}));
       if (!res.ok || (json?.meta?.status && json.meta.status >= 400)) {
@@ -2076,7 +2627,7 @@ async function dispatchSocialPlatformPost(params: {
     if (params.platform === 'bluesky') {
       return {
         ok: false,
-        error: 'Bluesky publishing requires an AT Protocol OAuth session.',
+        error: 'Bluesky publishing requires an AT Protocol session.',
         at,
       };
     }
@@ -2085,16 +2636,64 @@ async function dispatchSocialPlatformPost(params: {
       const instOrigin = String(params.config?.instanceUrl || 'https://mastodon.social').replace(/\/+$/, '');
       const check = validateSafeExternalHttpsUrl(instOrigin);
       if (!check.valid) return { ok: false, error: 'Invalid Mastodon instance URL.', at };
-      const res = await fetch(`${new URL(check.normalized!).origin}/api/v1/statuses`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      const origin = new URL(check.normalized!).origin;
+
+      const mediaIds: string[] = [];
+      if (hasMedia) {
+        const mediaData = await ensureBytes();
+        if (mediaData) {
+          const fd = new FormData();
+          fd.append(
+            'file',
+            new Blob([mediaData.bytes as unknown as BlobPart], { type: mediaData.mimeType }),
+            `briivu_media.${extForMimeType(mediaData.mimeType)}`
+          );
+          if (params.mediaAlt || fullText) {
+            fd.append('description', (params.mediaAlt || fullText).slice(0, 400));
+          }
+          const mRes = await fetchWithTimeout(
+            `${origin}/api/v2/media`,
+            {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}` },
+              body: fd,
+            },
+            20000
+          );
+          const mJson: any = await mRes.json().catch(() => ({}));
+          if (!mRes.ok || !mJson?.id) {
+            return { ok: false, error: mJson?.error || `Mastodon media upload failed (HTTP ${mRes.status}).`, at };
+          }
+          if (mRes.status === 202) {
+            for (let i = 0; i < 5; i++) {
+              await new Promise((r) => setTimeout(r, 1200));
+              const pollRes = await fetchWithTimeout(
+                `${origin}/api/v1/media/${encodeURIComponent(mJson.id)}`,
+                { headers: { Authorization: `Bearer ${token}` } },
+                8000
+              ).catch(() => null);
+              if (pollRes && pollRes.status === 200) break;
+            }
+          }
+          mediaIds.push(String(mJson.id));
+        }
+      }
+
+      const res = await fetchWithTimeout(
+        `${origin}/api/v1/statuses`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            status: fullText.slice(0, 500),
+            ...(mediaIds.length > 0 ? { media_ids: mediaIds } : {}),
+          }),
         },
-        body: JSON.stringify({
-          status: fullText.slice(0, 500),
-        }),
-      });
+        15000
+      );
       const json: any = await res.json().catch(() => ({}));
       if (!res.ok || !json?.id) {
         return { ok: false, error: json?.error || `Mastodon publish failed (HTTP ${res.status}).`, at };
@@ -2192,6 +2791,7 @@ export async function handleIntegrationsRoutes(params: {
   url: URL;
   env: IntegrationsEnv;
   db: any;
+  bucket?: any;
   ctx?: any;
   corsHeaders: Record<string, string>;
   executeD1Batch: (db: any, statements: any[], chunkSize?: number) => Promise<void>;
@@ -2209,6 +2809,7 @@ export async function handleIntegrationsRoutes(params: {
     url,
     env,
     db,
+    bucket,
     ctx,
     corsHeaders,
     executeD1Batch,
@@ -5036,6 +5637,77 @@ export async function handleIntegrationsRoutes(params: {
     return jsonResponse({ ok: true }, 200, corsHeaders);
   }
 
+  // 9b. POST /api/integrations/social/upload-media (binary upload for device photos & videos)
+  if (url.pathname === '/api/integrations/social/upload-media' && request.method === 'POST') {
+    if (!bucket) {
+      return jsonResponse({ ok: false, error: 'Media storage bucket is not configured.' }, 503, corsHeaders);
+    }
+    try {
+      const formData = await request.formData();
+      const fileEntry = formData.get('file');
+      if (!fileEntry || typeof fileEntry === 'string') {
+        return jsonResponse({ ok: false, error: 'No image or video file received.' }, 400, corsHeaders);
+      }
+      const fileObj = fileEntry as File;
+      const mimeType = String(fileObj.type || '').split(';')[0].trim().toLowerCase();
+      if (
+        (!mimeType.startsWith('image/') && !mimeType.startsWith('video/')) ||
+        mimeType.includes('svg') ||
+        mimeType.includes('html')
+      ) {
+        return jsonResponse(
+          { ok: false, error: 'Only photo (JPG, PNG, WebP, GIF) and video (MP4, MOV, WebM) files are allowed.' },
+          400,
+          corsHeaders
+        );
+      }
+      if (!fileObj.size || fileObj.size > MAX_SOCIAL_MEDIA_BYTES) {
+        return jsonResponse(
+          { ok: false, error: 'File must be between 1 byte and 40 MB.' },
+          400,
+          corsHeaders
+        );
+      }
+      const ext = extForMimeType(mimeType);
+      const safeName = String(fileObj.name || `media.${ext}`)
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .slice(0, 80);
+      const r2Key = `social-media/${encodeURIComponent(userEmail)}/${Date.now()}_${generateSecureToken(4)}_${safeName}`;
+      const buf = await fileObj.arrayBuffer();
+      await bucket.put(r2Key, buf, {
+        httpMetadata: { contentType: mimeType },
+      });
+
+      const appUrlOrigin =
+        env.APP_URL && /^https:\/\//i.test(String(env.APP_URL))
+          ? String(env.APP_URL).replace(/\/+$/, '')
+          : '';
+      const publicOrigin =
+        url.protocol === 'https:' && !/^localhost|^127\.0\.0\.1/i.test(url.hostname)
+          ? url.origin
+          : appUrlOrigin || url.origin;
+      const mediaUrl = `${publicOrigin}/api/files/${encodeURIComponent(r2Key)}`;
+
+      return jsonResponse(
+        {
+          ok: true,
+          mediaUrl,
+          mimeType,
+          size: buf.byteLength,
+          isVideo: mimeType.startsWith('video/'),
+        },
+        200,
+        corsHeaders
+      );
+    } catch (err: any) {
+      return jsonResponse(
+        { ok: false, error: String(err?.message || 'Could not upload media file.') },
+        500,
+        corsHeaders
+      );
+    }
+  }
+
   // 10. POST /api/integrations/social/publish
   if (url.pathname === '/api/integrations/social/publish' && request.method === 'POST') {
     const body: any = await request.json().catch(() => ({}));
@@ -5106,48 +5778,81 @@ export async function handleIntegrationsRoutes(params: {
       return jsonResponse({ ok: true, post }, 200, corsHeaders);
     }
 
-    // Immediate publish across selected connected accounts
+    // Immediate publish across selected connected accounts IN PARALLEL with bounded timeouts
+    const sharedMedia = await resolveSharedMediaAsset({
+      bucket,
+      mediaUrl: typeof body.mediaUrl === 'string' ? body.mediaUrl : undefined,
+      mediaDataUrl: typeof body.mediaDataUrl === 'string' ? body.mediaDataUrl : undefined,
+      mediaMimeType: typeof body.mediaMimeType === 'string' ? body.mediaMimeType : undefined,
+    });
+
     const results: Partial<
       Record<SocialPlatformId, { ok: boolean; externalPostId?: string; error?: string; at: string }>
     > = {};
     let successCount = 0;
 
-    for (const platform of platforms) {
-      const conn: any = await db
-        .prepare(`SELECT * FROM integrations_connections WHERE user_email = ? AND provider = ? LIMIT 1`)
-        .bind(userEmail, platform)
-        .first();
-      if (!conn || conn.status !== 'connected') {
-        results[platform] = { ok: false, error: `${platform} is not connected.`, at: nowIso };
-        continue;
-      }
-      const cfg = safeJsonParse<Record<string, any>>(conn.config_json, {});
-      let res: { ok: boolean; externalPostId?: string; error?: string; at: string };
-      if (platform === 'bluesky') {
-        res = await publishAtprotoPost({
-          db,
-          row: conn,
-          appUrl: env.APP_URL,
-          content,
-          mediaUrl: body.mediaUrl || undefined,
-          mediaDataUrl: typeof body.mediaDataUrl === 'string' ? body.mediaDataUrl : undefined,
-          mediaMimeType: typeof body.mediaMimeType === 'string' ? body.mediaMimeType : undefined,
-          mediaAlt: typeof body.mediaAlt === 'string' ? body.mediaAlt : undefined,
-        });
-      } else {
-        const sec = await refreshSocialAccessTokenIfNeeded(db, conn, env);
-        res = await dispatchSocialPlatformPost({
-          platform,
-          accountId: conn.account_id || '',
-          config: cfg,
-          secret: sec,
-          content,
-          mediaUrl: body.mediaUrl || undefined,
-        });
-      }
-      results[platform] = res;
-      if (res.ok) successCount += 1;
-    }
+    await Promise.all(
+      platforms.map(async (platform) => {
+        const withPlatformCap = async () => {
+          const conn: any = await db
+            .prepare(`SELECT * FROM integrations_connections WHERE LOWER(user_email) = LOWER(?) AND provider = ? LIMIT 1`)
+            .bind(userEmail, platform)
+            .first();
+          if (!conn || conn.status !== 'connected') {
+            return { ok: false, error: `${platform} is not connected.`, at: nowIso };
+          }
+          const cfg = safeJsonParse<Record<string, any>>(conn.config_json, {});
+          if (platform === 'bluesky') {
+            return await publishAtprotoPost({
+              db,
+              row: conn,
+              appUrl: env.APP_URL,
+              content,
+              mediaUrl: sharedMedia.mediaUrl,
+              mediaDataUrl: typeof body.mediaDataUrl === 'string' ? body.mediaDataUrl : undefined,
+              mediaMimeType: sharedMedia.mediaMimeType,
+              mediaAlt: typeof body.mediaAlt === 'string' ? body.mediaAlt : undefined,
+              mediaBytes: sharedMedia.mediaBytes,
+            });
+          }
+          const sec = await refreshSocialAccessTokenIfNeeded(db, conn, env);
+          return await dispatchSocialPlatformPost({
+            platform,
+            accountId: conn.account_id || '',
+            config: cfg,
+            secret: sec,
+            content,
+            mediaUrl: sharedMedia.mediaUrl,
+            mediaBytes: sharedMedia.mediaBytes,
+            mediaMimeType: sharedMedia.mediaMimeType,
+            mediaAlt: typeof body.mediaAlt === 'string' ? body.mediaAlt : undefined,
+          });
+        };
+
+        let timer: any;
+        try {
+          const res = await Promise.race([
+            withPlatformCap(),
+            new Promise<{ ok: false; error: string; at: string }>((resolve) => {
+              timer = setTimeout(
+                () => resolve({ ok: false, error: `${platform} took too long to respond.`, at: nowIso }),
+                26000
+              );
+            }),
+          ]);
+          results[platform] = res;
+          if (res.ok) successCount += 1;
+        } catch (err: any) {
+          results[platform] = {
+            ok: false,
+            error: String(err?.message || `Failed to publish to ${platform}.`),
+            at: nowIso,
+          };
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      })
+    );
 
     const finalStatus: SocialPostStatus = successCount > 0 ? 'published' : 'failed';
     const firstErr = Object.values(results).find((r) => r && !r.ok)?.error;
@@ -5171,7 +5876,7 @@ export async function handleIntegrationsRoutes(params: {
         userEmail,
         JSON.stringify(platforms),
         content,
-        body.mediaUrl || null,
+        sharedMedia.mediaUrl || body.mediaUrl || null,
         body.linkedProductId || null,
         body.linkedProductName || null,
         finalStatus,
@@ -5186,7 +5891,7 @@ export async function handleIntegrationsRoutes(params: {
       id: postId,
       platforms,
       content,
-      mediaUrl: body.mediaUrl || undefined,
+      mediaUrl: sharedMedia.mediaUrl || body.mediaUrl || undefined,
       linkedProductId: body.linkedProductId || undefined,
       linkedProductName: body.linkedProductName || undefined,
       status: finalStatus,
@@ -5207,17 +5912,26 @@ export async function handleIntegrationsRoutes(params: {
     );
   }
 
-  // 11. DELETE /api/integrations/social/posts/:id
-  if (url.pathname.startsWith('/api/integrations/social/posts/') && request.method === 'DELETE') {
-    const postId = decodeURIComponent(url.pathname.split('/api/integrations/social/posts/')[1] || '').trim();
+  // 11. DELETE /api/integrations/social/posts/:id & POST fallback /api/integrations/social/posts/delete
+  if (
+    (url.pathname.startsWith('/api/integrations/social/posts/') && request.method === 'DELETE') ||
+    (url.pathname === '/api/integrations/social/posts/delete' && request.method === 'POST')
+  ) {
+    let postId = '';
+    if (request.method === 'DELETE') {
+      postId = decodeURIComponent(url.pathname.split('/api/integrations/social/posts/')[1] || '').trim();
+    } else {
+      const delBody: any = await request.json().catch(() => ({}));
+      postId = String(delBody?.id || '').trim();
+    }
     if (!postId) {
       return jsonResponse({ ok: false, error: 'Missing post ID.' }, 400, corsHeaders);
     }
     await db
-      .prepare(`DELETE FROM social_posts WHERE id = ? AND user_email = ?`)
+      .prepare(`DELETE FROM social_posts WHERE id = ? AND LOWER(user_email) = LOWER(?)`)
       .bind(postId, userEmail)
       .run();
-    return jsonResponse({ ok: true }, 200, corsHeaders);
+    return jsonResponse({ ok: true, deletedId: postId }, 200, corsHeaders);
   }
 
   // 12. GET /api/integrations/social/analytics

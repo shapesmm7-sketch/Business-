@@ -50,6 +50,63 @@ import { GoogleIntegrationsSection } from './GoogleIntegrationsSection';
 import { SocialPlatformIcon } from './SocialPlatformIcon';
 import { EfrisWorkspace } from './EfrisWorkspace';
 
+function formatBytesShort(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function prepareImageForSocialUpload(file: File): Promise<File> {
+  const mime = String(file.type || '').toLowerCase();
+  if (!mime.startsWith('image/') || mime === 'image/gif' || mime.includes('svg')) {
+    return file;
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode image.'));
+      el.src = objectUrl;
+    });
+    const maxDim = 1920;
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (!width || !height) return file;
+
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const needsResize = scale < 1;
+    const needsJpegConversion = mime !== 'image/jpeg' && (file.size > 350 * 1024 || mime === 'image/webp' || mime === 'image/heic' || mime === 'image/heif');
+    if (!needsResize && !needsJpegConversion && file.size <= 1.5 * 1024 * 1024) {
+      return file;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9)
+    );
+    if (!blob || blob.size <= 0) return file;
+    if (mime === 'image/jpeg' && blob.size >= file.size && !needsResize) {
+      return file;
+    }
+    const baseName = (file.name || 'photo').replace(/\.[^.]+$/, '');
+    return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+  } catch {
+    return file;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 interface IntegrationsScreenProps {
   business: BusinessProfile;
   initialSection?: IntegrationsSectionKey;
@@ -238,14 +295,21 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [selectedPlatforms, setSelectedPlatforms] = useState<SocialPlatformId[]>([]);
   const [postContent, setPostContent] = useState<string>('');
   const [postMediaUrl, setPostMediaUrl] = useState<string>('');
-  const [postMediaDataUrl, setPostMediaDataUrl] = useState<string>('');
+  const [showMediaUrlInput, setShowMediaUrlInput] = useState<boolean>(false);
+  const [postMediaFile, setPostMediaFile] = useState<File | null>(null);
+  const [postMediaPreviewUrl, setPostMediaPreviewUrl] = useState<string>('');
   const [postMediaMimeType, setPostMediaMimeType] = useState<string>('');
   const [postMediaName, setPostMediaName] = useState<string>('');
+  const [postMediaSizeBytes, setPostMediaSizeBytes] = useState<number>(0);
   const [postMediaAlt, setPostMediaAlt] = useState<string>('');
+  const mediaFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaPreviewUrlRef = useRef<string>('');
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const [postMode, setPostMode] = useState<'publish' | 'schedule' | 'draft'>('publish');
   const [scheduledDateTime, setScheduledDateTime] = useState<string>('');
   const [isPublishingPost, setIsPublishingPost] = useState<boolean>(false);
+  const [publishProgressText, setPublishProgressText] = useState<string>('');
+  const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
 
   const inventoryProducts = useMemo(() => StorageService.getInventoryProducts(), [activeSection]);
 
@@ -297,6 +361,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       window.removeEventListener('brivu_google_connections_changed', onGoogleChange);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
+      if (mediaPreviewUrlRef.current) {
+        URL.revokeObjectURL(mediaPreviewUrlRef.current);
+        mediaPreviewUrlRef.current = '';
+      }
     };
   }, []);
 
@@ -510,94 +578,148 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const handleSelectPostMediaFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const isAllowed = file.type.startsWith('image/') || file.type.startsWith('video/');
+    const mime = String(file.type || '').toLowerCase();
+    const isAllowed =
+      (mime.startsWith('image/') && !mime.includes('svg')) || mime.startsWith('video/');
     if (!isAllowed) {
-      showBanner('error', 'Choose an image or video file.');
+      showBanner('error', 'Choose a photo (JPG, PNG, WebP, GIF) or video (MP4, MOV, WebM) file.');
+      if (mediaFileInputRef.current) mediaFileInputRef.current.value = '';
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      showBanner('error', 'Please choose a file smaller than 10 MB.');
+    if (file.size > 40 * 1024 * 1024) {
+      showBanner('error', 'Please choose a file smaller than 40 MB.');
+      if (mediaFileInputRef.current) mediaFileInputRef.current.value = '';
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setPostMediaDataUrl(reader.result);
-        setPostMediaMimeType(file.type);
-        setPostMediaName(file.name);
-      }
-    };
-    reader.readAsDataURL(file);
+    if (mediaPreviewUrlRef.current) {
+      URL.revokeObjectURL(mediaPreviewUrlRef.current);
+      mediaPreviewUrlRef.current = '';
+    }
+    const previewUrl = URL.createObjectURL(file);
+    mediaPreviewUrlRef.current = previewUrl;
+    setPostMediaFile(file);
+    setPostMediaPreviewUrl(previewUrl);
+    setPostMediaMimeType(mime);
+    setPostMediaName(file.name);
+    setPostMediaSizeBytes(file.size);
   };
 
   const handleClearPostMediaFile = () => {
-    setPostMediaDataUrl('');
+    if (mediaPreviewUrlRef.current) {
+      URL.revokeObjectURL(mediaPreviewUrlRef.current);
+      mediaPreviewUrlRef.current = '';
+    }
+    setPostMediaFile(null);
+    setPostMediaPreviewUrl('');
     setPostMediaMimeType('');
     setPostMediaName('');
+    setPostMediaSizeBytes(0);
     setPostMediaAlt('');
+    if (mediaFileInputRef.current) {
+      mediaFileInputRef.current.value = '';
+    }
   };
 
   const handleSubmitSocialPost = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (selectedPlatforms.length === 0) {
+      showBanner('error', 'Select at least one social media channel to post to.');
+      return;
+    }
     const prod = inventoryProducts.find((p) => p.id === selectedProductId);
     setIsPublishingPost(true);
-    const res = await IntegrationsService.publishOrScheduleSocialPost({
-      platforms: selectedPlatforms,
-      content: postContent,
-      mediaUrl: postMediaUrl.trim() || undefined,
-      mediaDataUrl: postMode === 'publish' && postMediaDataUrl ? postMediaDataUrl : undefined,
-      mediaMimeType: postMode === 'publish' && postMediaMimeType ? postMediaMimeType : undefined,
-      mediaAlt: postMode === 'publish' && postMediaAlt.trim() ? postMediaAlt.trim() : undefined,
-      linkedProductId: prod?.id,
-      linkedProductName: prod?.name,
-      mode: postMode,
-      scheduledFor:
-        postMode === 'schedule' && scheduledDateTime
-          ? new Date(scheduledDateTime).toISOString()
-          : undefined,
-    });
-    setIsPublishingPost(false);
-    reloadLocalIntegrations();
+    try {
+      let resolvedMediaUrl = postMediaUrl.trim() || undefined;
+      let resolvedMimeType = postMediaMimeType || undefined;
 
-    if (res.ok) {
-      setPostContent('');
-      setPostMediaUrl('');
-      handleClearPostMediaFile();
-      setSelectedProductId('');
-      showBanner(
-        'success',
-        postMode === 'schedule'
-          ? 'Post scheduled! Briivu will auto-publish at the selected time.'
-          : postMode === 'draft'
-          ? 'Post saved to drafts.'
-          : 'Post published to selected channels.'
-      );
-      setSocialTab('queue');
-      if (postMode === 'publish' && selectedPlatforms.includes('bluesky')) {
-        void handleLoadBlueskyPosts();
+      if (postMediaFile) {
+        const isVideoFile = String(postMediaFile.type || '').toLowerCase().startsWith('video/');
+        setPublishProgressText(isVideoFile ? 'Uploading video...' : 'Preparing & uploading photo...');
+        const fileToUpload = isVideoFile ? postMediaFile : await prepareImageForSocialUpload(postMediaFile);
+        const uploadRes = await IntegrationsService.uploadSocialMedia(fileToUpload);
+        if (!uploadRes.ok || !uploadRes.mediaUrl) {
+          showBanner('error', uploadRes.error || 'Could not upload selected photo or video.');
+          return;
+        }
+        resolvedMediaUrl = uploadRes.mediaUrl;
+        resolvedMimeType = uploadRes.mimeType || fileToUpload.type;
       }
-    } else {
-      showBanner('error', res.error || 'Could not publish or schedule post.');
+
+      setPublishProgressText(
+        postMode === 'schedule'
+          ? 'Scheduling post...'
+          : postMode === 'draft'
+          ? 'Saving draft...'
+          : 'Publishing to selected channels...'
+      );
+
+      const res = await IntegrationsService.publishOrScheduleSocialPost({
+        platforms: selectedPlatforms,
+        content: postContent,
+        mediaUrl: resolvedMediaUrl,
+        mediaMimeType: resolvedMimeType,
+        mediaAlt: postMediaAlt.trim() ? postMediaAlt.trim() : undefined,
+        linkedProductId: prod?.id,
+        linkedProductName: prod?.name,
+        mode: postMode,
+        scheduledFor:
+          postMode === 'schedule' && scheduledDateTime
+            ? new Date(scheduledDateTime).toISOString()
+            : undefined,
+      });
+      reloadLocalIntegrations();
+
+      if (res.ok) {
+        setPostContent('');
+        setPostMediaUrl('');
+        setShowMediaUrlInput(false);
+        handleClearPostMediaFile();
+        setSelectedProductId('');
+        showBanner(
+          'success',
+          postMode === 'schedule'
+            ? 'Post scheduled! Briivu will auto-publish at the selected time.'
+            : postMode === 'draft'
+            ? 'Post saved to drafts.'
+            : 'Post published to selected channels.'
+        );
+        setSocialTab('queue');
+        if (postMode === 'publish' && selectedPlatforms.includes('bluesky')) {
+          void handleLoadBlueskyPosts();
+        }
+      } else {
+        showBanner('error', res.error || 'Could not publish or schedule post.');
+      }
+    } catch (err: any) {
+      showBanner('error', String(err?.message || 'Unexpected error while publishing post.'));
+    } finally {
+      setIsPublishingPost(false);
+      setPublishProgressText('');
     }
   };
 
   const handlePublishQueuedNow = async (post: SocialScheduledPost) => {
     setIsPublishingPost(true);
-    const res = await IntegrationsService.publishOrScheduleSocialPost({
-      id: post.id,
-      platforms: post.platforms,
-      content: post.content,
-      mediaUrl: post.mediaUrl,
-      linkedProductId: post.linkedProductId,
-      linkedProductName: post.linkedProductName,
-      mode: 'publish',
-    });
-    setIsPublishingPost(false);
-    reloadLocalIntegrations();
-    showBanner(
-      res.ok ? 'success' : 'error',
-      res.ok ? 'Queued post published!' : res.error || 'Failed to publish.'
-    );
+    try {
+      const res = await IntegrationsService.publishOrScheduleSocialPost({
+        id: post.id,
+        platforms: post.platforms,
+        content: post.content,
+        mediaUrl: post.mediaUrl,
+        linkedProductId: post.linkedProductId,
+        linkedProductName: post.linkedProductName,
+        mode: 'publish',
+      });
+      reloadLocalIntegrations();
+      showBanner(
+        res.ok ? 'success' : 'error',
+        res.ok ? 'Queued post published!' : res.error || 'Failed to publish.'
+      );
+    } catch (err: any) {
+      showBanner('error', String(err?.message || 'Failed to publish post.'));
+    } finally {
+      setIsPublishingPost(false);
+    }
   };
 
   const handleLoadBlueskyPosts = async () => {
@@ -1359,46 +1481,41 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Promote a Briivu Stock Product (Optional)
-                  </label>
-                  <select
-                    value={selectedProductId}
-                    onChange={(e) => handleAttachProduct(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  >
-                    <option value="">-- Write a custom post --</option>
-                    {inventoryProducts.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({currency} {Number(p.sellingPrice || 0).toLocaleString()})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Public Image URL (HTTPS — required for Instagram/TikTok photo posts)
-                  </label>
-                  <input
-                    type="url"
-                    value={postMediaUrl}
-                    onChange={(e) => setPostMediaUrl(e.target.value)}
-                    placeholder="https://briivu.com/api/files/..."
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Promote a Briivu Stock Product (Optional)
+                </label>
+                <select
+                  value={selectedProductId}
+                  onChange={(e) => handleAttachProduct(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                >
+                  <option value="">-- Write a custom post --</option>
+                  {inventoryProducts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({currency} {Number(p.sellingPrice || 0).toLocaleString()})
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              {selectedPlatforms.includes('bluesky') && (
-                <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-900 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs font-bold text-sky-900 dark:text-sky-200 flex items-center gap-1.5">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Bluesky Image or Video Upload (Optional, max 10 MB)</span>
-                    </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <Upload className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                    <span>Photo or Video from Device (Optional, up to 40 MB)</span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {!postMediaFile && (
+                      <button
+                        type="button"
+                        onClick={() => setShowMediaUrlInput((prev) => !prev)}
+                        className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1"
+                      >
+                        <Link2 className="w-3 h-3" />
+                        <span>{showMediaUrlInput || postMediaUrl ? 'Hide media link' : 'Or paste media link'}</span>
+                      </button>
+                    )}
                     {postMediaName && (
                       <button
                         type="button"
@@ -1410,37 +1527,82 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                       </button>
                     )}
                   </div>
-                  {postMode !== 'publish' ? (
-                    <p className="text-[11px] text-sky-800 dark:text-sky-300">
-                      Direct file uploads publish immediately. For scheduled/draft posts, paste an HTTPS image or video URL above.
-                    </p>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <label className="cursor-pointer flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-dashed border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800">
-                        {postMediaMimeType.startsWith('video/') ? (
-                          <Video className="w-4 h-4 shrink-0" />
-                        ) : (
-                          <ImageIcon className="w-4 h-4 shrink-0" />
-                        )}
-                        <span className="truncate">{postMediaName || 'Choose Image or Video'}</span>
-                        <input
-                          type="file"
-                          accept="image/*,video/*"
-                          onChange={handleSelectPostMediaFile}
-                          className="hidden"
-                        />
-                      </label>
-                      <input
-                        type="text"
-                        value={postMediaAlt}
-                        onChange={(e) => setPostMediaAlt(e.target.value)}
-                        placeholder="Alt text for accessibility (optional)"
-                        className="w-full px-3 py-2 rounded-lg border border-sky-200 dark:border-sky-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-                  )}
                 </div>
-              )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="cursor-pointer flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-dashed border-sky-400 dark:border-sky-600 bg-white dark:bg-slate-900 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800 transition-colors">
+                    {postMediaMimeType.startsWith('video/') ? (
+                      <Video className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <ImageIcon className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {postMediaName
+                        ? `${postMediaName} (${formatBytesShort(postMediaSizeBytes)})`
+                        : 'Choose Photo or Video from Device'}
+                    </span>
+                    <input
+                      ref={mediaFileInputRef}
+                      type="file"
+                      accept="image/*,video/*"
+                      onChange={handleSelectPostMediaFile}
+                      className="hidden"
+                    />
+                  </label>
+
+                  <input
+                    type="text"
+                    value={postMediaAlt}
+                    onChange={(e) => setPostMediaAlt(e.target.value)}
+                    placeholder="Media description / alt text (optional)"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                {postMediaPreviewUrl && (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 flex items-center gap-3">
+                    {postMediaMimeType.startsWith('video/') ? (
+                      <video
+                        src={postMediaPreviewUrl}
+                        controls
+                        playsInline
+                        muted
+                        className="h-24 w-36 rounded object-cover bg-black shrink-0"
+                      />
+                    ) : (
+                      <img
+                        src={postMediaPreviewUrl}
+                        alt={postMediaAlt || postMediaName || 'Selected media'}
+                        className="h-20 w-20 rounded object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 text-xs">
+                      <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {postMediaName}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {postMediaMimeType.startsWith('video/') ? 'Video' : 'Photo'} •{' '}
+                        {formatBytesShort(postMediaSizeBytes)} — ready to publish across selected channels
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {(showMediaUrlInput || Boolean(postMediaUrl)) && !postMediaFile && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                      Or existing Photo / Video HTTPS Link (Optional)
+                    </label>
+                    <input
+                      type="url"
+                      value={postMediaUrl}
+                      onChange={(e) => setPostMediaUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                )}
+              </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -1513,7 +1675,9 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     <Send className="w-4 h-4" />
                   )}
                   <span>
-                    {postMode === 'schedule'
+                    {isPublishingPost
+                      ? publishProgressText || 'Working...'
+                      : postMode === 'schedule'
                       ? 'Schedule Post'
                       : postMode === 'draft'
                       ? 'Save Draft'
@@ -1612,14 +1776,30 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                           )}
                           <button
                             type="button"
+                            disabled={deletingPostId === post.id}
                             onClick={async () => {
-                              await IntegrationsService.deleteSocialPost(post.id);
-                              reloadLocalIntegrations();
+                              setDeletingPostId(post.id);
+                              try {
+                                const res = await IntegrationsService.deleteSocialPost(post.id);
+                                reloadLocalIntegrations();
+                                if (res.ok) {
+                                  showBanner('success', 'Post deleted.');
+                                } else {
+                                  showBanner('info', res.error || 'Removed from queue.');
+                                }
+                              } finally {
+                                setDeletingPostId((curr) => (curr === post.id ? null : curr));
+                              }
                             }}
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-600"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-red-600 hover:border-red-300 dark:hover:border-red-800 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
                             title="Delete post"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            {deletingPostId === post.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>{deletingPostId === post.id ? 'Deleting...' : 'Delete'}</span>
                           </button>
                         </div>
                       </div>
