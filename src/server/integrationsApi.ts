@@ -724,13 +724,19 @@ async function refreshSocialAccessTokenIfNeeded(
   force = false
 ): Promise<Record<string, any>> {
   const sec = safeJsonParse<Record<string, any>>(row.secret_json, {});
-  const cfg = safeJsonParse<Record<string, any>>(row.config_json, {});
   const platform = String(row.provider) as SocialPlatformId;
+  const currentAccessToken = String(sec.accessToken || '').trim();
   const refreshToken = String(sec.refreshToken || '').trim();
   const expiresAt = Number(sec.expiresAt || 0);
-  if (!refreshToken) return sec;
-  if (!force && expiresAt > 0 && expiresAt - Date.now() > 2 * 60 * 1000) return sec;
-  if (!force && expiresAt === 0) return sec;
+  if (platform !== 'threads' && !refreshToken) return sec;
+  if (platform === 'threads') {
+    if (!currentAccessToken) return sec;
+    if (!force && expiresAt > 0 && expiresAt - Date.now() > 7 * 24 * 60 * 60 * 1000) return sec;
+    if (!force && expiresAt === 0) return sec;
+  } else {
+    if (!force && expiresAt > 0 && expiresAt - Date.now() > 2 * 60 * 1000) return sec;
+    if (!force && expiresAt === 0) return sec;
+  }
 
   try {
     let nextAccessToken = '';
@@ -834,6 +840,19 @@ async function refreshSocialAccessTokenIfNeeded(
       if (res.ok && data?.access_token) {
         nextAccessToken = data.access_token;
         nextExpiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : 0;
+      }
+    } else if (platform === 'threads') {
+      const refreshUrl = new URL('https://graph.threads.net/refresh_access_token');
+      refreshUrl.searchParams.set('grant_type', 'th_refresh_token');
+      refreshUrl.searchParams.set('access_token', currentAccessToken);
+      const res = await fetch(refreshUrl.toString());
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok && data?.access_token) {
+        nextAccessToken = data.access_token;
+        nextRefreshToken = refreshToken || 'threads_self_refresh';
+        nextExpiresAt = data.expires_in
+          ? Date.now() + Number(data.expires_in) * 1000
+          : Date.now() + 60 * 24 * 60 * 60 * 1000;
       }
     } else if (platform === 'bluesky') {
       // Bluesky uses DPoP-bound AT Protocol OAuth refresh handled inside atprotoOAuth.ts
@@ -1409,6 +1428,177 @@ function hydrateConfigFromT103(cfg: Record<string, any>, t103Data: any): Record<
   };
 }
 
+async function resolveFacebookPageForToken(
+  token: string,
+  preferredPageId?: string
+): Promise<{
+  pageId: string;
+  pageName: string;
+  pageAccessToken: string;
+  followers: number;
+} | null> {
+  if (!token) return null;
+  const cleanPref = preferredPageId && preferredPageId !== 'me' ? preferredPageId.trim() : '';
+
+  const accountsRes = await fetchWithTimeout(
+    `https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,fan_count,followers_count`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    10000
+  ).catch(() => null);
+  const accountsJson: any = accountsRes ? await accountsRes.json().catch(() => ({})) : {};
+  const pages: any[] = Array.isArray(accountsJson?.data) ? accountsJson.data : [];
+  if (pages.length > 0) {
+    const picked = (cleanPref && pages.find((p) => String(p.id) === cleanPref)) || pages[0];
+    return {
+      pageId: String(picked.id),
+      pageName: String(picked.name || 'Facebook Page'),
+      pageAccessToken: String(picked.access_token || token),
+      followers: Number(picked.followers_count ?? picked.fan_count ?? 0) || 0,
+    };
+  }
+
+  // If token is already a Page Access Token, /me/accounts won't return pages; query the Page node directly (Page nodes include `category`)
+  const probeTarget = cleanPref || 'me';
+  const pageRes = await fetchWithTimeout(
+    `https://graph.facebook.com/v21.0/${encodeURIComponent(probeTarget)}?fields=id,name,category,fan_count,followers_count`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    8000
+  ).catch(() => null);
+  const pageJson: any = pageRes ? await pageRes.json().catch(() => ({})) : {};
+  if (pageRes?.ok && pageJson?.id && pageJson?.category) {
+    return {
+      pageId: String(pageJson.id),
+      pageName: String(pageJson.name || 'Facebook Page'),
+      pageAccessToken: token,
+      followers: Number(pageJson.followers_count ?? pageJson.fan_count ?? 0) || 0,
+    };
+  }
+  return null;
+}
+
+async function resolveInstagramAccountForToken(token: string): Promise<{
+  igId: string;
+  username?: string;
+  followers: number;
+  mediaCount: number;
+} | null> {
+  if (!token) return null;
+  const pagesRes = await fetchWithTimeout(
+    `https://graph.facebook.com/v21.0/me/accounts?fields=id,name,instagram_business_account{id,username,followers_count,media_count},connected_instagram_account{id,username,followers_count,media_count}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    10000
+  ).catch(() => null);
+  const pagesData: any = pagesRes ? await pagesRes.json().catch(() => ({})) : {};
+  const pagesList: any[] = Array.isArray(pagesData?.data) ? pagesData.data : [];
+  for (const p of pagesList) {
+    const ig = p?.instagram_business_account || p?.connected_instagram_account;
+    if (ig?.id) {
+      return {
+        igId: String(ig.id),
+        username: ig.username ? String(ig.username) : undefined,
+        followers: Number(ig.followers_count || 0) || 0,
+        mediaCount: Number(ig.media_count || 0) || 0,
+      };
+    }
+  }
+
+  // Direct Instagram API with Instagram Login fallback (distinct host from graph.facebook.com)
+  const igMeRes = await fetchWithTimeout(
+    `https://graph.instagram.com/v21.0/me?fields=user_id,id,username,followers_count,media_count`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    8000
+  ).catch(() => null);
+  const igMe: any = igMeRes ? await igMeRes.json().catch(() => ({})) : {};
+  const directId = igMe?.user_id || igMe?.id;
+  if (igMeRes?.ok && !igMe?.error && directId) {
+    return {
+      igId: String(directId),
+      username: igMe.username ? String(igMe.username) : undefined,
+      followers: Number(igMe.followers_count || 0) || 0,
+      mediaCount: Number(igMe.media_count || 0) || 0,
+    };
+  }
+  return null;
+}
+
+async function resolveWhatsAppPhoneNumberForToken(
+  token: string,
+  metaAppId?: string,
+  metaAppSecret?: string
+): Promise<{
+  phoneNumberId: string;
+  displayPhone?: string;
+  verifiedName?: string;
+  wabaId?: string;
+} | null> {
+  if (!token) return null;
+
+  const bizRes = await fetchWithTimeout(
+    `https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    10000
+  ).catch(() => null);
+  const bizJson: any = bizRes ? await bizRes.json().catch(() => ({})) : {};
+  for (const biz of Array.isArray(bizJson?.data) ? bizJson.data : []) {
+    const wabas = Array.isArray(biz?.owned_whatsapp_business_accounts?.data)
+      ? biz.owned_whatsapp_business_accounts.data
+      : [];
+    for (const waba of wabas) {
+      const phones = Array.isArray(waba?.phone_numbers?.data) ? waba.phone_numbers.data : [];
+      if (phones.length > 0 && phones[0]?.id) {
+        return {
+          phoneNumberId: String(phones[0].id),
+          displayPhone: phones[0].display_phone_number ? String(phones[0].display_phone_number) : undefined,
+          verifiedName: phones[0].verified_name ? String(phones[0].verified_name) : waba.name || undefined,
+          wabaId: waba.id ? String(waba.id) : undefined,
+        };
+      }
+    }
+  }
+
+  // Fallback: inspect granular_scopes on debug_token to read WABA target_ids granted during OAuth
+  if (metaAppId && metaAppSecret) {
+    const appAccessToken = `${metaAppId}|${metaAppSecret}`;
+    const dbgRes = await fetchWithTimeout(
+      `https://graph.facebook.com/v21.0/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(appAccessToken)}`,
+      undefined,
+      8000
+    ).catch(() => null);
+    const dbgJson: any = dbgRes ? await dbgRes.json().catch(() => ({})) : {};
+    const scopes: any[] = Array.isArray(dbgJson?.data?.granular_scopes) ? dbgJson.data.granular_scopes : [];
+    const wabaIds = new Set<string>();
+    for (const sc of scopes) {
+      if (
+        (sc?.scope === 'whatsapp_business_management' || sc?.scope === 'whatsapp_business_messaging') &&
+        Array.isArray(sc?.target_ids)
+      ) {
+        for (const tid of sc.target_ids) {
+          if (tid) wabaIds.add(String(tid));
+        }
+      }
+    }
+    for (const wabaId of wabaIds) {
+      const phRes = await fetchWithTimeout(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(wabaId)}/phone_numbers?fields=id,display_phone_number,verified_name`,
+        { headers: { Authorization: `Bearer ${token}` } },
+        8000
+      ).catch(() => null);
+      const phJson: any = phRes ? await phRes.json().catch(() => ({})) : {};
+      const phones: any[] = Array.isArray(phJson?.data) ? phJson.data : [];
+      if (phones.length > 0 && phones[0]?.id) {
+        return {
+          phoneNumberId: String(phones[0].id),
+          displayPhone: phones[0].display_phone_number ? String(phones[0].display_phone_number) : undefined,
+          verifiedName: phones[0].verified_name ? String(phones[0].verified_name) : undefined,
+          wabaId,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 async function verifyAndExtractSocialProfile(
   platform: SocialPlatformId,
   payload: {
@@ -1420,6 +1610,8 @@ async function verifyAndExtractSocialProfile(
     chatId?: string;
     phoneNumberId?: string;
     instanceUrl?: string;
+    metaAppId?: string;
+    metaAppSecret?: string;
   }
 ): Promise<{
   ok: boolean;
@@ -1430,6 +1622,7 @@ async function verifyAndExtractSocialProfile(
   accessTokenOverride?: string;
   refreshTokenOverride?: string;
   expiresAtOverride?: number;
+  extraConfig?: Record<string, any>;
   analytics?: SocialAccountAnalytics;
   error?: string;
 }> {
@@ -1480,14 +1673,27 @@ async function verifyAndExtractSocialProfile(
     }
 
     if (platform === 'whatsapp') {
-      const phoneId = String(payload.phoneNumberId || accountId || '').trim();
+      let phoneId = String(payload.phoneNumberId || accountId || '').trim();
+      let discoveredWabaId: string | undefined;
+      if (!phoneId) {
+        const discovered = await resolveWhatsAppPhoneNumberForToken(
+          token,
+          payload.metaAppId,
+          payload.metaAppSecret
+        );
+        if (discovered?.phoneNumberId) {
+          phoneId = discovered.phoneNumberId;
+          discoveredWabaId = discovered.wabaId;
+        }
+      }
       if (!phoneId) {
         return {
           ok: false,
           displayName: '',
           accountHandle: '',
           accountId: '',
-          error: 'WhatsApp Phone Number ID is required.',
+          error:
+            'No WhatsApp Business Phone Number ID was found on this Meta account. Add your Phone Number ID in WhatsApp settings.',
         };
       }
       const res = await fetch(
@@ -1509,33 +1715,34 @@ async function verifyAndExtractSocialProfile(
         displayName: displayName || data.verified_name || 'WhatsApp Business',
         accountHandle: handle || data.display_phone_number || phoneId,
         accountId: phoneId,
+        extraConfig: {
+          phoneNumberId: phoneId,
+          ...(discoveredWabaId ? { wabaId: discoveredWabaId } : {}),
+        },
       };
     }
 
     if (platform === 'facebook') {
-      const targetId = accountId || 'me';
-      const res = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(targetId)}?fields=id,name,fan_count,followers_count`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      const data: any = await res.json().catch(() => ({}));
-      if (!res.ok || data?.error) {
+      const page = await resolveFacebookPageForToken(token, accountId);
+      if (!page) {
         return {
           ok: false,
           displayName: '',
           accountHandle: '',
           accountId: '',
-          error: data?.error?.message || 'Failed to verify Facebook Page access token.',
+          error:
+            'No Facebook Page was found or selected. Meta only allows apps to publish to Facebook Pages (not personal profiles). Create or select a Facebook Page and reconnect.',
         };
       }
-      const followers = Number(data.followers_count ?? data.fan_count ?? 0) || 0;
       return {
         ok: true,
-        displayName: displayName || data.name || 'Facebook Page',
-        accountHandle: handle || data.name || String(data.id || ''),
-        accountId: String(data.id || targetId),
+        displayName: displayName || page.pageName || 'Facebook Page',
+        accountHandle: handle || page.pageName || page.pageId,
+        accountId: page.pageId,
+        accessTokenOverride: page.pageAccessToken,
+        extraConfig: { pageId: page.pageId, pageName: page.pageName },
         analytics: {
-          followers,
+          followers: page.followers,
           reach: 0,
           impressions: 0,
           engagements: 0,
@@ -1547,61 +1754,59 @@ async function verifyAndExtractSocialProfile(
 
     if (platform === 'instagram') {
       if (!accountId) {
-        // Unified Facebook Login for Business returns a User Access Token; resolve linked IG Business account via /me/accounts
-        const pagesRes = await fetch(
-          `https://graph.facebook.com/v21.0/me/accounts?fields=id,name,instagram_business_account{id,username,followers_count,media_count}`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        const pagesData: any = await pagesRes.json().catch(() => ({}));
-        const pagesList: any[] = Array.isArray(pagesData?.data) ? pagesData.data : [];
-        const linkedIg = pagesList.find((p) => p?.instagram_business_account?.id)?.instagram_business_account;
-        if (linkedIg?.id) {
+        const resolved = await resolveInstagramAccountForToken(token);
+        if (resolved?.igId) {
           return {
             ok: true,
-            displayName: displayName || (linkedIg.username ? `@${linkedIg.username}` : 'Instagram Business'),
-            accountHandle: handle || (linkedIg.username ? `@${linkedIg.username}` : String(linkedIg.id)),
-            accountId: String(linkedIg.id),
+            displayName: displayName || (resolved.username ? `@${resolved.username}` : 'Instagram Business'),
+            accountHandle: handle || (resolved.username ? `@${resolved.username}` : resolved.igId),
+            accountId: resolved.igId,
+            extraConfig: { igAccountId: resolved.igId },
             analytics: {
-              followers: Number(linkedIg.followers_count || 0) || 0,
+              followers: resolved.followers,
               reach: 0,
               impressions: 0,
               engagements: 0,
               clicks: 0,
-              postsPublished: Number(linkedIg.media_count || 0) || 0,
+              postsPublished: resolved.mediaCount,
             },
           };
         }
-        // Fallback to /me profile (supports direct IG tokens or users whose page link isn't returned yet)
-        const meRes = await fetch(
-          `https://graph.facebook.com/v21.0/me?fields=id,username,name,followers_count,media_count`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        const meData: any = await meRes.json().catch(() => ({}));
-        if (meRes.ok && !meData?.error && meData?.id) {
-          return {
-            ok: true,
-            displayName: displayName || (meData.username ? `@${meData.username}` : meData.name || 'Instagram Business'),
-            accountHandle: handle || (meData.username ? `@${meData.username}` : meData.name || String(meData.id)),
-            accountId: String(meData.id),
-            analytics: {
-              followers: Number(meData.followers_count || 0) || 0,
-              reach: 0,
-              impressions: 0,
-              engagements: 0,
-              clicks: 0,
-              postsPublished: Number(meData.media_count || 0) || 0,
-            },
-          };
-        }
+        return {
+          ok: false,
+          displayName: '',
+          accountHandle: '',
+          accountId: '',
+          error:
+            'No Instagram Business or Creator account linked to your Facebook Page was found. Convert Instagram to a Professional account, link it to your Facebook Page, and try again.',
+        };
       }
 
-      const targetId = accountId || 'me';
       const res = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(targetId)}?fields=id,username,followers_count,media_count`,
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(accountId)}?fields=id,username,followers_count,media_count`,
         { headers: { Authorization: `Bearer ${token}` } }
       );
       const data: any = await res.json().catch(() => ({}));
-      if (!res.ok || data?.error) {
+      if (!res.ok || data?.error || !data?.id) {
+        // Retry via Page link lookup in case passed accountId was a personal ID
+        const resolved = await resolveInstagramAccountForToken(token);
+        if (resolved?.igId) {
+          return {
+            ok: true,
+            displayName: displayName || (resolved.username ? `@${resolved.username}` : 'Instagram Business'),
+            accountHandle: handle || (resolved.username ? `@${resolved.username}` : resolved.igId),
+            accountId: resolved.igId,
+            extraConfig: { igAccountId: resolved.igId },
+            analytics: {
+              followers: resolved.followers,
+              reach: 0,
+              impressions: 0,
+              engagements: 0,
+              clicks: 0,
+              postsPublished: resolved.mediaCount,
+            },
+          };
+        }
         return {
           ok: false,
           displayName: '',
@@ -1614,7 +1819,7 @@ async function verifyAndExtractSocialProfile(
         ok: true,
         displayName: displayName || (data.username ? `@${data.username}` : 'Instagram Business'),
         accountHandle: handle || (data.username ? `@${data.username}` : String(data.id || '')),
-        accountId: String(data.id || targetId),
+        accountId: String(data.id || accountId),
         analytics: {
           followers: Number(data.followers_count || 0) || 0,
           reach: 0,
@@ -1910,6 +2115,14 @@ async function dispatchSocialPlatformPost(params: {
   mediaBytes?: Uint8Array;
   mediaMimeType?: string;
   mediaAlt?: string;
+  metaAppId?: string;
+  metaAppSecret?: string;
+  whatsappRecipient?: string;
+  onResolveConnection?: (patch: {
+    accountId?: string;
+    configPatch?: Record<string, any>;
+    secretPatch?: Record<string, any>;
+  }) => Promise<void>;
 }): Promise<{ ok: boolean; externalPostId?: string; error?: string; at: string }> {
   const at = new Date().toISOString();
   const token = String(params.secret?.accessToken || '').trim();
@@ -1989,7 +2202,40 @@ async function dispatchSocialPlatformPost(params: {
     }
 
     if (params.platform === 'facebook') {
-      const pageId = String(params.accountId || 'me').trim();
+      const preferredPageId = String(params.config?.pageId || params.accountId || '').trim();
+      let resolvedPage = await resolveFacebookPageForToken(token, preferredPageId);
+      if (!resolvedPage && params.secret?.userAccessToken) {
+        resolvedPage = await resolveFacebookPageForToken(
+          String(params.secret.userAccessToken),
+          preferredPageId
+        );
+      }
+      if (!resolvedPage) {
+        return {
+          ok: false,
+          error:
+            'Facebook requires a Facebook Page (Meta no longer allows posting to personal timelines). Tap Reconnect on Facebook and select a Facebook Page.',
+          at,
+        };
+      }
+      const pageId = resolvedPage.pageId;
+      const pageToken = resolvedPage.pageAccessToken || token;
+      if (
+        params.onResolveConnection &&
+        (pageId !== params.accountId || pageToken !== token)
+      ) {
+        await params
+          .onResolveConnection({
+            accountId: pageId,
+            configPatch: { pageId, pageName: resolvedPage.pageName },
+            secretPatch: {
+              accessToken: pageToken,
+              ...(pageToken !== token ? { userAccessToken: token } : {}),
+            },
+          })
+          .catch(() => {});
+      }
+
       if (videoPost) {
         const endpoint = `https://graph-video.facebook.com/v21.0/${encodeURIComponent(pageId)}/videos`;
         const mediaData = await ensureBytes();
@@ -2004,7 +2250,7 @@ async function dispatchSocialPlatformPost(params: {
           );
           res = await fetchWithTimeout(
             endpoint,
-            { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd },
+            { method: 'POST', headers: { Authorization: `Bearer ${pageToken}` }, body: fd },
             25000
           );
         } else {
@@ -2012,7 +2258,7 @@ async function dispatchSocialPlatformPost(params: {
             endpoint,
             {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pageToken}` },
               body: JSON.stringify({ file_url: params.mediaUrl, description: fullText }),
             },
             20000
@@ -2039,7 +2285,7 @@ async function dispatchSocialPlatformPost(params: {
           );
           res = await fetchWithTimeout(
             endpoint,
-            { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd },
+            { method: 'POST', headers: { Authorization: `Bearer ${pageToken}` }, body: fd },
             20000
           );
         } else {
@@ -2047,7 +2293,7 @@ async function dispatchSocialPlatformPost(params: {
             endpoint,
             {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pageToken}` },
               body: JSON.stringify({ url: params.mediaUrl, caption: fullText }),
             },
             15000
@@ -2064,7 +2310,7 @@ async function dispatchSocialPlatformPost(params: {
         `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pageToken}` },
           body: JSON.stringify({ message: fullText }),
         },
         12000
@@ -2077,10 +2323,33 @@ async function dispatchSocialPlatformPost(params: {
     }
 
     if (params.platform === 'instagram') {
-      const igId = String(params.accountId || '').trim();
-      if (!igId) return { ok: false, error: 'Instagram Business Account ID is missing.', at };
+      let igId = String(params.config?.igAccountId || params.accountId || '').trim();
+      if (!igId) {
+        const resolved = await resolveInstagramAccountForToken(token);
+        if (resolved?.igId) {
+          igId = resolved.igId;
+          if (params.onResolveConnection) {
+            await params
+              .onResolveConnection({ accountId: igId, configPatch: { igAccountId: igId } })
+              .catch(() => {});
+          }
+        }
+      }
+      if (!igId) {
+        return {
+          ok: false,
+          error:
+            'No Instagram Business or Creator account is linked to your Facebook Page. Link your Instagram Professional account to a Facebook Page, then tap Reconnect on Instagram.',
+          at,
+        };
+      }
       if (!hasHttpsUrl || !params.mediaUrl) {
-        return { ok: false, error: 'Please select an image or video from your device (or paste an HTTPS link) for Instagram.', at };
+        return {
+          ok: false,
+          error:
+            'Instagram requires a photo or video (Reels). Please select an image or video from your device.',
+          at,
+        };
       }
       const containerPayload = videoPost
         ? {
@@ -2092,7 +2361,7 @@ async function dispatchSocialPlatformPost(params: {
             image_url: params.mediaUrl,
             caption: fullText.slice(0, 2200),
           };
-      const createRes = await fetchWithTimeout(
+      let createRes = await fetchWithTimeout(
         `https://graph.facebook.com/v21.0/${encodeURIComponent(igId)}/media`,
         {
           method: 'POST',
@@ -2101,7 +2370,29 @@ async function dispatchSocialPlatformPost(params: {
         },
         15000
       );
-      const createJson: any = await createRes.json().catch(() => ({}));
+      let createJson: any = await createRes.json().catch(() => ({}));
+      if ((!createRes.ok || createJson?.error || !createJson?.id) && createJson?.error?.code === 100) {
+        // Recover if an older connection stored a Facebook User ID instead of the linked IG Business Account ID
+        const resolved = await resolveInstagramAccountForToken(token);
+        if (resolved?.igId && resolved.igId !== igId) {
+          igId = resolved.igId;
+          if (params.onResolveConnection) {
+            await params
+              .onResolveConnection({ accountId: igId, configPatch: { igAccountId: igId } })
+              .catch(() => {});
+          }
+          createRes = await fetchWithTimeout(
+            `https://graph.facebook.com/v21.0/${encodeURIComponent(igId)}/media`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify(containerPayload),
+            },
+            15000
+          );
+          createJson = await createRes.json().catch(() => ({}));
+        }
+      }
       if (!createRes.ok || createJson?.error || !createJson?.id) {
         return { ok: false, error: createJson?.error?.message || 'Instagram media upload error.', at };
       }
@@ -2163,7 +2454,15 @@ async function dispatchSocialPlatformPost(params: {
       );
       const createJson: any = await createRes.json().catch(() => ({}));
       if (!createRes.ok || createJson?.error || !createJson?.id) {
-        return { ok: false, error: createJson?.error?.message || 'Threads media container error.', at };
+        const rawErr = String(createJson?.error?.message || '');
+        if (createJson?.error?.code === 190 || /session has expired|error validating access token/i.test(rawErr)) {
+          return {
+            ok: false,
+            error: 'Threads login session expired. Tap Reconnect on Threads to get a fresh 60-day connection.',
+            at,
+          };
+        }
+        return { ok: false, error: rawErr || 'Threads media container error.', at };
       }
 
       if (hasHttpsUrl) {
@@ -2202,37 +2501,112 @@ async function dispatchSocialPlatformPost(params: {
     }
 
     if (params.platform === 'whatsapp') {
-      const phoneNumberId = String(params.config?.phoneNumberId || params.accountId || '').trim();
-      const recipientPhone = String(params.config?.defaultRecipient || '').trim();
-      if (!phoneNumberId || !recipientPhone) {
+      let phoneNumberId = String(params.config?.phoneNumberId || params.accountId || '').trim();
+      if (!phoneNumberId) {
+        const discovered = await resolveWhatsAppPhoneNumberForToken(
+          token,
+          params.metaAppId,
+          params.metaAppSecret
+        );
+        if (discovered?.phoneNumberId) {
+          phoneNumberId = discovered.phoneNumberId;
+          if (params.onResolveConnection) {
+            await params
+              .onResolveConnection({
+                accountId: phoneNumberId,
+                configPatch: {
+                  phoneNumberId,
+                  ...(discovered.wabaId ? { wabaId: discovered.wabaId } : {}),
+                },
+              })
+              .catch(() => {});
+          }
+        }
+      }
+      const recipientPhone = String(
+        params.whatsappRecipient || params.config?.defaultRecipient || ''
+      ).trim();
+      if (!phoneNumberId) {
         return {
           ok: false,
-          error: 'WhatsApp requires Phone Number ID & Broadcast/Recipient number in channel settings.',
+          error:
+            'WhatsApp Phone Number ID is missing. Open WhatsApp settings (Manage -> Reconnect / Settings) and save your Phone Number ID.',
           at,
         };
       }
       const cleanRecipient = recipientPhone.replace(/[^\d]/g, '');
-      const msgBody =
-        hasHttpsUrl && params.mediaUrl
-          ? videoPost
-            ? {
-                messaging_product: 'whatsapp',
-                to: cleanRecipient,
-                type: 'video',
-                video: { link: params.mediaUrl, caption: fullText.slice(0, 1024) },
-              }
-            : {
-                messaging_product: 'whatsapp',
-                to: cleanRecipient,
-                type: 'image',
-                image: { link: params.mediaUrl, caption: fullText.slice(0, 1024) },
-              }
+      if (!cleanRecipient) {
+        return {
+          ok: false,
+          error:
+            'Enter a WhatsApp recipient phone number with country code (for example +256700000000) before publishing.',
+          at,
+        };
+      }
+      if (params.whatsappRecipient && !params.config?.defaultRecipient && params.onResolveConnection) {
+        await params
+          .onResolveConnection({ configPatch: { defaultRecipient: recipientPhone } })
+          .catch(() => {});
+      }
+
+      let uploadedWaMediaId = '';
+      if (hasMedia) {
+        const mediaData = await ensureBytes();
+        if (mediaData) {
+          const fd = new FormData();
+          fd.append('messaging_product', 'whatsapp');
+          fd.append('type', mediaData.mimeType);
+          fd.append(
+            'file',
+            new Blob([mediaData.bytes as unknown as BlobPart], { type: mediaData.mimeType }),
+            `briivu_media.${extForMimeType(mediaData.mimeType)}`
+          );
+          const upRes = await fetchWithTimeout(
+            `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/media`,
+            { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd },
+            20000
+          ).catch(() => null);
+          const upJson: any = upRes ? await upRes.json().catch(() => ({})) : {};
+          if (upRes?.ok && upJson?.id) {
+            uploadedWaMediaId = String(upJson.id);
+          }
+        }
+      }
+
+      const msgBody = uploadedWaMediaId
+        ? videoPost
+          ? {
+              messaging_product: 'whatsapp',
+              to: cleanRecipient,
+              type: 'video',
+              video: { id: uploadedWaMediaId, caption: fullText.slice(0, 1024) },
+            }
           : {
               messaging_product: 'whatsapp',
               to: cleanRecipient,
-              type: 'text',
-              text: { preview_url: true, body: fullText.slice(0, 4096) },
-            };
+              type: 'image',
+              image: { id: uploadedWaMediaId, caption: fullText.slice(0, 1024) },
+            }
+        : hasHttpsUrl && params.mediaUrl
+        ? videoPost
+          ? {
+              messaging_product: 'whatsapp',
+              to: cleanRecipient,
+              type: 'video',
+              video: { link: params.mediaUrl, caption: fullText.slice(0, 1024) },
+            }
+          : {
+              messaging_product: 'whatsapp',
+              to: cleanRecipient,
+              type: 'image',
+              image: { link: params.mediaUrl, caption: fullText.slice(0, 1024) },
+            }
+        : {
+            messaging_product: 'whatsapp',
+            to: cleanRecipient,
+            type: 'text',
+            text: { preview_url: true, body: fullText.slice(0, 4096) },
+          };
       const res = await fetchWithTimeout(
         `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
         {
@@ -2253,12 +2627,26 @@ async function dispatchSocialPlatformPost(params: {
       if (!hasMedia) {
         return {
           ok: false,
-          error: 'Please select a video or image from your device to post to TikTok.',
+          error: 'TikTok requires a video or photo. Select a video or image from your device to post to TikTok.',
           at,
         };
       }
 
-      // Query creator privacy options so both audited & unaudited TikTok apps pick a permitted privacy_level
+      const isUnauditedErr = (errObj: any) =>
+        errObj?.code === 'unaudited_client_can_only_post_to_private_accounts' ||
+        /content-sharing-guidelines|unaudited/i.test(String(errObj?.message || ''));
+
+      const formatTikTokErr = (errObj: any, fallback: string): string => {
+        if (errObj?.code === 'url_ownership_unverified') {
+          return 'TikTok requires domain verification for photo URLs. Upload a video file (MP4/MOV) instead or verify your domain in TikTok Developer Portal.';
+        }
+        if (isUnauditedErr(errObj)) {
+          return 'TikTok rejected public posting while the app is still in Sandbox/Review mode. Select an MP4/MOV video with a TikTok sandbox test account to post privately (SELF_ONLY).';
+        }
+        return String(errObj?.message || fallback);
+      };
+
+      // Query creator privacy options first
       let privacyLevel = 'PUBLIC_TO_EVERYONE';
       try {
         const ciRes = await fetchWithTimeout(
@@ -2286,38 +2674,51 @@ async function dispatchSocialPlatformPost(params: {
         const mediaData = await ensureBytes();
         if (mediaData) {
           const totalBytes = mediaData.bytes.byteLength;
-          const initRes = await fetchWithTimeout(
-            'https://open.tiktokapis.com/v2/post/publish/video/init/',
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json; charset=UTF-8',
-                Authorization: `Bearer ${token}`,
+          const tryInitUpload = async (chosenPrivacy: string) => {
+            const initRes = await fetchWithTimeout(
+              'https://open.tiktokapis.com/v2/post/publish/video/init/',
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json; charset=UTF-8',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                  post_info: {
+                    title: fullText.slice(0, 150),
+                    privacy_level: chosenPrivacy,
+                    disable_duet: false,
+                    disable_comment: false,
+                    disable_stitch: false,
+                  },
+                  source_info: {
+                    source: 'FILE_UPLOAD',
+                    video_size: totalBytes,
+                    chunk_size: totalBytes,
+                    total_chunk_count: 1,
+                  },
+                }),
               },
-              body: JSON.stringify({
-                post_info: {
-                  title: fullText.slice(0, 150),
-                  privacy_level: privacyLevel,
-                  disable_duet: false,
-                  disable_comment: false,
-                  disable_stitch: false,
-                },
-                source_info: {
-                  source: 'FILE_UPLOAD',
-                  video_size: totalBytes,
-                  chunk_size: totalBytes,
-                  total_chunk_count: 1,
-                },
-              }),
-            },
-            15000
-          );
-          const initJson: any = await initRes.json().catch(() => ({}));
+              15000
+            );
+            const initJson: any = await initRes.json().catch(() => ({}));
+            return { initRes, initJson };
+          };
+
+          let { initRes, initJson } = await tryInitUpload(privacyLevel);
+          if (
+            (!initRes.ok || !initJson?.data?.upload_url) &&
+            privacyLevel !== 'SELF_ONLY' &&
+            isUnauditedErr(initJson?.error)
+          ) {
+            ({ initRes, initJson } = await tryInitUpload('SELF_ONLY'));
+          }
+
           const uploadUrl = initJson?.data?.upload_url;
           if (!initRes.ok || !uploadUrl || (initJson?.error?.code && initJson.error.code !== 'ok')) {
             return {
               ok: false,
-              error: initJson?.error?.message || 'TikTok could not start video upload.',
+              error: formatTikTokErr(initJson?.error, 'TikTok could not start video upload.'),
               at,
             };
           }
@@ -2340,21 +2741,37 @@ async function dispatchSocialPlatformPost(params: {
           return { ok: true, externalPostId: String(initJson?.data?.publish_id || ''), at };
         }
 
-        const pullRes = await fetchWithTimeout(
-          'https://open.tiktokapis.com/v2/post/publish/video/init/',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({
-              post_info: { title: fullText.slice(0, 150), privacy_level: privacyLevel },
-              source_info: { source: 'PULL_FROM_URL', video_url: params.mediaUrl },
-            }),
-          },
-          15000
-        );
-        const pullJson: any = await pullRes.json().catch(() => ({}));
+        const tryPullVideo = async (chosenPrivacy: string) => {
+          const pullRes = await fetchWithTimeout(
+            'https://open.tiktokapis.com/v2/post/publish/video/init/',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify({
+                post_info: { title: fullText.slice(0, 150), privacy_level: chosenPrivacy },
+                source_info: { source: 'PULL_FROM_URL', video_url: params.mediaUrl },
+              }),
+            },
+            15000
+          );
+          const pullJson: any = await pullRes.json().catch(() => ({}));
+          return { pullRes, pullJson };
+        };
+
+        let { pullRes, pullJson } = await tryPullVideo(privacyLevel);
+        if (
+          (!pullRes.ok || (pullJson?.error?.code && pullJson.error.code !== 'ok')) &&
+          privacyLevel !== 'SELF_ONLY' &&
+          isUnauditedErr(pullJson?.error)
+        ) {
+          ({ pullRes, pullJson } = await tryPullVideo('SELF_ONLY'));
+        }
         if (!pullRes.ok || (pullJson?.error?.code && pullJson.error.code !== 'ok')) {
-          return { ok: false, error: pullJson?.error?.message || 'TikTok failed to publish video.', at };
+          return {
+            ok: false,
+            error: formatTikTokErr(pullJson?.error, 'TikTok failed to publish video.'),
+            at,
+          };
         }
         return { ok: true, externalPostId: String(pullJson?.data?.publish_id || ''), at };
       }
@@ -2362,23 +2779,39 @@ async function dispatchSocialPlatformPost(params: {
       if (!hasHttpsUrl || !params.mediaUrl) {
         return { ok: false, error: 'TikTok photo post requires an uploaded image URL.', at };
       }
-      const res = await fetchWithTimeout(
-        'https://open.tiktokapis.com/v2/post/publish/content/init/',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            post_info: { title: fullText.slice(0, 150), privacy_level: privacyLevel },
-            source_info: { source: 'PULL_FROM_URL', photo_images: [params.mediaUrl], photo_cover_index: 0 },
-            post_mode: 'DIRECT_POST',
-            media_type: 'PHOTO',
-          }),
-        },
-        15000
-      );
-      const json: any = await res.json().catch(() => ({}));
+      const tryPhotoPost = async (chosenPrivacy: string) => {
+        const res = await fetchWithTimeout(
+          'https://open.tiktokapis.com/v2/post/publish/content/init/',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              post_info: { title: fullText.slice(0, 150), privacy_level: chosenPrivacy },
+              source_info: { source: 'PULL_FROM_URL', photo_images: [params.mediaUrl], photo_cover_index: 0 },
+              post_mode: 'DIRECT_POST',
+              media_type: 'PHOTO',
+            }),
+          },
+          15000
+        );
+        const json: any = await res.json().catch(() => ({}));
+        return { res, json };
+      };
+
+      let { res, json } = await tryPhotoPost(privacyLevel);
+      if (
+        (!res.ok || (json?.error?.code && json.error.code !== 'ok')) &&
+        privacyLevel !== 'SELF_ONLY' &&
+        isUnauditedErr(json?.error)
+      ) {
+        ({ res, json } = await tryPhotoPost('SELF_ONLY'));
+      }
       if (!res.ok || (json?.error?.code && json.error.code !== 'ok')) {
-        return { ok: false, error: json?.error?.message || 'TikTok failed to publish photo post.', at };
+        return {
+          ok: false,
+          error: formatTikTokErr(json?.error, 'TikTok failed to publish photo post.'),
+          at,
+        };
       }
       return { ok: true, externalPostId: String(json?.data?.publish_id || ''), at };
     }
@@ -3139,6 +3572,21 @@ export async function handleIntegrationsRoutes(params: {
         }
         accessToken = tokenJson.access_token;
         expiresAt = tokenJson.expires_in ? Date.now() + Number(tokenJson.expires_in) * 1000 : 0;
+
+        // Upgrade short-lived Meta token to a 60-day long-lived token when supported
+        const longMetaUrl = new URL('https://graph.facebook.com/v21.0/oauth/access_token');
+        longMetaUrl.searchParams.set('grant_type', 'fb_exchange_token');
+        longMetaUrl.searchParams.set('client_id', appId);
+        longMetaUrl.searchParams.set('client_secret', appSecret);
+        longMetaUrl.searchParams.set('fb_exchange_token', accessToken);
+        const longMetaRes = await fetch(longMetaUrl.toString()).catch(() => null);
+        const longMetaJson: any = longMetaRes ? await longMetaRes.json().catch(() => ({})) : {};
+        if (longMetaRes?.ok && longMetaJson?.access_token) {
+          accessToken = longMetaJson.access_token;
+          expiresAt = longMetaJson.expires_in
+            ? Date.now() + Number(longMetaJson.expires_in) * 1000
+            : Date.now() + 60 * 24 * 60 * 60 * 1000;
+        }
       } else if (provider === 'threads') {
         const { appId, appSecret } = getThreadsCredentials(env);
         if (!appId || !appSecret) {
@@ -3161,6 +3609,22 @@ export async function handleIntegrationsRoutes(params: {
           throw new Error(tokenJson?.error_message || 'Threads OAuth exchange failed.');
         }
         accessToken = tokenJson.access_token;
+        expiresAt = Date.now() + 3600 * 1000;
+
+        // Immediately exchange 1-hour Threads token for 60-day long-lived token
+        const longThreadsUrl = new URL('https://graph.threads.net/access_token');
+        longThreadsUrl.searchParams.set('grant_type', 'th_exchange_token');
+        longThreadsUrl.searchParams.set('client_secret', appSecret);
+        longThreadsUrl.searchParams.set('access_token', accessToken);
+        const longThreadsRes = await fetch(longThreadsUrl.toString()).catch(() => null);
+        const longThreadsJson: any = longThreadsRes ? await longThreadsRes.json().catch(() => ({})) : {};
+        if (longThreadsRes?.ok && longThreadsJson?.access_token) {
+          accessToken = longThreadsJson.access_token;
+          expiresAt = longThreadsJson.expires_in
+            ? Date.now() + Number(longThreadsJson.expires_in) * 1000
+            : Date.now() + 60 * 24 * 60 * 60 * 1000;
+        }
+        refreshToken = 'threads_self_refresh';
       } else if (provider === 'tiktok') {
         const { clientKey, clientSecret, appId } = getTikTokCredentials(env);
         const keyErr = validateTikTokClientKey(clientKey, appId);
@@ -3327,16 +3791,37 @@ export async function handleIntegrationsRoutes(params: {
 
       const mastodonInstanceUrl =
         provider === 'mastodon' ? String((stateRow as any)._mastodonInstanceUrl || 'https://mastodon.social') : undefined;
+      const metaCreds = getMetaCredentials(env);
       const verified = await verifyAndExtractSocialProfile(provider, {
         accessToken,
         instanceUrl: mastodonInstanceUrl,
+        metaAppId: metaCreds.appId,
+        metaAppSecret: metaCreds.appSecret,
       });
+      if (!verified.ok && (provider === 'facebook' || provider === 'instagram' || provider === 'whatsapp')) {
+        throw new Error(verified.error || `Could not complete ${provider} account setup.`);
+      }
+      const existingConnRow: any = await db
+        .prepare(`SELECT config_json FROM integrations_connections WHERE user_email = ? AND provider = ? LIMIT 1`)
+        .bind(stateRow.user_email, provider)
+        .first()
+        .catch(() => null);
+      const prevCfg = safeJsonParse<Record<string, any>>(existingConnRow?.config_json, {});
       const nowIso = new Date().toISOString();
       const rowId = `int_${stateRow.user_email}_${provider}`;
       const connCfg: Record<string, any> = {
+        ...prevCfg,
         authMethod: 'oauth',
+        ...(verified.extraConfig || {}),
         ...(provider === 'tumblr' && verified.accountId ? { blogName: verified.accountId } : {}),
         ...(provider === 'mastodon' && mastodonInstanceUrl ? { instanceUrl: verified.instanceUrl || mastodonInstanceUrl } : {}),
+      };
+      const storedAccessToken = verified.accessTokenOverride || accessToken;
+      const secretData: Record<string, any> = {
+        accessToken: storedAccessToken,
+        ...(verified.accessTokenOverride ? { userAccessToken: accessToken } : {}),
+        refreshToken: verified.refreshTokenOverride || refreshToken,
+        expiresAt: verified.expiresAtOverride || expiresAt,
       };
       await db
         .prepare(
@@ -3362,7 +3847,7 @@ export async function handleIntegrationsRoutes(params: {
           verified.ok ? verified.accountHandle : '',
           verified.ok ? verified.accountId : '',
           JSON.stringify(connCfg),
-          JSON.stringify({ accessToken, refreshToken, expiresAt }),
+          JSON.stringify(secretData),
           verified.analytics ? JSON.stringify(verified.analytics) : null,
           nowIso,
           nowIso
@@ -3439,6 +3924,7 @@ export async function handleIntegrationsRoutes(params: {
           handle: row.account_handle || undefined,
           externalAccountId: row.account_id || undefined,
           pageOrChannelId: cfg.chatId || cfg.phoneNumberId || cfg.boardId || cfg.blogName || row.account_id || undefined,
+          defaultRecipient: cfg.defaultRecipient || undefined,
           instanceUrl: cfg.instanceUrl || undefined,
           hasSecret: Boolean(sec.accessToken),
           secretHint: row.provider === 'bluesky' ? undefined : maskSecret(sec.accessToken),
@@ -5518,7 +6004,15 @@ export async function handleIntegrationsRoutes(params: {
         corsHeaders
       );
     }
-    const accessToken = String(body.accessToken || '').trim();
+    const existingRow: any = await db
+      .prepare(`SELECT * FROM integrations_connections WHERE LOWER(user_email) = LOWER(?) AND provider = ? LIMIT 1`)
+      .bind(userEmail, platform)
+      .first()
+      .catch(() => null);
+    const existingCfg = safeJsonParse<Record<string, any>>(existingRow?.config_json, {});
+    const existingSec = safeJsonParse<Record<string, any>>(existingRow?.secret_json, {});
+    const providedToken = String(body.accessToken || '').trim();
+    const accessToken = providedToken || String(existingSec.accessToken || '').trim();
     const appPassword = String(body.appPassword || '').trim();
     if (!accessToken) {
       return jsonResponse(
@@ -5531,15 +6025,18 @@ export async function handleIntegrationsRoutes(params: {
       );
     }
 
+    const metaCreds = getMetaCredentials(env);
     const verified = await verifyAndExtractSocialProfile(platform, {
       accessToken,
       appPassword: appPassword || undefined,
-      accountId: body.accountId,
+      accountId: body.accountId || existingRow?.account_id,
       handle: body.handle,
       displayName: body.displayName,
-      chatId: body.chatId,
-      phoneNumberId: body.phoneNumberId,
-      instanceUrl: body.instanceUrl,
+      chatId: body.chatId || existingCfg.chatId,
+      phoneNumberId: body.phoneNumberId || existingCfg.phoneNumberId,
+      instanceUrl: body.instanceUrl || existingCfg.instanceUrl,
+      metaAppId: metaCreds.appId,
+      metaAppSecret: metaCreds.appSecret,
     });
     if (!verified.ok) {
       return jsonResponse({ ok: false, error: verified.error || 'Verification failed.' }, 400, corsHeaders);
@@ -5548,16 +6045,24 @@ export async function handleIntegrationsRoutes(params: {
     const finalAccessToken = verified.accessTokenOverride || accessToken;
     const nowIso = new Date().toISOString();
     const cfg = {
-      authMethod: 'token',
-      chatId: body.chatId ? String(body.chatId).trim() : undefined,
-      phoneNumberId: body.phoneNumberId ? String(body.phoneNumberId).trim() : undefined,
-      defaultRecipient: body.defaultRecipient ? String(body.defaultRecipient).trim() : undefined,
-      instanceUrl: verified.instanceUrl || (body.instanceUrl ? String(body.instanceUrl).trim() : undefined),
-      boardId: body.boardId ? String(body.boardId).trim() : undefined,
-      blogName: body.blogName ? String(body.blogName).trim() : platform === 'tumblr' ? verified.accountId : undefined,
+      ...existingCfg,
+      ...(verified.extraConfig || {}),
+      authMethod: providedToken ? 'token' : existingCfg.authMethod || 'token',
+      chatId: body.chatId ? String(body.chatId).trim() : existingCfg.chatId,
+      phoneNumberId: body.phoneNumberId
+        ? String(body.phoneNumberId).trim()
+        : verified.extraConfig?.phoneNumberId || existingCfg.phoneNumberId,
+      defaultRecipient:
+        body.defaultRecipient !== undefined
+          ? String(body.defaultRecipient).trim() || undefined
+          : existingCfg.defaultRecipient,
+      instanceUrl: verified.instanceUrl || (body.instanceUrl ? String(body.instanceUrl).trim() : existingCfg.instanceUrl),
+      boardId: body.boardId ? String(body.boardId).trim() : existingCfg.boardId,
+      blogName: body.blogName ? String(body.blogName).trim() : platform === 'tumblr' ? verified.accountId : existingCfg.blogName,
     };
 
     const secretPayload: Record<string, any> = {
+      ...existingSec,
       accessToken: finalAccessToken,
       ...(verified.refreshTokenOverride ? { refreshToken: verified.refreshTokenOverride } : {}),
       ...(verified.expiresAtOverride ? { expiresAt: verified.expiresAtOverride } : {}),
@@ -5597,11 +6102,12 @@ export async function handleIntegrationsRoutes(params: {
     const connection: SocialAccountConnection = {
       platform,
       connected: true,
-      authMethod: 'token',
+      authMethod: cfg.authMethod === 'oauth' ? 'oauth' : 'token',
       accountName: verified.displayName,
       handle: verified.accountHandle,
       externalAccountId: verified.accountId,
       pageOrChannelId: cfg.chatId || cfg.phoneNumberId || cfg.boardId || cfg.blogName || verified.accountId,
+      defaultRecipient: cfg.defaultRecipient || undefined,
       instanceUrl: cfg.instanceUrl,
       hasSecret: true,
       secretHint: maskSecret(finalAccessToken),
@@ -5816,6 +6322,7 @@ export async function handleIntegrationsRoutes(params: {
             });
           }
           const sec = await refreshSocialAccessTokenIfNeeded(db, conn, env);
+          const metaCreds = getMetaCredentials(env);
           return await dispatchSocialPlatformPost({
             platform,
             accountId: conn.account_id || '',
@@ -5826,6 +6333,29 @@ export async function handleIntegrationsRoutes(params: {
             mediaBytes: sharedMedia.mediaBytes,
             mediaMimeType: sharedMedia.mediaMimeType,
             mediaAlt: typeof body.mediaAlt === 'string' ? body.mediaAlt : undefined,
+            metaAppId: metaCreds.appId,
+            metaAppSecret: metaCreds.appSecret,
+            whatsappRecipient:
+              typeof body.whatsappRecipient === 'string' ? body.whatsappRecipient.trim() : undefined,
+            onResolveConnection: async (patch) => {
+              const nextCfg = patch.configPatch ? { ...cfg, ...patch.configPatch } : cfg;
+              const nextSec = patch.secretPatch ? { ...sec, ...patch.secretPatch } : sec;
+              const nextAccountId = patch.accountId ?? conn.account_id ?? '';
+              await db
+                .prepare(
+                  `UPDATE integrations_connections
+                   SET account_id = ?, config_json = ?, secret_json = ?, updated_at = ?
+                   WHERE id = ?`
+                )
+                .bind(
+                  nextAccountId,
+                  JSON.stringify(nextCfg),
+                  JSON.stringify(nextSec),
+                  new Date().toISOString(),
+                  conn.id
+                )
+                .run();
+            },
           });
         };
 

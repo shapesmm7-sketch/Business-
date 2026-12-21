@@ -1641,11 +1641,15 @@ export const IntegrationsService = {
       };
     }
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/social/connect`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-      });
+      const res = await fetch(
+        `${getWorkerBaseUrl()}/api/integrations/social/connect?email=${encodeURIComponent(email)}`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          credentials: 'include',
+        }
+      );
       const data: any = await res.json().catch(() => null);
       if (!res.ok || !data?.ok || !data.connection) {
         return { ok: false, error: data?.error || `Connection failed (HTTP ${res.status}).` };
@@ -1838,6 +1842,7 @@ export const IntegrationsService = {
     mediaDataUrl?: string;
     mediaMimeType?: string;
     mediaAlt?: string;
+    whatsappRecipient?: string;
     linkedProductId?: string;
     linkedProductName?: string;
     mode: 'publish' | 'schedule' | 'draft';

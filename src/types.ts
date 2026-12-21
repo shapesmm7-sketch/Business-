@@ -2924,6 +2924,7 @@ export interface SocialAccountConnection {
   handle?: string;
   externalAccountId?: string;
   pageOrChannelId?: string;
+  defaultRecipient?: string;
   instanceUrl?: string;
   hasSecret?: boolean;
   secretHint?: string;

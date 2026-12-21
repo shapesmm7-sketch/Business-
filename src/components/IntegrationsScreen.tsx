@@ -310,6 +310,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [isPublishingPost, setIsPublishingPost] = useState<boolean>(false);
   const [publishProgressText, setPublishProgressText] = useState<string>('');
   const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
+  const [whatsappRecipient, setWhatsappRecipient] = useState<string | null>(null);
 
   const inventoryProducts = useMemo(() => StorageService.getInventoryProducts(), [activeSection]);
 
@@ -442,8 +443,8 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       handle: existing?.handle || '',
       displayName: existing?.accountName || '',
       chatId: existing?.pageOrChannelId || '',
-      phoneNumberId: existing?.pageOrChannelId || '',
-      defaultRecipient: '',
+      phoneNumberId: meta.id === 'whatsapp' ? existing?.pageOrChannelId || existing?.externalAccountId || '' : existing?.pageOrChannelId || '',
+      defaultRecipient: existing?.defaultRecipient || '',
       instanceUrl:
         existing?.instanceUrl ||
         (meta.id === 'mastodon' ? 'https://mastodon.social' : ''),
@@ -659,6 +660,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         mediaUrl: resolvedMediaUrl,
         mediaMimeType: resolvedMimeType,
         mediaAlt: postMediaAlt.trim() ? postMediaAlt.trim() : undefined,
+        whatsappRecipient:
+          selectedPlatforms.includes('whatsapp')
+            ? (whatsappRecipient ?? connectionByPlatform.get('whatsapp')?.defaultRecipient ?? '').trim() || undefined
+            : undefined,
         linkedProductId: prod?.id,
         linkedProductName: prod?.name,
         mode: postMode,
@@ -706,6 +711,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         platforms: post.platforms,
         content: post.content,
         mediaUrl: post.mediaUrl,
+        whatsappRecipient:
+          post.platforms.includes('whatsapp')
+            ? (whatsappRecipient ?? connectionByPlatform.get('whatsapp')?.defaultRecipient ?? '').trim() || undefined
+            : undefined,
         linkedProductId: post.linkedProductId,
         linkedProductName: post.linkedProductName,
         mode: 'publish',
@@ -1603,6 +1612,21 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                   </div>
                 )}
               </div>
+
+              {selectedPlatforms.includes('whatsapp') && (
+                <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900 space-y-1.5">
+                  <label className="block text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                    WhatsApp Recipient Phone Number (with country code)
+                  </label>
+                  <input
+                    type="tel"
+                    value={whatsappRecipient ?? connectionByPlatform.get('whatsapp')?.defaultRecipient ?? ''}
+                    onChange={(e) => setWhatsappRecipient(e.target.value)}
+                    placeholder="e.g. +256700000000"
+                    className="w-full px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -2583,16 +2607,29 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {connectModalPlatform.id === 'telegram' ? 'Telegram Bot Token *' : 'Access Token *'}
+                      {connectModalPlatform.id === 'telegram'
+                        ? 'Telegram Bot Token *'
+                        : connectModalPlatform.id === 'whatsapp' &&
+                          connectionByPlatform.get('whatsapp')?.connected
+                        ? 'Access Token (Optional — keep current)'
+                        : 'Access Token *'}
                     </label>
                     <input
                       type="password"
-                      required
+                      required={
+                        !(
+                          connectModalPlatform.id === 'whatsapp' &&
+                          connectionByPlatform.get('whatsapp')?.connected
+                        )
+                      }
                       value={tokenForm.accessToken}
                       onChange={(e) => setTokenForm((p) => ({ ...p, accessToken: e.target.value }))}
                       placeholder={
                         connectModalPlatform.id === 'telegram'
                           ? '123456789:AAH...'
+                          : connectModalPlatform.id === 'whatsapp' &&
+                            connectionByPlatform.get('whatsapp')?.connected
+                          ? 'Leave blank to keep existing connected Meta token'
                           : 'Paste permanent or user/page access token'
                       }
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
@@ -2619,14 +2656,13 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          Phone Number ID *
+                          Phone Number ID
                         </label>
                         <input
                           type="text"
-                          required
                           value={tokenForm.phoneNumberId}
                           onChange={(e) => setTokenForm((p) => ({ ...p, phoneNumberId: e.target.value }))}
-                          placeholder="Meta Phone Number ID"
+                          placeholder="Auto-detected or paste Phone Number ID"
                           className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
                         />
                       </div>
