@@ -729,7 +729,7 @@ function buildConfiguredProvidersSummary(
     callbackUrl: `${normalizeIntegrationsOrigin(env.APP_URL) || normalizeIntegrationsOrigin(url.origin) || DEFAULT_WORKER_ORIGIN}/callback`,
     youtubeCallbackUrl: getProviderRedirectUri('youtube', env, url),
     blueskyOAuth: true,
-    blueskyClientMetadataUrl: `${getAtprotoClientOrigin(env.APP_URL)}${ATPROTO_CLIENT_METADATA_PATH}`,
+    blueskyClientMetadataUrl: `${getAtprotoClientOrigin(env.APP_URL || url.origin)}${ATPROTO_CLIENT_METADATA_PATH}`,
   };
 }
 
@@ -3754,7 +3754,7 @@ export async function handleIntegrationsRoutes(params: {
       if (provider === 'bluesky') {
         const atRes = await completeAtprotoOAuthCallback({
           db,
-          appUrl: env.APP_URL,
+          appUrl: env.APP_URL || url.origin,
           stateRow,
           code,
           iss: url.searchParams.get('iss') || undefined,
@@ -5941,7 +5941,7 @@ export async function handleIntegrationsRoutes(params: {
     const launchHash = await sha256Hex(launchToken);
     const launchBase =
       platform === 'bluesky'
-        ? getAtprotoClientOrigin(env.APP_URL)
+        ? getAtprotoClientOrigin(env.APP_URL || url.origin)
         : normalizeIntegrationsOrigin(env.APP_URL) ||
           normalizeIntegrationsOrigin(url.origin) ||
           DEFAULT_WORKER_ORIGIN;
@@ -5952,7 +5952,7 @@ export async function handleIntegrationsRoutes(params: {
       try {
         const atStart = await startAtprotoOAuth({
           db,
-          appUrl: env.APP_URL,
+          appUrl: env.APP_URL || url.origin,
           userEmail,
           identifier,
           openerOrigin: openerOrigin || undefined,

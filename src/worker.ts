@@ -4973,7 +4973,7 @@ export default {
         url.pathname === ATPROTO_JWKS_PATH ||
         url.pathname === `${ATPROTO_JWKS_PATH}/`)
     ) {
-      const atprotoRes = await handleAtprotoPublicMetadataRoutes(url, getD1Database(env), env.APP_URL);
+      const atprotoRes = await handleAtprotoPublicMetadataRoutes(url, getD1Database(env), env.APP_URL || url.origin);
       if (atprotoRes) return atprotoRes;
     }
 
