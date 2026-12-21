@@ -2649,7 +2649,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {connectModalPlatform.id === 'telegram'
+                      {connectModalPlatform.id === 'telegram' &&
+                      connectionByPlatform.get('telegram')?.connected
+                        ? 'Telegram Bot Token (Optional — keep current)'
+                        : connectModalPlatform.id === 'telegram'
                         ? 'Telegram Bot Token *'
                         : connectModalPlatform.id === 'whatsapp' &&
                           connectionByPlatform.get('whatsapp')?.connected
@@ -2660,14 +2663,19 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                       type="password"
                       required={
                         !(
-                          connectModalPlatform.id === 'whatsapp' &&
-                          connectionByPlatform.get('whatsapp')?.connected
+                          (connectModalPlatform.id === 'whatsapp' &&
+                            connectionByPlatform.get('whatsapp')?.connected) ||
+                          (connectModalPlatform.id === 'telegram' &&
+                            connectionByPlatform.get('telegram')?.connected)
                         )
                       }
                       value={tokenForm.accessToken}
                       onChange={(e) => setTokenForm((p) => ({ ...p, accessToken: e.target.value }))}
                       placeholder={
-                        connectModalPlatform.id === 'telegram'
+                        connectModalPlatform.id === 'telegram' &&
+                        connectionByPlatform.get('telegram')?.connected
+                          ? 'Leave blank to keep existing Bot Token'
+                          : connectModalPlatform.id === 'telegram'
                           ? '123456789:AAH...'
                           : connectModalPlatform.id === 'whatsapp' &&
                             connectionByPlatform.get('whatsapp')?.connected
@@ -2691,6 +2699,9 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                         placeholder="@yourchannel or -1001234567890"
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
                       />
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Enter your channel&apos;s <strong>@username</strong> (not the bot&apos;s username or invite link). For a private channel, enter its numeric ID starting with <strong>-100</strong>.
+                      </p>
                     </div>
                   )}
 

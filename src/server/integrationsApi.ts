@@ -1735,6 +1735,101 @@ async function resolveWhatsAppPhoneNumberForToken(
   return null;
 }
 
+function normalizeTelegramChatId(raw: string): { chatId: string; error?: string } {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return { chatId: '' };
+
+  if (/^(https?:\/\/)?(www\.)?(t\.me|telegram\.me)\/(\+|joinchat\/)/i.test(trimmed)) {
+    return {
+      chatId: '',
+      error:
+        'Telegram invite links (t.me/+... or joinchat) cannot be used as a Chat ID. Enter your public channel @username (e.g. @mychannel) or numeric Chat ID (starts with -100...) for private channels.',
+    };
+  }
+
+  const linkMatch = /^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/(?:s\/)?@?([a-zA-Z0-9_]{4,})(?:[/?#].*)?$/i.exec(
+    trimmed
+  );
+  if (linkMatch) {
+    return { chatId: `@${linkMatch[1]}` };
+  }
+
+  if (/^-?\d+$/.test(trimmed)) {
+    return { chatId: trimmed };
+  }
+
+  if (/^@[a-zA-Z0-9_]{4,}$/.test(trimmed)) {
+    return { chatId: trimmed };
+  }
+
+  if (/^[a-zA-Z0-9_]{4,}$/.test(trimmed)) {
+    return { chatId: `@${trimmed}` };
+  }
+
+  return { chatId: trimmed };
+}
+
+interface DiscoveredTelegramChat {
+  id: string;
+  title: string;
+  username?: string;
+  type: string;
+}
+
+async function discoverTelegramChatsFromUpdates(token: string): Promise<DiscoveredTelegramChat[]> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://api.telegram.org/bot${encodeURIComponent(token)}/getUpdates?limit=50`,
+      { method: 'GET' },
+      7000
+    );
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.ok || !Array.isArray(json.result)) return [];
+    const byId = new Map<string, DiscoveredTelegramChat>();
+    for (const upd of json.result) {
+      const chat =
+        upd?.my_chat_member?.chat ||
+        upd?.channel_post?.chat ||
+        upd?.edited_channel_post?.chat ||
+        upd?.message?.chat ||
+        upd?.chat_member?.chat;
+      if (!chat?.id) continue;
+      const type = String(chat.type || '');
+      if (type !== 'channel' && type !== 'supergroup' && type !== 'group') continue;
+      const id = String(chat.id);
+      if (!byId.has(id)) {
+        byId.set(id, {
+          id,
+          title: String(chat.title || chat.username || id),
+          username: chat.username ? `@${chat.username}` : undefined,
+          type,
+        });
+      }
+    }
+    return Array.from(byId.values());
+  } catch {
+    return [];
+  }
+}
+
+function formatTelegramChatNotFoundHint(
+  chatId: string,
+  discovered: DiscoveredTelegramChat[],
+  botUsername?: string
+): string {
+  const hintList =
+    discovered.length > 0
+      ? ` Detected channel(s) for this bot: ${discovered
+          .slice(0, 4)
+          .map((c) => `${c.title} (${c.username || c.id}, ID: ${c.id})`)
+          .join(', ')}.`
+      : ' For a private channel, post one message inside the channel after adding the bot, or enter its numeric Chat ID (starts with -100...).';
+  const botTip = botUsername
+    ? ` Make sure you entered your channel's @username or -100... ID, not the bot's username (${botUsername}).`
+    : '';
+  return `Telegram could not find chat "${chatId}".${botTip}${hintList}`;
+}
+
 async function verifyAndExtractSocialProfile(
   platform: SocialPlatformId,
   payload: {
@@ -1770,7 +1865,11 @@ async function verifyAndExtractSocialProfile(
 
   try {
     if (platform === 'telegram') {
-      const botRes = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/getMe`);
+      const botRes = await fetchWithTimeout(
+        `https://api.telegram.org/bot${encodeURIComponent(token)}/getMe`,
+        { method: 'GET' },
+        9000
+      );
       const botJson: any = await botRes.json().catch(() => ({}));
       if (!botRes.ok || !botJson?.ok) {
         return {
@@ -1781,23 +1880,162 @@ async function verifyAndExtractSocialProfile(
           error: botJson?.description || 'Invalid Telegram Bot Token.',
         };
       }
-      const chatId = String(payload.chatId || accountId || handle || '').trim();
-      let subscribers = 0;
-      if (chatId) {
-        const countRes = await fetch(
-          `https://api.telegram.org/bot${encodeURIComponent(token)}/getChatMemberCount?chat_id=${encodeURIComponent(chatId)}`
-        );
-        const countJson: any = await countRes.json().catch(() => ({}));
-        if (countJson?.ok && typeof countJson.result === 'number') {
-          subscribers = countJson.result;
+      const botId = Number(botJson.result?.id || 0);
+      const rawBotUsername = String(botJson.result?.username || '').trim();
+      const botUsername = rawBotUsername ? `@${rawBotUsername}` : '';
+      const rawChatInput = String(payload.chatId || accountId || handle || '').trim();
+      const normalized = normalizeTelegramChatId(rawChatInput);
+      if (normalized.error) {
+        return {
+          ok: false,
+          displayName: '',
+          accountHandle: '',
+          accountId: '',
+          error: normalized.error,
+        };
+      }
+
+      let targetChatId = normalized.chatId;
+      let resolvedChat: any = null;
+      let discoveredChats: DiscoveredTelegramChat[] = [];
+
+      if (
+        targetChatId &&
+        botUsername &&
+        targetChatId.toLowerCase() === botUsername.toLowerCase()
+      ) {
+        discoveredChats = await discoverTelegramChatsFromUpdates(token);
+        const suggestion =
+          discoveredChats.length > 0
+            ? ` Detected channel(s): ${discoveredChats
+                .slice(0, 4)
+                .map((c) => `${c.title} (${c.username || c.id}, ID: ${c.id})`)
+                .join(', ')}.`
+            : '';
+        return {
+          ok: false,
+          displayName: '',
+          accountHandle: '',
+          accountId: '',
+          error: `You entered your bot's username (${botUsername}) instead of your channel. Enter your channel's @username or numeric Chat ID (starts with -100...).${suggestion}`,
+        };
+      }
+
+      if (!targetChatId) {
+        discoveredChats = await discoverTelegramChatsFromUpdates(token);
+        if (discoveredChats.length === 1) {
+          targetChatId = discoveredChats[0].id;
+        } else {
+          return {
+            ok: false,
+            displayName: '',
+            accountHandle: '',
+            accountId: '',
+            error:
+              discoveredChats.length > 1
+                ? `Enter your target channel Chat ID. Detected channels: ${discoveredChats
+                    .slice(0, 4)
+                    .map((c) => `${c.title} (${c.username || c.id}, ID: ${c.id})`)
+                    .join(', ')}.`
+                : 'Channel Username or numeric Chat ID (-100...) is required.',
+          };
         }
       }
-      const botUsername = botJson.result?.username ? `@${botJson.result.username}` : handle;
+
+      const chatRes = await fetchWithTimeout(
+        `https://api.telegram.org/bot${encodeURIComponent(token)}/getChat?chat_id=${encodeURIComponent(targetChatId)}`,
+        { method: 'GET' },
+        9000
+      );
+      const chatJson: any = await chatRes.json().catch(() => ({}));
+      if (chatRes.ok && chatJson?.ok && chatJson?.result?.id) {
+        resolvedChat = chatJson.result;
+      } else {
+        discoveredChats = await discoverTelegramChatsFromUpdates(token);
+        const titleMatch = discoveredChats.find(
+          (c) =>
+            c.title.toLowerCase() === rawChatInput.toLowerCase() ||
+            (c.username && c.username.toLowerCase() === targetChatId.toLowerCase()) ||
+            c.id === targetChatId
+        );
+        if (titleMatch) {
+          targetChatId = titleMatch.id;
+          const retryRes = await fetchWithTimeout(
+            `https://api.telegram.org/bot${encodeURIComponent(token)}/getChat?chat_id=${encodeURIComponent(targetChatId)}`,
+            { method: 'GET' },
+            9000
+          );
+          const retryJson: any = await retryRes.json().catch(() => ({}));
+          if (retryRes.ok && retryJson?.ok && retryJson?.result?.id) {
+            resolvedChat = retryJson.result;
+          }
+        }
+      }
+
+      if (!resolvedChat) {
+        const desc = String(chatJson?.description || '');
+        const isNotFound = /chat not found/i.test(desc) || !desc;
+        return {
+          ok: false,
+          displayName: '',
+          accountHandle: '',
+          accountId: '',
+          error: isNotFound
+            ? formatTelegramChatNotFoundHint(rawChatInput || targetChatId, discoveredChats, botUsername)
+            : `Telegram could not verify chat "${rawChatInput}": ${desc}`,
+        };
+      }
+
+      const canonicalChatId = String(resolvedChat.id);
+      const chatType = String(resolvedChat.type || '');
+      if (botId && (chatType === 'channel' || chatType === 'supergroup' || chatType === 'group')) {
+        const memRes = await fetchWithTimeout(
+          `https://api.telegram.org/bot${encodeURIComponent(token)}/getChatMember?chat_id=${encodeURIComponent(canonicalChatId)}&user_id=${botId}`,
+          { method: 'GET' },
+          8000
+        ).catch(() => null);
+        const memJson: any = memRes ? await memRes.json().catch(() => ({})) : {};
+        if (memJson?.ok && memJson?.result) {
+          const st = String(memJson.result.status || '');
+          if (st !== 'administrator' && st !== 'creator') {
+            return {
+              ok: false,
+              displayName: '',
+              accountHandle: '',
+              accountId: '',
+              error: `Your bot (${botUsername || 'bot'}) is not an Administrator of "${resolvedChat.title || canonicalChatId}". Add it as an Admin with Post Messages permission and tap Save.`,
+            };
+          }
+          if (chatType === 'channel' && memJson.result.can_post_messages === false) {
+            return {
+              ok: false,
+              displayName: '',
+              accountHandle: '',
+              accountId: '',
+              error: `Your bot (${botUsername || 'bot'}) does not have "Post Messages" permission in "${resolvedChat.title || canonicalChatId}". Enable it under Admin Rights and tap Save.`,
+            };
+          }
+        }
+      }
+
+      let subscribers = 0;
+      const countRes = await fetchWithTimeout(
+        `https://api.telegram.org/bot${encodeURIComponent(token)}/getChatMemberCount?chat_id=${encodeURIComponent(canonicalChatId)}`,
+        { method: 'GET' },
+        8000
+      ).catch(() => null);
+      const countJson: any = countRes ? await countRes.json().catch(() => ({})) : {};
+      if (countJson?.ok && typeof countJson.result === 'number') {
+        subscribers = countJson.result;
+      }
+
+      const chatUsername = resolvedChat.username ? `@${resolvedChat.username}` : '';
       return {
         ok: true,
-        displayName: displayName || botJson.result?.first_name || 'Telegram Business Bot',
-        accountHandle: handle || botUsername || chatId || 'telegram',
-        accountId: chatId || String(botJson.result?.id || ''),
+        displayName: displayName || resolvedChat.title || botJson.result?.first_name || 'Telegram Channel',
+        accountHandle: chatUsername || handle || botUsername || canonicalChatId,
+        accountId: canonicalChatId,
+        extraConfig: { chatId: canonicalChatId },
         analytics: {
           followers: subscribers,
           reach: subscribers,
@@ -2299,10 +2537,22 @@ async function dispatchSocialPlatformPost(params: {
 
   try {
     if (params.platform === 'telegram') {
-      const chatId = String(params.config?.chatId || params.accountId || '').trim();
+      const rawChatId = String(params.config?.chatId || params.accountId || '').trim();
+      const normalizedTg = normalizeTelegramChatId(rawChatId);
+      if (normalizedTg.error) {
+        return { ok: false, error: normalizedTg.error, at };
+      }
+      const chatId = normalizedTg.chatId;
       if (!chatId) {
         return { ok: false, error: 'Telegram Channel / Group Chat ID is missing.', at };
       }
+      const buildTgError = async (desc: string) => {
+        if (/chat not found/i.test(desc)) {
+          const discovered = await discoverTelegramChatsFromUpdates(token);
+          return formatTelegramChatNotFoundHint(rawChatId || chatId, discovered);
+        }
+        return desc || 'Telegram failed to publish post.';
+      };
       if (hasMedia) {
         const endpoint = videoPost
           ? `https://api.telegram.org/bot${encodeURIComponent(token)}/sendVideo`
@@ -2332,7 +2582,7 @@ async function dispatchSocialPlatformPost(params: {
         }
         const json: any = await res.json().catch(() => ({}));
         if (!res.ok || !json?.ok) {
-          return { ok: false, error: json?.description || 'Telegram failed to publish post.', at };
+          return { ok: false, error: await buildTgError(String(json?.description || '')), at };
         }
         return { ok: true, externalPostId: String(json.result?.message_id || ''), at };
       }
@@ -2347,7 +2597,7 @@ async function dispatchSocialPlatformPost(params: {
       );
       const json: any = await res.json().catch(() => ({}));
       if (!res.ok || !json?.ok) {
-        return { ok: false, error: json?.description || 'Telegram failed to publish post.', at };
+        return { ok: false, error: await buildTgError(String(json?.description || '')), at };
       }
       return { ok: true, externalPostId: String(json.result?.message_id || ''), at };
     }
@@ -6367,7 +6617,9 @@ export async function handleIntegrationsRoutes(params: {
       ...existingCfg,
       ...(verified.extraConfig || {}),
       authMethod: providedToken ? 'token' : existingCfg.authMethod || 'token',
-      chatId: body.chatId ? String(body.chatId).trim() : existingCfg.chatId,
+      chatId:
+        verified.extraConfig?.chatId ||
+        (body.chatId ? String(body.chatId).trim() : existingCfg.chatId),
       phoneNumberId: body.phoneNumberId
         ? String(body.phoneNumberId).trim()
         : verified.extraConfig?.phoneNumberId || existingCfg.phoneNumberId,
