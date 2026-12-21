@@ -97,6 +97,8 @@ export interface IntegrationsEnv {
   TUMBLR_CLIENT_ID?: string;
   TUMBLR_CLIENT_SECRET?: string;
   TUMBLR_REDIRECT_URI?: string;
+  MASTODON_CLIENT_KEY?: string;
+  MASTODON_CLIENT_SECRET?: string;
   TELEGRAM_API_ID?: string;
   TELEGRAM_APP_API_HASH?: string;
   TELEGRAM_API_URI?: string;
@@ -268,6 +270,7 @@ export async function ensureIntegrationsD1Tables(
     `ALTER TABLE oauth_pending_states ADD COLUMN opener_origin TEXT`,
     `ALTER TABLE oauth_pending_states ADD COLUMN launch_hash TEXT`,
     `ALTER TABLE oauth_pending_states ADD COLUMN provider_auth_url TEXT`,
+    `ALTER TABLE oauth_pending_states ADD COLUMN oauth_meta_json TEXT`,
     `ALTER TABLE efris_product_mappings ADD COLUMN is_service INTEGER DEFAULT 0`,
     `ALTER TABLE efris_product_mappings ADD COLUMN have_excise_tax TEXT DEFAULT '102'`,
     `ALTER TABLE efris_product_mappings ADD COLUMN excise_duty_code TEXT`,
@@ -402,7 +405,7 @@ function isAllowedOpenerOrigin(origin: string, env: IntegrationsEnv, requestOrig
   if (origin === requestOrigin) return true;
   if (env.APP_URL && origin === String(env.APP_URL).replace(/\/+$/, '')) return true;
   if (
-    /^https:\/\/(briivu\.com|www\.briivu\.com|brivu\.shapesmm\.com|www\.brivu\.shapesmm\.com|brivu\.shapesmm7\.workers\.dev|ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app)$/i.test(
+    /^https:\/\/(briivu\.com|www\.briivu\.com|briivuapp\.com|www\.briivuapp\.com|brivu\.shapesmm\.com|www\.brivu\.shapesmm\.com|brivu\.shapesmm7\.workers\.dev|ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app)$/i.test(
       origin
     )
   ) {
@@ -471,6 +474,13 @@ function getTumblrCredentials(env: IntegrationsEnv): { key: string; secret: stri
   return {
     key: String(env.TUMBLR_CONSUMER_KEY || env.TUMBLR_CLIENT_ID || '').trim(),
     secret: String(env.TUMBLR_CONSUMER_SECRET || env.TUMBLR_CLIENT_SECRET || '').trim(),
+  };
+}
+
+function getMastodonCredentials(env: IntegrationsEnv): { clientKey: string; clientSecret: string } {
+  return {
+    clientKey: sanitizeCredential(env.MASTODON_CLIENT_KEY),
+    clientSecret: sanitizeCredential(env.MASTODON_CLIENT_SECRET),
   };
 }
 
@@ -543,6 +553,7 @@ function buildConfiguredProvidersSummary(
   const tumblr = getTumblrCredentials(env);
   const pinSecret = getPinterestSecret(env);
   const tiktok = getTikTokCredentials(env);
+  const mastodon = getMastodonCredentials(env);
   return {
     metaOAuth: Boolean(meta.appId && meta.appSecret),
     threadsOAuth: Boolean(threads.appId && threads.appSecret),
@@ -557,6 +568,7 @@ function buildConfiguredProvidersSummary(
     pinterestOAuth: Boolean(String(env.PINTEREST_APP_ID || '').trim() && pinSecret),
     pinterestEnvToken: Boolean(String(env.PINTEREST_ACCESS_TOKEN || '').trim()),
     tumblrOAuth: Boolean(tumblr.key && tumblr.secret),
+    mastodonOAuth: Boolean(mastodon.clientKey && mastodon.clientSecret),
     telegramApiConfigured: Boolean(
       String(env.TELEGRAM_API_ID || '').trim() && String(env.TELEGRAM_APP_API_HASH || '').trim()
     ),
@@ -2675,16 +2687,55 @@ export async function handleIntegrationsRoutes(params: {
         accessToken = tokenJson.access_token;
         refreshToken = tokenJson.refresh_token || '';
         expiresAt = tokenJson.expires_in ? Date.now() + Number(tokenJson.expires_in) * 1000 : 0;
+      } else if (provider === 'mastodon') {
+        const meta = safeJsonParse<Record<string, any>>(stateRow.oauth_meta_json, {});
+        const instOrigin = String(meta.instanceUrl || 'https://mastodon.social').trim().replace(/\/+$/, '');
+        const instCheck = validateSafeExternalHttpsUrl(instOrigin);
+        if (!instCheck.valid) {
+          throw new Error(instCheck.error || 'Invalid Mastodon instance URL.');
+        }
+        const safeOrigin = new URL(instCheck.normalized!).origin;
+        const envCreds = getMastodonCredentials(env);
+        const clientKey = sanitizeCredential(meta.dynamicClientKey) || envCreds.clientKey;
+        const clientSecret = sanitizeCredential(meta.dynamicClientSecret) || envCreds.clientSecret;
+        if (!clientKey || !clientSecret) {
+          throw new Error('MASTODON_CLIENT_KEY and MASTODON_CLIENT_SECRET are not configured on the Cloudflare Worker.');
+        }
+        const form = new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          client_id: clientKey,
+          client_secret: clientSecret,
+          redirect_uri: redirectUri,
+          scope: 'read write',
+        });
+        const tokenRes = await fetch(`${safeOrigin}/oauth/token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: form.toString(),
+        });
+        const tokenJson: any = await tokenRes.json().catch(() => ({}));
+        if (!tokenRes.ok || !tokenJson?.access_token) {
+          throw new Error(tokenJson?.error_description || tokenJson?.error || 'Mastodon OAuth token exchange failed.');
+        }
+        accessToken = tokenJson.access_token;
+        (stateRow as any)._mastodonInstanceUrl = safeOrigin;
       } else {
         throw new Error(`OAuth callback is not supported for ${provider}.`);
       }
 
-      const verified = await verifyAndExtractSocialProfile(provider, { accessToken });
+      const mastodonInstanceUrl =
+        provider === 'mastodon' ? String((stateRow as any)._mastodonInstanceUrl || 'https://mastodon.social') : undefined;
+      const verified = await verifyAndExtractSocialProfile(provider, {
+        accessToken,
+        instanceUrl: mastodonInstanceUrl,
+      });
       const nowIso = new Date().toISOString();
       const rowId = `int_${stateRow.user_email}_${provider}`;
       const connCfg: Record<string, any> = {
         authMethod: 'oauth',
         ...(provider === 'tumblr' && verified.accountId ? { blogName: verified.accountId } : {}),
+        ...(provider === 'mastodon' && mastodonInstanceUrl ? { instanceUrl: verified.instanceUrl || mastodonInstanceUrl } : {}),
       };
       await db
         .prepare(
@@ -4486,11 +4537,7 @@ export async function handleIntegrationsRoutes(params: {
   // 7. GET /api/integrations/social/oauth/url
   if (url.pathname === '/api/integrations/social/oauth/url' && request.method === 'GET') {
     const platform = String(url.searchParams.get('platform') || '').trim() as SocialPlatformId;
-    if (
-      !VALID_SOCIAL_PLATFORMS.has(platform) ||
-      platform === 'telegram' ||
-      platform === 'mastodon'
-    ) {
+    if (!VALID_SOCIAL_PLATFORMS.has(platform) || platform === 'telegram') {
       return jsonResponse({ ok: false, error: 'OAuth popup is not used for this platform. Use the direct form below.' }, 400, corsHeaders);
     }
 
@@ -4503,9 +4550,11 @@ export async function handleIntegrationsRoutes(params: {
     const launchToken = generateSecureToken(24);
     const launchHash = await sha256Hex(launchToken);
     const launchBase =
-      normalizeIntegrationsOrigin(env.APP_URL) ||
-      normalizeIntegrationsOrigin(url.origin) ||
-      DEFAULT_WORKER_ORIGIN;
+      platform === 'bluesky'
+        ? getAtprotoClientOrigin(env.APP_URL)
+        : normalizeIntegrationsOrigin(env.APP_URL) ||
+          normalizeIntegrationsOrigin(url.origin) ||
+          DEFAULT_WORKER_ORIGIN;
     const launchUrl = `${launchBase}/api/integrations/oauth/launch?state=${encodeURIComponent(state)}&t=${encodeURIComponent(launchToken)}`;
 
     if (platform === 'bluesky') {
@@ -4551,6 +4600,7 @@ export async function handleIntegrationsRoutes(params: {
     const redirectUri = getProviderRedirectUri(platform, env, url);
 
     let authUrl = '';
+    let oauthMetaJson: string | null = null;
     if (platform === 'facebook' || platform === 'instagram' || platform === 'whatsapp') {
       const { appId, instagramConfigId } = getMetaCredentials(env);
       if (!appId) {
@@ -4681,13 +4731,77 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('state', state);
       u.searchParams.set('redirect_uri', redirectUri);
       authUrl = u.toString();
+    } else if (platform === 'mastodon') {
+      const rawInst = String(url.searchParams.get('identifier') || url.searchParams.get('instanceUrl') || 'https://mastodon.social').trim();
+      const normalizedInst = rawInst.startsWith('http://') || rawInst.startsWith('https://') ? rawInst : `https://${rawInst}`;
+      const instCheck = validateSafeExternalHttpsUrl(normalizedInst);
+      if (!instCheck.valid) {
+        return jsonResponse(
+          { ok: false, error: instCheck.error || 'Enter a valid https:// Mastodon server URL (e.g. https://mastodon.social).' },
+          400,
+          corsHeaders
+        );
+      }
+      const instOrigin = new URL(instCheck.normalized!).origin;
+      const instHost = new URL(instOrigin).hostname.toLowerCase();
+      let { clientKey, clientSecret } = getMastodonCredentials(env);
+      let dynamicClientKey = '';
+      let dynamicClientSecret = '';
+
+      // Use Cloudflare env credentials on mastodon.social (or when present); register dynamically for other servers
+      if (!clientKey || !clientSecret || (instHost !== 'mastodon.social' && instHost !== 'www.mastodon.social')) {
+        try {
+          const appRes = await fetch(`${instOrigin}/api/v1/apps`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              client_name: 'Briivu',
+              redirect_uris: redirectUri,
+              scopes: 'read write',
+              website: 'https://briivu.com',
+            }),
+          });
+          const appData: any = await appRes.json().catch(() => ({}));
+          if (appRes.ok && appData?.client_id && appData?.client_secret) {
+            dynamicClientKey = String(appData.client_id);
+            dynamicClientSecret = String(appData.client_secret);
+            clientKey = dynamicClientKey;
+            clientSecret = dynamicClientSecret;
+          }
+        } catch {
+          // Fall back to configured env credentials if dynamic app registration is unavailable
+        }
+      }
+
+      if (!clientKey || !clientSecret) {
+        return jsonResponse(
+          { ok: false, error: 'MASTODON_CLIENT_KEY and MASTODON_CLIENT_SECRET are not configured on the Cloudflare Worker.' },
+          400,
+          corsHeaders
+        );
+      }
+
+      const u = new URL(`${instOrigin}/oauth/authorize`);
+      u.searchParams.set('client_id', clientKey);
+      u.searchParams.set('response_type', 'code');
+      u.searchParams.set('redirect_uri', redirectUri);
+      u.searchParams.set('scope', 'read write');
+      u.searchParams.set('state', state);
+      authUrl = u.toString();
+
+      oauthMetaJson = JSON.stringify({
+        instanceUrl: instOrigin,
+        ...(dynamicClientKey && dynamicClientSecret
+          ? { dynamicClientKey, dynamicClientSecret }
+          : {}),
+      });
     }
 
     const nowMs = Date.now();
     await db
       .prepare(
-        `INSERT INTO oauth_pending_states (state, nonce_hash, user_email, provider, redirect_uri, opener_origin, launch_hash, provider_auth_url, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO oauth_pending_states (state, nonce_hash, user_email, provider, redirect_uri, opener_origin, launch_hash, provider_auth_url, oauth_meta_json, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         state,
@@ -4698,6 +4812,7 @@ export async function handleIntegrationsRoutes(params: {
         openerOrigin || null,
         launchHash,
         authUrl,
+        oauthMetaJson || null,
         nowMs,
         nowMs + 10 * 60 * 1000
       )

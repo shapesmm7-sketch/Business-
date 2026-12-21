@@ -27,16 +27,16 @@ export const VALID_GOOGLE_SERVICES = new Set<GoogleIntegrationId>([
 ]);
 
 export const GOOGLE_SERVICE_LABELS: Record<GoogleIntegrationId, string> = {
-  'google-hotels': 'Google Hotels API',
-  'google-maps': 'Google Maps Platform API',
-  'google-classroom': 'Google Classroom API',
-  'google-merchant': 'Google Merchant Center API',
-  'google-analytics': 'Google Analytics (GA4)',
-  'google-business-profile': 'Google Business Profile API',
-  'google-sheets': 'Google Sheets API',
-  'gmail-api': 'Gmail API',
-  'google-ads': 'Google Ads API',
-  'google-adsense': 'Google AdSense API',
+  'google-hotels': 'Google Hotels',
+  'google-maps': 'Google Maps',
+  'google-classroom': 'Google Classroom',
+  'google-merchant': 'Google Merchant Center',
+  'google-analytics': 'Google Analytics',
+  'google-business-profile': 'Google Business Profile',
+  'google-sheets': 'Google Sheets',
+  'gmail-api': 'Gmail',
+  'google-ads': 'Google Ads',
+  'google-adsense': 'Google AdSense',
 };
 
 const GOOGLE_SERVICE_SCOPES: Record<GoogleIntegrationId, string[]> = {
@@ -938,20 +938,45 @@ export async function handleGoogleIntegrationsRoutes(params: {
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
       }
 
-      // --- GOOGLE MERCHANT CENTER ---
+      // --- GOOGLE MERCHANT CENTER (Merchant API v1) ---
       if (serviceId === 'google-merchant') {
-        const res = await fetch('https://shoppingcontent.googleapis.com/content/v2.1/accounts/authinfo', {
+        let res = await fetch('https://merchantapi.googleapis.com/accounts/v1/accounts', {
           headers: authHeaders,
         });
+        if (res.status === 404) {
+          res = await fetch('https://merchantapi.googleapis.com/accounts/v1beta/accounts', {
+            headers: authHeaders,
+          });
+        }
         const data: any = await res.json().catch(() => ({}));
         if (!res.ok) {
-          return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Merchant Center lookup failed (HTTP ${res.status}).`) }, 400, corsHeaders);
+          return sanitizeJsonResponse(
+            { ok: false, error: parseApiError(data, `Merchant API lookup failed (HTTP ${res.status}).`) },
+            400,
+            corsHeaders
+          );
         }
-        const accountIdentifiers = (data?.accountIdentifiers || []).map((id: any) => ({
-          merchantId: String(id.merchantId || id.aggregatorId || ''),
+        const rawAccounts: any[] = Array.isArray(data?.accounts) ? data.accounts : [];
+        const accounts = rawAccounts.map((acc: any) => {
+          const name = String(acc.name || '');
+          const extractedId = String(acc.accountId || name.replace(/^accounts\//, '') || '');
+          return {
+            name,
+            accountId: extractedId,
+            accountName: String(acc.accountName || ''),
+            timeZone: acc.timeZone?.id || undefined,
+            languageCode: acc.languageCode || undefined,
+          };
+        });
+        const accountIdentifiers = accounts.map((a) => ({
+          merchantId: a.accountId,
+          accountName: a.accountName || undefined,
         }));
-        const summary = { accountIdentifiers };
-        await persistSummary(summary, accountIdentifiers[0]?.merchantId ? { merchantId: accountIdentifiers[0].merchantId } : undefined);
+        const summary = { accounts, accountIdentifiers };
+        await persistSummary(
+          summary,
+          accountIdentifiers[0]?.merchantId ? { merchantId: accountIdentifiers[0].merchantId } : undefined
+        );
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
       }
 
@@ -1005,7 +1030,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
         if (action === 'send_test') {
           const to = String(payload.to || row?.account_handle || userEmail).trim();
           const subject = String(payload.subject || 'Briivu Gmail Integration Test').trim();
-          const textBody = String(payload.body || 'Your Gmail API integration in Briivu is connected and sending messages successfully.').trim();
+          const textBody = String(payload.body || 'Your Gmail account in Briivu is connected and sending messages successfully.').trim();
           if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
             return sanitizeJsonResponse({ ok: false, error: 'Enter a valid recipient email address.' }, 400, corsHeaders);
           }

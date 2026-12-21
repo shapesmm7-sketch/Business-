@@ -160,8 +160,8 @@ const SOCIAL_PLATFORMS: SocialPlatformMeta[] = [
     id: 'mastodon',
     name: 'Mastodon',
     subtitle: 'Publish posts to any Mastodon server (e.g. mastodon.social)',
-    supportsOAuth: false,
-    tokenHelp: 'Enter your Mastodon server URL and an Access Token from Preferences → Development → New Application.',
+    supportsOAuth: true,
+    tokenHelp: 'Enter your Mastodon server URL (e.g. https://mastodon.social) and authorize Briivu with OAuth. No manual access token is required.',
     accentBg: 'bg-violet-600 text-white',
   },
 ];
@@ -198,9 +198,19 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     StorageService.getSocialConnections()
   );
   const [socialPosts, setSocialPosts] = useState<SocialScheduledPost[]>(() => StorageService.getSocialPosts());
-  const [googleConnections, setGoogleConnections] = useState<GoogleIntegrationConnection[]>([]);
+  const [googleConnections, setGoogleConnections] = useState<GoogleIntegrationConnection[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('brivu_google_connections_cache_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [configuredProviders, setConfiguredProviders] = useState<SocialConfiguredProviders>({});
   const [connectModalPlatform, setConnectModalPlatform] = useState<SocialPlatformMeta | null>(null);
+  const [connectModalError, setConnectModalError] = useState<string>('');
   const [manageConnectedPlatform, setManageConnectedPlatform] = useState<SocialPlatformMeta | null>(null);
   const [guidelinesModalPlatform, setGuidelinesModalPlatform] = useState<SocialPlatformMeta | null>(null);
   const [tokenForm, setTokenForm] = useState({
@@ -264,8 +274,30 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   useEffect(() => {
     void refreshIntegrationsFromServer();
     const onChange = () => reloadLocalIntegrations();
+    const onGoogleChange = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (Array.isArray(detail?.googleConnections)) {
+        setGoogleConnections(detail.googleConnections);
+      }
+      if (detail?.configuredProviders) {
+        setConfiguredProviders(detail.configuredProviders);
+      }
+    };
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshIntegrationsFromServer();
+      }
+    };
     window.addEventListener('brivu_integrations_changed', onChange);
-    return () => window.removeEventListener('brivu_integrations_changed', onChange);
+    window.addEventListener('brivu_google_connections_changed', onGoogleChange);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('brivu_integrations_changed', onChange);
+      window.removeEventListener('brivu_google_connections_changed', onGoogleChange);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
   }, []);
 
   const vatLedger = useMemo(
@@ -354,15 +386,24 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       const prefillHandle = existing?.handle ? existing.handle.replace(/^@/, '') : '';
       setBlueskyIdentifier(prefillHandle);
     }
+    setConnectModalError('');
     setConnectModalPlatform(meta);
   };
 
   const handleStartOAuth = async (meta: SocialPlatformMeta) => {
-    const idArg = meta.id === 'bluesky' ? blueskyIdentifier.trim() : undefined;
-    if (meta.id === 'bluesky' && !idArg) {
-      showBanner('error', 'Enter your Bluesky / AT Protocol handle (e.g. alice.bsky.social), DID, or PDS URL.');
-      return;
+    let idArg: string | undefined;
+    if (meta.id === 'bluesky') {
+      idArg = blueskyIdentifier.trim();
+      if (!idArg) {
+        const msg = 'Enter your Bluesky / AT Protocol handle (e.g. alice.bsky.social), DID, or PDS URL.';
+        setConnectModalError(msg);
+        showBanner('error', msg);
+        return;
+      }
+    } else if (meta.id === 'mastodon') {
+      idArg = tokenForm.instanceUrl.trim() || 'https://mastodon.social';
     }
+    setConnectModalError('');
     cancelPendingOAuth();
     const controller = new AbortController();
     oauthAbortRef.current = controller;
@@ -373,6 +414,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       setConnectingPlatform(null);
     }
     if (res.ok) {
+      setConnectModalError('');
       setConnectModalPlatform(null);
       reloadLocalIntegrations();
       showBanner('success', `${meta.name} connected to Briivu.`);
@@ -380,7 +422,9 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         void handleLoadBlueskyPosts();
       }
     } else if (!res.cancelled) {
-      showBanner('error', res.error || `Could not complete ${meta.name} OAuth.`);
+      const msg = res.error || `Could not complete ${meta.name} OAuth.`;
+      setConnectModalError(msg);
+      showBanner('error', msg);
     }
   };
 
@@ -1848,7 +1892,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               'Wait until you are redirected back to Briivu and the button turns green (Connected).',
             ],
             troubleshooting: [
-              'Opens the Threads app instead of Chrome? On Android go to Settings → Apps → Threads → Set as default (Open by default) and turn OFF "Open supported links".',
+              'Opens the Threads app instead of Chrome? On Android go to Phone Settings → Apps → Threads → Set as default (Open by default) and turn OFF "Open supported links".',
               'Need to switch accounts? Open threads.net (and instagram.com if needed) in Chrome, log out, then sign in with the account you want.',
               'If asked to accept an invite, open Threads Settings → Account → Website permissions → Invites.',
             ],
@@ -1871,7 +1915,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               'Wait for Briivu to redirect back and show the green Connected status.',
             ],
             troubleshooting: [
-              'If the Facebook app opens instead of Chrome on Android, go to Settings → Apps → Facebook → Open by default and turn OFF "Open supported links".',
+              'If the Facebook app opens instead of Chrome on Android, go to Phone Settings → Apps → Facebook → Open by default and turn OFF "Open supported links".',
               'Only personal profiles appear? Make sure your account has Full Control / Admin access on the Facebook Page.',
             ],
           },
@@ -1883,7 +1927,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
             ],
             troubleshooting: [
               'Wrong account opens? Open tiktok.com in Chrome, log out, and sign into the TikTok account you want to connect first.',
-              'If the TikTok app intercepts sign-in on Android, disable "Open supported links" in Settings → Apps → TikTok → Open by default.',
+              'If the TikTok app intercepts sign-in on Android, disable "Open supported links" in Phone Settings → Apps → TikTok → Open by default.',
             ],
           },
           youtube: {
@@ -1927,7 +1971,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               'Wait until you return to Briivu and the status updates to Connected.',
             ],
             troubleshooting: [
-              'If login opens the LinkedIn app instead of Chrome, turn OFF "Open supported links" in Settings → Apps → LinkedIn → Open by default.',
+              'If login opens the LinkedIn app instead of Chrome, turn OFF "Open supported links" in Phone Settings → Apps → LinkedIn → Open by default.',
               'Make sure you approve all requested permissions during sign-in.',
             ],
           },
@@ -1938,7 +1982,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               'Wait to be redirected back to Briivu until Connected appears.',
             ],
             troubleshooting: [
-              'If your browser opens the Pinterest app, disable "Open supported links" for Pinterest in phone app settings.',
+              'If your browser opens the Pinterest app, disable "Open supported links" in Phone Settings → Apps → Pinterest → Open by default.',
               'Switch to a Pinterest Business account if your boards do not appear.',
             ],
           },
@@ -1954,24 +1998,25 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           },
           bluesky: {
             steps: [
-              'In Bluesky, open Settings → Privacy and security → App passwords and create a new App Password.',
-              'Tap Connect Bluesky in Briivu and either sign in directly or enter your handle (e.g. name.bsky.social) and App Password.',
-              'Wait for verification to complete until Connected appears.',
+              'Tap Connect Bluesky in Briivu and enter your Bluesky handle (for example, yourname.bsky.social).',
+              'Tap Continue with Bluesky to open the official Bluesky authorization page.',
+              'Sign in and approve access — Briivu redirects back and shows Connected automatically.',
             ],
             troubleshooting: [
-              'Do NOT use your main Bluesky login password when using direct connect — always generate an App Password.',
               'Enter your full handle including .bsky.social (or your custom domain).',
+              'If the Bluesky app intercepts sign-in on Android, go to Phone Settings → Apps → Bluesky → Open by default and turn OFF "Open supported links".',
+              'Allow popups in your browser if the sign-in window does not open automatically.',
             ],
           },
           mastodon: {
             steps: [
-              'Enter your Mastodon server URL (for example, https://mastodon.social).',
-              'In your Mastodon account, open Preferences → Development → New application to generate an access token with read & write scopes.',
-              'Paste your instance URL and access token in Briivu and tap Verify & Connect.',
+              'Tap Connect Mastodon and enter your Mastodon server URL (for example, https://mastodon.social).',
+              'Tap Sign in with Mastodon and log in on your server.',
+              'Approve Briivu access and return automatically until Connected appears.',
             ],
             troubleshooting: [
-              'Include https:// before your instance domain (e.g. https://mastodon.social).',
-              'Make sure both read and write:statuses scopes are checked when creating the token.',
+              'Include https:// before your server domain (e.g. https://mastodon.social).',
+              'If the Mastodon app opens instead of Chrome on Android, go to Phone Settings → Apps → Mastodon → Open by default and turn OFF "Open supported links".',
             ],
           },
         };
@@ -2181,6 +2226,12 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               </div>
             )}
 
+            {connectModalError && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                {connectModalError}
+              </div>
+            )}
+
             {connectModalPlatform.id === 'bluesky' ? (
               <div className="space-y-3">
                 <p className="text-xs text-slate-600 dark:text-slate-400">
@@ -2194,7 +2245,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                   <input
                     type="text"
                     value={blueskyIdentifier}
-                    onChange={(e) => setBlueskyIdentifier(e.target.value)}
+                    onChange={(e) => {
+                      setBlueskyIdentifier(e.target.value);
+                      if (connectModalError) setConnectModalError('');
+                    }}
                     placeholder="alice.bsky.social, you.domain.com, did:plc:..., or https://pds.example.com"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
                   />
@@ -2204,7 +2258,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                   type="button"
                   disabled={isThisConnecting || !blueskyIdentifier.trim()}
                   onClick={() => handleStartOAuth(connectModalPlatform)}
-                  className="w-full py-2.5 px-4 rounded-lg bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
+                  className="w-full py-2.5 px-4 rounded-lg bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   {isThisConnecting ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -2227,11 +2281,73 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1 text-[10.5px] text-slate-600 dark:text-slate-400">
                   <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span>Official AT Protocol OAuth 2.1</span>
+                    <span>Official AT Protocol OAuth 2.0</span>
                   </div>
                   <p className="pt-0.5 text-slate-500 dark:text-slate-400">
                     No API keys or app passwords are requested or stored. Disconnecting revokes your tokens automatically.
                   </p>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={closeSocialConnectModal}
+                    className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            ) : connectModalPlatform.id === 'mastodon' ? (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {connectModalPlatform.tokenHelp}
+                </p>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Mastodon Server URL *
+                  </label>
+                  <input
+                    type="url"
+                    value={tokenForm.instanceUrl}
+                    onChange={(e) => {
+                      setTokenForm((p) => ({ ...p, instanceUrl: e.target.value }));
+                      if (connectModalError) setConnectModalError('');
+                    }}
+                    placeholder="https://mastodon.social"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isThisConnecting}
+                  onClick={() => handleStartOAuth(connectModalPlatform)}
+                  className="w-full py-2.5 px-4 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {isThisConnecting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <SocialPlatformIcon platform="mastodon" size="xs" />
+                  )}
+                  <span>
+                    {isThisConnecting ? 'Waiting for Mastodon...' : 'Sign in with Mastodon'}
+                  </span>
+                </button>
+
+                {isThisConnecting && (
+                  <button
+                    type="button"
+                    onClick={cancelPendingOAuth}
+                    className="w-full py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+                  >
+                    Cancel Waiting
+                  </button>
+                )}
+
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[10.5px] text-slate-500 dark:text-slate-400">
+                  Authorized securely via Mastodon OAuth 2.0. No manual access token is required.
                 </div>
 
                 <div className="flex justify-end pt-1">
@@ -2252,7 +2368,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                       type="button"
                       disabled={isThisConnecting}
                       onClick={() => handleStartOAuth(connectModalPlatform)}
-                      className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
+                      className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
                     >
                       {isThisConnecting ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -2284,22 +2400,6 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                   <p className="text-xs text-slate-600 dark:text-slate-400">
                     {connectModalPlatform.tokenHelp}
                   </p>
-
-                  {connectModalPlatform.id === 'mastodon' && (
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        Mastodon Instance URL *
-                      </label>
-                      <input
-                        type="url"
-                        required
-                        value={tokenForm.instanceUrl}
-                        onChange={(e) => setTokenForm((p) => ({ ...p, instanceUrl: e.target.value }))}
-                        placeholder="https://mastodon.social"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-                  )}
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">

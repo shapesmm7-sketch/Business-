@@ -26,15 +26,31 @@ import {
   AlertTriangle,
   Percent,
   Tag,
+  Utensils,
+  BedDouble,
+  ClipboardList,
+  LogIn,
+  LogOut,
+  Eye,
+  Sparkles,
 } from 'lucide-react';
 import {
   AppSettings,
+  BusinessOrder,
   BusinessProfile,
+  BusinessRoom,
   BusinessWorker,
   Customer,
+  FacilityAdditionalFee,
+  FacilityPricingMethod,
+  HospitalityVenueType,
+  HotelFacility,
   InventoryProduct,
   InventoryProductVariant,
   InventorySale,
+  MenuCategory,
+  MenuItem,
+  MenuItemVariant,
   PaymentMethod,
   PaymentSplitEntry,
   PosDraftItem,
@@ -48,10 +64,19 @@ import {
   ThermalPrinterDevice,
 } from '../types';
 import { StorageService } from '../services/storage';
+import { formatPricingMethodLabel, formatPricingUnitShort } from '../services/facilityService';
+import { OrderActor, OrderService } from '../services/orderService';
 import { BluetoothPrinterService } from '../services/bluetoothPrinterService';
 import { PdfGenerator } from '../services/pdfGenerator';
 import { AdMobService } from '../services/admobService';
 import { formatCurrency } from '../utils/currencies';
+import { resolveHospitalityVenueType } from '../utils/guestHelpers';
+import {
+  formatOrderLocationSummary,
+  getNextActionLabel,
+  getNextRecommendedStatus,
+  getOrderTypeDisplayLabel,
+} from '../utils/orderHelpers';
 import {
   allocateStockFEFO,
   calculateBatchExpiryStatus,
@@ -77,6 +102,8 @@ import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ReceiptLayoutRenderer } from './ReceiptLayoutRenderer';
 import { ThermalPrinterSetupModal } from './BluetoothPrinterSettings';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
+import { CreateOrderModal } from './CreateOrderModal';
+import { OrderDetailModal, ORDER_STATUS_BADGE_MAP } from './OrderDetailModal';
 import { getLocalTodayIsoDate } from '../utils/staffPayroll';
 
 const POS_PAYMENT_METHODS: PaymentMethod[] = [
@@ -93,6 +120,8 @@ const POS_PAYMENT_METHODS: PaymentMethod[] = [
 interface PosCartItem {
   cartId: string;
   productId?: string;
+  menuItemId?: string;
+  facilityId?: string;
   variantId?: string;
   variantName?: string;
   itemId?: string;
@@ -107,6 +136,10 @@ interface PosCartItem {
   size?: string;
   color?: string;
   categoryId?: string;
+  categoryName?: string;
+  departmentId?: string;
+  departmentName?: string;
+  recipeIngredients?: MenuItem['recipeIngredients'];
   preferredBatchId?: string;
   overrideReason?: string;
 }
@@ -157,6 +190,32 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
   const [showOutOfStock, setShowOutOfStock] = useState(false);
   const [mobilePanel, setMobilePanel] = useState<'catalog' | 'cart'>('catalog');
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+
+  // Hospitality / Menu / Services / Rooms / Orders POS state
+  const venueType: HospitalityVenueType = useMemo(() => resolveHospitalityVenueType(business), [business]);
+  const [posTab, setPosTab] = useState<'stock' | 'menu' | 'services' | 'rooms' | 'orders'>('stock');
+  const [menuItems, setMenuItems] = useState<MenuItem[]>(() => StorageService.getMenuItems());
+  const [menuCategories, setMenuCategories] = useState<MenuCategory[]>(() =>
+    StorageService.getMenuCategories().filter((c) => c.isActive !== false)
+  );
+  const [hotelFacilities, setHotelFacilities] = useState<HotelFacility[]>(() =>
+    StorageService.getHotelFacilities()
+  );
+  const [businessRooms, setBusinessRooms] = useState<BusinessRoom[]>(() => StorageService.getBusinessRooms());
+  const [orders, setOrders] = useState<BusinessOrder[]>(() => StorageService.getOrders());
+  const [selectedMenuCategoryId, setSelectedMenuCategoryId] = useState<string>('all');
+  const [servicePricingFilter, setServicePricingFilter] = useState<'all' | FacilityPricingMethod>('all');
+  const [roomStatusFilter, setRoomStatusFilter] = useState<'all' | 'available' | 'reserved' | 'occupied'>('all');
+  const [orderFilter, setOrderFilter] = useState<'active' | 'pending' | 'preparing' | 'ready' | 'rooms' | 'all'>('active');
+  const [menuVariantPickerItem, setMenuVariantPickerItem] = useState<MenuItem | null>(null);
+  const [showCreateOrderModal, setShowCreateOrderModal] = useState(false);
+  const [createOrderInitialKind, setCreateOrderInitialKind] = useState<'menu' | 'room'>('menu');
+  const [createOrderInitialRoom, setCreateOrderInitialRoom] = useState<BusinessRoom | null>(null);
+  const [selectedOrderForDetail, setSelectedOrderForDetail] = useState<BusinessOrder | null>(null);
+  const [posOrderType, setPosOrderType] = useState<'dine_in' | 'takeaway' | 'room_service'>('dine_in');
+  const [posTableNumber, setPosTableNumber] = useState('');
+  const [posRoomNumber, setPosRoomNumber] = useState('');
+  const [isSubmittingPosOrder, setIsSubmittingPosOrder] = useState(false);
 
   // Cart & Order state
   const [cartItems, setCartItems] = useState<PosCartItem[]>([]);
@@ -218,11 +277,334 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     }, 3200);
   };
 
+  const orderActor: OrderActor = useMemo(
+    () => ({
+      staffId: actorCtx.isOwner ? undefined : actorCtx.actorId,
+      staffName: actorCtx.actorName,
+    }),
+    [actorCtx.isOwner, actorCtx.actorId, actorCtx.actorName]
+  );
+
+  const syncHospitalityData = () => {
+    setMenuItems(StorageService.getMenuItems());
+    setMenuCategories(StorageService.getMenuCategories().filter((c) => c.isActive !== false));
+    setHotelFacilities(StorageService.getHotelFacilities());
+    setBusinessRooms(StorageService.getBusinessRooms());
+    setOrders(StorageService.getOrders());
+  };
+
   useEffect(() => {
     const syncDrafts = () => setDrafts(StorageService.getPosDrafts());
-    window.addEventListener('brivu_inventory_changed', syncDrafts);
-    return () => window.removeEventListener('brivu_inventory_changed', syncDrafts);
+    const syncAll = () => {
+      syncDrafts();
+      syncHospitalityData();
+    };
+    window.addEventListener('brivu_inventory_changed', syncAll);
+    window.addEventListener('brivu_orders_changed', syncHospitalityData);
+    window.addEventListener('brivu_facilities_changed', syncHospitalityData);
+    window.addEventListener('brivu_data_refreshed_menu', syncHospitalityData);
+    return () => {
+      window.removeEventListener('brivu_inventory_changed', syncAll);
+      window.removeEventListener('brivu_orders_changed', syncHospitalityData);
+      window.removeEventListener('brivu_facilities_changed', syncHospitalityData);
+      window.removeEventListener('brivu_data_refreshed_menu', syncHospitalityData);
+    };
   }, []);
+
+  const hasHotelOrMenuData = useMemo(
+    () =>
+      business.businessType === 'hotels-restaurant' ||
+      menuItems.length > 0 ||
+      hotelFacilities.length > 0 ||
+      businessRooms.length > 0 ||
+      orders.length > 0,
+    [business.businessType, menuItems.length, hotelFacilities.length, businessRooms.length, orders.length]
+  );
+
+  const activeCartHasMenuItem = useMemo(
+    () => cartItems.some((c) => Boolean(c.menuItemId)),
+    [cartItems]
+  );
+
+  const availableMenuItems = useMemo(
+    () => menuItems.filter((m) => m.isAvailable !== false),
+    [menuItems]
+  );
+
+  const availableFacilities = useMemo(
+    () => hotelFacilities.filter((f) => f.isAvailable !== false),
+    [hotelFacilities]
+  );
+
+  const filteredFacilities = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return availableFacilities.filter((f) => {
+      if (servicePricingFilter !== 'all' && f.pricingMethod !== servicePricingFilter) return false;
+      if (!q) return true;
+      const pricingLabel = formatPricingMethodLabel(f.pricingMethod).toLowerCase();
+      const feeMatch = (f.additionalFees || []).some((fee) =>
+        fee.name.toLowerCase().includes(q)
+      );
+      return (
+        f.name.toLowerCase().includes(q) ||
+        (f.description || '').toLowerCase().includes(q) ||
+        pricingLabel.includes(q) ||
+        feeMatch
+      );
+    });
+  }, [availableFacilities, servicePricingFilter, searchQuery]);
+
+  const filteredMenuItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return availableMenuItems.filter((m) => {
+      if (selectedMenuCategoryId !== 'all' && m.categoryId !== selectedMenuCategoryId) return false;
+      if (!q) return true;
+      const vMatch = (m.variants || []).some((v) => v.name.toLowerCase().includes(q));
+      return (
+        m.name.toLowerCase().includes(q) ||
+        (m.categoryName || '').toLowerCase().includes(q) ||
+        (m.description || '').toLowerCase().includes(q) ||
+        vMatch
+      );
+    });
+  }, [availableMenuItems, selectedMenuCategoryId, searchQuery]);
+
+  const roomStatusEntries = useMemo(() => {
+    const activeStatuses = new Set(['New', 'Pending', 'Assigned', 'Accepted', 'Reserved', 'Checked In']);
+    return businessRooms.map((room) => {
+      const roomOrders = orders.filter((o) => {
+        const isRoomOrd = o.orderKind === 'room' || o.orderType === 'room_booking';
+        if (!isRoomOrd || !activeStatuses.has(o.status)) return false;
+        const matchId = o.roomBooking?.roomId && o.roomBooking.roomId === room.id;
+        const matchNum =
+          String(o.roomBooking?.roomNumber || o.roomNumber || '').trim().toLowerCase() ===
+          room.roomNumber.trim().toLowerCase();
+        return Boolean(matchId || matchNum);
+      });
+      const checkedInOrder = roomOrders.find((o) => o.status === 'Checked In') || null;
+      const reservedOrder = !checkedInOrder ? roomOrders[0] || null : null;
+      const status: 'occupied' | 'reserved' | 'available' = checkedInOrder
+        ? 'occupied'
+        : reservedOrder
+        ? 'reserved'
+        : 'available';
+      return {
+        room,
+        status,
+        activeOrder: checkedInOrder || reservedOrder,
+      };
+    });
+  }, [businessRooms, orders]);
+
+  const filteredRooms = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return roomStatusEntries.filter(({ room, status, activeOrder }) => {
+      if (roomStatusFilter !== 'all' && status !== roomStatusFilter) return false;
+      if (!q) return true;
+      return (
+        room.roomNumber.toLowerCase().includes(q) ||
+        room.name.toLowerCase().includes(q) ||
+        room.roomType.toLowerCase().includes(q) ||
+        (activeOrder?.customerName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [roomStatusEntries, roomStatusFilter, searchQuery]);
+
+  const activeOrdersList = useMemo(() => {
+    const closedStatuses = new Set(['Completed', 'Cancelled', 'Refunded', 'Checked Out', 'No Show']);
+    return orders.filter((o) => !closedStatuses.has(o.status));
+  }, [orders]);
+
+  const filteredOrders = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const closedStatuses = new Set(['Completed', 'Cancelled', 'Refunded', 'Checked Out', 'No Show']);
+    return [...orders]
+      .filter((o) => {
+        if (orderFilter === 'active' && closedStatuses.has(o.status)) return false;
+        if (orderFilter === 'pending' && !['New', 'Pending', 'Assigned', 'Accepted'].includes(o.status)) return false;
+        if (orderFilter === 'preparing' && o.status !== 'Preparing') return false;
+        if (orderFilter === 'ready' && !['Ready', 'Served'].includes(o.status)) return false;
+        if (orderFilter === 'rooms' && o.orderKind !== 'room' && o.orderType !== 'room_booking') return false;
+        if (!q) return true;
+        const itemMatch = (o.items || []).some((it) => it.itemName.toLowerCase().includes(q));
+        return (
+          (o.orderNumber || '').toLowerCase().includes(q) ||
+          (o.customerName || '').toLowerCase().includes(q) ||
+          (o.tableNumber || '').toLowerCase().includes(q) ||
+          (o.roomNumber || o.roomBooking?.roomNumber || '').toLowerCase().includes(q) ||
+          itemMatch
+        );
+      })
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }, [orders, orderFilter, searchQuery]);
+
+  const addMenuItemToCart = (item: MenuItem, variant?: MenuItemVariant, qtyToAdd: number = 1) => {
+    const unitPrice = roundCurrency(variant ? variant.price : item.price);
+    const variantId = variant?.id;
+    const variantName = variant?.name;
+    setCartItems((prev) => {
+      const existingIdx = prev.findIndex(
+        (c) => c.menuItemId === item.id && (c.variantId || '') === (variantId || '')
+      );
+      if (existingIdx >= 0) {
+        return prev.map((c, idx) =>
+          idx === existingIdx ? { ...c, quantity: roundStockQty(c.quantity + qtyToAdd) } : c
+        );
+      }
+      return [
+        ...prev,
+        {
+          cartId: `mcart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          menuItemId: item.id,
+          productId: variant?.linkedProductId || item.linkedProductId,
+          variantId,
+          variantName,
+          productName: item.name,
+          image: item.photoUrl,
+          unitId: variant?.linkedUnitId || item.linkedUnitId,
+          unitName: variant?.linkedUnitName || item.linkedUnitName || 'serving',
+          conversionToBase: variant?.conversionToBase || item.conversionToBase || 1,
+          quantity: qtyToAdd,
+          unitPrice,
+          priceTier: defaultPriceTier,
+          categoryId: item.categoryId,
+          categoryName: item.categoryName,
+          departmentId: item.departmentId,
+          departmentName: item.departmentName,
+          recipeIngredients: variant?.recipeIngredients || item.recipeIngredients,
+        },
+      ];
+    });
+    showToast(`Added ${item.name}${variant ? ` (${variant.name})` : ''} to cart`);
+  };
+
+  const addFacilityToCart = (
+    facility: HotelFacility,
+    fee?: FacilityAdditionalFee,
+    qtyToAdd: number = 1
+  ) => {
+    const unitPrice = roundCurrency(fee ? fee.price : facility.price);
+    const feeId = fee?.id;
+    const feeName = fee?.name;
+    const primaryPhoto =
+      Array.isArray(facility.photos) && facility.photos.length > 0
+        ? facility.photos[0]
+        : facility.photoUrl;
+    setCartItems((prev) => {
+      const existingIdx = prev.findIndex(
+        (c) => c.facilityId === facility.id && (c.variantId || '') === (feeId || '')
+      );
+      if (existingIdx >= 0) {
+        return prev.map((c, idx) =>
+          idx === existingIdx ? { ...c, quantity: roundStockQty(c.quantity + qtyToAdd) } : c
+        );
+      }
+      return [
+        ...prev,
+        {
+          cartId: `fcart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          facilityId: facility.id,
+          variantId: feeId,
+          variantName: feeName,
+          productName: facility.name,
+          image: primaryPhoto,
+          unitName: fee ? 'addon' : formatPricingUnitShort(facility.pricingMethod),
+          conversionToBase: 1,
+          quantity: qtyToAdd,
+          unitPrice,
+          priceTier: defaultPriceTier,
+          categoryName: 'Hotel Service',
+        },
+      ];
+    });
+    showToast(`Added ${facility.name}${fee ? ` (${fee.name})` : ''} to cart`);
+  };
+
+  const handleQuickOrderTransition = async (order: BusinessOrder) => {
+    const isRoom = order.orderKind === 'room' || order.orderType === 'room_booking';
+    const nextStatus = getNextRecommendedStatus(order.status, isRoom ? 'room' : 'menu');
+    if (!nextStatus) return;
+    const res = await OrderService.transitionOrderStatus(order.id, nextStatus, orderActor);
+    if (!res.success) {
+      showToast(res.error || `Failed to update order status to ${nextStatus}`);
+      return;
+    }
+    syncHospitalityData();
+    showToast(`${order.orderNumber || 'Order'} -> ${nextStatus}`);
+  };
+
+  const handleQuickRoomCheckInOut = async (order: BusinessOrder, nextStatus: 'Checked In' | 'Checked Out') => {
+    const res = await OrderService.transitionOrderStatus(order.id, nextStatus, orderActor);
+    if (!res.success) {
+      showToast(res.error || `Failed to update room status to ${nextStatus}`);
+      return;
+    }
+    syncHospitalityData();
+    showToast(`Room ${order.roomBooking?.roomNumber || order.roomNumber || ''} -> ${nextStatus}`);
+  };
+
+  const handlePlacePosOrder = async () => {
+    if (cartItems.length === 0 || isSubmittingPosOrder) {
+      showToast('Add items to the cart before placing an order.');
+      return;
+    }
+    if (posOrderType === 'dine_in' && !posTableNumber.trim()) {
+      showToast('Please enter a table number for Dine-in orders (or switch to Takeaway).');
+      return;
+    }
+    if (posOrderType === 'room_service' && !posRoomNumber.trim()) {
+      showToast('Please select or enter a room number for Room Service.');
+      return;
+    }
+    setIsSubmittingPosOrder(true);
+    try {
+      const res = await OrderService.createOrder({
+        venueType,
+        orderKind: 'menu',
+        orderType: posOrderType,
+        customerId: customerId || undefined,
+        customerName: customerName.trim() || undefined,
+        customerPhone: customerPhone.trim() || undefined,
+        tableNumber: posOrderType === 'dine_in' ? posTableNumber.trim() : undefined,
+        roomNumber: posOrderType === 'room_service' ? posRoomNumber.trim() : undefined,
+        paymentMethod: hasSelectedPayment ? paymentMethod : undefined,
+        discountAmount: discountAmount > 0 ? discountAmount : undefined,
+        notes: orderNotes.trim() || undefined,
+        actor: orderActor,
+        items: cartItems.map((c) => ({
+          productId: c.productId,
+          menuItemId: c.menuItemId,
+          categoryId: c.categoryId,
+          categoryName: c.categoryName,
+          departmentId: c.departmentId,
+          departmentName: c.departmentName,
+          itemName: c.productName,
+          quantity: c.quantity,
+          unitId: c.unitId,
+          unitName: c.unitName,
+          conversionToBase: c.conversionToBase,
+          unitPrice: c.unitPrice,
+          variant: c.variantName,
+          recipeIngredients: c.recipeIngredients,
+          photoUrl: c.image,
+          priceTier: c.priceTier,
+        })),
+      });
+      if (!res.success) {
+        showToast(res.error || 'Could not place order.');
+        return;
+      }
+      syncHospitalityData();
+      resetPosOrder();
+      setPosTableNumber('');
+      setPosRoomNumber('');
+      setPosTab('orders');
+      setMobilePanel('catalog');
+      showToast(`Order ${res.order?.orderNumber || ''} placed successfully!`);
+    } finally {
+      setIsSubmittingPosOrder(false);
+    }
+  };
 
   const getProductVariants = (prod: InventoryProduct): InventoryProductVariant[] =>
     Array.isArray(prod.variants) && prod.variants.length > 0 ? prod.variants : [];
@@ -230,10 +612,28 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
   const getVariantAvailableBase = (variant: InventoryProductVariant): number =>
     roundStockQty(variant.quantity || 0);
 
+  const getMainProductAvailableBase = (prod: InventoryProduct): number => {
+    const vars = getProductVariants(prod);
+    if (vars.length > 0) {
+      if (typeof prod.mainQuantity === 'number') {
+        return roundStockQty(Math.max(0, prod.mainQuantity));
+      }
+      return roundStockQty(prod.quantity || 0);
+    }
+    const hasBatches = Array.isArray(prod.batches) && prod.batches.length > 0;
+    return hasBatches
+      ? getUnexpiredAvailableStockBase(prod, warnDays, critDays)
+      : roundStockQty(prod.quantity || 0);
+  };
+
   const getProductAvailableBase = (prod: InventoryProduct): number => {
     const vars = getProductVariants(prod);
     if (vars.length > 0) {
-      return roundStockQty(vars.reduce((sum, v) => sum + getVariantAvailableBase(v), 0));
+      const varSum = roundStockQty(vars.reduce((sum, v) => sum + getVariantAvailableBase(v), 0));
+      if (typeof prod.mainQuantity === 'number') {
+        return roundStockQty(Math.max(0, prod.mainQuantity) + varSum);
+      }
+      return roundStockQty(Math.max(prod.quantity || 0, varSum));
     }
     const hasBatches = Array.isArray(prod.batches) && prod.batches.length > 0;
     return hasBatches
@@ -245,6 +645,15 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     return roundStockQty(
       cartItems.reduce((sum, item) => {
         if (item.productId !== productId || item.cartId === excludeCartId) return sum;
+        return sum + toBaseUnits(item.quantity, item.conversionToBase);
+      }, 0)
+    );
+  };
+
+  const getCartReservedBaseForMainProduct = (productId: string, excludeCartId?: string): number => {
+    return roundStockQty(
+      cartItems.reduce((sum, item) => {
+        if (item.productId !== productId || item.variantId || item.cartId === excludeCartId) return sum;
         return sum + toBaseUnits(item.quantity, item.conversionToBase);
       }, 0)
     );
@@ -379,17 +788,11 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     showToast(`Added ${prod.name} (${variant.name}) to cart`);
   };
 
-  const addProductToCart = (
+  const addMainProductToCartDirect = (
     prod: InventoryProduct,
     preferredUnit?: ProductUnitConfig,
     qtyToAdd: number = 1
   ) => {
-    const vars = getProductVariants(prod);
-    if (vars.length > 0) {
-      setVariantPickerProduct(prod);
-      return;
-    }
-
     const sellable = getSellableUnits(prod);
     const chosenUnit =
       preferredUnit ||
@@ -406,8 +809,8 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     const unitName = chosenUnit.unitName || getProductBaseUnit(prod);
     const unitPrice = getUnitSellingPrice(prod, chosenUnit);
     const neededBaseToAdd = toBaseUnits(qtyToAdd, conv);
-    const availBase = getProductAvailableBase(prod);
-    const alreadyInCartBase = getCartReservedBaseForProduct(prod.id);
+    const availBase = getMainProductAvailableBase(prod);
+    const alreadyInCartBase = getCartReservedBaseForMainProduct(prod.id);
     const allowNeg = Boolean(allowNegativeInventory || prod.allowNegativeStock);
 
     if (!allowNeg && roundStockQty(availBase - (alreadyInCartBase + neededBaseToAdd)) < -1e-6) {
@@ -447,6 +850,19 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
       ];
     });
     showToast(`Added ${prod.name} (${unitName}) to cart`);
+  };
+
+  const addProductToCart = (
+    prod: InventoryProduct,
+    preferredUnit?: ProductUnitConfig,
+    qtyToAdd: number = 1
+  ) => {
+    const vars = getProductVariants(prod);
+    if (vars.length > 0) {
+      setVariantPickerProduct(prod);
+      return;
+    }
+    addMainProductToCartDirect(prod, preferredUnit, qtyToAdd);
   };
 
   const handleScanCode = (rawCode: string) => {
@@ -542,8 +958,11 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
           }
         }
       } else {
-        const availBase = getProductAvailableBase(prod);
-        const otherReservedBase = getCartReservedBaseForProduct(prod.id, cartId);
+        const hasVars = getProductVariants(prod).length > 0;
+        const availBase = hasVars ? getMainProductAvailableBase(prod) : getProductAvailableBase(prod);
+        const otherReservedBase = hasVars
+          ? getCartReservedBaseForMainProduct(prod.id, cartId)
+          : getCartReservedBaseForProduct(prod.id, cartId);
         const neededBase = toBaseUnits(validQty, target.conversionToBase);
         const allowNeg = Boolean(allowNegativeInventory || prod.allowNegativeStock);
         if (!allowNeg && roundStockQty(availBase - (otherReservedBase + neededBase)) < -1e-6) {
@@ -1118,19 +1537,6 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
             </span>
           </button>
 
-          <button
-            id="btn-pos-open-drafts"
-            type="button"
-            onClick={() => {
-              setDrafts(StorageService.getPosDrafts());
-              setShowDraftsModal(true);
-            }}
-            className="h-9 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Clock className="w-3.5 h-3.5" />
-            <span>Drafts ({drafts.length})</span>
-          </button>
-
           {/* Mobile view switch between Catalog and Cart */}
           <div className="flex lg:hidden items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700">
             <button
@@ -1162,14 +1568,94 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
 
       {/* MAIN WORKSPACE: CATALOG LEFT + CART RIGHT */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_420px] xl:grid-cols-[1fr_460px] overflow-hidden">
-        {/* LEFT COLUMN: SEARCH, SCAN BARCODE & IN-STOCK PRODUCT GRID */}
+        {/* LEFT COLUMN: SEARCH, SCAN BARCODE & STOCK / MENU / ROOMS / ORDERS */}
         <section
           className={`flex-col min-h-0 bg-slate-50 dark:bg-slate-950 ${
             mobilePanel === 'catalog' ? 'flex' : 'hidden lg:flex'
           }`}
         >
-          {/* Search + Scan Barcode Bar */}
+          {/* Search + Mode Tabs + Filters */}
           <div className="shrink-0 p-3 sm:p-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
+            {hasHotelOrMenuData && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPosTab('stock');
+                    setSearchQuery('');
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition border ${
+                    posTab === 'stock'
+                      ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Package className="w-3.5 h-3.5" />
+                  <span>Stock ({inStockCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPosTab('menu');
+                    setSearchQuery('');
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition border ${
+                    posTab === 'menu'
+                      ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Utensils className="w-3.5 h-3.5" />
+                  <span>Menu ({availableMenuItems.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPosTab('services');
+                    setSearchQuery('');
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition border ${
+                    posTab === 'services'
+                      ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Services ({availableFacilities.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPosTab('rooms');
+                    setSearchQuery('');
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition border ${
+                    posTab === 'rooms'
+                      ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <BedDouble className="w-3.5 h-3.5" />
+                  <span>Rooms ({businessRooms.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPosTab('orders');
+                    setSearchQuery('');
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition border ${
+                    posTab === 'orders'
+                      ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <ClipboardList className="w-3.5 h-3.5" />
+                  <span>Orders ({activeOrdersList.length})</span>
+                </button>
+              </div>
+            )}
+
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1180,8 +1666,18 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={handleSearchKeyDown}
-                  placeholder="Search product name, #ID, or scan barcode..."
+                  onKeyDown={posTab === 'stock' ? handleSearchKeyDown : undefined}
+                  placeholder={
+                    posTab === 'menu'
+                      ? 'Search menu item, drink, or category...'
+                      : posTab === 'services'
+                      ? 'Search pool, spa, sauna, gym, or service...'
+                      : posTab === 'rooms'
+                      ? 'Search room number, name, or guest...'
+                      : posTab === 'orders'
+                      ? 'Search order #, table, room, or guest...'
+                      : 'Search product name, #ID, or scan barcode...'
+                  }
                   className="w-full pl-10 pr-8 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0E6A33]"
                 />
                 {searchQuery && (
@@ -1195,61 +1691,779 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                   </button>
                 )}
               </div>
-              <button
-                id="btn-pos-scan-barcode"
-                type="button"
-                onClick={() => setIsBarcodeScannerOpen(true)}
-                className="h-10 px-3.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold flex items-center gap-1.5 shrink-0 whitespace-nowrap shadow-xs active:scale-95 transition cursor-pointer"
-              >
-                <Scan className="w-4 h-4" />
-                <span>Scan Barcode</span>
-              </button>
+              {posTab === 'orders' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateOrderInitialKind('menu');
+                    setCreateOrderInitialRoom(null);
+                    setShowCreateOrderModal(true);
+                  }}
+                  className="h-10 px-3.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold flex items-center gap-1.5 shrink-0 whitespace-nowrap shadow-xs active:scale-95 transition cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>New Order</span>
+                </button>
+              ) : posTab === 'rooms' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateOrderInitialKind('room');
+                    setCreateOrderInitialRoom(null);
+                    setShowCreateOrderModal(true);
+                  }}
+                  className="h-10 px-3.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold flex items-center gap-1.5 shrink-0 whitespace-nowrap shadow-xs active:scale-95 transition cursor-pointer"
+                >
+                  <BedDouble className="w-4 h-4" />
+                  <span>Book Room</span>
+                </button>
+              ) : posTab === 'services' ? null : (
+                <button
+                  id="btn-pos-scan-barcode"
+                  type="button"
+                  onClick={() => setIsBarcodeScannerOpen(true)}
+                  className="h-10 px-3.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold flex items-center gap-1.5 shrink-0 whitespace-nowrap shadow-xs active:scale-95 transition cursor-pointer"
+                >
+                  <Scan className="w-4 h-4" />
+                  <span>Scan Barcode</span>
+                </button>
+              )}
             </div>
 
-            {/* Category Filters & Out-of-stock Toggle */}
-            <div className="flex items-center justify-between gap-2">
+            {/* Tab-specific Filter Pills */}
+            {posTab === 'stock' && (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategoryId('all')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                      selectedCategoryId === 'all'
+                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    All In Stock ({inStockCount})
+                  </button>
+                  {productCategories.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setSelectedCategoryId(cat.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                        selectedCategoryId === cat.id
+                          ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {cat.name}
+                    </button>
+                  ))}
+                </div>
+                <label className="hidden sm:flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showOutOfStock}
+                    onChange={(e) => setShowOutOfStock(e.target.checked)}
+                    className="rounded border-slate-300 text-[#0E6A33]"
+                  />
+                  <span>Show out of stock</span>
+                </label>
+              </div>
+            )}
+
+            {posTab === 'menu' && (
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
                 <button
                   type="button"
-                  onClick={() => setSelectedCategoryId('all')}
+                  onClick={() => setSelectedMenuCategoryId('all')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
-                    selectedCategoryId === 'all'
+                    selectedMenuCategoryId === 'all'
                       ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  All In Stock ({inStockCount})
+                  All Menu ({availableMenuItems.length})
                 </button>
-                {productCategories.map((cat) => (
+                {menuCategories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
-                    onClick={() => setSelectedCategoryId(cat.id)}
+                    onClick={() => setSelectedMenuCategoryId(cat.id)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
-                      selectedCategoryId === cat.id
+                      selectedMenuCategoryId === cat.id
                         ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                     }`}
                   >
                     {cat.name}
                   </button>
                 ))}
               </div>
-              <label className="hidden sm:flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={showOutOfStock}
-                  onChange={(e) => setShowOutOfStock(e.target.checked)}
-                  className="rounded border-slate-300 text-[#0E6A33]"
-                />
-                <span>Show out of stock</span>
-              </label>
-            </div>
+            )}
+
+            {posTab === 'services' && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                <button
+                  type="button"
+                  onClick={() => setServicePricingFilter('all')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                    servicePricingFilter === 'all'
+                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  All Services ({availableFacilities.length})
+                </button>
+                {(['per_person', 'per_hour', 'per_session'] as FacilityPricingMethod[]).map((method) => {
+                  const count = availableFacilities.filter((f) => f.pricingMethod === method).length;
+                  if (count === 0) return null;
+                  return (
+                    <button
+                      key={method}
+                      type="button"
+                      onClick={() => setServicePricingFilter(method)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                        servicePricingFilter === method
+                          ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {formatPricingMethodLabel(method)} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {posTab === 'rooms' && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                {(
+                  [
+                    { id: 'all', label: `All (${roomStatusEntries.length})` },
+                    {
+                      id: 'available',
+                      label: `Available (${roomStatusEntries.filter((r) => r.status === 'available').length})`,
+                    },
+                    {
+                      id: 'reserved',
+                      label: `Reserved (${roomStatusEntries.filter((r) => r.status === 'reserved').length})`,
+                    },
+                    {
+                      id: 'occupied',
+                      label: `Checked In (${roomStatusEntries.filter((r) => r.status === 'occupied').length})`,
+                    },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setRoomStatusFilter(f.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                      roomStatusFilter === f.id
+                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {posTab === 'orders' && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                {(
+                  [
+                    { id: 'active', label: `Active (${activeOrdersList.length})` },
+                    { id: 'pending', label: 'New / Pending' },
+                    { id: 'preparing', label: 'Preparing' },
+                    { id: 'ready', label: 'Ready / Served' },
+                    { id: 'rooms', label: 'Rooms' },
+                    { id: 'all', label: `All (${orders.length})` },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setOrderFilter(f.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                      orderFilter === f.id
+                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          {/* Product Grid */}
+          {/* Left Panel Content Body */}
           <div className="flex-1 overflow-y-auto p-3 sm:p-4">
-            {catalogProducts.length === 0 ? (
+            {posTab === 'menu' ? (
+              filteredMenuItems.length === 0 ? (
+                <div className="max-w-md mx-auto mt-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-2.5">
+                  <Utensils className="w-10 h-10 text-slate-400 mx-auto" />
+                  <h3 className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+                    {searchQuery.trim() ? `No menu items matching "${searchQuery.trim()}"` : 'No hotel/bar menu items yet'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Add food, drinks, and menu categories in Menu Management so attendants can take orders right from POS.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
+                  {filteredMenuItems.map((item) => {
+                    const mVars = Array.isArray(item.variants) ? item.variants.filter((v) => v.isAvailable !== false) : [];
+                    const hasMVars = mVars.length > 0;
+                    const cartMatches = cartItems.filter((c) => c.menuItemId === item.id);
+                    const qtyInCart = roundStockQty(cartMatches.reduce((s, c) => s + c.quantity, 0));
+                    const imgKey = `menu-${item.id}::${item.photoUrl || ''}`;
+                    const hasImg = Boolean(item.photoUrl && !brokenImages[imgKey]);
+
+                    return (
+                      <div
+                        key={item.id}
+                        className={`bg-white dark:bg-slate-900 rounded-2xl border overflow-hidden flex flex-col justify-between transition ${
+                          qtyInCart > 0
+                            ? 'border-[#0E6A33] ring-1 ring-[#0E6A33]/30'
+                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => (hasMVars ? setMenuVariantPickerItem(item) : addMenuItemToCart(item, undefined, 1))}
+                          className="text-left flex-1 flex flex-col cursor-pointer group"
+                        >
+                          <div className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            {hasImg ? (
+                              <img
+                                src={item.photoUrl}
+                                alt={item.name}
+                                referrerPolicy="no-referrer"
+                                onError={() => setBrokenImages((prev) => ({ ...prev, [imgKey]: true }))}
+                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-amber-50 to-slate-100 dark:from-slate-800 dark:to-slate-900 text-amber-600/70 dark:text-amber-400/70 p-3">
+                                <Utensils className="w-8 h-8 mb-1 opacity-70" />
+                                <span className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 text-center line-clamp-1">
+                                  {item.name}
+                                </span>
+                              </div>
+                            )}
+                            {qtyInCart > 0 && hasMVars && (
+                              <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#0E6A33] text-white text-[9.5px] font-extrabold">
+                                {formatQtyNumber(qtyInCart)} in cart
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-1.5">
+                            <div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold truncate">
+                                {item.categoryName || 'Menu'}
+                              </div>
+                              <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white line-clamp-2 leading-snug mt-0.5">
+                                {item.name}
+                              </h3>
+                              {item.description && (
+                                <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+                                  {item.description}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="pt-1 space-y-1">
+                              {hasMVars ? (
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center justify-between gap-1 text-[10px]">
+                                    <span className="text-slate-500 dark:text-slate-400 font-semibold">Standard</span>
+                                    <span className="font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
+                                      {formatCurrency(item.price, currency)}
+                                    </span>
+                                  </div>
+                                  {mVars.slice(0, 2).map((mv) => (
+                                    <div
+                                      key={mv.id}
+                                      className="flex items-center justify-between gap-1 text-[10px] bg-slate-50 dark:bg-slate-800/70 rounded px-1.5 py-0.5"
+                                    >
+                                      <span className="font-bold text-slate-700 dark:text-slate-200 truncate">{mv.name}</span>
+                                      <span className="font-extrabold font-mono text-sky-700 dark:text-sky-300 shrink-0">
+                                        {formatCurrency(mv.price, currency)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-[#0E6A33] dark:text-emerald-400">
+                                  {formatCurrency(item.price, currency)}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+
+                        <div className="px-2.5 pb-2.5">
+                          {!hasMVars && qtyInCart > 0 && cartMatches.length === 1 ? (
+                            <div className="flex items-center justify-between gap-1 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateCartItemQuantity(
+                                    cartMatches[0].cartId,
+                                    roundStockQty(cartMatches[0].quantity - 1)
+                                  )
+                                }
+                                className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="text-xs font-extrabold font-mono text-[#0E6A33] dark:text-emerald-300">
+                                {formatQtyNumber(qtyInCart)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => addMenuItemToCart(item, undefined, 1)}
+                                className="w-8 h-8 rounded-lg bg-[#0E6A33] text-white flex items-center justify-center hover:bg-[#0B592B] cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => (hasMVars ? setMenuVariantPickerItem(item) : addMenuItemToCart(item, undefined, 1))}
+                              className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-[#0E6A33] dark:bg-slate-800 dark:hover:bg-[#0E6A33] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.98]"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add to Cart</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            ) : posTab === 'services' ? (
+              filteredFacilities.length === 0 ? (
+                <div className="max-w-md mx-auto mt-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-2.5">
+                  <Sparkles className="w-10 h-10 text-slate-400 mx-auto" />
+                  <h3 className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+                    {searchQuery.trim()
+                      ? `No services matching "${searchQuery.trim()}"`
+                      : 'No hotel facilities or services yet'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Add facilities and services like Swimming Pool, Sauna, Steam Bath, Gym, Spa, or Conference Hall in Facilities & Services so attendants can sell them right from POS.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
+                  {filteredFacilities.map((facility) => {
+                    const primaryPhoto =
+                      Array.isArray(facility.photos) && facility.photos.length > 0
+                        ? facility.photos[0]
+                        : facility.photoUrl;
+                    const imgKey = `fac-${facility.id}::${primaryPhoto || ''}`;
+                    const hasImg = Boolean(primaryPhoto && !brokenImages[imgKey]);
+                    const baseCartItem = cartItems.find(
+                      (c) => c.facilityId === facility.id && !c.variantId
+                    );
+                    const totalFacilityQty = roundStockQty(
+                      cartItems
+                        .filter((c) => c.facilityId === facility.id)
+                        .reduce((s, c) => s + c.quantity, 0)
+                    );
+                    const fees = Array.isArray(facility.additionalFees)
+                      ? facility.additionalFees.filter((fee) => fee && fee.id && fee.name)
+                      : [];
+                    const pricingUnit = formatPricingUnitShort(facility.pricingMethod);
+                    const pricingLabel = formatPricingMethodLabel(facility.pricingMethod);
+
+                    return (
+                      <div
+                        key={facility.id}
+                        className={`bg-white dark:bg-slate-900 rounded-2xl border overflow-hidden flex flex-col justify-between transition ${
+                          totalFacilityQty > 0
+                            ? 'border-[#0E6A33] ring-1 ring-[#0E6A33]/30'
+                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => addFacilityToCart(facility, undefined, 1)}
+                          className="text-left flex-1 flex flex-col cursor-pointer group"
+                        >
+                          <div className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            {hasImg ? (
+                              <img
+                                src={primaryPhoto}
+                                alt={facility.name}
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setBrokenImages((prev) => ({ ...prev, [imgKey]: true }))
+                                }
+                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-emerald-50 to-slate-100 dark:from-slate-800 dark:to-slate-900 text-emerald-700/70 dark:text-emerald-400/70 p-3">
+                                <Sparkles className="w-8 h-8 mb-1 opacity-75" />
+                                <span className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 text-center line-clamp-1">
+                                  {facility.name}
+                                </span>
+                              </div>
+                            )}
+                            {totalFacilityQty > 0 && fees.length > 0 && (
+                              <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#0E6A33] text-white text-[9.5px] font-extrabold">
+                                {formatQtyNumber(totalFacilityQty)} in cart
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-1.5">
+                            <div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold truncate">
+                                Service · {pricingLabel}
+                              </div>
+                              <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white line-clamp-2 leading-snug mt-0.5">
+                                {facility.name}
+                              </h3>
+                              {facility.description && (
+                                <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+                                  {facility.description}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="pt-1 flex items-baseline gap-1">
+                              <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-[#0E6A33] dark:text-emerald-400">
+                                {formatCurrency(facility.price, currency)}
+                              </span>
+                              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                / {pricingUnit}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+
+                        {fees.length > 0 && (
+                          <div className="px-2.5 pb-2 space-y-1">
+                            {fees.map((fee) => {
+                              const feeCartItem = cartItems.find(
+                                (c) => c.facilityId === facility.id && c.variantId === fee.id
+                              );
+                              return (
+                                <div
+                                  key={fee.id}
+                                  className="flex items-center justify-between gap-1.5 text-[10px] bg-slate-50 dark:bg-slate-800/70 rounded-lg px-2 py-1"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <span className="font-bold text-slate-700 dark:text-slate-200 truncate block">
+                                      + {fee.name}
+                                    </span>
+                                    <span className="font-mono font-extrabold text-sky-700 dark:text-sky-300">
+                                      {formatCurrency(fee.price, currency)}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => addFacilityToCart(facility, fee, 1)}
+                                    className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#0E6A33] dark:text-emerald-400 font-extrabold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 shrink-0 cursor-pointer"
+                                  >
+                                    {feeCartItem ? `+1 (${formatQtyNumber(feeCartItem.quantity)})` : '+ Add'}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <div className="px-2.5 pb-2.5">
+                          {baseCartItem ? (
+                            <div className="flex items-center justify-between gap-1 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateCartItemQuantity(
+                                    baseCartItem.cartId,
+                                    roundStockQty(baseCartItem.quantity - 1)
+                                  )
+                                }
+                                className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="text-xs font-extrabold font-mono text-[#0E6A33] dark:text-emerald-300">
+                                {formatQtyNumber(baseCartItem.quantity)} {pricingUnit}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => addFacilityToCart(facility, undefined, 1)}
+                                className="w-8 h-8 rounded-lg bg-[#0E6A33] text-white flex items-center justify-center hover:bg-[#0B592B] cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => addFacilityToCart(facility, undefined, 1)}
+                              className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-[#0E6A33] dark:bg-slate-800 dark:hover:bg-[#0E6A33] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.98]"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add to Cart</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            ) : posTab === 'rooms' ? (
+              filteredRooms.length === 0 ? (
+                <div className="max-w-md mx-auto mt-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-2.5">
+                  <BedDouble className="w-10 h-10 text-slate-400 mx-auto" />
+                  <h3 className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+                    {searchQuery.trim() ? `No rooms matching "${searchQuery.trim()}"` : 'No hotel rooms found'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Add rooms in Room Management to check guests in and manage room bookings right from POS.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                  {filteredRooms.map(({ room, status, activeOrder }) => {
+                    const photo = Array.isArray(room.photos) && room.photos.length > 0 ? room.photos[0] : '';
+                    const statusBadge =
+                      status === 'occupied'
+                        ? { label: 'Checked In', cls: 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800' }
+                        : status === 'reserved'
+                        ? { label: 'Reserved', cls: 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800' }
+                        : { label: 'Available', cls: 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' };
+
+                    return (
+                      <div
+                        key={room.id}
+                        className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col justify-between shadow-xs"
+                      >
+                        <div>
+                          <div className="relative h-28 bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            {photo ? (
+                              <img src={photo} alt={room.name} className="w-full h-full object-cover" />
+                            ) : (
+                              <div className="w-full h-full flex flex-col items-center justify-center text-slate-400">
+                                <BedDouble className="w-8 h-8 opacity-60" />
+                                <span className="text-[10px] font-bold mt-1">Room {room.roomNumber}</span>
+                              </div>
+                            )}
+                            <span
+                              className={`absolute top-2 right-2 px-2 py-0.5 rounded-lg text-[10px] font-extrabold border backdrop-blur-xs ${statusBadge.cls}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                            <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-lg bg-slate-900/80 text-white text-[10px] font-mono font-extrabold">
+                              #{room.roomNumber}
+                            </span>
+                          </div>
+
+                          <div className="p-3 space-y-1.5">
+                            <div className="min-w-0">
+                              <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                                {room.name || `Room ${room.roomNumber}`}
+                              </h3>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {room.roomType}{room.occupancy ? ` · ${room.occupancy}` : ''}
+                              </p>
+                            </div>
+                            <div className="flex items-center flex-wrap gap-x-3 gap-y-0.5 text-[11px] font-mono font-bold text-[#0E6A33] dark:text-emerald-400">
+                              <span>{formatCurrency(room.overnightPrice || 0, currency)} / night</span>
+                              {room.shortStayPrice > 0 && (
+                                <span className="text-slate-500 dark:text-slate-400 font-semibold">
+                                  {formatCurrency(room.shortStayPrice, currency)} / {room.shortStayDurationHours || 4}h
+                                </span>
+                              )}
+                            </div>
+                            {activeOrder && (
+                              <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 text-[10.5px] space-y-0.5">
+                                <div className="font-extrabold text-slate-800 dark:text-slate-100 truncate">
+                                  Guest: {activeOrder.customerName || 'Walk-in Guest'}
+                                </div>
+                                {activeOrder.roomBooking?.expectedCheckoutAt && (
+                                  <div className="text-slate-500 dark:text-slate-400">
+                                    Out: {new Date(activeOrder.roomBooking.expectedCheckoutAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="px-3 pb-3 flex items-center gap-2">
+                          {status === 'available' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCreateOrderInitialKind('room');
+                                setCreateOrderInitialRoom(room);
+                                setShowCreateOrderModal(true);
+                              }}
+                              className="flex-1 py-2 px-3 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <LogIn className="w-3.5 h-3.5" />
+                              <span>Check In / Book</span>
+                            </button>
+                          ) : status === 'reserved' && activeOrder ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickRoomCheckInOut(activeOrder, 'Checked In')}
+                                className="flex-1 py-2 px-2.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+                              >
+                                <LogIn className="w-3.5 h-3.5" />
+                                <span>Check In</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedOrderForDetail(activeOrder)}
+                                className="py-2 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>View</span>
+                              </button>
+                            </>
+                          ) : activeOrder ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedOrderForDetail(activeOrder)}
+                                className="flex-1 py-2 px-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Manage</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickRoomCheckInOut(activeOrder, 'Checked Out')}
+                                className="py-2 px-2.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 hover:bg-amber-200 text-amber-800 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+                              >
+                                <LogOut className="w-3.5 h-3.5" />
+                                <span>Check Out</span>
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            ) : posTab === 'orders' ? (
+              filteredOrders.length === 0 ? (
+                <div className="max-w-md mx-auto mt-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-3">
+                  <ClipboardList className="w-10 h-10 text-slate-400 mx-auto" />
+                  <h3 className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+                    {searchQuery.trim() ? `No orders matching "${searchQuery.trim()}"` : 'No orders found'}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreateOrderInitialKind('menu');
+                      setCreateOrderInitialRoom(null);
+                      setShowCreateOrderModal(true);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[#0E6A33] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    + Create New Order
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {filteredOrders.map((ord) => {
+                    const isRoom = ord.orderKind === 'room' || ord.orderType === 'room_booking';
+                    const nextStatus = getNextRecommendedStatus(ord.status, isRoom ? 'room' : 'menu');
+                    const nextLabel = getNextActionLabel(ord.status, isRoom ? 'room' : 'menu');
+                    const statusCls = ORDER_STATUS_BADGE_MAP[ord.status] || 'bg-slate-100 text-slate-700 border-slate-200';
+                    const locSummary = formatOrderLocationSummary(ord);
+                    const totalPaid = Number(ord.amountPaid || 0);
+                    const totalAmt = Number(ord.totalAmount || 0);
+                    const isPaid = ord.paymentStatus === 'paid' || (totalAmt > 0 && totalPaid + 0.01 >= totalAmt);
+
+                    return (
+                      <div
+                        key={ord.id}
+                        className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 space-y-2 hover:border-slate-300 dark:hover:border-slate-700 transition"
+                      >
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setSelectedOrderForDetail(ord)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedOrderForDetail(ord);
+                            }
+                          }}
+                          className="flex items-start justify-between gap-2 cursor-pointer"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-mono font-black text-slate-900 dark:text-white">
+                                {ord.orderNumber}
+                              </span>
+                              <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${statusCls}`}>
+                                {ord.status}
+                              </span>
+                              <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                                {getOrderTypeDisplayLabel(ord)}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 truncate">
+                              {locSummary || ord.customerName || 'Walk-in Order'}
+                              {ord.customerName && locSummary ? ` · ${ord.customerName}` : ''}
+                            </div>
+                            <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                              {(ord.items || []).map((i) => `${i.quantity}x ${i.itemName}`).join(', ') || 'Room Booking'}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-xs sm:text-sm font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
+                              {formatCurrency(totalAmt, currency)}
+                            </div>
+                            <div className={`text-[10px] font-bold capitalize ${isPaid ? 'text-emerald-600' : 'text-amber-600'}`}>
+                              {isPaid ? 'Paid' : ord.paymentStatus || 'Unpaid'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedOrderForDetail(ord)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold cursor-pointer"
+                          >
+                            View Details
+                          </button>
+                          {nextStatus && nextLabel && (
+                            <button
+                              type="button"
+                              onClick={() => void handleQuickOrderTransition(ord)}
+                              className="px-3 py-1.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-[11px] font-extrabold cursor-pointer"
+                            >
+                              {nextLabel}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            ) : catalogProducts.length === 0 ? (
               <div className="max-w-md mx-auto mt-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-3">
                 <Package className="w-10 h-10 text-slate-400 mx-auto" />
                 <h3 className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
@@ -1281,14 +2495,20 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                   const defUnit = getDefaultSellingUnit(prod);
                   const unitPrice = getUnitSellingPrice(prod, defUnit);
                   const unitName = defUnit.unitName || getProductBaseUnit(prod);
-                  const variantPrices = vars.map((v) => Number(v.sellingPrice || 0)).filter((p) => Number.isFinite(p));
-                  const minVarPrice = variantPrices.length > 0 ? Math.min(...variantPrices) : unitPrice;
-                  const maxVarPrice = variantPrices.length > 0 ? Math.max(...variantPrices) : unitPrice;
                   const cartMatches = cartItems.filter((c) => c.productId === prod.id);
                   const qtyInCart = roundStockQty(cartMatches.reduce((s, c) => s + c.quantity, 0));
                   const category = productCategories.find((c) => c.id === prod.categoryId);
                   const imgKey = `${prod.id}::${prod.image || ''}`;
                   const hasValidImage = Boolean(prod.image && !brokenImages[imgKey]);
+                  const distinctVariantImages = hasVariants
+                    ? vars
+                        .map((v) => v.image)
+                        .filter(
+                          (img): img is string =>
+                            Boolean(img && img !== prod.image && !brokenImages[`${prod.id}::${img}`])
+                        )
+                        .filter((img, idx, arr) => arr.indexOf(img) === idx)
+                    : [];
                   const hasMulti = isMultiUnitProduct(prod);
                   const isOutOfStock = availBase <= 0;
 
@@ -1308,7 +2528,61 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                         className="text-left flex-1 flex flex-col cursor-pointer group"
                       >
                         <div className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                          {hasValidImage ? (
+                          {hasVariants && distinctVariantImages.length > 0 ? (
+                            <div
+                              className={`w-full h-full grid gap-0.5 bg-slate-200/80 dark:bg-slate-700/80 ${
+                                hasValidImage ? 'grid-cols-2' : distinctVariantImages.length > 1 ? 'grid-cols-2' : 'grid-cols-1'
+                              }`}
+                            >
+                              {hasValidImage && (
+                                <div className="relative w-full h-full bg-slate-50 dark:bg-slate-800/80 overflow-hidden">
+                                  <img
+                                    src={prod.image}
+                                    alt={prod.name}
+                                    referrerPolicy="no-referrer"
+                                    onError={() =>
+                                      setBrokenImages((prev) => ({ ...prev, [imgKey]: true }))
+                                    }
+                                    className="w-full h-full object-contain p-0.5 group-hover:scale-[1.03] transition-transform duration-200"
+                                  />
+                                  <span className="absolute bottom-1 left-1 px-1 py-0.5 rounded bg-slate-900/75 text-white text-[8px] font-bold leading-none">
+                                    Main
+                                  </span>
+                                </div>
+                              )}
+                              <div
+                                className={`w-full h-full grid gap-0.5 ${
+                                  (hasValidImage ? distinctVariantImages.length : distinctVariantImages.length - 1) > 1
+                                    ? 'grid-rows-2'
+                                    : 'grid-rows-1'
+                                }`}
+                              >
+                                {distinctVariantImages.slice(0, hasValidImage ? 2 : 2).map((vImg, idx) => {
+                                  const vKey = `${prod.id}::${vImg}`;
+                                  const extraCount = distinctVariantImages.length - 2;
+                                  return (
+                                    <div
+                                      key={vImg}
+                                      className="relative w-full h-full bg-slate-50 dark:bg-slate-800/80 overflow-hidden"
+                                    >
+                                      <img
+                                        src={vImg}
+                                        alt={`${prod.name} variant ${idx + 1}`}
+                                        referrerPolicy="no-referrer"
+                                        onError={() =>
+                                          setBrokenImages((prev) => ({ ...prev, [vKey]: true }))
+                                        }
+                                        className="w-full h-full object-contain p-0.5 group-hover:scale-[1.03] transition-transform duration-200"
+                                      />
+                                      <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-[#0E6A33]/85 text-white text-[8px] font-bold leading-none">
+                                        {idx === 1 && extraCount > 0 ? `+${extraCount}` : 'Var'}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ) : hasValidImage ? (
                             <img
                               src={prod.image}
                               alt={prod.name}
@@ -1325,6 +2599,11 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                                 {prod.name}
                               </span>
                             </div>
+                          )}
+                          {qtyInCart > 0 && hasVariants && (
+                            <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#0E6A33] text-white text-[9.5px] font-extrabold shadow-xs">
+                              {formatQtyNumber(qtyInCart)} in cart
+                            </span>
                           )}
                         </div>
 
@@ -1352,12 +2631,44 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                             )}
                           </div>
 
-                          <div className="pt-1 space-y-0.5">
+                          <div className="pt-1 space-y-1">
                             {hasVariants ? (
-                              <div className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-[#0E6A33] dark:text-emerald-400">
-                                {minVarPrice === maxVarPrice
-                                  ? formatCurrency(minVarPrice, currency)
-                                  : `${formatCurrency(minVarPrice, currency)} – ${formatCurrency(maxVarPrice, currency)}`}
+                              <div className="space-y-1">
+                                {/* Main Product price & details */}
+                                <div className="flex items-center justify-between gap-1 text-[10.5px] leading-tight">
+                                  <span className="text-slate-600 dark:text-slate-300 font-semibold truncate">
+                                    Main{prod.sizes?.length ? ` (${prod.sizes.join(', ')})` : ''}
+                                  </span>
+                                  <span className="font-extrabold font-mono tabular-nums text-[#0E6A33] dark:text-emerald-400 shrink-0">
+                                    {formatCurrency(unitPrice, currency)}
+                                  </span>
+                                </div>
+                                {/* Variant prices & details */}
+                                {vars.slice(0, 3).map((v) => {
+                                  const vUnit = v.unit || unitName;
+                                  return (
+                                    <div
+                                      key={v.id}
+                                      className="flex items-center justify-between gap-1 text-[10px] leading-tight bg-slate-50 dark:bg-slate-800/70 rounded px-1.5 py-0.5"
+                                    >
+                                      <span className="text-slate-700 dark:text-slate-200 font-bold truncate">
+                                        {v.name}
+                                        {v.color ? ` · ${v.color}` : ''}
+                                        <span className="font-normal text-slate-500 dark:text-slate-400">
+                                          {' '}({formatQtyNumber(v.quantity || 0)} {vUnit})
+                                        </span>
+                                      </span>
+                                      <span className="font-extrabold font-mono tabular-nums text-sky-700 dark:text-sky-300 shrink-0">
+                                        {formatCurrency(v.sellingPrice, currency)}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                                {vars.length > 3 && (
+                                  <div className="text-[9.5px] font-bold text-slate-400">
+                                    +{vars.length - 3} more variant{vars.length - 3 === 1 ? '' : 's'}
+                                  </div>
+                                )}
                               </div>
                             ) : (
                               <div className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-[#0E6A33] dark:text-emerald-400">
@@ -1378,7 +2689,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                               {isOutOfStock
                                 ? 'Out of stock'
                                 : hasVariants
-                                ? `In Stock: ${formatQtyNumber(availBase)} (${vars.length} variants)`
+                                ? `In Stock: ${formatQtyNumber(availBase)} (+${vars.length} var)`
                                 : `In Stock: ${formatInventoryStockLabel(prod, stockDisplayMode, availBase)}`}
                               {!hasVariants && hasMulti ? ' · Multi-unit' : ''}
                             </div>
@@ -1386,7 +2697,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                         </div>
                       </button>
 
-                      {/* Add to Cart / Choose Variant / Quick Stepper */}
+                      {/* Add to Cart / Quick Stepper */}
                       <div className="px-2.5 pb-2.5">
                         {!hasVariants && qtyInCart > 0 && cartMatches.length === 1 ? (
                           <div className="flex items-center justify-between gap-1 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-1">
@@ -1428,15 +2739,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                             className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-[#0E6A33] dark:bg-slate-800 dark:hover:bg-[#0E6A33] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.98]"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            <span>
-                              {hasVariants
-                                ? qtyInCart > 0
-                                  ? `Select Variant (${formatQtyNumber(qtyInCart)} in cart)`
-                                  : `Select Variant (${vars.length})`
-                                : qtyInCart > 0
-                                ? `Add More (${formatQtyNumber(qtyInCart)})`
-                                : 'Add to Cart'}
-                            </span>
+                            <span>Add to Cart</span>
                           </button>
                         )}
                       </div>
@@ -1455,18 +2758,30 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
           }`}
         >
           {/* Cart Header */}
-          <div className="shrink-0 px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ShoppingCart className="w-4 h-4 text-[#0E6A33]" />
-              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+          <div className="shrink-0 px-3 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShoppingCart className="w-4 h-4 text-[#0E6A33] shrink-0" />
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
                 Current Order ({cartItems.length} item{cartItems.length === 1 ? '' : 's'})
               </h2>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                id="btn-pos-open-drafts"
+                type="button"
+                onClick={() => {
+                  setDrafts(StorageService.getPosDrafts());
+                  setShowDraftsModal(true);
+                }}
+                className="h-8 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Drafts ({drafts.length})</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setShowOrderOptions((v) => !v)}
-                className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:underline whitespace-nowrap cursor-pointer"
               >
                 {showOrderOptions ? 'Hide Details' : 'Customer & Note'}
               </button>
@@ -1474,7 +2789,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                 <button
                   type="button"
                   onClick={resetPosOrder}
-                  className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                  className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline whitespace-nowrap cursor-pointer"
                 >
                   Clear
                 </button>
@@ -2009,6 +3324,66 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
             {/* Cart Totals Summary & Checkout Actions (Inside Cart Only) */}
             {cartItems.length > 0 && (
               <div className="pt-1.5 space-y-2.5 text-xs">
+                {(activeCartHasMenuItem || (hasHotelOrMenuData && posTab === 'menu')) && (
+                  <div className="p-2.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-800/60 space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'dine_in', label: 'Dine-in' },
+                          { id: 'takeaway', label: 'Takeaway' },
+                          { id: 'room_service', label: 'Room Service' },
+                        ] as const
+                      ).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setPosOrderType(t.id)}
+                          className={`flex-1 py-1 rounded-lg text-[10.5px] font-extrabold transition cursor-pointer ${
+                            posOrderType === t.id
+                              ? 'bg-sky-600 text-white'
+                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                    {posOrderType === 'dine_in' && (
+                      <input
+                        type="text"
+                        value={posTableNumber}
+                        onChange={(e) => setPosTableNumber(e.target.value)}
+                        placeholder="Table Number (e.g. T1, Bar Counter)"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
+                      />
+                    )}
+                    {posOrderType === 'room_service' && (
+                      businessRooms.length > 0 ? (
+                        <select
+                          value={posRoomNumber}
+                          onChange={(e) => setPosRoomNumber(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
+                        >
+                          <option value="">Select Room...</option>
+                          {businessRooms.map((r) => (
+                            <option key={r.id} value={r.roomNumber}>
+                              Room {r.roomNumber} · {r.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={posRoomNumber}
+                          onChange={(e) => setPosRoomNumber(e.target.value)}
+                          placeholder="Room Number (e.g. 101)"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
+                        />
+                      )
+                    )}
+                  </div>
+                )}
+
                 <div className="space-y-0.5">
                   {discountAmount > 0 && (
                     <>
@@ -2029,6 +3404,18 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                     <span className="font-mono">{formatCurrency(grandTotal, currency)}</span>
                   </div>
                 </div>
+
+                {activeCartHasMenuItem && (
+                  <button
+                    type="button"
+                    disabled={isSubmittingPosOrder}
+                    onClick={() => void handlePlacePosOrder()}
+                    className="w-full h-11 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm whitespace-nowrap cursor-pointer active:scale-[0.98] transition"
+                  >
+                    <ClipboardList className="w-4 h-4 shrink-0" />
+                    <span>{isSubmittingPosOrder ? 'Placing Order...' : 'Place Order (Kitchen / Bar)'}</span>
+                  </button>
+                )}
 
                 <div className="flex items-center gap-2">
                   <button
@@ -2090,7 +3477,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
         }}
       />
 
-      {/* VARIANT SELECTION MODAL (For Parent Products with Multiple Variants) */}
+      {/* MAIN PRODUCT & VARIANT SELECTION MODAL */}
       {variantPickerProduct &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -2105,10 +3492,10 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
               <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <h3 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                    Select Variant · {variantPickerProduct.name}
+                    Add to Cart · {variantPickerProduct.name}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Choose a specific variant to add to cart
+                    Choose the main product or a variant to sell
                   </p>
                 </div>
                 <button
@@ -2120,80 +3507,269 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                 </button>
               </div>
               <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5">
+                {/* Main Product Row */}
+                {(() => {
+                  const p = variantPickerProduct;
+                  const defUnit = getDefaultSellingUnit(p);
+                  const mainUnitName = defUnit.unitName || getProductBaseUnit(p) || 'pcs';
+                  const mainPrice = getUnitSellingPrice(p, defUnit);
+                  const mainAvail = getMainProductAvailableBase(p);
+                  const mainCartItem = cartItems.find(
+                    (c) => c.productId === p.id && !c.variantId
+                  );
+                  const mainInCartQty = mainCartItem ? roundStockQty(mainCartItem.quantity) : 0;
+                  const allowNegMain = Boolean(allowNegativeInventory || p.allowNegativeStock);
+                  const isMainOut = !allowNegMain && roundStockQty(mainAvail - getCartReservedBaseForMainProduct(p.id)) <= 0;
+                  const mainDetails = [p.color, p.sizes?.length ? p.sizes.join(', ') : '']
+                    .filter(Boolean)
+                    .join(' · ');
+
+                  return (
+                    <div
+                      className={`w-full p-3 rounded-xl border transition space-y-2.5 ${
+                        mainInCartQty > 0
+                          ? 'bg-emerald-50/50 dark:bg-emerald-950/25 border-[#0E6A33]'
+                          : isMainOut
+                          ? 'opacity-60 bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800'
+                          : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          {p.image ? (
+                            <img
+                              src={p.image}
+                              alt={p.name}
+                              referrerPolicy="no-referrer"
+                              className="w-12 h-12 rounded-xl object-contain bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 text-slate-400">
+                              <Package className="w-5 h-5" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                                {p.name}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-900 dark:bg-slate-700 text-white text-[9px] font-bold uppercase tracking-wide shrink-0">
+                                Main
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
+                              {p.itemId && <span className="font-mono">#{p.itemId}</span>}
+                              {mainDetails && <span>· {mainDetails}</span>}
+                              <span>
+                                · Stock: {formatQtyNumber(mainAvail)} {mainUnitName}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 space-y-1">
+                          <div className="text-xs sm:text-sm font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
+                            {formatCurrency(mainPrice, currency)}
+                          </div>
+                          {mainInCartQty <= 0 && (
+                            <button
+                              type="button"
+                              disabled={isMainOut}
+                              onClick={() => addMainProductToCartDirect(p, defUnit, 1)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-[11px] font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Add</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {mainCartItem && mainInCartQty > 0 && (
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-emerald-200/70 dark:border-emerald-900/60">
+                          <span className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-300">
+                            Quantity ({mainCartItem.unitName})
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCartItemQuantity(
+                                  mainCartItem.cartId,
+                                  roundStockQty(mainCartItem.quantity - 1)
+                                )
+                              }
+                              className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 cursor-pointer"
+                              aria-label={`Decrease ${p.name}`}
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={mainCartItem.quantity}
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value);
+                                if (Number.isFinite(val)) {
+                                  updateCartItemQuantity(mainCartItem.cartId, val);
+                                }
+                              }}
+                              className="w-16 text-center py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-extrabold font-mono text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => addMainProductToCartDirect(p, defUnit, 1)}
+                              className="w-8 h-8 rounded-lg bg-[#0E6A33] text-white flex items-center justify-center hover:bg-[#0B592B] cursor-pointer"
+                              aria-label={`Increase ${p.name}`}
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Variant Rows */}
                 {getProductVariants(variantPickerProduct).map((variant) => {
                   const vAvail = getVariantAvailableBase(variant);
-                  const inCartQty = getCartReservedBaseForVariant(variantPickerProduct.id, variant.id);
+                  const vCartItem = cartItems.find(
+                    (c) => c.productId === variantPickerProduct.id && c.variantId === variant.id
+                  );
+                  const inCartQty = vCartItem ? roundStockQty(vCartItem.quantity) : 0;
                   const vUnit = variant.unit || getProductBaseUnit(variantPickerProduct) || 'pcs';
                   const allowNegVar = Boolean(
                     allowNegativeInventory || variantPickerProduct.allowNegativeStock || variant.allowNegativeStock
                   );
-                  const isOut = !allowNegVar && roundStockQty(vAvail - inCartQty) <= 0;
+                  const isOut = !allowNegVar && roundStockQty(vAvail - getCartReservedBaseForVariant(variantPickerProduct.id, variant.id)) <= 0;
 
                   return (
-                    <button
+                    <div
                       key={variant.id}
-                      type="button"
-                      disabled={isOut}
-                      onClick={() => {
-                        addVariantToCart(variantPickerProduct, variant, 1);
-                      }}
-                      className={`w-full p-3 rounded-xl border text-left flex items-center justify-between gap-3 transition ${
-                        isOut
-                          ? 'opacity-55 bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 cursor-not-allowed'
-                          : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 hover:border-[#0E6A33] hover:bg-emerald-50/40 dark:hover:bg-emerald-950/30 cursor-pointer active:scale-[0.99]'
+                      className={`w-full p-3 rounded-xl border transition space-y-2.5 ${
+                        inCartQty > 0
+                          ? 'bg-emerald-50/50 dark:bg-emerald-950/25 border-[#0E6A33]'
+                          : isOut
+                          ? 'opacity-60 bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800'
+                          : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700'
                       }`}
                     >
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        {variant.image || variantPickerProduct.image ? (
-                          <img
-                            src={variant.image || variantPickerProduct.image}
-                            alt={variant.name}
-                            referrerPolicy="no-referrer"
-                            className="w-12 h-12 rounded-xl object-contain bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0"
-                          />
-                        ) : (
-                          <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 text-slate-400">
-                            <Package className="w-5 h-5" />
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          {variant.image || variantPickerProduct.image ? (
+                            <img
+                              src={variant.image || variantPickerProduct.image}
+                              alt={variant.name}
+                              referrerPolicy="no-referrer"
+                              className="w-12 h-12 rounded-xl object-contain bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 text-slate-400">
+                              <Package className="w-5 h-5" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                                {variant.name}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 text-[9px] font-bold uppercase tracking-wide shrink-0">
+                                Variant
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
+                              {variant.itemId && <span className="font-mono">#{variant.itemId}</span>}
+                              {variant.color && <span>· {variant.color}</span>}
+                              <span>
+                                · Stock: {formatQtyNumber(vAvail)} {vUnit}
+                              </span>
+                            </div>
                           </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                            {variant.name}
+                        </div>
+                        <div className="text-right shrink-0 space-y-1">
+                          <div className="text-xs sm:text-sm font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
+                            {formatCurrency(variant.sellingPrice, currency)}
                           </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
-                            {variant.itemId && <span className="font-mono">#{variant.itemId}</span>}
-                            {variant.color && <span>· {variant.color}</span>}
-                            <span>
-                              · Stock: {formatQtyNumber(vAvail)} {vUnit}
-                            </span>
-                          </div>
-                          {inCartQty > 0 && (
-                            <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[10px] font-bold">
-                              {formatQtyNumber(inCartQty)} in cart
-                            </span>
+                          {inCartQty <= 0 && (
+                            <button
+                              type="button"
+                              disabled={isOut}
+                              onClick={() => addVariantToCart(variantPickerProduct, variant, 1)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-[11px] font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Add</span>
+                            </button>
                           )}
                         </div>
                       </div>
-                      <div className="text-right shrink-0 space-y-1">
-                        <div className="text-xs sm:text-sm font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
-                          {formatCurrency(variant.sellingPrice, currency)}
+
+                      {vCartItem && inCartQty > 0 && (
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-emerald-200/70 dark:border-emerald-900/60">
+                          <span className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-300">
+                            Quantity ({vUnit})
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCartItemQuantity(
+                                  vCartItem.cartId,
+                                  roundStockQty(vCartItem.quantity - 1)
+                                )
+                              }
+                              className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 cursor-pointer"
+                              aria-label={`Decrease ${variant.name}`}
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={vCartItem.quantity}
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value);
+                                if (Number.isFinite(val)) {
+                                  updateCartItemQuantity(vCartItem.cartId, val);
+                                }
+                              }}
+                              className="w-16 text-center py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-extrabold font-mono text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => addVariantToCart(variantPickerProduct, variant, 1)}
+                              className="w-8 h-8 rounded-lg bg-[#0E6A33] text-white flex items-center justify-center hover:bg-[#0B592B] cursor-pointer"
+                              aria-label={`Increase ${variant.name}`}
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0E6A33] text-white text-[11px] font-bold">
-                          <Plus className="w-3 h-3" />
-                          <span>Add</span>
-                        </span>
-                      </div>
-                    </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
-              <div className="p-3 border-t border-slate-200 dark:border-slate-800 flex justify-end">
+              <div className="p-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => setVariantPickerProduct(null)}
-                  className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-extrabold cursor-pointer"
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-extrabold cursor-pointer"
                 >
-                  Done
+                  Add Another Product
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVariantPickerProduct(null);
+                    setMobilePanel('cart');
+                  }}
+                  className="flex-1 px-3 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ShoppingCart className="w-3.5 h-3.5" />
+                  <span>Go to Cart ({cartItems.length})</span>
                 </button>
               </div>
             </div>
@@ -2406,6 +3982,260 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
             showToast(`Connected to ${printer.name}!`);
           }
         }}
+      />
+
+      {/* MENU ITEM VARIANT SELECTION MODAL */}
+      {menuVariantPickerItem &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[95] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setMenuVariantPickerItem(null)}
+          >
+            <div
+              className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                    Add to Cart · {menuVariantPickerItem.name}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Choose standard size or a variant
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMenuVariantPickerItem(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5">
+                {(() => {
+                  const m = menuVariantPickerItem;
+                  const stdCartItem = cartItems.find((c) => c.menuItemId === m.id && !c.variantId);
+                  const stdQty = stdCartItem ? roundStockQty(stdCartItem.quantity) : 0;
+                  return (
+                    <div
+                      className={`p-3 rounded-xl border space-y-2 ${
+                        stdQty > 0
+                          ? 'bg-emerald-50/50 dark:bg-emerald-950/25 border-[#0E6A33]'
+                          : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          {m.photoUrl ? (
+                            <img src={m.photoUrl} alt={m.name} className="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700" />
+                          ) : (
+                            <div className="w-11 h-11 rounded-xl bg-amber-50 dark:bg-slate-800 flex items-center justify-center text-amber-600 shrink-0">
+                              <Utensils className="w-5 h-5" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">{m.name}</div>
+                            <span className="text-[10px] font-bold text-slate-500">Standard</span>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 space-y-1">
+                          <div className="text-xs font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
+                            {formatCurrency(m.price, currency)}
+                          </div>
+                          {stdQty <= 0 && (
+                            <button
+                              type="button"
+                              onClick={() => addMenuItemToCart(m, undefined, 1)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0E6A33] text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Add</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {stdCartItem && stdQty > 0 && (
+                        <div className="flex items-center justify-between pt-2 border-t border-emerald-200/70 dark:border-emerald-900/60">
+                          <span className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-300">Quantity</span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => updateCartItemQuantity(stdCartItem.cartId, roundStockQty(stdCartItem.quantity - 1))}
+                              className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 flex items-center justify-center cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={stdCartItem.quantity}
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value);
+                                if (Number.isFinite(val)) updateCartItemQuantity(stdCartItem.cartId, val);
+                              }}
+                              className="w-16 text-center py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-extrabold font-mono"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => addMenuItemToCart(m, undefined, 1)}
+                              className="w-8 h-8 rounded-lg bg-[#0E6A33] text-white flex items-center justify-center cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {(menuVariantPickerItem.variants || [])
+                  .filter((v) => v.isAvailable !== false)
+                  .map((mv) => {
+                    const mvCartItem = cartItems.find(
+                      (c) => c.menuItemId === menuVariantPickerItem.id && c.variantId === mv.id
+                    );
+                    const mvQty = mvCartItem ? roundStockQty(mvCartItem.quantity) : 0;
+                    return (
+                      <div
+                        key={mv.id}
+                        className={`p-3 rounded-xl border space-y-2 ${
+                          mvQty > 0
+                            ? 'bg-emerald-50/50 dark:bg-emerald-950/25 border-[#0E6A33]'
+                            : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">{mv.name}</div>
+                            <span className="text-[10px] font-bold text-sky-600 dark:text-sky-400">Variant</span>
+                          </div>
+                          <div className="text-right shrink-0 space-y-1">
+                            <div className="text-xs font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
+                              {formatCurrency(mv.price, currency)}
+                            </div>
+                            {mvQty <= 0 && (
+                              <button
+                                type="button"
+                                onClick={() => addMenuItemToCart(menuVariantPickerItem, mv, 1)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0E6A33] text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                                <span>Add</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {mvCartItem && mvQty > 0 && (
+                          <div className="flex items-center justify-between pt-2 border-t border-emerald-200/70 dark:border-emerald-900/60">
+                            <span className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-300">Quantity</span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => updateCartItemQuantity(mvCartItem.cartId, roundStockQty(mvCartItem.quantity - 1))}
+                                className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 flex items-center justify-center cursor-pointer"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={mvCartItem.quantity}
+                                onChange={(e) => {
+                                  const val = parseFloat(e.target.value);
+                                  if (Number.isFinite(val)) updateCartItemQuantity(mvCartItem.cartId, val);
+                                }}
+                                className="w-16 text-center py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-extrabold font-mono"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => addMenuItemToCart(menuVariantPickerItem, mv, 1)}
+                                className="w-8 h-8 rounded-lg bg-[#0E6A33] text-white flex items-center justify-center cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+              <div className="p-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMenuVariantPickerItem(null)}
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-extrabold cursor-pointer"
+                >
+                  Add Another Item
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuVariantPickerItem(null);
+                    setMobilePanel('cart');
+                  }}
+                  className="flex-1 px-3 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ShoppingCart className="w-3.5 h-3.5" />
+                  <span>Go to Cart ({cartItems.length})</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      <CreateOrderModal
+        isOpen={showCreateOrderModal}
+        venueType={venueType}
+        currency={currency}
+        customers={customers}
+        products={products}
+        initialOrderKind={createOrderInitialKind}
+        initialRoom={createOrderInitialRoom}
+        actor={orderActor}
+        onClose={() => {
+          setShowCreateOrderModal(false);
+          setCreateOrderInitialRoom(null);
+        }}
+        onSaved={(savedOrd) => {
+          setShowCreateOrderModal(false);
+          setCreateOrderInitialRoom(null);
+          syncHospitalityData();
+          setPosTab(savedOrd.orderKind === 'room' || savedOrd.orderType === 'room_booking' ? 'rooms' : 'orders');
+          showToast(`Order ${savedOrd.orderNumber || ''} saved!`);
+        }}
+        showToast={showToast}
+      />
+
+      <OrderDetailModal
+        order={selectedOrderForDetail}
+        currency={currency}
+        activeOperator={actorCtx.isOwner ? null : workers.find((w) => w.id === actorCtx.actorId) || null}
+        actor={orderActor}
+        workers={workers}
+        departments={StorageService.getDepartments()}
+        allOrders={orders}
+        onClose={() => setSelectedOrderForDetail(null)}
+        onOrderUpdated={(updated) => {
+          setSelectedOrderForDetail(updated);
+          syncHospitalityData();
+        }}
+        onOrderDeleted={() => {
+          setSelectedOrderForDetail(null);
+          syncHospitalityData();
+        }}
+        onRequestEdit={() => {
+          setSelectedOrderForDetail(null);
+          setCreateOrderInitialKind('menu');
+          setShowCreateOrderModal(true);
+        }}
+        showToast={showToast}
       />
     </div>
   );

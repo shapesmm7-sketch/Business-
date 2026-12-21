@@ -84,6 +84,8 @@ export interface Env {
   TUMBLR_CLIENT_ID?: string;
   TUMBLR_CLIENT_SECRET?: string;
   TUMBLR_REDIRECT_URI?: string;
+  MASTODON_CLIENT_KEY?: string;
+  MASTODON_CLIENT_SECRET?: string;
   TELEGRAM_API_ID?: string;
   TELEGRAM_APP_API_HASH?: string;
   TELEGRAM_API_URI?: string;

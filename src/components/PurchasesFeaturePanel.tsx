@@ -14,10 +14,14 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
   Layers,
   MapPin,
   Package,
   Paperclip,
+  Pencil,
   Plus,
   Search,
   SlidersHorizontal,
@@ -37,6 +41,7 @@ import {
   ProductCategory,
   ProductUnitConfig,
   PurchaseAttachment,
+  PurchaseFolder,
   PurchaseStatus,
   StockBatch,
   StockPurchase,
@@ -501,6 +506,23 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
   const [filterStartDate, setFilterStartDate] = useState('');
   const [filterEndDate, setFilterEndDate] = useState('');
 
+  // Purchase Folders (isolated by active branch/business via StorageService)
+  const [purchaseFolders, setPurchaseFolders] = useState<PurchaseFolder[]>(() =>
+    StorageService.getPurchaseFolders()
+  );
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [folderSearchQuery, setFolderSearchQuery] = useState('');
+  const [selectedFolderId, setSelectedFolderId] = useState('');
+  const [showCreateFolderModal, setShowCreateFolderModal] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [editingFolder, setEditingFolder] = useState<PurchaseFolder | null>(null);
+  const [editingFolderName, setEditingFolderName] = useState('');
+  const [deletingFolder, setDeletingFolder] = useState<PurchaseFolder | null>(null);
+
+  const reloadPurchaseFolders = () => {
+    setPurchaseFolders(StorageService.getPurchaseFolders());
+  };
+
   // Product categories
   const [categories, setCategories] = useState<ProductCategory[]>(() => StorageService.getProductCategories());
   const [inlineCategoryDraftId, setInlineCategoryDraftId] = useState<string | null>(null);
@@ -625,6 +647,40 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
     });
   }, [purchases, searchQuery, statusFilter, dateFilterMode, filterDate, filterMonth, filterStartDate, filterEndDate]);
 
+  const folderIdSet = useMemo(() => new Set(purchaseFolders.map((f) => f.id)), [purchaseFolders]);
+  const activeFolder = activeFolderId ? purchaseFolders.find((f) => f.id === activeFolderId) || null : null;
+
+  const folderStatsMap = useMemo(() => {
+    const map = new Map<string, { count: number; totalValue: number }>();
+    for (const f of purchaseFolders) {
+      map.set(f.id, { count: 0, totalValue: 0 });
+    }
+    for (const p of purchases) {
+      if (p.folderId && map.has(p.folderId)) {
+        const entry = map.get(p.folderId)!;
+        entry.count += 1;
+        entry.totalValue += Number(p.totalCost || 0);
+      }
+    }
+    return map;
+  }, [purchaseFolders, purchases]);
+
+  const filteredFolders = useMemo(() => {
+    const q = folderSearchQuery.trim().toLowerCase();
+    if (!q) return purchaseFolders;
+    return purchaseFolders.filter((f) => f.name.toLowerCase().includes(q));
+  }, [purchaseFolders, folderSearchQuery]);
+
+  const visiblePurchases = useMemo(() => {
+    if (!activeFolderId) return filteredPurchases;
+    return filteredPurchases.filter((p) => p.folderId === activeFolderId);
+  }, [filteredPurchases, activeFolderId]);
+
+  const uncategorizedPurchases = useMemo(
+    () => filteredPurchases.filter((p) => !p.folderId || !folderIdSet.has(p.folderId)),
+    [filteredPurchases, folderIdSet]
+  );
+
   // ==================== HELPERS ====================
 
   const updateDraft = (draftId: string, updater: (prev: PurchaseItemDraft) => PurchaseItemDraft) => {
@@ -639,6 +695,7 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
     setNewSupEmail('');
     setNewSupAddress('');
     setPurchaseDate(new Date().toISOString().slice(0, 10));
+    setSelectedFolderId(activeFolderId && activeFolderId !== '__uncategorized__' ? activeFolderId : '');
     setPurchaseStatus('Completed');
     setPaymentMethod('Cash');
     setAmountPaid('');
@@ -648,6 +705,62 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
     setShowPurchaseAdvanced(false);
     setShowFinalReview(false);
     setItemDrafts([createEmptyItemDraft(products)]);
+  };
+
+  const handleCreatePurchaseFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newFolderName.trim();
+    if (!trimmed) {
+      showToast('Enter a folder name.');
+      return;
+    }
+    StorageService.addPurchaseFolder(trimmed);
+    reloadPurchaseFolders();
+    setNewFolderName('');
+    setShowCreateFolderModal(false);
+    onDataChanged();
+    showToast(`Folder "${trimmed}" created.`);
+  };
+
+  const handleRenamePurchaseFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingFolder) return;
+    const trimmed = editingFolderName.trim();
+    if (!trimmed) {
+      showToast('Enter a folder name.');
+      return;
+    }
+    StorageService.renamePurchaseFolder(editingFolder.id, trimmed);
+    reloadPurchaseFolders();
+    setEditingFolder(null);
+    setEditingFolderName('');
+    onDataChanged();
+    showToast(`Folder renamed to "${trimmed}".`);
+  };
+
+  const handleConfirmDeletePurchaseFolder = () => {
+    if (!deletingFolder) return;
+    const name = deletingFolder.name;
+    StorageService.deletePurchaseFolder(deletingFolder.id);
+    if (activeFolderId === deletingFolder.id) {
+      setActiveFolderId(null);
+    }
+    reloadPurchaseFolders();
+    setDeletingFolder(null);
+    onDataChanged();
+    showToast(`Folder "${name}" deleted. Purchases moved to Uncategorized.`);
+  };
+
+  const handleMovePurchaseFolder = (purchaseId: string, folderId: string) => {
+    StorageService.movePurchaseToFolder(purchaseId, folderId || undefined);
+    reloadPurchaseFolders();
+    onDataChanged();
+    if (folderId) {
+      const target = purchaseFolders.find((f) => f.id === folderId);
+      showToast(`Moved to "${target?.name || 'folder'}".`);
+    } else {
+      showToast('Moved to Uncategorized Purchases.');
+    }
   };
 
   const handleSaveInlineSupplier = () => {
@@ -1234,6 +1347,7 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
     const res = StorageService.recordMultiItemPurchase({
       supplierId: sup?.id,
       supplierName: sup?.name,
+      folderId: selectedFolderId || undefined,
       date: purchaseDate,
       status: purchaseStatus,
       paymentMethod,
@@ -1537,6 +1651,28 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
                 {' · '}
                 {items.length} {items.length === 1 ? 'Product' : 'Products'}
               </p>
+              {adminPerms.edit && (
+                <div className="pt-1 flex items-center gap-2">
+                  <Folder className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <select
+                    value={
+                      selectedPurchase.folderId &&
+                      purchaseFolders.some((f) => f.id === selectedPurchase.folderId)
+                        ? selectedPurchase.folderId
+                        : ''
+                    }
+                    onChange={(e) => handleMovePurchaseFolder(selectedPurchase.id, e.target.value)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    <option value="">Uncategorized Purchases</option>
+                    {purchaseFolders.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        Folder: {f.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="text-right tabular-nums">
@@ -2254,6 +2390,38 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
                   required
                 />
+              </div>
+
+              {/* Purchase Folder */}
+              <div className="space-y-1 sm:col-span-2">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Purchase Folder (Optional)
+                </label>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={selectedFolderId}
+                    onChange={(e) => setSelectedFolderId(e.target.value)}
+                    className="flex-1 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                  >
+                    <option value="">Uncategorized Purchases</option>
+                    {purchaseFolders.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewFolderName('');
+                      setShowCreateFolderModal(true);
+                    }}
+                    className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    <span>+ Folder</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -4268,34 +4436,189 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
     );
   }
 
-  // ==================== VIEW 1: PURCHASES LIST & FILTERS ====================
+  // ==================== VIEW 1: PURCHASES LIST, FOLDERS & FILTERS ====================
 
-  const totalSpend = filteredPurchases.reduce((sum, p) => sum + Number(p.totalCost || 0), 0);
-  const totalOutstanding = filteredPurchases.reduce(
+  const totalSpend = visiblePurchases.reduce((sum, p) => sum + Number(p.totalCost || 0), 0);
+  const totalOutstanding = visiblePurchases.reduce(
     (sum, p) => sum + Number(p.balanceDue || 0),
     0
   );
 
+  const renderPurchaseRow = (p: StockPurchase) => {
+    const items = getNormalizedPurchaseItems(p);
+    const st: PurchaseStatus = p.status || 'Completed';
+    const totalUnalloc = items.reduce((s, it) => s + it.unallocatedQuantityInUnit, 0);
+    const balance = Number(p.balanceDue || 0);
+    const attachCount = p.attachments?.length || 0;
+    const validFolderId = p.folderId && folderIdSet.has(p.folderId) ? p.folderId : '';
+
+    return (
+      <div
+        key={p.id}
+        onClick={() => {
+          setSelectedPurchaseId(p.id);
+          setView('details');
+        }}
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-700 rounded-2xl p-4 flex items-start justify-between gap-3 cursor-pointer transition"
+      >
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-mono font-bold text-slate-500">
+              {p.referenceNumber || p.id.slice(-8).toUpperCase()}
+            </span>
+            <span className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+              {p.supplierName || 'Direct / Walk-in Purchase'}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-lg border text-[10px] font-extrabold ${STATUS_BADGE_MAP[st]}`}
+            >
+              {st}
+            </span>
+            {totalUnalloc > 0 && st !== 'Cancelled' && (
+              <span className="px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-[10px] font-extrabold">
+                {formatQtyNumber(totalUnalloc)} Unallocated
+              </span>
+            )}
+            {attachCount > 0 && (
+              <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold flex items-center gap-1">
+                <Paperclip className="w-2.5 h-2.5" />
+                <span>{attachCount}</span>
+              </span>
+            )}
+          </div>
+
+          <div className="text-xs text-slate-700 dark:text-slate-300 font-semibold truncate">
+            {items.length === 1
+              ? `${items[0].productName} (${items[0].quantityInUnit} ${items[0].unitName})`
+              : `${items.length} products: ${items.map((it) => `${it.productName} × ${it.quantityInUnit}`).join(', ')}`}
+          </div>
+
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span>{p.date}</span>
+            {p.paymentMethod && <span>&bull; {p.paymentMethod}</span>}
+            {balance > 0 && (
+              <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">
+                &bull; Bal: {formatCurrency(balance, currency)}
+              </span>
+            )}
+          </div>
+
+          {adminPerms.edit && purchaseFolders.length > 0 && (
+            <div
+              className="pt-1 flex items-center gap-1.5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Folder className="w-3 h-3 text-slate-400 shrink-0" />
+              <select
+                value={validFolderId}
+                onChange={(e) => handleMovePurchaseFolder(p.id, e.target.value)}
+                className="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                title="Move purchase to folder"
+              >
+                <option value="">Uncategorized</option>
+                {purchaseFolders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        <div className="text-right shrink-0 flex flex-col items-end gap-1.5">
+          <div className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
+            {formatCurrency(p.totalCost, currency)}
+          </div>
+          <span className="text-[11px] font-extrabold text-[#0E6A33] dark:text-emerald-400 flex items-center gap-1">
+            <span>Details</span>
+            <ExternalLink className="w-3 h-3" />
+          </span>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4">
-      {/* Top Header Bar with New Purchase Button */}
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-          Purchases Overview
-        </h3>
-        {adminPerms.add && (
-          <button
-            type="button"
-            onClick={() => {
-              resetCreateForm();
-              setView('create');
-            }}
-            className="px-4 py-2.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95 transition"
-          >
-            <Plus className="w-4 h-4" />
-            <span>New Purchase</span>
-          </button>
-        )}
+      {/* Top Header Bar with + Create Folder & New Purchase Buttons */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          {activeFolder && (
+            <button
+              type="button"
+              onClick={() => setActiveFolderId(null)}
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+              title="Back to all folders"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          )}
+          <div className="min-w-0">
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+              {activeFolder ? (
+                <>
+                  <FolderOpen className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400 shrink-0" />
+                  <span className="truncate">{activeFolder.name}</span>
+                </>
+              ) : (
+                <span>Purchases Overview</span>
+              )}
+            </h3>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {activeFolder && adminPerms.edit && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingFolder(activeFolder);
+                setEditingFolderName(activeFolder.name);
+              }}
+              className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Rename</span>
+            </button>
+          )}
+          {activeFolder && adminPerms.delete && (
+            <button
+              type="button"
+              onClick={() => setDeletingFolder(activeFolder)}
+              className="px-3 py-2.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Delete</span>
+            </button>
+          )}
+          {!activeFolder && adminPerms.add && (
+            <button
+              type="button"
+              onClick={() => {
+                setNewFolderName('');
+                setShowCreateFolderModal(true);
+              }}
+              className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs transition"
+            >
+              <FolderPlus className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400" />
+              <span>+ Create Folder</span>
+            </button>
+          )}
+          {adminPerms.add && (
+            <button
+              type="button"
+              onClick={() => {
+                resetCreateForm();
+                setView('create');
+              }}
+              className="px-4 py-2.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95 transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>New Purchase</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Top KPI Cards */}
@@ -4303,7 +4626,7 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5">
           <div className="text-[11px] font-bold text-slate-500 uppercase">Purchases</div>
           <div className="text-lg font-black text-slate-900 dark:text-white mt-0.5 tabular-nums">
-            {filteredPurchases.length}
+            {visiblePurchases.length}
           </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5">
@@ -4323,12 +4646,110 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
           </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5">
-          <div className="text-[11px] font-bold text-slate-500 uppercase">Suppliers</div>
+          <div className="text-[11px] font-bold text-slate-500 uppercase">
+            {activeFolder ? 'In Folder' : 'Folders'}
+          </div>
           <div className="text-lg font-black text-slate-900 dark:text-white mt-0.5 tabular-nums">
-            {suppliers.length}
+            {activeFolder ? folderStatsMap.get(activeFolder.id)?.count || 0 : purchaseFolders.length}
           </div>
         </div>
       </div>
+
+      {/* Purchase Folders Grid (Root view) */}
+      {!activeFolder && (purchaseFolders.length > 0) && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Folder className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400" />
+              <h4 className="text-xs font-extrabold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                Purchase Folders ({purchaseFolders.length})
+              </h4>
+            </div>
+            <div className="relative flex items-center sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+              <input
+                type="text"
+                value={folderSearchQuery}
+                onChange={(e) => setFolderSearchQuery(e.target.value)}
+                placeholder="Search folders..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
+              />
+            </div>
+          </div>
+
+          {filteredFolders.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center">
+              No folders match &ldquo;{folderSearchQuery}&rdquo;.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {filteredFolders.map((folder) => {
+                const stats = folderStatsMap.get(folder.id) || { count: 0, totalValue: 0 };
+                return (
+                  <div
+                    key={folder.id}
+                    onClick={() => setActiveFolderId(folder.id)}
+                    className="group p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/50 hover:border-[#0E6A33] dark:hover:border-emerald-600 transition cursor-pointer flex flex-col justify-between gap-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-lg bg-[#0E6A33]/10 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-400 flex items-center justify-center shrink-0">
+                          <Folder className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                            {folder.name}
+                          </div>
+                          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            {stats.count} {stats.count === 1 ? 'purchase' : 'purchases'}
+                          </div>
+                        </div>
+                      </div>
+                      <div
+                        className="flex items-center gap-1 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {adminPerms.edit && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingFolder(folder);
+                              setEditingFolderName(folder.name);
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
+                            title="Rename folder"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {adminPerms.delete && (
+                          <button
+                            type="button"
+                            onClick={() => setDeletingFolder(folder)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                            title="Delete folder"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+                      <span className="text-[10.5px] font-bold uppercase text-slate-500">
+                        Total Value
+                      </span>
+                      <span className="text-xs font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                        {formatCurrency(stats.totalValue, currency)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Filters Bar (Search + Status Filter + Date/Month/Range Filter) */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 space-y-3">
@@ -4417,92 +4838,186 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
         </div>
       </div>
 
-      {/* Purchases Single-Transaction List */}
-      {filteredPurchases.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-2">
-          <Package className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
-          <div className="text-sm font-bold text-slate-700 dark:text-slate-300">
-            No matching purchases found
+      {/* Folder View Purchases OR Uncategorized Purchases Section */}
+      {activeFolder ? (
+        visiblePurchases.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-2">
+            <FolderOpen className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+            <div className="text-sm font-bold text-slate-700 dark:text-slate-300">
+              No purchases in &ldquo;{activeFolder.name}&rdquo;
+            </div>
+            <p className="text-xs text-slate-500">
+              Record a new purchase in this folder or move existing purchases here using their folder selector.
+            </p>
           </div>
-          <p className="text-xs text-slate-500">
-            {purchases.length === 0
-              ? 'Record multi-product stock purchases, attach supplier invoices, and allocate quantities across Stock & Stores.'
-              : 'Try adjusting your search, date filter, or status filter.'}
-          </p>
-        </div>
+        ) : (
+          <div className="space-y-2.5">
+            {visiblePurchases.map(renderPurchaseRow)}
+          </div>
+        )
       ) : (
         <div className="space-y-2.5">
-          {filteredPurchases.map((p) => {
-            const items = getNormalizedPurchaseItems(p);
-            const st: PurchaseStatus = p.status || 'Completed';
-            const totalUnalloc = items.reduce((s, it) => s + it.unallocatedQuantityInUnit, 0);
-            const balance = Number(p.balanceDue || 0);
-            const attachCount = p.attachments?.length || 0;
+          {purchaseFolders.length > 0 && (
+            <div className="flex items-center justify-between pt-1">
+              <h4 className="text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                Uncategorized Purchases ({uncategorizedPurchases.length})
+              </h4>
+            </div>
+          )}
 
-            return (
-              <div
-                key={p.id}
-                onClick={() => {
-                  setSelectedPurchaseId(p.id);
-                  setView('details');
-                }}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-700 rounded-2xl p-4 flex items-start justify-between gap-3 cursor-pointer transition"
-              >
-                <div className="space-y-1.5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-mono font-bold text-slate-500">
-                      {p.referenceNumber || p.id.slice(-8).toUpperCase()}
-                    </span>
-                    <span className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                      {p.supplierName || 'Direct / Walk-in Purchase'}
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded-lg border text-[10px] font-extrabold ${STATUS_BADGE_MAP[st]}`}
-                    >
-                      {st}
-                    </span>
-                    {totalUnalloc > 0 && st !== 'Cancelled' && (
-                      <span className="px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-[10px] font-extrabold">
-                        {formatQtyNumber(totalUnalloc)} Unallocated
-                      </span>
-                    )}
-                    {attachCount > 0 && (
-                      <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold flex items-center gap-1">
-                        <Paperclip className="w-2.5 h-2.5" />
-                        <span>{attachCount}</span>
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="text-xs text-slate-700 dark:text-slate-300 font-semibold truncate">
-                    {items.length === 1
-                      ? `${items[0].productName} (${items[0].quantityInUnit} ${items[0].unitName})`
-                      : `${items.length} products: ${items.map((it) => `${it.productName} × ${it.quantityInUnit}`).join(', ')}`}
-                  </div>
-
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2.5 gap-y-0.5">
-                    <span>{p.date}</span>
-                    {p.paymentMethod && <span>&bull; {p.paymentMethod}</span>}
-                    {balance > 0 && (
-                      <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">
-                        &bull; Bal: {formatCurrency(balance, currency)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="text-right shrink-0 flex flex-col items-end gap-1.5">
-                  <div className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
-                    {formatCurrency(p.totalCost, currency)}
-                  </div>
-                  <span className="text-[11px] font-extrabold text-[#0E6A33] dark:text-emerald-400 flex items-center gap-1">
-                    <span>Details</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </span>
-                </div>
+          {uncategorizedPurchases.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-2">
+              <Package className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+              <div className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                {purchaseFolders.length > 0 && purchases.length > 0
+                  ? 'All matching purchases are organized into folders'
+                  : 'No matching purchases found'}
               </div>
-            );
-          })}
+              <p className="text-xs text-slate-500">
+                {purchases.length === 0
+                  ? 'Record multi-product stock purchases, attach supplier invoices, and organize them into folders.'
+                  : 'Open a folder above to view assigned purchases, or adjust your filters.'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {uncategorizedPurchases.map(renderPurchaseRow)}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Create Folder Modal */}
+      {showCreateFolderModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreatePurchaseFolder}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <FolderPlus className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400" />
+                <span>Create Purchase Folder</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateFolderModal(false)}
+                className="p-1 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Folder Name *
+              </label>
+              <input
+                type="text"
+                autoFocus
+                required
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder="e.g. December Purchases, Kitchen Supplies"
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateFolderModal(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold cursor-pointer"
+              >
+                Create Folder
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Rename Folder Modal */}
+      {editingFolder && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleRenamePurchaseFolder}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                Rename Folder
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingFolder(null)}
+                className="p-1 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                New Folder Name *
+              </label>
+              <input
+                type="text"
+                autoFocus
+                required
+                value={editingFolderName}
+                onChange={(e) => setEditingFolderName(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingFolder(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-xs font-extrabold cursor-pointer"
+              >
+                Save Name
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Folder Confirmation Modal (preserves all purchase records) */}
+      {deletingFolder && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+              Delete &ldquo;{deletingFolder.name}&rdquo;?
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Deleting this folder will <strong>not</strong> delete any purchase records. Any purchases inside it will be moved safely to <strong>Uncategorized Purchases</strong>.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeletingFolder(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeletePurchaseFolder}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+              >
+                Delete Folder
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -47,6 +47,7 @@ import {
   Supplier,
   SupplierPayment,
   StockPurchase,
+  PurchaseFolder,
   StockPurchaseItem,
   StockPurchaseStoreSplit,
   PurchaseStatus,
@@ -163,6 +164,7 @@ const STORAGE_KEYS = {
   INVENTORY_DEBTS: 'quickreceipt_inventory_debts_v1',
   SUPPLIERS: 'brivu_inventory_suppliers_v1',
   STOCK_PURCHASES: 'brivu_inventory_purchases_v1',
+  PURCHASE_FOLDERS: 'brivu_purchase_folders_v1',
   STOCK_MOVEMENTS: 'brivu_inventory_movements_v1',
   SHOPPING_LIST: 'quickreceipt_shopping_list_v1',
   SHOPPING_CATEGORIES: 'quickreceipt_shopping_categories_v1',
@@ -403,6 +405,7 @@ const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.SUPPLIERS,
   STORAGE_KEYS.SUPPLIER_PAYMENTS,
   STORAGE_KEYS.STOCK_PURCHASES,
+  STORAGE_KEYS.PURCHASE_FOLDERS,
   STORAGE_KEYS.STOCK_MOVEMENTS,
   STORAGE_KEYS.SHOPPING_LIST,
   STORAGE_KEYS.SHOPPING_CATEGORIES,
@@ -1263,7 +1266,8 @@ export const StorageService = {
           if (Math.abs(netDeduction) < 1e-6) {
             if (prevAllocs.length > 0) productAllocMap.set(productId, prevAllocs);
             if (variantsChanged && Array.isArray(prod.variants)) {
-              prod.quantity = roundStockQty(prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0));
+              const mainQtyPart = typeof prod.mainQuantity === 'number' ? Math.max(0, prod.mainQuantity) : 0;
+              prod.quantity = roundStockQty(mainQtyPart + prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0));
               prod.updatedAt = nowIso;
             }
             continue;
@@ -1323,7 +1327,8 @@ export const StorageService = {
               );
             }
           } else if (variantsChanged && Array.isArray(prod.variants) && prod.variants.length > 0) {
-            stockAfter = roundStockQty(prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0));
+            const mainQtyPart = typeof prod.mainQuantity === 'number' ? Math.max(0, prod.mainQuantity) : 0;
+            stockAfter = roundStockQty(mainQtyPart + prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0));
           } else {
             const rawAfter = roundStockQty(stockBefore - netDeduction);
             stockAfter = allowNeg ? rawAfter : Math.max(0, rawAfter);
@@ -1813,6 +1818,7 @@ export const StorageService = {
       suppliers: readFromStorage<Supplier[]>(STORAGE_KEYS.SUPPLIERS, []),
       supplierPayments: readFromStorage<SupplierPayment[]>(STORAGE_KEYS.SUPPLIER_PAYMENTS, []),
       stockPurchases: readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []),
+      purchaseFolders: readFromStorage<PurchaseFolder[]>(STORAGE_KEYS.PURCHASE_FOLDERS, []),
       stockMovements: readFromStorage<StockMovement[]>(STORAGE_KEYS.STOCK_MOVEMENTS, []),
       shoppingListItems: readFromStorage<ShoppingListItem[]>(STORAGE_KEYS.SHOPPING_LIST, []),
       shoppingCategories: readFromStorage<ShoppingCategory[]>(STORAGE_KEYS.SHOPPING_CATEGORIES, []),
@@ -2376,6 +2382,12 @@ export const StorageService = {
         writeToStorage(
           STORAGE_KEYS.SHOPPING_FOLDERS,
           mergeByIdPreservingLocalNonMatching(readFromStorage<ShoppingFolder[]>(STORAGE_KEYS.SHOPPING_FOLDERS, []), backupData.shoppingFolders, replaceExisting)
+        );
+      }
+      if (Array.isArray(backupData.purchaseFolders)) {
+        writeToStorage(
+          STORAGE_KEYS.PURCHASE_FOLDERS,
+          mergeByIdPreservingLocalNonMatching(readFromStorage<PurchaseFolder[]>(STORAGE_KEYS.PURCHASE_FOLDERS, []), backupData.purchaseFolders, replaceExisting)
         );
       }
       if (Array.isArray(backupData.productCategories)) {
@@ -3435,8 +3447,16 @@ export const StorageService = {
       ? roundStockQty(normalizedVariants.reduce((sum, v) => sum + (v.quantity || 0), 0))
       : undefined;
 
+    const mainQtyForVariants = normalizedVariants
+      ? product.mainQuantity !== undefined && Number.isFinite(Number(product.mainQuantity))
+        ? roundStockQty(Math.max(0, Number(product.mainQuantity)))
+        : prevProduct && typeof prevProduct.mainQuantity === 'number'
+        ? roundStockQty(Math.max(0, prevProduct.mainQuantity))
+        : undefined
+      : undefined;
+
     const requestedQty = variantQtySum !== undefined
-      ? variantQtySum
+      ? roundStockQty((mainQtyForVariants ?? 0) + variantQtySum)
       : roundStockQty(Number(product.quantity ?? 0));
 
     if (normalizedVariants && batches.length === 1 && batches[0].batchNumber === 'INITIAL') {
@@ -3501,7 +3521,7 @@ export const StorageService = {
 
     const totalQty =
       normalizedVariants
-        ? variantQtySum!
+        ? roundStockQty((mainQtyForVariants ?? 0) + variantQtySum!)
         : batches.length > 0
         ? roundStockQty(batches.reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0))
         : requestedQty;
@@ -3520,6 +3540,7 @@ export const StorageService = {
     const normalizedProduct: InventoryProduct = {
       ...product,
       quantity: totalQty,
+      mainQuantity: mainQtyForVariants,
       unit: norm.baseUnit,
       baseUnit: norm.baseUnit,
       purchaseUnit: norm.purchaseUnit,
@@ -3903,6 +3924,92 @@ export const StorageService = {
       return all.filter((p) => p.productId === productId);
     }
     return all;
+  },
+
+  getPurchaseFolders(): PurchaseFolder[] {
+    const raw = readFromStorage<PurchaseFolder[]>(STORAGE_KEYS.PURCHASE_FOLDERS, []);
+    return this.filterByBranch(Array.isArray(raw) ? raw : []);
+  },
+
+  addPurchaseFolder(name: string): PurchaseFolder {
+    const trimmed = name.trim();
+    const folders = readFromStorage<PurchaseFolder[]>(STORAGE_KEYS.PURCHASE_FOLDERS, []);
+    const now = new Date().toISOString();
+    const folder: PurchaseFolder = this.stampActiveBranch({
+      id: `pfold-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      name: trimmed,
+      createdAt: now,
+      updatedAt: now,
+    });
+    writeToStorage(STORAGE_KEYS.PURCHASE_FOLDERS, [folder, ...folders]);
+    this.logActivity({
+      module: 'Purchases',
+      action: 'added',
+      summary: `Created purchase folder "${folder.name}"`,
+    });
+    return folder;
+  },
+
+  renamePurchaseFolder(id: string, name: string): boolean {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    const folders = readFromStorage<PurchaseFolder[]>(STORAGE_KEYS.PURCHASE_FOLDERS, []);
+    const idx = folders.findIndex((f) => f.id === id);
+    if (idx === -1) return false;
+    folders[idx] = { ...folders[idx], name: trimmed, updatedAt: new Date().toISOString() };
+    const ok = writeToStorage(STORAGE_KEYS.PURCHASE_FOLDERS, folders);
+    if (ok) {
+      this.logActivity({
+        module: 'Purchases',
+        action: 'edited',
+        summary: `Renamed purchase folder to "${trimmed}"`,
+      });
+    }
+    return ok;
+  },
+
+  deletePurchaseFolder(id: string): void {
+    const rawFolders = readFromStorage<PurchaseFolder[]>(STORAGE_KEYS.PURCHASE_FOLDERS, []);
+    const target = rawFolders.find((f) => f.id === id);
+    writeToStorage(
+      STORAGE_KEYS.PURCHASE_FOLDERS,
+      rawFolders.filter((f) => f.id !== id)
+    );
+    // Preserve all purchase records by moving them to Uncategorized (clear folderId)
+    const purchases = readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []);
+    let movedCount = 0;
+    const updatedPurchases = purchases.map((p) => {
+      if (p.folderId === id) {
+        movedCount += 1;
+        const { folderId: _removed, ...rest } = p;
+        return { ...rest, updatedAt: new Date().toISOString() } as StockPurchase;
+      }
+      return p;
+    });
+    if (movedCount > 0) {
+      writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, updatedPurchases);
+    }
+    if (target) {
+      this.logActivity({
+        module: 'Purchases',
+        action: 'deleted',
+        summary: `Deleted purchase folder "${target.name}"${movedCount > 0 ? ` (${movedCount} moved to Uncategorized)` : ''}`,
+      });
+    }
+  },
+
+  movePurchaseToFolder(purchaseId: string, folderId?: string): boolean {
+    const purchases = readFromStorage<StockPurchase[]>(STORAGE_KEYS.STOCK_PURCHASES, []);
+    const idx = purchases.findIndex((p) => p.id === purchaseId);
+    if (idx === -1) return false;
+    const next = { ...purchases[idx], updatedAt: new Date().toISOString() } as StockPurchase;
+    if (folderId && folderId.trim()) {
+      next.folderId = folderId.trim();
+    } else {
+      delete next.folderId;
+    }
+    purchases[idx] = next;
+    return writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, purchases);
   },
 
   getStockMovements(productId?: string): StockMovement[] {
@@ -4368,6 +4475,7 @@ export const StorageService = {
   recordMultiItemPurchase(input: {
     supplierId?: string;
     supplierName?: string;
+    folderId?: string;
     date?: string;
     status?: PurchaseStatus;
     paymentMethod?: PaymentMethod;
@@ -4700,6 +4808,7 @@ export const StorageService = {
           : `${firstItem.productName} + ${builtItems.length - 1} more`,
       supplierId: input.supplierId,
       supplierName: input.supplierName,
+      folderId: input.folderId?.trim() || undefined,
       destinationType: topDest,
       storeId:
         builtItems.length === 1 && firstItem.allocatedToStores.length === 1 && firstItem.allocatedToStockInUnit === 0
@@ -5237,15 +5346,24 @@ export const StorageService = {
       const saleCritDays = saleSettings.expiryCriticalDays ?? 30;
       const stockBeforeBase = roundStockQty(linkedProduct.quantity || 0);
 
-      // Update matched variant quantity if variantId was sold
+      // Update matched variant quantity if variantId was sold, or mainQuantity if main product was sold
       const matchedVariant = cleanInputSaleData.variantId && Array.isArray(linkedProduct.variants)
         ? linkedProduct.variants.find((v) => v.id === cleanInputSaleData.variantId)
         : undefined;
+      const hasIndependentMainQty =
+        !matchedVariant &&
+        Array.isArray(linkedProduct.variants) &&
+        linkedProduct.variants.length > 0 &&
+        typeof linkedProduct.mainQuantity === 'number';
       if (matchedVariant) {
         const allowVarNeg = Boolean(saleSettings.allowNegativeInventory || linkedProduct.allowNegativeStock || matchedVariant.allowNegativeStock);
         const rawVarAfter = roundStockQty((matchedVariant.quantity || 0) - baseUnitsDeducted);
         matchedVariant.quantity = allowVarNeg ? rawVarAfter : Math.max(0, rawVarAfter);
         matchedVariant.updatedAt = new Date().toISOString();
+      } else if (hasIndependentMainQty) {
+        const allowMainNeg = Boolean(saleSettings.allowNegativeInventory || linkedProduct.allowNegativeStock);
+        const rawMainAfter = roundStockQty((linkedProduct.mainQuantity || 0) - baseUnitsDeducted);
+        linkedProduct.mainQuantity = allowMainNeg ? rawMainAfter : Math.max(0, rawMainAfter);
       }
 
       const fefoResult = allocateStockFEFO(
@@ -5266,8 +5384,11 @@ export const StorageService = {
             b.updatedAt = new Date().toISOString();
           }
         }
-        linkedProduct.quantity = matchedVariant && Array.isArray(linkedProduct.variants)
-          ? roundStockQty(linkedProduct.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0))
+        linkedProduct.quantity = (matchedVariant || hasIndependentMainQty) && Array.isArray(linkedProduct.variants)
+          ? roundStockQty(
+              (typeof linkedProduct.mainQuantity === 'number' ? Math.max(0, linkedProduct.mainQuantity) : 0) +
+                linkedProduct.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0)
+            )
           : roundStockQty((linkedProduct.batches || []).reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0));
         const allProducts = this._getRawInventoryProducts();
         const pIdx = allProducts.findIndex((p) => p.id === linkedProduct.id);
@@ -5283,9 +5404,16 @@ export const StorageService = {
         totalCost = roundCurrency(totalBatchCost + extraCost);
         costPerBaseUnit = roundUnitCost(totalCost / (baseUnitsDeducted > 0 ? baseUnitsDeducted : 1));
         profit = roundCurrency(totalPrice - totalCost);
-        remainingStock = linkedProduct.quantity;
-      } else if (matchedVariant && Array.isArray(linkedProduct.variants)) {
-        linkedProduct.quantity = roundStockQty(linkedProduct.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0));
+        remainingStock = matchedVariant
+          ? matchedVariant.quantity
+          : hasIndependentMainQty
+          ? linkedProduct.mainQuantity!
+          : linkedProduct.quantity;
+      } else if ((matchedVariant || hasIndependentMainQty) && Array.isArray(linkedProduct.variants)) {
+        linkedProduct.quantity = roundStockQty(
+          (typeof linkedProduct.mainQuantity === 'number' ? Math.max(0, linkedProduct.mainQuantity) : 0) +
+            linkedProduct.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0)
+        );
         linkedProduct.updatedAt = new Date().toISOString();
         const allProducts = this._getRawInventoryProducts();
         const pIdx = allProducts.findIndex((p) => p.id === linkedProduct.id);
@@ -5293,7 +5421,7 @@ export const StorageService = {
           allProducts[pIdx] = linkedProduct;
           writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
         }
-        remainingStock = matchedVariant.quantity;
+        remainingStock = matchedVariant ? matchedVariant.quantity : linkedProduct.mainQuantity!;
       } else {
         const adj = this.tryAdjustInventoryProductStock(linkedProduct.id, -baseUnitsDeducted);
         if (adj.success) {
@@ -5459,9 +5587,17 @@ export const StorageService = {
       const matchedVariant = prod && saleToDelete.variantId && Array.isArray(prod.variants)
         ? prod.variants.find((v) => v.id === saleToDelete.variantId)
         : undefined;
+      const hasMainQtyRestore =
+        prod &&
+        !matchedVariant &&
+        Array.isArray(prod.variants) &&
+        prod.variants.length > 0 &&
+        typeof prod.mainQuantity === 'number';
       if (matchedVariant) {
         matchedVariant.quantity = roundStockQty((matchedVariant.quantity || 0) + baseToRestore);
         matchedVariant.updatedAt = new Date().toISOString();
+      } else if (hasMainQtyRestore) {
+        prod.mainQuantity = roundStockQty((prod.mainQuantity || 0) + baseToRestore);
       }
 
       if (prod && Array.isArray(saleToDelete.batchAllocations) && saleToDelete.batchAllocations.length > 0 && Array.isArray(prod.batches)) {
@@ -5481,13 +5617,19 @@ export const StorageService = {
           prod.batches[0].remainingQuantityBase = roundStockQty((prod.batches[0].remainingQuantityBase || 0) + remUnrestored);
           prod.batches[0].updatedAt = nowIso;
         }
-        prod.quantity = matchedVariant && Array.isArray(prod.variants)
-          ? roundStockQty(prod.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0))
+        prod.quantity = (matchedVariant || hasMainQtyRestore) && Array.isArray(prod.variants)
+          ? roundStockQty(
+              (typeof prod.mainQuantity === 'number' ? Math.max(0, prod.mainQuantity) : 0) +
+                prod.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0)
+            )
           : roundStockQty(prod.batches.reduce((sum, b) => sum + Number(b.remainingQuantityBase || 0), 0));
         prod.updatedAt = nowIso;
         writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
-      } else if (prod && matchedVariant && Array.isArray(prod.variants)) {
-        prod.quantity = roundStockQty(prod.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0));
+      } else if (prod && (matchedVariant || hasMainQtyRestore) && Array.isArray(prod.variants)) {
+        prod.quantity = roundStockQty(
+          (typeof prod.mainQuantity === 'number' ? Math.max(0, prod.mainQuantity) : 0) +
+            prod.variants.reduce((sum, v) => sum + Number(v.quantity || 0), 0)
+        );
         prod.updatedAt = new Date().toISOString();
         writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
       } else {
@@ -5617,7 +5759,10 @@ export const StorageService = {
           }
         }
         prod.quantity = matchedVariant && Array.isArray(prod.variants)
-          ? roundStockQty(prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0))
+          ? roundStockQty(
+              (typeof prod.mainQuantity === 'number' ? Math.max(0, prod.mainQuantity) : 0) +
+                prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0)
+            )
           : roundStockQty(prod.batches.reduce((s, b) => s + Number(b.remainingQuantityBase || 0), 0));
         prod.updatedAt = nowIso;
         writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
@@ -5653,7 +5798,10 @@ export const StorageService = {
         });
       } else if (prod && matchedVariant && Array.isArray(prod.variants)) {
         const stockBefore = roundStockQty(prod.quantity || 0);
-        prod.quantity = roundStockQty(prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0));
+        prod.quantity = roundStockQty(
+          (typeof prod.mainQuantity === 'number' ? Math.max(0, prod.mainQuantity) : 0) +
+            prod.variants.reduce((s, v) => s + Number(v.quantity || 0), 0)
+        );
         prod.updatedAt = new Date().toISOString();
         writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, allProducts);
         remainingStock = matchedVariant.quantity;
@@ -8263,6 +8411,10 @@ export const StorageService = {
       writeRawToStorage(STORAGE_KEYS.STOCK_PURCHASES, pagesData.stockPurchases);
       updated = true;
     }
+    if (Array.isArray(pagesData.purchaseFolders)) {
+      writeRawToStorage(STORAGE_KEYS.PURCHASE_FOLDERS, pagesData.purchaseFolders);
+      updated = true;
+    }
     if (Array.isArray(pagesData.stockMovements)) {
       writeRawToStorage(STORAGE_KEYS.STOCK_MOVEMENTS, pagesData.stockMovements);
       updated = true;
@@ -8492,6 +8644,7 @@ export const StorageService = {
     if (allowedPages.stock) {
       payload.suppliers = readFromStorage(STORAGE_KEYS.SUPPLIERS, []);
       payload.stockPurchases = readFromStorage(STORAGE_KEYS.STOCK_PURCHASES, []);
+      payload.purchaseFolders = readFromStorage(STORAGE_KEYS.PURCHASE_FOLDERS, []);
       payload.businessStores = readFromStorage(STORAGE_KEYS.BUSINESS_STORES, []);
       payload.stockTransfers = readFromStorage(STORAGE_KEYS.STOCK_TRANSFERS, []);
       payload.returnedItems = readFromStorage(STORAGE_KEYS.RETURNED_ITEMS, []);
@@ -10511,6 +10664,7 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.SUPPLIERS, []);
     writeToStorage(STORAGE_KEYS.SUPPLIER_PAYMENTS, []);
     writeToStorage(STORAGE_KEYS.STOCK_PURCHASES, []);
+    writeToStorage(STORAGE_KEYS.PURCHASE_FOLDERS, []);
     writeToStorage(STORAGE_KEYS.STOCK_MOVEMENTS, []);
     writeToStorage(STORAGE_KEYS.PRICE_OVERRIDES, []);
     writeToStorage(STORAGE_KEYS.SHOPPING_LIST, []);

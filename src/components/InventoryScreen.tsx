@@ -2678,6 +2678,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       sizes: selectedSizes.length > 0 ? selectedSizes : undefined,
       color: productColor.trim() || undefined,
       quantity: canonicalQty,
+      mainQuantity: productVariants.length > 0 ? canonicalQty : undefined,
       unit: trimmedBaseUnit,
       baseUnit: trimmedBaseUnit,
       purchaseUnit: trimmedPurchaseUnit,
@@ -3068,10 +3069,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         topUnit.sellingPrice > 0
           ? topUnit.sellingPrice
           : roundCurrency(norm.baseSellingPrice * topConv);
-      const topQty = roundStockQty(prod.quantity / topConv);
+      const editableBaseQty =
+        Array.isArray(prod.variants) && prod.variants.length > 0 && typeof prod.mainQuantity === 'number'
+          ? prod.mainQuantity
+          : prod.quantity;
+      const topQty = roundStockQty(editableBaseQty / topConv);
 
       setQuantity(topQty);
-      setEditInitialBaseQty(roundStockQty(prod.quantity));
+      setEditInitialBaseQty(roundStockQty(editableBaseQty));
       setEditInitialTopQty(topQty);
       setCostPrice(String(topCost));
       setSellingPrice(String(topSell));
@@ -3094,7 +3099,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         })
       );
     } else {
-      setQuantity(roundStockQty(prod.quantity));
+      const editableBaseQty =
+        Array.isArray(prod.variants) && prod.variants.length > 0 && typeof prod.mainQuantity === 'number'
+          ? prod.mainQuantity
+          : prod.quantity;
+      setQuantity(roundStockQty(editableBaseQty));
       setEditInitialBaseQty(null);
       setEditInitialTopQty(null);
       setCostPrice(String(norm.costPerBaseUnit));
@@ -14568,7 +14577,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   /* ========================================================== */
                   /* FEATURE 1: 2-COLUMN MODERN PRODUCT GRID (Jiji style)        */
                   /* ========================================================== */
-                  <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-3 items-start">
                     {filteredProducts.map((prod, index) => {
                       const isLowStock = isProductLowStock(prod);
                       const catObj = productCategories.find((c) => c.id === prod.categoryId);
@@ -14615,21 +14624,67 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               }}
                               className="relative aspect-[4/3] bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-pointer"
                             >
-                              {prod.image && !brokenImageKeys[`${prod.id}::${prod.image}`] ? (
-                                <img
-                                  src={prod.image}
-                                  alt={prod.name}
-                                  onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))}
-                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-sky-50 to-slate-100 dark:from-slate-800 dark:to-slate-900 text-sky-600 dark:text-sky-400 p-2 overflow-hidden">
-                                  <Package className="w-8 h-8 opacity-40 mb-1" />
-                                  {!isAdjustmentFilter && (
-                                    <span className="text-[9px] font-mono font-bold text-slate-400 truncate max-w-full px-1">#{prod.itemId.length > 8 ? `...${prod.itemId.slice(-6)}` : prod.itemId}</span>
-                                  )}
-                                </div>
-                              )}
+                              {(() => {
+                                const prodVars = Array.isArray(prod.variants) ? prod.variants : [];
+                                const mainImgOk = Boolean(prod.image && !brokenImageKeys[`${prod.id}::${prod.image}`]);
+                                const distinctVarImgs = prodVars
+                                  .map((v) => v.image)
+                                  .filter(
+                                    (img): img is string =>
+                                      Boolean(img && img !== prod.image && !brokenImageKeys[`${prod.id}::${img}`])
+                                  )
+                                  .filter((img, idx, arr) => arr.indexOf(img) === idx);
+
+                                if (distinctVarImgs.length > 0) {
+                                  return (
+                                    <div
+                                      className={`w-full h-full grid gap-0.5 bg-slate-200 dark:bg-slate-700 ${
+                                        mainImgOk || distinctVarImgs.length > 1 ? 'grid-cols-2' : 'grid-cols-1'
+                                      }`}
+                                    >
+                                      {mainImgOk && (
+                                        <img
+                                          src={prod.image}
+                                          alt={prod.name}
+                                          onError={() =>
+                                            setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))
+                                          }
+                                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                        />
+                                      )}
+                                      <img
+                                        src={distinctVarImgs[0]}
+                                        alt={`${prod.name} variant`}
+                                        onError={() =>
+                                          setBrokenImageKeys((prev) => ({
+                                            ...prev,
+                                            [`${prod.id}::${distinctVarImgs[0]}`]: true,
+                                          }))
+                                        }
+                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                      />
+                                    </div>
+                                  );
+                                }
+                                if (mainImgOk) {
+                                  return (
+                                    <img
+                                      src={prod.image}
+                                      alt={prod.name}
+                                      onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))}
+                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                    />
+                                  );
+                                }
+                                return (
+                                  <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-sky-50 to-slate-100 dark:from-slate-800 dark:to-slate-900 text-sky-600 dark:text-sky-400 p-2 overflow-hidden">
+                                    <Package className="w-8 h-8 opacity-40 mb-1" />
+                                    {!isAdjustmentFilter && (
+                                      <span className="text-[9px] font-mono font-bold text-slate-400 truncate max-w-full px-1">#{prod.itemId.length > 8 ? `...${prod.itemId.slice(-6)}` : prod.itemId}</span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
 
                               {/* Top-Left: Category badge */}
                               {!isAdjustmentFilter && catObj && (
@@ -14686,10 +14741,37 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     </span>
                                   </div>
                                 ) : (
-                                  <div className="font-mono font-black text-xs text-sky-600 dark:text-sky-400 mt-1 truncate">
-                                    {currency} {mainUnitPrice.toLocaleString()}{' '}
-                                    <span className="text-[9px] font-sans text-slate-400 font-semibold">/ {mainUnitName}</span>
-                                  </div>
+                                  <>
+                                    <div className="font-mono font-black text-xs text-sky-600 dark:text-sky-400 mt-1 truncate">
+                                      {currency} {mainUnitPrice.toLocaleString()}{' '}
+                                      <span className="text-[9px] font-sans text-slate-400 font-semibold">/ {mainUnitName}</span>
+                                    </div>
+                                    {Array.isArray(prod.variants) && prod.variants.length > 0 && (
+                                      <div className="mt-1 space-y-0.5">
+                                        {prod.variants.slice(0, 2).map((v) => {
+                                          const vUnit = v.unit || mainUnitName;
+                                          return (
+                                            <div
+                                              key={v.id}
+                                              className="flex items-center justify-between gap-1 text-[9.5px] bg-slate-50 dark:bg-slate-800/80 rounded px-1.5 py-0.5 leading-tight"
+                                            >
+                                              <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
+                                                {v.name}{v.color ? ` · ${v.color}` : ''} ({formatQtyNumber(v.quantity || 0)} {vUnit})
+                                              </span>
+                                              <span className="font-mono font-extrabold text-emerald-700 dark:text-emerald-400 shrink-0">
+                                                {currency} {Number(v.sellingPrice || 0).toLocaleString()}
+                                              </span>
+                                            </div>
+                                          );
+                                        })}
+                                        {prod.variants.length > 2 && (
+                                          <div className="text-[9px] font-bold text-slate-400 px-0.5">
+                                            +{prod.variants.length - 2} more variant{prod.variants.length - 2 === 1 ? '' : 's'}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </>
                                 )}
                               </div>
 
@@ -14786,6 +14868,48 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   {isMulti && prod.quantity > 0 && (
                                     <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/40 rounded-lg px-2 py-1 leading-snug">
                                       {formatInventoryStockLabel(prod, stockDisplayMode)}
+                                    </div>
+                                  )}
+
+                                  {/* Variants Breakdown (Expanded Grid Card) */}
+                                  {Array.isArray(prod.variants) && prod.variants.length > 0 && (
+                                    <div className="space-y-1 p-1.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200/60 dark:border-sky-900/50">
+                                      <div className="text-[9px] font-black uppercase tracking-wider text-sky-700 dark:text-sky-300 px-0.5">
+                                        Variants ({prod.variants.length})
+                                      </div>
+                                      {prod.variants.map((v) => {
+                                        const vUnit = v.unit || mainUnitName;
+                                        const vImg = v.image || prod.image;
+                                        return (
+                                          <div
+                                            key={v.id}
+                                            className="flex items-center justify-between gap-1.5 p-1 rounded-lg bg-white dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-700/70"
+                                          >
+                                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                              {vImg ? (
+                                                <img
+                                                  src={vImg}
+                                                  alt={v.name}
+                                                  className="w-6 h-6 rounded object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                                                />
+                                              ) : null}
+                                              <div className="min-w-0">
+                                                <div className="text-[9.5px] font-extrabold text-slate-800 dark:text-slate-100 truncate">
+                                                  {v.name}
+                                                </div>
+                                                <div className="text-[8.5px] text-slate-500 dark:text-slate-400 truncate">
+                                                  {[v.itemId ? `#${v.itemId}` : '', v.color || '', `${formatQtyNumber(v.quantity || 0)} ${vUnit}`]
+                                                    .filter(Boolean)
+                                                    .join(' · ')}
+                                                </div>
+                                              </div>
+                                            </div>
+                                            <div className="text-right shrink-0 font-mono text-[9.5px] font-extrabold text-emerald-700 dark:text-emerald-400">
+                                              {currency} {Number(v.sellingPrice || 0).toLocaleString()}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
                                     </div>
                                   )}
 
@@ -15007,24 +15131,57 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                       )}
                                     </div>
                                   ) : (
-                                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[11px]">
-                                      <span className="font-extrabold text-sky-600 dark:text-sky-400 font-mono tabular-nums">
-                                        {currency} {mainUnitPrice.toLocaleString()}
-                                      </span>
-                                      <span
-                                        className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-lg inline-flex items-center gap-1 ${
-                                          prod.quantity <= 0
-                                            ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
-                                            : isLowStock
-                                            ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                                            : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                                        }`}
-                                      >
-                                        <span className="text-[8px]">
-                                          {prod.quantity <= 0 ? '🔴' : isLowStock ? '🟠' : '🟢'}
+                                    <div className="space-y-1 mt-0.5">
+                                      <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                                        <span className="font-extrabold text-sky-600 dark:text-sky-400 font-mono tabular-nums">
+                                          {currency} {mainUnitPrice.toLocaleString()}
                                         </span>
-                                        <span>{shortStockLabel}</span>
-                                      </span>
+                                        <span
+                                          className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-lg inline-flex items-center gap-1 ${
+                                            prod.quantity <= 0
+                                              ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                                              : isLowStock
+                                              ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                                              : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                          }`}
+                                        >
+                                          <span className="text-[8px]">
+                                            {prod.quantity <= 0 ? '🔴' : isLowStock ? '🟠' : '🟢'}
+                                          </span>
+                                          <span>{shortStockLabel}</span>
+                                        </span>
+                                        {Array.isArray(prod.variants) && prod.variants.length > 0 && (
+                                          <span className="text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-lg bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300">
+                                            {prod.variants.length} variant{prod.variants.length === 1 ? '' : 's'}
+                                          </span>
+                                        )}
+                                      </div>
+                                      {Array.isArray(prod.variants) && prod.variants.length > 0 && (
+                                        <div className="flex items-center gap-1 flex-wrap">
+                                          {prod.variants.slice(0, 3).map((v) => {
+                                            const vUnit = v.unit || mainUnitName;
+                                            return (
+                                              <span
+                                                key={v.id}
+                                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[9.5px] font-bold text-slate-700 dark:text-slate-200"
+                                              >
+                                                <span>{v.name}{v.color ? ` · ${v.color}` : ''}</span>
+                                                <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                                                  {currency} {Number(v.sellingPrice || 0).toLocaleString()}
+                                                </span>
+                                                <span className="text-slate-500 dark:text-slate-400 font-normal">
+                                                  ({formatQtyNumber(v.quantity || 0)} {vUnit})
+                                                </span>
+                                              </span>
+                                            );
+                                          })}
+                                          {prod.variants.length > 3 && (
+                                            <span className="text-[9.5px] font-bold text-slate-400">
+                                              +{prod.variants.length - 3} more
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
                                     </div>
                                   )}
                                 </div>
@@ -15130,6 +15287,63 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   Available Stock:{' '}
                                   {prod.quantity === 0 ? 'Out of Stock' : formatInventoryStockLabel(prod, stockDisplayMode)}
                                 </div>
+
+                                {/* Variants Breakdown (Expanded List Row) */}
+                                {Array.isArray(prod.variants) && prod.variants.length > 0 && (
+                                  <div className="space-y-1.5 p-2 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200/60 dark:border-sky-900/50">
+                                    <div className="text-[10px] font-black uppercase tracking-wider text-sky-700 dark:text-sky-300">
+                                      Variants ({prod.variants.length})
+                                    </div>
+                                    <div className="space-y-1">
+                                      {prod.variants.map((v) => {
+                                        const vUnit = v.unit || mainUnitName;
+                                        const vImg = v.image || prod.image;
+                                        return (
+                                          <div
+                                            key={v.id}
+                                            className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-white dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-700/70"
+                                          >
+                                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                                              {vImg ? (
+                                                <img
+                                                  src={vImg}
+                                                  alt={v.name}
+                                                  className="w-8 h-8 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                                                />
+                                              ) : (
+                                                <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 shrink-0">
+                                                  <Package className="w-3.5 h-3.5" />
+                                                </div>
+                                              )}
+                                              <div className="min-w-0">
+                                                <div className="text-[11px] font-extrabold text-slate-900 dark:text-white truncate">
+                                                  {v.name}
+                                                </div>
+                                                <div className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
+                                                  {v.itemId && <span className="font-mono">#{v.itemId}</span>}
+                                                  {v.color && <span>· {v.color}</span>}
+                                                  <span>
+                                                    · Stock: {formatQtyNumber(v.quantity || 0)} {vUnit}
+                                                  </span>
+                                                </div>
+                                              </div>
+                                            </div>
+                                            <div className="text-right shrink-0">
+                                              <div className="font-mono text-[11px] font-extrabold text-emerald-700 dark:text-emerald-400">
+                                                {currency} {Number(v.sellingPrice || 0).toLocaleString()}
+                                              </div>
+                                              {Number(v.costPrice || 0) > 0 && (
+                                                <div className="text-[9px] text-slate-400 font-mono">
+                                                  Cost: {currency} {Number(v.costPrice || 0).toLocaleString()}
+                                                </div>
+                                              )}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
 
                                 {/* Detailed Unit Pricing & Cost Breakdown */}
                                 {isMulti ? (

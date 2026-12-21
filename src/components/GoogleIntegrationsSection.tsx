@@ -28,7 +28,6 @@ import {
   SocialConfiguredProviders,
 } from '../types';
 import { IntegrationsService } from '../services/integrationsService';
-import { AfpMonetizationPanel } from './AfpMonetizationPanel';
 
 interface GoogleServiceMeta {
   id: GoogleIntegrationId;
@@ -39,108 +38,105 @@ interface GoogleServiceMeta {
   icon: React.ComponentType<{ className?: string }>;
   accentBg: string;
   supportsOAuth: boolean;
-  needsApiKeyHint?: string;
 }
 
 const GOOGLE_SERVICES: GoogleServiceMeta[] = [
   {
     id: 'google-ads',
-    name: 'Google Ads API',
+    name: 'Google Ads',
     category: 'Advertising',
     group: 'ads',
-    description: 'Link Google Ads accounts, verify accessible customer IDs, and pull campaign impressions, clicks, and spend.',
+    description: 'Track your ad campaigns, clicks, and spending so you can see how well your promotions bring in customers.',
     icon: Megaphone,
     accentBg: 'bg-blue-600 text-white',
     supportsOAuth: true,
-    needsApiKeyHint: 'Add your Google Ads Developer Token below (or set GOOGLE_ADS_DEVELOPER_TOKEN in Cloudflare) to query live campaigns.',
   },
   {
     id: 'google-adsense',
-    name: 'Google AdSense API',
-    category: 'Monetization',
+    name: 'Google AdSense',
+    category: 'Ad Earnings',
     group: 'ads',
-    description: 'Connect your AdSense publisher account to view 30-day estimated earnings, page views, clicks, impressions, and RPM.',
+    description: 'View your ad earnings, page views, and clicks from your AdSense account in one place.',
     icon: DollarSign,
     accentBg: 'bg-emerald-600 text-white',
     supportsOAuth: true,
   },
   {
     id: 'google-hotels',
-    name: 'Google Hotels API (Pricing & Bookings)',
+    name: 'Google Hotels',
     category: 'Hospitality & Hotels',
     group: 'cloud',
-    description: 'Connect your lodging Business Profile & Hotel Center account ID for room rates, availability, and Google Travel listings.',
+    description: 'Keep your room prices and availability up to date so guests can find and book your hotel on Google.',
     icon: Hotel,
     accentBg: 'bg-amber-600 text-white',
     supportsOAuth: true,
   },
   {
     id: 'google-maps',
-    name: 'Google Maps Platform API',
-    category: 'Location & Navigation',
+    name: 'Google Maps',
+    category: 'Location & Directions',
     group: 'cloud',
-    description: 'Verify business addresses, coordinates (lat/lng), and Place IDs using your server-side Google Maps API key.',
+    description: 'Confirm your business address and map pin so customers can easily find directions to your shop.',
     icon: MapPin,
     accentBg: 'bg-teal-600 text-white',
     supportsOAuth: true,
-    needsApiKeyHint: 'Save a Google Maps API key (Geocoding API enabled) below or set GOOGLE_MAPS_API_KEY in Cloudflare.',
   },
   {
     id: 'google-analytics',
-    name: 'Google Analytics Data API (GA4)',
-    category: 'Analytics',
+    name: 'Google Analytics',
+    category: 'Visitor Insights',
     group: 'cloud',
-    description: 'List your GA4 properties and fetch live 30-day active users, sessions, page views, and event counts.',
+    description: 'See how many people visit your page, view your products, and engage with your business each month.',
     icon: BarChart3,
     accentBg: 'bg-orange-500 text-white',
     supportsOAuth: true,
   },
   {
     id: 'google-business-profile',
-    name: 'Google Business Profile API',
-    category: 'Local Storefront',
+    name: 'Google Business Profile',
+    category: 'Google Listing',
     group: 'cloud',
-    description: 'Connect your Google Business Profile to pull storefront accounts, locations, store codes, and website links.',
+    description: 'Link your Google listing so customers see accurate locations, contact info, and your website.',
     icon: Building2,
     accentBg: 'bg-sky-600 text-white',
     supportsOAuth: true,
   },
   {
     id: 'google-merchant',
-    name: 'Google Merchant Center API (Shopping)',
-    category: 'E-commerce',
+    name: 'Google Merchant Center',
+    category: 'Online Shopping',
     group: 'cloud',
-    description: 'Verify linked Merchant Center accounts to prepare your Briivu inventory catalog for Google Shopping.',
+    description: 'Connect your store account to showcase your products and prices on Google Shopping.',
     icon: ShoppingBag,
     accentBg: 'bg-indigo-600 text-white',
     supportsOAuth: true,
   },
   {
     id: 'google-sheets',
-    name: 'Google Sheets API',
-    category: 'Accounting & Exports',
+    name: 'Google Sheets',
+    category: 'Spreadsheets & Reports',
     group: 'cloud',
-    description: 'Create new spreadsheets in Google Drive or link an existing Sheet ID for ledger and stock exports.',
+    description: 'Create or link spreadsheets to easily export and organize your sales, stock, and business records.',
     icon: FileSpreadsheet,
     accentBg: 'bg-green-600 text-white',
     supportsOAuth: true,
   },
   {
     id: 'gmail-api',
-    name: 'Gmail API',
-    category: 'Customer Messaging',
+    name: 'Gmail',
+    category: 'Business Email',
     group: 'cloud',
-    description: 'Connect your Gmail account to inspect mailbox stats and send real test messages, receipts, or invoices.',
+    description: 'Send receipts, invoices, and customer updates directly from your own Gmail address.',
     icon: Mail,
     accentBg: 'bg-rose-600 text-white',
     supportsOAuth: true,
   },
   {
     id: 'google-classroom',
-    name: 'Google Classroom API',
-    category: 'Education & Schools',
+    name: 'Google Classroom',
+    category: 'Schools & Education',
     group: 'cloud',
-    description: 'List active Google Classroom courses and sections for school stores, fee billing, and book orders.',
+    description: 'View your school classes and sections to help manage school stores, fees, and book orders.',
     icon: GraduationCap,
     accentBg: 'bg-lime-600 text-white',
     supportsOAuth: true,
@@ -172,6 +168,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
   const [isRunningAction, setIsRunningAction] = useState(false);
   const [actionResult, setActionResult] = useState<any>(null);
   const [actionError, setActionError] = useState('');
+  const [showConnectedOptions, setShowConnectedOptions] = useState(false);
 
   const [formState, setFormState] = useState({
     propertyId: '',
@@ -199,6 +196,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
     const conn = connByService.get(meta.id);
     setActiveService(meta);
     setActionError('');
+    setShowConnectedOptions(false);
     setActionResult(conn?.lastSummary || null);
     setFormState({
       propertyId: conn?.config?.propertyId || '',
@@ -223,9 +221,10 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
     const res = await IntegrationsService.startGoogleOAuthPopup(meta.id);
     setIsConnecting(false);
     if (res.ok) {
+      setShowConnectedOptions(false);
       await onRefreshStatus();
       onBanner('success', `${meta.name} connected to Briivu.`);
-    } else {
+    } else if (!res.cancelled) {
       const msg = res.error || `Could not connect ${meta.name}.`;
       setActionError(msg);
       onBanner('error', msg);
@@ -243,12 +242,10 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
       measurementId: formState.measurementId || undefined,
       customerId: formState.customerId || undefined,
       loginCustomerId: formState.loginCustomerId || undefined,
-      developerToken: formState.developerToken || undefined,
       hotelCenterAccountId: formState.hotelCenterAccountId || undefined,
       merchantId: formState.merchantId || undefined,
       spreadsheetId: formState.spreadsheetId || undefined,
       defaultAddress: formState.defaultAddress || undefined,
-      mapsApiKey: formState.mapsApiKey || undefined,
     });
     setIsSaving(false);
     if (res.ok) {
@@ -271,7 +268,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
       await onRefreshStatus();
       onBanner('success', `${activeService.name} updated.`);
     } else {
-      setActionError(res.error || 'Google API request failed.');
+      setActionError(res.error || 'Could not complete the request. Please try again.');
     }
   };
 
@@ -280,7 +277,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
     if (ok) {
       setActiveService(null);
       await onRefreshStatus();
-      onBanner('info', 'Google service disconnected and token revoked.');
+      onBanner('info', 'Google service disconnected.');
     } else {
       onBanner('error', 'Could not disconnect service.');
     }
@@ -339,7 +336,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
 
   return (
     <div className="space-y-5">
-      {/* Core Google Workspace & YouTube */}
+      {/* Core Google Drive & YouTube */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
           <div className="space-y-2">
@@ -352,10 +349,10 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
               </span>
             </div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Google Drive Data Backup &amp; Sync
+              Google Drive Backup &amp; Sync
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Back up and restore Briivu receipts, invoices, stock inventory, and settings to your optional Google Drive backup folder.
+              Back up and restore your receipts, invoices, stock, and business settings safely to your own Google Drive.
             </p>
           </div>
           <button
@@ -363,7 +360,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
             onClick={onOpenGoogleDriveSync}
             className="w-full py-2.5 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors"
           >
-            Open Google Drive Sync
+            Open Google Drive Backup
           </button>
         </div>
 
@@ -374,14 +371,14 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                 <Video className="w-5 h-5" />
               </div>
               <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300">
-                {configuredProviders.youtubeOAuth ? 'OAuth Ready' : 'Configure'}
+                {configuredProviders.youtubeOAuth ? 'Ready to Connect' : 'Setup Needed'}
               </span>
             </div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              YouTube Data API v3
+              YouTube
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Connect your YouTube channel under Social Media to monitor subscriber counts, channel views, and video metrics inside Briivu.
+              Connect your YouTube channel under Social Media to track your subscribers, views, and video performance.
             </p>
           </div>
           <button
@@ -394,15 +391,15 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
         </div>
       </div>
 
-      {/* Dedicated Google Ads & AdSense Section */}
+      {/* Google Ads & AdSense Section */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Google Ads &amp; AdSense APIs
+              Google Ads &amp; AdSense
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Track paid advertising campaigns and publisher ad monetization directly inside Briivu using your Cloudflare Google OAuth credentials.
+              Monitor your paid ads and track earnings from your own AdSense account by signing in with Google.
             </p>
           </div>
           <span
@@ -414,29 +411,23 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>
-              {configuredProviders.googleOAuthConfigured ? 'Google Client Secret Connected' : 'Client Secret Required'}
+              {configuredProviders.googleOAuthConfigured ? 'Google Sign-In Ready' : 'Setup Needed'}
             </span>
           </span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {adsServices.map(renderServiceCard)}
         </div>
-        <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1">
-          Note: The standard Google AdSense API card above is for viewing your own AdSense account only. Platform revenue sharing (70% creator / 30% Brivu) uses the official <strong>AFP Transparent</strong> system below.
-        </p>
       </div>
 
-      {/* Official Google AdSense for Platforms (AFP Transparent) Monetization */}
-      <AfpMonetizationPanel business={business} onBanner={onBanner} />
-
-      {/* All Google Cloud APIs */}
+      {/* All Google Business Tools */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
         <div>
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-            Google Cloud API Workspace
+            Google Business Tools
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Click any Google service below to connect via Google OAuth, configure account IDs, and pull live data from your enabled Google Cloud APIs.
+            Tap any tool below to sign in with your Google account and connect it to your business.
           </p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -477,30 +468,54 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
 
             {/* OAuth Connect Box */}
             {activeService.supportsOAuth && (
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
-                <button
-                  type="button"
-                  disabled={isConnecting}
-                  onClick={() => handleOAuthConnect(activeService)}
-                  className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
-                >
-                  {isConnecting ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Link2 className="w-4 h-4" />
-                  )}
-                  <span>
-                    {activeConn?.hasOAuthToken
-                      ? `Reconnect ${activeService.name}`
-                      : `Connect ${activeService.name} with Google`}
-                  </span>
-                </button>
-              </div>
-            )}
-
-            {activeService.needsApiKeyHint && (
-              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-300">
-                {activeService.needsApiKeyHint}
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                {activeConn?.connected ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowConnectedOptions((prev) => !prev)}
+                      className="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Connected{activeConn.accountEmail ? ` (${activeConn.accountEmail})` : ''}</span>
+                    </button>
+                    {showConnectedOptions && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleDisconnect(activeService.id)}
+                          className="flex-1 py-2 px-3 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Unplug className="w-3.5 h-3.5" />
+                          <span>Disconnect</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isConnecting}
+                          onClick={() => handleOAuthConnect(activeService)}
+                          className="flex-1 py-2 px-3 rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          {isConnecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                          <span>Reconnect</span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isConnecting}
+                    onClick={() => handleOAuthConnect(activeService)}
+                    className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {isConnecting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Link2 className="w-4 h-4" />
+                    )}
+                    <span>Connect {activeService.name} with Google</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -510,7 +525,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Customer ID (10 digits)
+                      Ad Account ID (10 digits)
                     </label>
                     <input
                       type="text"
@@ -522,25 +537,13 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Login Customer ID (MCC, optional)
+                      Manager Account ID (optional)
                     </label>
                     <input
                       type="text"
                       value={formState.loginCustomerId}
                       onChange={(e) => setFormState((p) => ({ ...p, loginCustomerId: e.target.value }))}
                       placeholder="Optional manager ID"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Developer Token {activeConn?.config?.hasDeveloperToken ? `(saved: ${activeConn.config.developerTokenHint})` : configuredProviders.googleAdsEnvDeveloperToken ? '(configured in Cloudflare)' : ''}
-                    </label>
-                    <input
-                      type="password"
-                      value={formState.developerToken}
-                      onChange={(e) => setFormState((p) => ({ ...p, developerToken: e.target.value }))}
-                      placeholder="Leave blank to keep existing server token"
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
                     />
                   </div>
@@ -551,7 +554,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      GA4 Property ID
+                      Property ID
                     </label>
                     <input
                       type="text"
@@ -563,7 +566,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Measurement ID (optional)
+                      Tracking ID (optional)
                     </label>
                     <input
                       type="text"
@@ -593,18 +596,6 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
 
               {activeService.id === 'google-maps' && (
                 <div className="space-y-2.5">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Google Maps API Key {activeConn?.config?.hasMapsApiKey ? `(saved: ${activeConn.config.mapsApiKeyHint})` : configuredProviders.googleMapsEnvKey ? '(configured in Cloudflare)' : ''}
-                    </label>
-                    <input
-                      type="password"
-                      value={formState.mapsApiKey}
-                      onChange={(e) => setFormState((p) => ({ ...p, mapsApiKey: e.target.value }))}
-                      placeholder="AIza..."
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                    />
-                  </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Business Address to Verify
@@ -700,7 +691,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                     className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isRunningAction ? 'animate-spin' : ''}`} />
-                    <span>List Customers</span>
+                    <span>Find Ad Accounts</span>
                   </button>
                   <button
                     type="button"
@@ -708,7 +699,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                     onClick={() => handleRunAction('campaigns', { customerId: formState.customerId, loginCustomerId: formState.loginCustomerId })}
                     className="px-3 py-2 rounded-lg border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-bold"
                   >
-                    Load Campaigns
+                    View Campaigns
                   </button>
                 </>
               )}
@@ -721,7 +712,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                   className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isRunningAction ? 'animate-spin' : ''}`} />
-                  <span>Load Accounts &amp; 30-Day Earnings</span>
+                  <span>View 30-Day Earnings</span>
                 </button>
               )}
 
@@ -734,7 +725,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                     className="px-3 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold flex items-center gap-1.5"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isRunningAction ? 'animate-spin' : ''}`} />
-                    <span>List GA4 Properties</span>
+                    <span>Find Properties</span>
                   </button>
                   <button
                     type="button"
@@ -742,7 +733,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                     onClick={() => handleRunAction('run_report', { propertyId: formState.propertyId })}
                     className="px-3 py-2 rounded-lg border border-orange-200 dark:border-orange-800 text-orange-700 dark:text-orange-300 text-xs font-bold"
                   >
-                    Run 30-Day Report
+                    View 30-Day Report
                   </button>
                 </>
               )}
@@ -853,7 +844,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
               <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 space-y-2 text-xs">
                 <div className="flex items-center gap-1.5 font-bold text-emerald-800 dark:text-emerald-300">
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Live Response</span>
+                  <span>Account Details</span>
                 </div>
                 {actionResult.spreadsheetUrl && (
                   <a
@@ -872,23 +863,11 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
-              {activeConn ? (
-                <button
-                  type="button"
-                  onClick={() => handleDisconnect(activeService.id)}
-                  className="px-3 py-2 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-bold flex items-center gap-1.5"
-                >
-                  <Unplug className="w-3.5 h-3.5" />
-                  <span>Disconnect &amp; Revoke</span>
-                </button>
-              ) : (
-                <div />
-              )}
+            <div className="flex items-center justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setActiveService(null)}
-                className="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200"
+                className="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
               >
                 Done
               </button>

@@ -414,7 +414,8 @@ export interface InventoryProduct {
   image?: string;
   sizes?: string[];
   color?: string;
-  quantity: number; // Always stored canonically in base units
+  quantity: number; // Always stored canonically in base units (total stock including variants when variants exist)
+  mainQuantity?: number; // Main product stock kept independent of variant quantities when variants exist
   stockQuantity?: number; // Synonym/alias for quantity
   unit?: string; // Canonical/base unit label
   baseUnit?: string; // Explicit smallest tracking unit name (e.g. 'matchbox', 'tablet', 'kg')
@@ -662,9 +663,18 @@ export interface StockPurchaseItem {
   allocationHistory?: PurchaseAllocationEntry[];
 }
 
+export interface PurchaseFolder {
+  id: string;
+  branchId?: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface StockPurchase {
   id: string;
   branchId?: string;
+  folderId?: string;
   referenceNumber?: string;
   productId: string;
   productName: string;
@@ -1761,6 +1771,7 @@ export interface AppBackupData {
   suppliers?: Supplier[];
   supplierPayments?: SupplierPayment[];
   stockPurchases?: StockPurchase[];
+  purchaseFolders?: PurchaseFolder[];
   stockMovements?: StockMovement[];
   shoppingListItems?: ShoppingListItem[];
   shoppingCategories?: ShoppingCategory[];
@@ -2973,6 +2984,7 @@ export interface SocialConfiguredProviders {
   pinterestEnvToken?: boolean;
   tumblrOAuth?: boolean;
   blueskyOAuth?: boolean;
+  mastodonOAuth?: boolean;
   telegramApiConfigured?: boolean;
   googleOAuthConfigured?: boolean;
   googleMapsEnvKey?: boolean;

@@ -287,13 +287,14 @@ async function launchAndAwaitOAuth(opts: {
   expectedProvider: string;
   timeoutLabel: string;
   signal?: AbortSignal;
+  preopenedPopup?: Window | null;
   isConnectedCheck: (startedAt: number) => Promise<boolean>;
 }): Promise<{ ok: boolean; error?: string; cancelled?: boolean }> {
   const startedAt = Date.now();
   const isNative = Capacitor.isNativePlatform();
   const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
 
-  let popup: Window | null = null;
+  let popup: Window | null = opts.preopenedPopup || null;
   let browserFinishedHandle: { remove: () => Promise<void> } | null = null;
   let appStateHandle: { remove: () => Promise<void> } | null = null;
 
@@ -308,6 +309,8 @@ async function launchAndAwaitOAuth(opts: {
       getWorkerBaseUrl(),
       'https://briivu.com',
       'https://www.briivu.com',
+      'https://briivuapp.com',
+      'https://www.briivuapp.com',
     ]);
 
     let statusPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -450,7 +453,7 @@ async function launchAndAwaitOAuth(opts: {
 
     statusPollTimer = setInterval(() => {
       void checkServerStatus(false);
-    }, 2500);
+    }, 1500);
 
     timeoutTimer = setTimeout(() => {
       finish({
@@ -495,23 +498,37 @@ async function launchAndAwaitOAuth(opts: {
       return;
     }
 
-    popup = isMobile
-      ? window.open(opts.authUrl, opts.windowName)
-      : (() => {
-          const w = 540;
-          const h = 680;
-          const left = Math.max(0, (window.screen.width - w) / 2);
-          const top = Math.max(0, (window.screen.height - h) / 2);
-          return window.open(
-            opts.authUrl,
-            opts.windowName,
-            `width=${w},height=${h},left=${left},top=${top},scrollbars=yes,resizable=yes`
-          );
-        })();
+    if (popup && !popup.closed) {
+      try {
+        popup.location.href = opts.authUrl;
+      } catch {
+        popup = window.open(opts.authUrl, opts.windowName);
+      }
+    } else {
+      popup = isMobile
+        ? window.open(opts.authUrl, opts.windowName)
+        : (() => {
+            const w = 540;
+            const h = 680;
+            const left = Math.max(0, (window.screen.width - w) / 2);
+            const top = Math.max(0, (window.screen.height - h) / 2);
+            return window.open(
+              opts.authUrl,
+              opts.windowName,
+              `width=${w},height=${h},left=${left},top=${top},scrollbars=yes,resizable=yes`
+            );
+          })();
+    }
 
     if (!popup) {
-      finish({ ok: false, error: 'Popup blocked by browser. Please allow popups and try again.' });
-      return;
+      // Seamless fallback when browsers block popups after async fetch (e.g. mobile Chrome/Safari)
+      try {
+        window.location.href = opts.authUrl;
+        return;
+      } catch {
+        finish({ ok: false, error: 'Popup blocked by browser. Please allow popups and try again.' });
+        return;
+      }
     }
 
     closePollTimer = setInterval(() => {
@@ -768,8 +785,8 @@ export const IntegrationsService = {
     if (!email) return { ok: false, error: 'Sign in required' };
     try {
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/status?email=${encodeURIComponent(email)}`,
-        { method: 'GET', headers }
+        `${getWorkerBaseUrl()}/api/integrations/status?email=${encodeURIComponent(email)}&_t=${Date.now()}`,
+        { method: 'GET', headers, cache: 'no-store' }
       );
       const data: any = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
@@ -812,6 +829,21 @@ export const IntegrationsService = {
         mergedPosts.forEach((p) => StorageService.saveSocialPost(p));
       }
 
+      const googleConns: GoogleIntegrationConnection[] = Array.isArray(data.googleConnections)
+        ? data.googleConnections
+        : [];
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('brivu_google_connections_cache_v1', JSON.stringify(googleConns));
+        } catch {}
+        window.dispatchEvent(
+          new CustomEvent('brivu_google_connections_changed', {
+            detail: { googleConnections: googleConns, configuredProviders: data.configuredProviders },
+          })
+        );
+        window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
+      }
+
       return {
         ok: true,
         efrisConfig: data.efrisConfig,
@@ -819,7 +851,7 @@ export const IntegrationsService = {
         efrisInvoices: data.efrisInvoices,
         efrisDictionaries: data.efrisDictionaries,
         socialConnections: data.socialConnections,
-        googleConnections: Array.isArray(data.googleConnections) ? data.googleConnections : [],
+        googleConnections: googleConns,
         socialPosts: data.socialPosts,
         configuredProviders: data.configuredProviders,
       };
@@ -1652,6 +1684,29 @@ export const IntegrationsService = {
     if (!email) {
       return { ok: false, error: 'Sign in to Briivu first.' };
     }
+    const isNative = Capacitor.isNativePlatform();
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    let preopenedPopup: Window | null = null;
+    if (!isNative && !isMobile) {
+      try {
+        const w = 540;
+        const h = 680;
+        const left = Math.max(0, (window.screen.width - w) / 2);
+        const top = Math.max(0, (window.screen.height - h) / 2);
+        preopenedPopup = window.open(
+          'about:blank',
+          `briivu_oauth_${platform}`,
+          `width=${w},height=${h},left=${left},top=${top},scrollbars=yes,resizable=yes`
+        );
+        if (preopenedPopup) {
+          preopenedPopup.document.title = `Connecting ${platform}...`;
+          preopenedPopup.document.body.innerHTML =
+            '<div style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;color:#0f172a;font-size:14px;">Opening authorization page...</div>';
+        }
+      } catch {
+        preopenedPopup = null;
+      }
+    }
     try {
       const qs = new URLSearchParams({ platform, email });
       if (identifier && identifier.trim()) {
@@ -1659,10 +1714,13 @@ export const IntegrationsService = {
       }
       const res = await fetch(
         `${getWorkerBaseUrl()}/api/integrations/social/oauth/url?${qs.toString()}`,
-        { method: 'GET', headers, credentials: 'include', signal }
+        { method: 'GET', headers, credentials: 'include', signal, cache: 'no-store' }
       );
       const data: any = await res.json().catch(() => null);
       if (!res.ok || !data?.ok || !data?.authUrl) {
+        try {
+          preopenedPopup?.close();
+        } catch {}
         return { ok: false, error: data?.error || 'Could not start OAuth flow.' };
       }
 
@@ -1672,6 +1730,7 @@ export const IntegrationsService = {
         expectedProvider: platform,
         timeoutLabel: platform,
         signal,
+        preopenedPopup,
         isConnectedCheck: async (startedAt) => {
           const status = await IntegrationsService.fetchIntegrationsStatus();
           if (!status.ok || !Array.isArray(status.socialConnections)) return false;
@@ -1683,6 +1742,9 @@ export const IntegrationsService = {
         },
       });
     } catch (err: any) {
+      try {
+        preopenedPopup?.close();
+      } catch {}
       if (err?.name === 'AbortError') {
         return { ok: false, cancelled: true, error: 'Authorization cancelled.' };
       }
@@ -1842,14 +1904,40 @@ export const IntegrationsService = {
     if (!email) {
       return { ok: false, error: 'Sign in to Briivu first.' };
     }
+    const isNative = Capacitor.isNativePlatform();
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    let preopenedPopup: Window | null = null;
+    if (!isNative && !isMobile) {
+      try {
+        const w = 540;
+        const h = 680;
+        const left = Math.max(0, (window.screen.width - w) / 2);
+        const top = Math.max(0, (window.screen.height - h) / 2);
+        preopenedPopup = window.open(
+          'about:blank',
+          `briivu_google_${serviceId}`,
+          `width=${w},height=${h},left=${left},top=${top},scrollbars=yes,resizable=yes`
+        );
+        if (preopenedPopup) {
+          preopenedPopup.document.title = `Connecting Google...`;
+          preopenedPopup.document.body.innerHTML =
+            '<div style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;color:#0f172a;font-size:14px;">Opening Google authorization...</div>';
+        }
+      } catch {
+        preopenedPopup = null;
+      }
+    }
     try {
       const qs = new URLSearchParams({ service: serviceId, email });
       const res = await fetch(
         `${getWorkerBaseUrl()}/api/integrations/google/oauth/url?${qs.toString()}`,
-        { method: 'GET', headers, credentials: 'include', signal }
+        { method: 'GET', headers, credentials: 'include', signal, cache: 'no-store' }
       );
       const data: any = await res.json().catch(() => null);
       if (!res.ok || !data?.ok || !data?.authUrl) {
+        try {
+          preopenedPopup?.close();
+        } catch {}
         return { ok: false, error: data?.error || 'Could not start Google OAuth flow.' };
       }
 
@@ -1859,6 +1947,7 @@ export const IntegrationsService = {
         expectedProvider: `google:${serviceId}`,
         timeoutLabel: serviceId,
         signal,
+        preopenedPopup,
         isConnectedCheck: async (startedAt) => {
           const status = await IntegrationsService.fetchIntegrationsStatus();
           if (!status.ok || !Array.isArray(status.googleConnections)) return false;
@@ -1870,6 +1959,9 @@ export const IntegrationsService = {
         },
       });
     } catch (err: any) {
+      try {
+        preopenedPopup?.close();
+      } catch {}
       if (err?.name === 'AbortError') {
         return { ok: false, cancelled: true, error: 'Authorization cancelled.' };
       }

@@ -1,6 +1,6 @@
 import { BlueskyFeedPost, SocialAccountAnalytics } from '../types';
 
-export const ATPROTO_DEFAULT_ORIGIN = 'https://briivu.com';
+export const ATPROTO_DEFAULT_ORIGIN = 'https://briivuapp.com';
 export const ATPROTO_CLIENT_METADATA_PATH = '/client-metadata.json';
 export const ATPROTO_JWKS_PATH = '/atproto-jwks.json';
 export const ATPROTO_REDIRECT_URI = `${ATPROTO_DEFAULT_ORIGIN}/callback`;
@@ -74,12 +74,12 @@ export function getAtprotoClientOrigin(appUrl?: string): string {
     const u = new URL(raw);
     if (
       u.protocol === 'https:' &&
-      (u.hostname === 'briivu.com' || u.hostname === 'www.briivu.com')
+      (u.hostname === 'briivuapp.com' || u.hostname === 'www.briivuapp.com')
     ) {
       return u.origin;
     }
   } catch {
-    // Fallback to registered Briivu domain origin
+    // Fallback to registered Briivu AT Protocol domain origin
   }
   return ATPROTO_DEFAULT_ORIGIN;
 }
@@ -89,7 +89,7 @@ export function getAtprotoClientMetadata(appUrl?: string) {
   return {
     client_id: `${origin}${ATPROTO_CLIENT_METADATA_PATH}`,
     client_name: 'Briivu',
-    client_uri: 'https://briivu.com',
+    client_uri: origin,
     redirect_uris: [`${origin}/callback`],
     scope: ATPROTO_SCOPE,
     grant_types: ['authorization_code', 'refresh_token'],
@@ -454,16 +454,35 @@ export async function resolveHandleToDid(rawHandle: string): Promise<string> {
   }
 
   // 2. Fallback to HTTPS /.well-known/atproto-did
-  const urlCheck = validateSafeAtprotoHttpsUrl(`https://${handle}/.well-known/atproto-did`);
-  if (!urlCheck.valid || !urlCheck.normalized) {
-    throw new Error('Could not safely resolve handle domain.');
-  }
-  const wellKnownRes = await fetch(urlCheck.normalized, { redirect: 'error' });
-  if (wellKnownRes.ok) {
-    const text = (await wellKnownRes.text()).trim();
-    if (/^did:(plc|web):[a-zA-Z0-9._:%-]+$/.test(text)) {
-      return text;
+  try {
+    const urlCheck = validateSafeAtprotoHttpsUrl(`https://${handle}/.well-known/atproto-did`);
+    if (urlCheck.valid && urlCheck.normalized) {
+      const wellKnownRes = await fetch(urlCheck.normalized, { redirect: 'error' });
+      if (wellKnownRes.ok) {
+        const text = (await wellKnownRes.text()).trim();
+        if (/^did:(plc|web):[a-zA-Z0-9._:%-]+$/.test(text)) {
+          return text;
+        }
+      }
     }
+  } catch {
+    // Fallback to Bluesky public resolver
+  }
+
+  // 3. Fallback to Bluesky public XRPC resolveHandle endpoint
+  try {
+    const bskyRes = await fetch(
+      `https://bsky.social/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(handle)}`
+    );
+    if (bskyRes.ok) {
+      const bskyJson: any = await bskyRes.json().catch(() => null);
+      const candidate = String(bskyJson?.did || '').trim();
+      if (/^did:(plc|web):[a-zA-Z0-9._:%-]+$/.test(candidate)) {
+        return candidate;
+      }
+    }
+  } catch {
+    // Ignore and surface clear error below
   }
 
   throw new Error(`Could not resolve AT Protocol handle "${handle}". Double-check the spelling.`);
