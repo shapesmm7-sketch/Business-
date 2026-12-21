@@ -671,38 +671,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           unitId={ADMOB_UNITS.NATIVE_ADVANCED}
         />
       </div>
-
-      {/* Public App Identity & Legal Links Footer */}
-      <footer className="pt-2 pb-1 px-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-200/70 dark:border-slate-800/80">
-        <span className="font-semibold text-slate-600 dark:text-slate-300">
-          Briivu · POS, Inventory, Receipts &amp; Business Integrations
-        </span>
-        <div className="flex items-center gap-3">
-          <a
-            href="/privacypolicy"
-            onClick={(e) => {
-              e.preventDefault();
-              window.history.pushState({}, '', '/privacypolicy');
-              window.dispatchEvent(new PopStateEvent('popstate'));
-            }}
-            className="font-semibold hover:text-emerald-700 dark:hover:text-emerald-400 underline underline-offset-2"
-          >
-            Privacy Policy
-          </a>
-          <span aria-hidden="true">&middot;</span>
-          <a
-            href="/termsofuse"
-            onClick={(e) => {
-              e.preventDefault();
-              window.history.pushState({}, '', '/termsofuse');
-              window.dispatchEvent(new PopStateEvent('popstate'));
-            }}
-            className="font-semibold hover:text-emerald-700 dark:hover:text-emerald-400 underline underline-offset-2"
-          >
-            Terms of Use
-          </a>
-        </div>
-      </footer>
     </div>
   );
 };
