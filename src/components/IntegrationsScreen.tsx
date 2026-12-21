@@ -1735,9 +1735,16 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               ) : (
                 <div className="space-y-3">
                   {socialPosts.map((post) => {
-                    const firstFailure = post.deliveryResults
-                      ? Object.values(post.deliveryResults).find((r) => r && !r.ok)?.error
-                      : undefined;
+                    const failedEntries = post.deliveryResults
+                      ? Object.entries(post.deliveryResults).filter(([, r]) => r && !r.ok && r.error)
+                      : [];
+                    const formatPlatformFailure = (plat: string, rawErr?: string) => {
+                      const err = String(rawErr || '').trim();
+                      if (/media id is not available/i.test(err)) {
+                        return `${plat.toUpperCase()}: Still processing video on Instagram. Wait a few seconds and retry if it did not appear.`;
+                      }
+                      return `${plat.toUpperCase()}: ${err}`;
+                    };
                     return (
                       <div
                         key={post.id}
@@ -1745,14 +1752,21 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {post.platforms.map((pl) => (
-                              <span
-                                key={pl}
-                                className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-[10px] font-bold uppercase text-slate-800 dark:text-slate-100"
-                              >
-                                {pl}
-                              </span>
-                            ))}
+                            {post.platforms.map((pl) => {
+                              const res = post.deliveryResults?.[pl];
+                              return (
+                                <span
+                                  key={pl}
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                    res && !res.ok
+                                      ? 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
+                                      : 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100'
+                                  }`}
+                                >
+                                  {pl}
+                                </span>
+                              );
+                            })}
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
                                 post.status === 'published'
@@ -1781,8 +1795,14 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                           {post.content}
                         </p>
 
-                        {firstFailure && (
-                          <div className="text-[11px] text-red-600 dark:text-red-400">{firstFailure}</div>
+                        {failedEntries.length > 0 && (
+                          <div className="space-y-1">
+                            {failedEntries.map(([plat, res]) => (
+                              <div key={plat} className="text-[11px] text-red-600 dark:text-red-400">
+                                {formatPlatformFailure(plat, res?.error)}
+                              </div>
+                            ))}
+                          </div>
                         )}
 
                         <div className="flex items-center justify-end gap-2 pt-1">

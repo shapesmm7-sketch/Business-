@@ -2579,10 +2579,10 @@ async function dispatchSocialPlatformPost(params: {
         return { ok: false, error: rawErr || 'Instagram media upload error.', at };
       }
 
-      // Poll container readiness briefly so Meta finishes fetching/processing the image or reel
-      const maxPolls = videoPost ? 7 : 4;
+      // Poll container readiness so Meta finishes downloading/processing the image or reel
+      const maxPolls = videoPost ? 12 : 4;
       for (let i = 0; i < maxPolls; i++) {
-        await new Promise((r) => setTimeout(r, videoPost ? 1800 : 1000));
+        await new Promise((r) => setTimeout(r, videoPost ? 1500 : 1000));
         const stRes = await fetchWithTimeout(
           `https://${apiHost}/v21.0/${encodeURIComponent(createJson.id)}?fields=status_code,status`,
           { headers: { Authorization: `Bearer ${token}` } },
@@ -2601,17 +2601,40 @@ async function dispatchSocialPlatformPost(params: {
         }
       }
 
-      const pubRes = await fetchWithTimeout(
-        `https://${apiHost}/v21.0/${encodeURIComponent(igId)}/media_publish`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ creation_id: createJson.id }),
-        },
-        15000
-      );
-      const pubJson: any = await pubRes.json().catch(() => ({}));
+      const attemptMediaPublish = async () => {
+        const res = await fetchWithTimeout(
+          `https://${apiHost}/v21.0/${encodeURIComponent(igId)}/media_publish`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ creation_id: createJson.id }),
+          },
+          15000
+        );
+        const json: any = await res.json().catch(() => ({}));
+        return { res, json };
+      };
+
+      let { res: pubRes, json: pubJson } = await attemptMediaPublish();
+      const isMediaNotReady = (errObj: any) =>
+        errObj?.code === 9007 ||
+        errObj?.error_subcode === 2207027 ||
+        /media id is not available/i.test(String(errObj?.message || ''));
+
+      for (let retry = 0; retry < 3 && (!pubRes.ok || pubJson?.error) && isMediaNotReady(pubJson?.error); retry++) {
+        await new Promise((r) => setTimeout(r, 2500));
+        ({ res: pubRes, json: pubJson } = await attemptMediaPublish());
+      }
+
       if (!pubRes.ok || pubJson?.error) {
+        if (isMediaNotReady(pubJson?.error)) {
+          return {
+            ok: false,
+            error:
+              'Instagram is still finishing video processing. Wait a few seconds and try publishing to Instagram again (or use a shorter MP4 video).',
+            at,
+          };
+        }
         return { ok: false, error: pubJson?.error?.message || 'Instagram failed to publish.', at };
       }
       return { ok: true, externalPostId: String(pubJson.id || createJson.id), at };
@@ -6662,7 +6685,7 @@ export async function handleIntegrationsRoutes(params: {
             new Promise<{ ok: false; error: string; at: string }>((resolve) => {
               timer = setTimeout(
                 () => resolve({ ok: false, error: `${platform} took too long to respond.`, at: nowIso }),
-                26000
+                40000
               );
             }),
           ]);
@@ -6681,7 +6704,12 @@ export async function handleIntegrationsRoutes(params: {
     );
 
     const finalStatus: SocialPostStatus = successCount > 0 ? 'published' : 'failed';
-    const firstErr = Object.values(results).find((r) => r && !r.ok)?.error;
+    const firstFailedEntry = Object.entries(results).find(([, r]) => r && !r.ok);
+    const firstErr = firstFailedEntry?.[1]?.error
+      ? platforms.length > 1
+        ? `${firstFailedEntry[0].toUpperCase()}: ${firstFailedEntry[1].error}`
+        : firstFailedEntry[1].error
+      : undefined;
 
     await db
       .prepare(
