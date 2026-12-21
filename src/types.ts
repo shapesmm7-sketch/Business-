@@ -2977,6 +2977,7 @@ export interface GoogleIntegrationConnection {
 
 export interface SocialConfiguredProviders {
   metaOAuth?: boolean;
+  instagramDirectOAuth?: boolean;
   threadsOAuth?: boolean;
   tiktokOAuth?: boolean;
   youtubeOAuth?: boolean;

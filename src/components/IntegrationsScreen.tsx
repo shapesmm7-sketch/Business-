@@ -144,17 +144,17 @@ const SOCIAL_PLATFORMS: SocialPlatformMeta[] = [
   {
     id: 'instagram',
     name: 'Instagram',
-    subtitle: 'Post catalog photos & captions to Instagram Business',
+    subtitle: 'Post photos & Reels directly to Instagram Business/Creator',
     supportsOAuth: true,
-    tokenHelp: 'Enter Meta Graph Access Token and Instagram Business Account ID.',
+    tokenHelp: 'Connect via Instagram Unified Login (Business/Creator account, no Facebook Page required).',
     accentBg: 'bg-pink-600 text-white',
   },
   {
     id: 'tiktok',
     name: 'TikTok',
-    subtitle: 'Sync Business profile stats & publish photo/product showcases',
+    subtitle: 'Sync profile stats & publish videos/photos to TikTok',
     supportsOAuth: true,
-    tokenHelp: 'Connect via TikTok OAuth or paste a TikTok Business API Access Token.',
+    tokenHelp: 'Connect via TikTok sign-in (during Sandbox/Review, switch your TikTok test account to Private in the TikTok mobile app).',
     accentBg: 'bg-slate-900 dark:bg-slate-700 text-white',
   },
   {
@@ -2103,13 +2103,13 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           },
           instagram: {
             steps: [
-              'Ensure your Instagram account is a Business or Creator account linked to a Facebook Page.',
-              'Tap Connect Instagram and sign in with your Meta / Facebook account.',
-              'Select your Instagram account and Page, approve permissions, and return to Briivu.',
+              'Switch your Instagram account to a Professional account (Business or Creator) in the Instagram app.',
+              'Tap Sign in with Instagram to open Meta Unified Login (works with or without a Facebook Page).',
+              'Choose your Business Portfolio and tick your Instagram Professional account, approve permissions, and wait to return to Briivu.',
             ],
             troubleshooting: [
-              'No Instagram account shown? Convert your account to Professional (Business or Creator) in the Instagram app and link it to a Facebook Page.',
-              'Make sure you select both your Instagram account and its linked Facebook Page during sign-in.',
+              'Before Meta approves your app for Live mode, add your Instagram username under Meta App → App roles → Instagram Testers and accept the invite inside the Instagram app (Settings → Website permissions → Apps and websites → Tester invites).',
+              'If your Instagram account still does not appear, make sure it is selected under your Business Portfolio during the Unified Login popup.',
             ],
           },
           facebook: {
@@ -2125,12 +2125,13 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           },
           tiktok: {
             steps: [
-              'Make sure you are signed into the right TikTok account in your mobile browser (tiktok.com).',
-              'Tap Connect TikTok, review permissions, and tap Authorize.',
-              'Wait for TikTok to redirect back to Briivu until the button shows Connected.',
+              'Make sure you are signed into the right TikTok Sandbox test account in your mobile browser (tiktok.com).',
+              'While your TikTok app is in Sandbox / Review mode, open the TikTok app on your phone → Profile → Menu (☰) → Settings and privacy → Privacy → turn ON "Private account".',
+              'Tap Connect TikTok, authorize permissions, and upload an MP4 or MOV video.',
             ],
             troubleshooting: [
-              'Wrong account opens? Open tiktok.com in Chrome, log out, and sign into the TikTok account you want to connect first.',
+              'Still blocked even with your Sandbox test account? TikTok blocks unaudited apps from posting to ANY Public account — your test account itself must be switched to "Private account" in the TikTok app settings.',
+              'Wrong account opens? Open tiktok.com in Chrome, log out, and sign into the test account first.',
               'If the TikTok app intercepts sign-in on Android, disable "Open supported links" in Phone Settings → Apps → TikTok → Open by default.',
             ],
           },
@@ -2596,6 +2597,27 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                       </button>
                     )}
 
+                    {connectModalPlatform.id === 'instagram' && (
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                        <p className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                          Instagram Unified Login is active (no Facebook Page required).
+                        </p>
+                        <p>
+                          Sign in using a Business or Creator Instagram account, select your Business Portfolio and Instagram account, and approve publishing permissions.
+                        </p>
+                      </div>
+                    )}
+
+                    {connectModalPlatform.id === 'tiktok' && (
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                        <p className="font-semibold text-slate-800 dark:text-slate-200">
+                          Sandbox testing note
+                        </p>
+                        <p>
+                          While your TikTok app is unapproved/in Sandbox, your test account in the TikTok mobile app must have <strong>Privacy → Private account</strong> turned <strong>ON</strong>, and only MP4/MOV videos can be posted.
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
 

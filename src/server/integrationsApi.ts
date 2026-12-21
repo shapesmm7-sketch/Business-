@@ -75,6 +75,9 @@ export interface IntegrationsEnv {
   META_VERIFY_TOKEN?: string;
   META_REDIRECT_URI?: string;
   META_INSTAGRAM_CONFIG_ID?: string;
+  INSTAGRAM_APP_ID?: string;
+  INSTAGRAM_APP_SECRET?: string;
+  INSTAGRAM_REDIRECT_URI?: string;
   THREADS_APP_ID?: string;
   THREADS_APP_SECRET?: string;
   THREADS_REDIRECT_URI?: string;
@@ -589,8 +592,9 @@ function getProviderRedirectUri(
       return cleanOverride(env.TUMBLR_REDIRECT_URI) || `${defaultBase}/callback`;
     case 'threads':
       return cleanOverride(env.THREADS_REDIRECT_URI) || cleanOverride(env.META_REDIRECT_URI) || `${defaultBase}/callback`;
-    case 'facebook':
     case 'instagram':
+      return cleanOverride(env.INSTAGRAM_REDIRECT_URI) || cleanOverride(env.META_REDIRECT_URI) || `${defaultBase}/callback`;
+    case 'facebook':
     case 'whatsapp':
       return cleanOverride(env.META_REDIRECT_URI) || `${defaultBase}/callback`;
     default:
@@ -669,6 +673,16 @@ function getThreadsCredentials(env: IntegrationsEnv): { appId: string; appSecret
   };
 }
 
+function getInstagramLoginCredentials(env: IntegrationsEnv): {
+  appId: string;
+  appSecret: string;
+} {
+  return {
+    appId: sanitizeCredential(env.INSTAGRAM_APP_ID),
+    appSecret: sanitizeCredential(env.INSTAGRAM_APP_SECRET),
+  };
+}
+
 function safeBase64(input: string): string {
   const bytes = new TextEncoder().encode(input);
   let binary = '';
@@ -681,6 +695,7 @@ function buildConfiguredProvidersSummary(
   url: URL
 ): SocialConfiguredProviders {
   const meta = getMetaCredentials(env);
+  const igDirect = getInstagramLoginCredentials(env);
   const threads = getThreadsCredentials(env);
   const tumblr = getTumblrCredentials(env);
   const pinSecret = getPinterestSecret(env);
@@ -688,6 +703,7 @@ function buildConfiguredProvidersSummary(
   const mastodon = getMastodonCredentials(env);
   return {
     metaOAuth: Boolean(meta.appId && meta.appSecret),
+    instagramDirectOAuth: Boolean(igDirect.appId && igDirect.appSecret),
     threadsOAuth: Boolean(threads.appId && threads.appSecret),
     tiktokOAuth: Boolean(tiktok.clientKey && tiktok.clientSecret && !validateTikTokClientKey(tiktok.clientKey, tiktok.appId)),
     youtubeOAuth: Boolean(
@@ -724,12 +740,16 @@ async function refreshSocialAccessTokenIfNeeded(
   force = false
 ): Promise<Record<string, any>> {
   const sec = safeJsonParse<Record<string, any>>(row.secret_json, {});
+  const cfg = safeJsonParse<Record<string, any>>(row.config_json, {});
   const platform = String(row.provider) as SocialPlatformId;
   const currentAccessToken = String(sec.accessToken || '').trim();
   const refreshToken = String(sec.refreshToken || '').trim();
   const expiresAt = Number(sec.expiresAt || 0);
-  if (platform !== 'threads' && !refreshToken) return sec;
-  if (platform === 'threads') {
+  const isInstagramSelfRefresh =
+    platform === 'instagram' &&
+    (cfg.igApiHost === 'graph.instagram.com' || refreshToken === 'instagram_self_refresh');
+  if (platform !== 'threads' && !isInstagramSelfRefresh && !refreshToken) return sec;
+  if (platform === 'threads' || isInstagramSelfRefresh) {
     if (!currentAccessToken) return sec;
     if (!force && expiresAt > 0 && expiresAt - Date.now() > 7 * 24 * 60 * 60 * 1000) return sec;
     if (!force && expiresAt === 0) return sec;
@@ -850,6 +870,19 @@ async function refreshSocialAccessTokenIfNeeded(
       if (res.ok && data?.access_token) {
         nextAccessToken = data.access_token;
         nextRefreshToken = refreshToken || 'threads_self_refresh';
+        nextExpiresAt = data.expires_in
+          ? Date.now() + Number(data.expires_in) * 1000
+          : Date.now() + 60 * 24 * 60 * 60 * 1000;
+      }
+    } else if (isInstagramSelfRefresh) {
+      const refreshUrl = new URL('https://graph.instagram.com/refresh_access_token');
+      refreshUrl.searchParams.set('grant_type', 'ig_refresh_token');
+      refreshUrl.searchParams.set('access_token', currentAccessToken);
+      const res = await fetch(refreshUrl.toString());
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok && data?.access_token) {
+        nextAccessToken = data.access_token;
+        nextRefreshToken = refreshToken || 'instagram_self_refresh';
         nextExpiresAt = data.expires_in
           ? Date.now() + Number(data.expires_in) * 1000
           : Date.now() + 60 * 24 * 60 * 60 * 1000;
@@ -1476,49 +1509,152 @@ async function resolveFacebookPageForToken(
   return null;
 }
 
-async function resolveInstagramAccountForToken(token: string): Promise<{
+async function resolveInstagramAccountForToken(
+  token: string,
+  preferDirectFirst = false,
+  metaAppId?: string,
+  metaAppSecret?: string
+): Promise<{
   igId: string;
   username?: string;
   followers: number;
   mediaCount: number;
+  apiHost: 'graph.facebook.com' | 'graph.instagram.com';
 } | null> {
   if (!token) return null;
-  const pagesRes = await fetchWithTimeout(
-    `https://graph.facebook.com/v21.0/me/accounts?fields=id,name,instagram_business_account{id,username,followers_count,media_count},connected_instagram_account{id,username,followers_count,media_count}`,
-    { headers: { Authorization: `Bearer ${token}` } },
-    10000
-  ).catch(() => null);
-  const pagesData: any = pagesRes ? await pagesRes.json().catch(() => ({})) : {};
-  const pagesList: any[] = Array.isArray(pagesData?.data) ? pagesData.data : [];
-  for (const p of pagesList) {
-    const ig = p?.instagram_business_account || p?.connected_instagram_account;
-    if (ig?.id) {
+
+  const tryDirectInstagram = async () => {
+    const igMeRes = await fetchWithTimeout(
+      `https://graph.instagram.com/v21.0/me?fields=user_id,id,username,followers_count,media_count`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      8000
+    ).catch(() => null);
+    const igMe: any = igMeRes ? await igMeRes.json().catch(() => ({})) : {};
+    const directId = igMe?.user_id || igMe?.id;
+    if (igMeRes?.ok && !igMe?.error && directId) {
       return {
-        igId: String(ig.id),
-        username: ig.username ? String(ig.username) : undefined,
-        followers: Number(ig.followers_count || 0) || 0,
-        mediaCount: Number(ig.media_count || 0) || 0,
+        igId: String(directId),
+        username: igMe.username ? String(igMe.username) : undefined,
+        followers: Number(igMe.followers_count || 0) || 0,
+        mediaCount: Number(igMe.media_count || 0) || 0,
+        apiHost: 'graph.instagram.com' as const,
       };
     }
-  }
+    return null;
+  };
 
-  // Direct Instagram API with Instagram Login fallback (distinct host from graph.facebook.com)
-  const igMeRes = await fetchWithTimeout(
-    `https://graph.instagram.com/v21.0/me?fields=user_id,id,username,followers_count,media_count`,
-    { headers: { Authorization: `Bearer ${token}` } },
-    8000
-  ).catch(() => null);
-  const igMe: any = igMeRes ? await igMeRes.json().catch(() => ({})) : {};
-  const directId = igMe?.user_id || igMe?.id;
-  if (igMeRes?.ok && !igMe?.error && directId) {
-    return {
-      igId: String(directId),
-      username: igMe.username ? String(igMe.username) : undefined,
-      followers: Number(igMe.followers_count || 0) || 0,
-      mediaCount: Number(igMe.media_count || 0) || 0,
-    };
+  const toFbIgResult = (ig: any) => ({
+    igId: String(ig.id),
+    username: ig.username ? String(ig.username) : undefined,
+    followers: Number(ig.followers_count || 0) || 0,
+    mediaCount: Number(ig.media_count || 0) || 0,
+    apiHost: 'graph.facebook.com' as const,
+  });
+
+  const tryFacebookAndUnifiedInstagram = async () => {
+    // 1. Unified Login (Business Integration System User) assigned Instagram accounts (no Facebook Page needed)
+    const assignedRes = await fetchWithTimeout(
+      `https://graph.facebook.com/v21.0/me/assigned_instagram_accounts?fields=id,username,followers_count,media_count`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      8000
+    ).catch(() => null);
+    const assignedData: any = assignedRes ? await assignedRes.json().catch(() => ({})) : {};
+    const assignedList: any[] = Array.isArray(assignedData?.data) ? assignedData.data : [];
+    for (const ig of assignedList) {
+      if (ig?.id) return toFbIgResult(ig);
+    }
+
+    // 2. Classic Facebook Page-linked Instagram Business / Creator accounts
+    const pagesRes = await fetchWithTimeout(
+      `https://graph.facebook.com/v21.0/me/accounts?fields=id,name,instagram_business_account{id,username,followers_count,media_count},connected_instagram_account{id,username,followers_count,media_count}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      10000
+    ).catch(() => null);
+    const pagesData: any = pagesRes ? await pagesRes.json().catch(() => ({})) : {};
+    const pagesList: any[] = Array.isArray(pagesData?.data) ? pagesData.data : [];
+    for (const p of pagesList) {
+      const ig = p?.instagram_business_account || p?.connected_instagram_account;
+      if (ig?.id) return toFbIgResult(ig);
+    }
+
+    // 3. Unified Login Business Portfolio lookup (/me?fields=client_business_id & /me/businesses)
+    const bizRes = await fetchWithTimeout(
+      `https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_instagram_accounts{id,username,followers_count,media_count},client_instagram_accounts{id,username,followers_count,media_count}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      8000
+    ).catch(() => null);
+    const bizJson: any = bizRes ? await bizRes.json().catch(() => ({})) : {};
+    for (const biz of Array.isArray(bizJson?.data) ? bizJson.data : []) {
+      const owned = Array.isArray(biz?.owned_instagram_accounts?.data) ? biz.owned_instagram_accounts.data : [];
+      for (const ig of owned) {
+        if (ig?.id) return toFbIgResult(ig);
+      }
+      const clientIgs = Array.isArray(biz?.client_instagram_accounts?.data) ? biz.client_instagram_accounts.data : [];
+      for (const ig of clientIgs) {
+        if (ig?.id) return toFbIgResult(ig);
+      }
+    }
+
+    const meRes = await fetchWithTimeout(
+      `https://graph.facebook.com/v21.0/me?fields=id,client_business_id`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      8000
+    ).catch(() => null);
+    const meJson: any = meRes ? await meRes.json().catch(() => ({})) : {};
+    const clientBizId = meJson?.client_business_id ? String(meJson.client_business_id).trim() : '';
+    if (clientBizId) {
+      for (const edge of ['owned_instagram_accounts', 'client_instagram_accounts']) {
+        const edgeRes = await fetchWithTimeout(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(clientBizId)}/${edge}?fields=id,username,followers_count,media_count`,
+          { headers: { Authorization: `Bearer ${token}` } },
+          8000
+        ).catch(() => null);
+        const edgeJson: any = edgeRes ? await edgeRes.json().catch(() => ({})) : {};
+        for (const ig of Array.isArray(edgeJson?.data) ? edgeJson.data : []) {
+          if (ig?.id) return toFbIgResult(ig);
+        }
+      }
+    }
+
+    // 4. Granular scopes fallback via debug_token (discovers asset target_ids granted in Unified Login consent)
+    if (metaAppId && metaAppSecret) {
+      const appAccessToken = `${metaAppId}|${metaAppSecret}`;
+      const dbgRes = await fetchWithTimeout(
+        `https://graph.facebook.com/v21.0/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(appAccessToken)}`,
+        undefined,
+        8000
+      ).catch(() => null);
+      const dbgJson: any = dbgRes ? await dbgRes.json().catch(() => ({})) : {};
+      const scopes: any[] = Array.isArray(dbgJson?.data?.granular_scopes) ? dbgJson.data.granular_scopes : [];
+      const igTargetIds = new Set<string>();
+      for (const sc of scopes) {
+        const scName = String(sc?.scope || '').toLowerCase();
+        if (scName.startsWith('instagram') && Array.isArray(sc?.target_ids)) {
+          for (const tid of sc.target_ids) {
+            if (tid) igTargetIds.add(String(tid));
+          }
+        }
+      }
+      for (const tid of igTargetIds) {
+        const igNodeRes = await fetchWithTimeout(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(tid)}?fields=id,username,followers_count,media_count`,
+          { headers: { Authorization: `Bearer ${token}` } },
+          8000
+        ).catch(() => null);
+        const igNode: any = igNodeRes ? await igNodeRes.json().catch(() => ({})) : {};
+        if (igNodeRes?.ok && !igNode?.error && igNode?.id) {
+          return toFbIgResult(igNode);
+        }
+      }
+    }
+
+    return null;
+  };
+
+  if (preferDirectFirst) {
+    return (await tryDirectInstagram()) || (await tryFacebookAndUnifiedInstagram());
   }
-  return null;
+  return (await tryFacebookAndUnifiedInstagram()) || (await tryDirectInstagram());
 }
 
 async function resolveWhatsAppPhoneNumberForToken(
@@ -1612,6 +1748,7 @@ async function verifyAndExtractSocialProfile(
     instanceUrl?: string;
     metaAppId?: string;
     metaAppSecret?: string;
+    igApiHost?: string;
   }
 ): Promise<{
   ok: boolean;
@@ -1753,15 +1890,21 @@ async function verifyAndExtractSocialProfile(
     }
 
     if (platform === 'instagram') {
-      if (!accountId) {
-        const resolved = await resolveInstagramAccountForToken(token);
+      const preferDirect = payload.igApiHost === 'graph.instagram.com';
+      if (!accountId || preferDirect) {
+        const resolved = await resolveInstagramAccountForToken(
+          token,
+          preferDirect,
+          payload.metaAppId,
+          payload.metaAppSecret
+        );
         if (resolved?.igId) {
           return {
             ok: true,
             displayName: displayName || (resolved.username ? `@${resolved.username}` : 'Instagram Business'),
             accountHandle: handle || (resolved.username ? `@${resolved.username}` : resolved.igId),
             accountId: resolved.igId,
-            extraConfig: { igAccountId: resolved.igId },
+            extraConfig: { igAccountId: resolved.igId, igApiHost: resolved.apiHost },
             analytics: {
               followers: resolved.followers,
               reach: 0,
@@ -1772,14 +1915,16 @@ async function verifyAndExtractSocialProfile(
             },
           };
         }
-        return {
-          ok: false,
-          displayName: '',
-          accountHandle: '',
-          accountId: '',
-          error:
-            'No Instagram Business or Creator account linked to your Facebook Page was found. Convert Instagram to a Professional account, link it to your Facebook Page, and try again.',
-        };
+        if (!accountId) {
+          return {
+            ok: false,
+            displayName: '',
+            accountHandle: '',
+            accountId: '',
+            error:
+              'No Instagram Business or Creator account was found in your login session. During Instagram Unified Login, select your Business Portfolio and tick your Instagram Professional account (and make sure the Instagram account accepted the Instagram Tester invite in Meta App → App roles → Instagram Testers).',
+          };
+        }
       }
 
       const res = await fetch(
@@ -1788,15 +1933,20 @@ async function verifyAndExtractSocialProfile(
       );
       const data: any = await res.json().catch(() => ({}));
       if (!res.ok || data?.error || !data?.id) {
-        // Retry via Page link lookup in case passed accountId was a personal ID
-        const resolved = await resolveInstagramAccountForToken(token);
+        // Retry via Unified Login, Business Portfolio, direct Instagram Login, or Page link lookup
+        const resolved = await resolveInstagramAccountForToken(
+          token,
+          true,
+          payload.metaAppId,
+          payload.metaAppSecret
+        );
         if (resolved?.igId) {
           return {
             ok: true,
             displayName: displayName || (resolved.username ? `@${resolved.username}` : 'Instagram Business'),
             accountHandle: handle || (resolved.username ? `@${resolved.username}` : resolved.igId),
             accountId: resolved.igId,
-            extraConfig: { igAccountId: resolved.igId },
+            extraConfig: { igAccountId: resolved.igId, igApiHost: resolved.apiHost },
             analytics: {
               followers: resolved.followers,
               reach: 0,
@@ -1820,6 +1970,7 @@ async function verifyAndExtractSocialProfile(
         displayName: displayName || (data.username ? `@${data.username}` : 'Instagram Business'),
         accountHandle: handle || (data.username ? `@${data.username}` : String(data.id || '')),
         accountId: String(data.id || accountId),
+        extraConfig: { igAccountId: String(data.id || accountId), igApiHost: 'graph.facebook.com' },
         analytics: {
           followers: Number(data.followers_count || 0) || 0,
           reach: 0,
@@ -2324,13 +2475,27 @@ async function dispatchSocialPlatformPost(params: {
 
     if (params.platform === 'instagram') {
       let igId = String(params.config?.igAccountId || params.accountId || '').trim();
+      let apiHost: 'graph.facebook.com' | 'graph.instagram.com' =
+        params.config?.igApiHost === 'graph.instagram.com'
+          ? 'graph.instagram.com'
+          : 'graph.facebook.com';
+
       if (!igId) {
-        const resolved = await resolveInstagramAccountForToken(token);
+        const resolved = await resolveInstagramAccountForToken(
+          token,
+          apiHost === 'graph.instagram.com',
+          params.metaAppId,
+          params.metaAppSecret
+        );
         if (resolved?.igId) {
           igId = resolved.igId;
+          apiHost = resolved.apiHost;
           if (params.onResolveConnection) {
             await params
-              .onResolveConnection({ accountId: igId, configPatch: { igAccountId: igId } })
+              .onResolveConnection({
+                accountId: igId,
+                configPatch: { igAccountId: igId, igApiHost: apiHost },
+              })
               .catch(() => {});
           }
         }
@@ -2339,7 +2504,7 @@ async function dispatchSocialPlatformPost(params: {
         return {
           ok: false,
           error:
-            'No Instagram Business or Creator account is linked to your Facebook Page. Link your Instagram Professional account to a Facebook Page, then tap Reconnect on Instagram.',
+            'No Instagram Business or Creator account was found for this connection. Tap Reconnect on Instagram, sign in with Unified Login, and tick your Business Portfolio and Instagram Professional account.',
           at,
         };
       }
@@ -2362,7 +2527,7 @@ async function dispatchSocialPlatformPost(params: {
             caption: fullText.slice(0, 2200),
           };
       let createRes = await fetchWithTimeout(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(igId)}/media`,
+        `https://${apiHost}/v21.0/${encodeURIComponent(igId)}/media`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -2371,18 +2536,27 @@ async function dispatchSocialPlatformPost(params: {
         15000
       );
       let createJson: any = await createRes.json().catch(() => ({}));
-      if ((!createRes.ok || createJson?.error || !createJson?.id) && createJson?.error?.code === 100) {
-        // Recover if an older connection stored a Facebook User ID instead of the linked IG Business Account ID
-        const resolved = await resolveInstagramAccountForToken(token);
-        if (resolved?.igId && resolved.igId !== igId) {
+      if (!createRes.ok || createJson?.error || !createJson?.id) {
+        // Recover if token belongs to Unified Login Business Portfolio, direct graph.instagram.com, or another IG Business ID
+        const resolved = await resolveInstagramAccountForToken(
+          token,
+          true,
+          params.metaAppId,
+          params.metaAppSecret
+        );
+        if (resolved?.igId && (resolved.igId !== igId || resolved.apiHost !== apiHost)) {
           igId = resolved.igId;
+          apiHost = resolved.apiHost;
           if (params.onResolveConnection) {
             await params
-              .onResolveConnection({ accountId: igId, configPatch: { igAccountId: igId } })
+              .onResolveConnection({
+                accountId: igId,
+                configPatch: { igAccountId: igId, igApiHost: apiHost },
+              })
               .catch(() => {});
           }
           createRes = await fetchWithTimeout(
-            `https://graph.facebook.com/v21.0/${encodeURIComponent(igId)}/media`,
+            `https://${apiHost}/v21.0/${encodeURIComponent(igId)}/media`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -2394,7 +2568,15 @@ async function dispatchSocialPlatformPost(params: {
         }
       }
       if (!createRes.ok || createJson?.error || !createJson?.id) {
-        return { ok: false, error: createJson?.error?.message || 'Instagram media upload error.', at };
+        const rawErr = String(createJson?.error?.message || '');
+        if (createJson?.error?.code === 190 || /session has expired|error validating access token/i.test(rawErr)) {
+          return {
+            ok: false,
+            error: 'Instagram login session expired. Tap Reconnect on Instagram to refresh your connection.',
+            at,
+          };
+        }
+        return { ok: false, error: rawErr || 'Instagram media upload error.', at };
       }
 
       // Poll container readiness briefly so Meta finishes fetching/processing the image or reel
@@ -2402,7 +2584,7 @@ async function dispatchSocialPlatformPost(params: {
       for (let i = 0; i < maxPolls; i++) {
         await new Promise((r) => setTimeout(r, videoPost ? 1800 : 1000));
         const stRes = await fetchWithTimeout(
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(createJson.id)}?fields=status_code,status`,
+          `https://${apiHost}/v21.0/${encodeURIComponent(createJson.id)}?fields=status_code,status`,
           { headers: { Authorization: `Bearer ${token}` } },
           8000
         ).catch(() => null);
@@ -2420,7 +2602,7 @@ async function dispatchSocialPlatformPost(params: {
       }
 
       const pubRes = await fetchWithTimeout(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(igId)}/media_publish`,
+        `https://${apiHost}/v21.0/${encodeURIComponent(igId)}/media_publish`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -2638,10 +2820,10 @@ async function dispatchSocialPlatformPost(params: {
 
       const formatTikTokErr = (errObj: any, fallback: string): string => {
         if (errObj?.code === 'url_ownership_unverified') {
-          return 'TikTok requires domain verification for photo URLs. Upload a video file (MP4/MOV) instead or verify your domain in TikTok Developer Portal.';
+          return 'TikTok requires domain verification for photo URLs. Upload an MP4/MOV video instead or verify your domain in TikTok Developer Portal.';
         }
         if (isUnauditedErr(errObj)) {
-          return 'TikTok rejected public posting while the app is still in Sandbox/Review mode. Select an MP4/MOV video with a TikTok sandbox test account to post privately (SELF_ONLY).';
+          return 'TikTok blocked this post because your app is still in Sandbox/Review mode and this TikTok test account is set to Public. Open the TikTok app on your phone → Profile → Menu (☰) → Settings and privacy → Privacy → turn ON "Private account", then try publishing an MP4/MOV video again.';
         }
         return String(errObj?.message || fallback);
       };
@@ -2714,6 +2896,34 @@ async function dispatchSocialPlatformPost(params: {
             ({ initRes, initJson } = await tryInitUpload('SELF_ONLY'));
           }
 
+          // Fallback: if Direct Post still rejects because test account is Public, try TikTok Inbox/Drafts upload when video.upload scope is available
+          if ((!initRes.ok || !initJson?.data?.upload_url) && isUnauditedErr(initJson?.error)) {
+            const inboxRes = await fetchWithTimeout(
+              'https://open.tiktokapis.com/v2/post/publish/inbox/video/init/',
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json; charset=UTF-8',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                  source_info: {
+                    source: 'FILE_UPLOAD',
+                    video_size: totalBytes,
+                    chunk_size: totalBytes,
+                    total_chunk_count: 1,
+                  },
+                }),
+              },
+              15000
+            ).catch(() => null);
+            const inboxJson: any = inboxRes ? await inboxRes.json().catch(() => ({})) : {};
+            if (inboxRes?.ok && inboxJson?.data?.upload_url) {
+              initRes = inboxRes;
+              initJson = inboxJson;
+            }
+          }
+
           const uploadUrl = initJson?.data?.upload_url;
           if (!initRes.ok || !uploadUrl || (initJson?.error?.code && initJson.error.code !== 'ok')) {
             return {
@@ -2765,6 +2975,24 @@ async function dispatchSocialPlatformPost(params: {
           isUnauditedErr(pullJson?.error)
         ) {
           ({ pullRes, pullJson } = await tryPullVideo('SELF_ONLY'));
+        }
+        if ((!pullRes.ok || (pullJson?.error?.code && pullJson.error.code !== 'ok')) && isUnauditedErr(pullJson?.error)) {
+          const inboxPullRes = await fetchWithTimeout(
+            'https://open.tiktokapis.com/v2/post/publish/inbox/video/init/',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify({
+                source_info: { source: 'PULL_FROM_URL', video_url: params.mediaUrl },
+              }),
+            },
+            15000
+          ).catch(() => null);
+          const inboxPullJson: any = inboxPullRes ? await inboxPullRes.json().catch(() => ({})) : {};
+          if (inboxPullRes?.ok && (!inboxPullJson?.error?.code || inboxPullJson.error.code === 'ok')) {
+            pullRes = inboxPullRes;
+            pullJson = inboxPullJson;
+          }
         }
         if (!pullRes.ok || (pullJson?.error?.code && pullJson.error.code !== 'ok')) {
           return {
@@ -3555,7 +3783,54 @@ export async function handleIntegrationsRoutes(params: {
         );
       }
 
-      if (provider === 'facebook' || provider === 'instagram' || provider === 'whatsapp') {
+      const callbackOauthMeta = safeJsonParse<Record<string, any>>(stateRow.oauth_meta_json, {});
+      let igDirectUserId: string | undefined;
+
+      if (provider === 'instagram' && callbackOauthMeta.flow === 'instagram_login') {
+        const igDirect = getInstagramLoginCredentials(env);
+        if (!igDirect.appId || !igDirect.appSecret) {
+          throw new Error('INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET are not configured on the Cloudflare Worker.');
+        }
+        const form = new URLSearchParams({
+          client_id: igDirect.appId,
+          client_secret: igDirect.appSecret,
+          grant_type: 'authorization_code',
+          redirect_uri: redirectUri,
+          code,
+        });
+        const tokenRes = await fetch('https://api.instagram.com/oauth/access_token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: form.toString(),
+        });
+        const rawTokenJson: any = await tokenRes.json().catch(() => ({}));
+        const tokenObj = Array.isArray(rawTokenJson?.data) ? rawTokenJson.data[0] : rawTokenJson;
+        if (!tokenRes.ok || !tokenObj?.access_token) {
+          throw new Error(
+            rawTokenJson?.error_message ||
+              rawTokenJson?.error?.message ||
+              'Instagram OAuth token exchange failed.'
+          );
+        }
+        accessToken = String(tokenObj.access_token);
+        igDirectUserId = tokenObj.user_id ? String(tokenObj.user_id) : undefined;
+        expiresAt = Date.now() + 3600 * 1000;
+
+        // Upgrade 1-hour Instagram token to 60-day long-lived token
+        const longIgUrl = new URL('https://graph.instagram.com/access_token');
+        longIgUrl.searchParams.set('grant_type', 'ig_exchange_token');
+        longIgUrl.searchParams.set('client_secret', igDirect.appSecret);
+        longIgUrl.searchParams.set('access_token', accessToken);
+        const longIgRes = await fetch(longIgUrl.toString()).catch(() => null);
+        const longIgJson: any = longIgRes ? await longIgRes.json().catch(() => ({})) : {};
+        if (longIgRes?.ok && longIgJson?.access_token) {
+          accessToken = String(longIgJson.access_token);
+          expiresAt = longIgJson.expires_in
+            ? Date.now() + Number(longIgJson.expires_in) * 1000
+            : Date.now() + 60 * 24 * 60 * 60 * 1000;
+        }
+        refreshToken = 'instagram_self_refresh';
+      } else if (provider === 'facebook' || provider === 'instagram' || provider === 'whatsapp') {
         const { appId, appSecret } = getMetaCredentials(env);
         if (!appId || !appSecret) {
           throw new Error('META_APP_ID and META_APP_SECRET are not configured on the Cloudflare Worker.');
@@ -3794,9 +4069,14 @@ export async function handleIntegrationsRoutes(params: {
       const metaCreds = getMetaCredentials(env);
       const verified = await verifyAndExtractSocialProfile(provider, {
         accessToken,
+        accountId: igDirectUserId,
         instanceUrl: mastodonInstanceUrl,
         metaAppId: metaCreds.appId,
         metaAppSecret: metaCreds.appSecret,
+        igApiHost:
+          provider === 'instagram' && callbackOauthMeta.flow === 'instagram_login'
+            ? 'graph.instagram.com'
+            : undefined,
       });
       if (!verified.ok && (provider === 'facebook' || provider === 'instagram' || provider === 'whatsapp')) {
         throw new Error(verified.error || `Could not complete ${provider} account setup.`);
@@ -5689,39 +5969,55 @@ export async function handleIntegrationsRoutes(params: {
     let authUrl = '';
     let oauthMetaJson: string | null = null;
     if (platform === 'facebook' || platform === 'instagram' || platform === 'whatsapp') {
-      const { appId, instagramConfigId } = getMetaCredentials(env);
-      if (!appId) {
-        return jsonResponse(
-          { ok: false, error: 'META_APP_ID is not configured on the Cloudflare Worker yet. Add META_APP_ID and META_APP_SECRET in Cloudflare settings or use Direct Token connect.' },
-          400,
-          corsHeaders
-        );
-      }
-      if (platform === 'instagram' && instagramConfigId) {
-        // Meta Facebook Login for Business — Instagram API (unified login)
-        const u = new URL('https://www.facebook.com/dialog/oauth');
-        u.searchParams.set('client_id', appId);
-        u.searchParams.set('config_id', instagramConfigId);
-        u.searchParams.set('display', 'popup');
-        u.searchParams.set('override_default_response_type', 'true');
+      const igDirect = platform === 'instagram' ? getInstagramLoginCredentials(env) : null;
+      if (platform === 'instagram' && igDirect?.appId && igDirect?.appSecret) {
+        // Official Instagram API with Instagram Login (no Facebook account/Page required)
+        const u = new URL('https://www.instagram.com/oauth/authorize');
+        u.searchParams.set('enable_fb_login', '0');
+        u.searchParams.set('force_authentication', '1');
+        u.searchParams.set('client_id', igDirect.appId);
         u.searchParams.set('redirect_uri', redirectUri);
         u.searchParams.set('response_type', 'code');
+        u.searchParams.set('scope', 'instagram_business_basic,instagram_business_content_publish');
         u.searchParams.set('state', state);
-        u.searchParams.set('prompt', 'login');
         authUrl = u.toString();
+        oauthMetaJson = JSON.stringify({ flow: 'instagram_login' });
       } else {
-        const scopes =
-          platform === 'whatsapp'
-            ? 'whatsapp_business_management,whatsapp_business_messaging'
-            : 'pages_manage_posts,pages_read_engagement,pages_show_list';
-        const u = new URL('https://www.facebook.com/v21.0/dialog/oauth');
-        u.searchParams.set('client_id', appId);
-        u.searchParams.set('redirect_uri', redirectUri);
-        u.searchParams.set('state', state);
-        u.searchParams.set('scope', scopes);
-        u.searchParams.set('response_type', 'code');
-        u.searchParams.set('display', 'page');
-        authUrl = u.toString();
+        const { appId, instagramConfigId } = getMetaCredentials(env);
+        if (!appId) {
+          return jsonResponse(
+            { ok: false, error: 'META_APP_ID is not configured on the Cloudflare Worker yet. Add META_APP_ID and META_APP_SECRET in Cloudflare settings or use Direct Token connect.' },
+            400,
+            corsHeaders
+          );
+        }
+        if (platform === 'instagram' && instagramConfigId) {
+          // Meta Instagram API with Unified Login (Instagram Login Compatible — no Facebook Page required)
+          const u = new URL('https://www.facebook.com/dialog/oauth');
+          u.searchParams.set('client_id', appId);
+          u.searchParams.set('config_id', instagramConfigId);
+          u.searchParams.set('display', 'page');
+          u.searchParams.set('extras', JSON.stringify({ setup: { channel: 'IG_API_ONBOARDING' } }));
+          u.searchParams.set('override_default_response_type', 'true');
+          u.searchParams.set('redirect_uri', redirectUri);
+          u.searchParams.set('response_type', 'code');
+          u.searchParams.set('state', state);
+          u.searchParams.set('prompt', 'login');
+          authUrl = u.toString();
+        } else {
+          const scopes =
+            platform === 'whatsapp'
+              ? 'whatsapp_business_management,whatsapp_business_messaging'
+              : 'pages_manage_posts,pages_read_engagement,pages_show_list';
+          const u = new URL('https://www.facebook.com/v21.0/dialog/oauth');
+          u.searchParams.set('client_id', appId);
+          u.searchParams.set('redirect_uri', redirectUri);
+          u.searchParams.set('state', state);
+          u.searchParams.set('scope', scopes);
+          u.searchParams.set('response_type', 'code');
+          u.searchParams.set('display', 'page');
+          authUrl = u.toString();
+        }
       }
     } else if (platform === 'threads') {
       const { appId } = getThreadsCredentials(env);
@@ -6532,6 +6828,7 @@ export async function handleIntegrationsRoutes(params: {
       }
 
       const sec = await refreshSocialAccessTokenIfNeeded(db, row, env);
+      const metaCredsAnalytics = getMetaCredentials(env);
       const live = sec.accessToken
         ? await verifyAndExtractSocialProfile(platform, {
             accessToken: sec.accessToken,
@@ -6541,6 +6838,9 @@ export async function handleIntegrationsRoutes(params: {
             chatId: cfg.chatId,
             phoneNumberId: cfg.phoneNumberId,
             instanceUrl: cfg.instanceUrl,
+            metaAppId: metaCredsAnalytics.appId,
+            metaAppSecret: metaCredsAnalytics.appSecret,
+            igApiHost: cfg.igApiHost,
           })
         : null;
 
