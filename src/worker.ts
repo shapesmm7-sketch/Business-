@@ -80,6 +80,7 @@ export interface Env {
   PINTEREST_SECRET_KEY?: string;
   PINTEREST_CLIENT_SECRET?: string;
   PINTEREST_ACCESS_TOKEN?: string;
+  PINTEREST_SANDBOX_ACCESS_TOKEN?: string;
   PINTEREST_REDIRECT_URI?: string;
   PINTEREST_SANDBOX?: string;
   PINTEREST_API_BASE?: string;
@@ -12269,7 +12270,7 @@ export default {
         : Promise.resolve(null),
       db
         ? ensureIntegrationsD1Tables(db, executeD1Batch)
-            .then(() => runScheduledSocialPostsSweep(db, env.APP_URL))
+            .then(() => runScheduledSocialPostsSweep(db, env.APP_URL, env))
             .catch((err) => {
               console.warn('Scheduled social posts sweep note:', err);
             })

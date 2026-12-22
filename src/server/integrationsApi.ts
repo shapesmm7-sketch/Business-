@@ -96,6 +96,7 @@ export interface IntegrationsEnv {
   PINTEREST_SECRET_KEY?: string;
   PINTEREST_CLIENT_SECRET?: string;
   PINTEREST_ACCESS_TOKEN?: string;
+  PINTEREST_SANDBOX_ACCESS_TOKEN?: string;
   PINTEREST_REDIRECT_URI?: string;
   PINTEREST_SANDBOX?: string;
   PINTEREST_API_BASE?: string;
@@ -630,7 +631,9 @@ function getPinterestCredentials(env: IntegrationsEnv): {
     appSecret: sanitizeCredential(
       env.PINTEREST_APP_SECRET || env.PINTEREST_SECRET_KEY || env.PINTEREST_CLIENT_SECRET
     ),
-    accessToken: sanitizeCredential(env.PINTEREST_ACCESS_TOKEN),
+    accessToken: sanitizeCredential(
+      env.PINTEREST_ACCESS_TOKEN || env.PINTEREST_SANDBOX_ACCESS_TOKEN
+    ),
     apiBase,
   };
 }
@@ -2597,6 +2600,7 @@ async function dispatchSocialPlatformPost(params: {
   metaAppId?: string;
   metaAppSecret?: string;
   whatsappRecipient?: string;
+  pinterestSandboxToken?: string;
   onResolveConnection?: (patch: {
     accountId?: string;
     configPatch?: Record<string, any>;
@@ -3567,31 +3571,6 @@ async function dispatchSocialPlatformPost(params: {
       if (videoPost) {
         return { ok: false, error: 'Pinterest Pins from Briivu currently support images (not videos).', at };
       }
-      const pinBase =
-        typeof params.config?.pinterestApiBase === 'string' &&
-        /^https:\/\/api(-sandbox)?\.pinterest\.com$/i.test(params.config.pinterestApiBase)
-          ? params.config.pinterestApiBase
-          : 'https://api.pinterest.com';
-      let boardId = String(params.config?.boardId || '').trim();
-      if (!boardId) {
-        const bRes = await fetchWithTimeout(
-          `${pinBase}/v5/boards?page_size=1`,
-          { headers: { Authorization: `Bearer ${token}` } },
-          10000
-        );
-        const bJson: any = await bRes.json().catch(() => ({}));
-        if (!bRes.ok) {
-          return {
-            ok: false,
-            error: bJson?.message || `Could not load Pinterest boards (HTTP ${bRes.status}). Reconnect Pinterest or enter a Board ID.`,
-            at,
-          };
-        }
-        boardId = String(bJson?.items?.[0]?.id || '').trim();
-      }
-      if (!boardId) {
-        return { ok: false, error: 'Create a Pinterest Board first (or enter a Board ID in channel settings).', at };
-      }
       const mediaSource =
         hasHttpsUrl && params.mediaUrl
           ? { source_type: 'image_url', url: params.mediaUrl }
@@ -3605,28 +3584,136 @@ async function dispatchSocialPlatformPost(params: {
       if (!mediaSource) {
         return { ok: false, error: 'Could not read image for Pinterest Pin.', at };
       }
-      const res = await fetchWithTimeout(
-        `${pinBase}/v5/pins`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+
+      const pinBase =
+        typeof params.config?.pinterestApiBase === 'string' &&
+        /^https:\/\/api(-sandbox)?\.pinterest\.com$/i.test(params.config.pinterestApiBase)
+          ? params.config.pinterestApiBase
+          : 'https://api.pinterest.com';
+      const sandboxBase = 'https://api-sandbox.pinterest.com';
+      const sandboxToken = sanitizeCredential(params.pinterestSandboxToken);
+
+      const attemptPinPublish = async (
+        base: string,
+        authToken: string,
+        explicitBoardId?: string
+      ): Promise<{ ok: boolean; externalPostId?: string; error?: string; trialBlocked?: boolean }> => {
+        let boardId = String(explicitBoardId || '').trim();
+        if (!boardId) {
+          const bRes = await fetchWithTimeout(
+            `${base}/v5/boards?page_size=1`,
+            { headers: { Authorization: `Bearer ${authToken}` } },
+            10000
+          );
+          const bJson: any = await bRes.json().catch(() => ({}));
+          if (!bRes.ok) {
+            const bErr =
+              bJson?.message || `Could not load Pinterest boards (HTTP ${bRes.status}).`;
+            return {
+              ok: false,
+              error: bErr,
+              trialBlocked: /trial access|api-sandbox\.pinterest\.com/i.test(bErr),
+            };
+          }
+          boardId = String(bJson?.items?.[0]?.id || '').trim();
+          if (!boardId && base === sandboxBase) {
+            const cRes = await fetchWithTimeout(
+              `${base}/v5/boards`,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${authToken}`,
+                },
+                body: JSON.stringify({
+                  name: 'Briivu Products',
+                  description: 'Product Pins published from Briivu',
+                  privacy: 'PUBLIC',
+                }),
+              },
+              10000
+            );
+            const cJson: any = await cRes.json().catch(() => ({}));
+            if (!cRes.ok || !cJson?.id) {
+              return {
+                ok: false,
+                error:
+                  cJson?.message ||
+                  `Could not create a Pinterest Sandbox board (HTTP ${cRes.status}).`,
+              };
+            }
+            boardId = String(cJson.id).trim();
+          }
+        }
+        if (!boardId) {
+          return {
+            ok: false,
+            error: 'Create a Pinterest Board first (or enter a Board ID in channel settings).',
+          };
+        }
+
+        const res = await fetchWithTimeout(
+          `${base}/v5/pins`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({
+              board_id: boardId,
+              title: fullText.slice(0, 100),
+              description: fullText.slice(0, 800),
+              media_source: mediaSource,
+            }),
           },
-          body: JSON.stringify({
-            board_id: boardId,
-            title: fullText.slice(0, 100),
-            description: fullText.slice(0, 800),
-            media_source: mediaSource,
-          }),
-        },
-        15000
+          15000
+        );
+        const json: any = await res.json().catch(() => ({}));
+        if (!res.ok || !json?.id) {
+          const msg = json?.message || `Pinterest publish failed (HTTP ${res.status}).`;
+          return {
+            ok: false,
+            error: msg,
+            trialBlocked: /trial access|api-sandbox\.pinterest\.com/i.test(msg),
+          };
+        }
+        return { ok: true, externalPostId: String(json.id) };
+      };
+
+      const configuredBoardId = String(params.config?.boardId || '').trim();
+      const firstAttempt = await attemptPinPublish(
+        pinBase,
+        pinBase === sandboxBase && sandboxToken ? sandboxToken : token,
+        pinBase === sandboxBase ? undefined : configuredBoardId
       );
-      const json: any = await res.json().catch(() => ({}));
-      if (!res.ok || !json?.id) {
-        return { ok: false, error: json?.message || `Pinterest publish failed (HTTP ${res.status}).`, at };
+      if (firstAttempt.ok) {
+        return { ok: true, externalPostId: firstAttempt.externalPostId, at };
       }
-      return { ok: true, externalPostId: String(json.id), at };
+
+      if (firstAttempt.trialBlocked && pinBase !== sandboxBase && sandboxToken) {
+        const sandboxAttempt = await attemptPinPublish(sandboxBase, sandboxToken);
+        if (sandboxAttempt.ok) {
+          return { ok: true, externalPostId: sandboxAttempt.externalPostId, at };
+        }
+        return {
+          ok: false,
+          error:
+            sandboxAttempt.error ||
+            'Pinterest Sandbox publishing failed. Check that your PINTEREST_ACCESS_TOKEN is a valid Sandbox token with boards:read, boards:write, pins:read, and pins:write.',
+          at,
+        };
+      }
+
+      if (firstAttempt.trialBlocked && !sandboxToken) {
+        return {
+          ok: false,
+          error: `${firstAttempt.error} Add your Pinterest Sandbox token as PINTEREST_ACCESS_TOKEN in Cloudflare Variables and redeploy.`,
+          at,
+        };
+      }
+
+      return { ok: false, error: firstAttempt.error || 'Pinterest publish failed.', at };
     }
 
     if (params.platform === 'tumblr') {
@@ -3743,7 +3830,11 @@ async function dispatchSocialPlatformPost(params: {
   return { ok: false, error: 'Unsupported platform.', at };
 }
 
-export async function runScheduledSocialPostsSweep(db: any, appUrl?: string): Promise<number> {
+export async function runScheduledSocialPostsSweep(
+  db: any,
+  appUrl?: string,
+  env?: IntegrationsEnv
+): Promise<number> {
   if (!db) return 0;
   try {
     const nowIso = new Date().toISOString();
@@ -3754,6 +3845,7 @@ export async function runScheduledSocialPostsSweep(db: any, appUrl?: string): Pr
       .bind(nowIso)
       .all();
     const posts = Array.isArray(dueRows?.results) ? dueRows.results : [];
+    const pinCreds = env ? getPinterestCredentials(env) : null;
     let processed = 0;
 
     for (const post of posts) {
@@ -3788,6 +3880,7 @@ export async function runScheduledSocialPostsSweep(db: any, appUrl?: string): Pr
                 secret,
                 content: post.content,
                 mediaUrl: post.media_url || undefined,
+                pinterestSandboxToken: platform === 'pinterest' ? pinCreds?.accessToken : undefined,
               });
         results[platform] = res;
         if (res.ok) successCount += 1;
@@ -7034,6 +7127,8 @@ export async function handleIntegrationsRoutes(params: {
             metaAppSecret: metaCreds.appSecret,
             whatsappRecipient:
               typeof body.whatsappRecipient === 'string' ? body.whatsappRecipient.trim() : undefined,
+            pinterestSandboxToken:
+              platform === 'pinterest' ? getPinterestCredentials(env).accessToken : undefined,
             onResolveConnection: async (patch) => {
               const nextCfg = patch.configPatch ? { ...cfg, ...patch.configPatch } : cfg;
               const nextSec = patch.secretPatch ? { ...sec, ...patch.secretPatch } : sec;
