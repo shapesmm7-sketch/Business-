@@ -507,11 +507,14 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     });
     setConnectingPlatform((curr) => (curr === meta.id ? null : curr));
     if (res.ok) {
+      setConnectModalError('');
       setConnectModalPlatform(null);
       reloadLocalIntegrations();
       showBanner('success', `${meta.name} connected securely using your Cloudflare server token.`);
     } else {
-      showBanner('error', res.error || `Could not connect ${meta.name} using saved server token.`);
+      const msg = res.error || `Could not connect ${meta.name} using saved server token.`;
+      setConnectModalError(msg);
+      showBanner('error', msg);
     }
   };
 
@@ -2635,6 +2638,17 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                         </p>
                         <p>
                           While your TikTok app is unapproved/in Sandbox, your test account in the TikTok mobile app must have <strong>Privacy → Private account</strong> turned <strong>ON</strong>, and only MP4/MOV videos can be posted.
+                        </p>
+                      </div>
+                    )}
+
+                    {connectModalPlatform.id === 'pinterest' && (
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                        <p className="font-semibold text-slate-800 dark:text-slate-200">
+                          Pinterest setup note
+                        </p>
+                        <p>
+                          Use a Pinterest Business account with at least one Board to publish image Pins. Redirect URI in Pinterest Developer Portal must be <strong>https://briivu.com/callback</strong>.
                         </p>
                       </div>
                     )}

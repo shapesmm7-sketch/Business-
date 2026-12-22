@@ -91,10 +91,14 @@ export interface IntegrationsEnv {
   LINKEDIN_CLIENT_SECRET?: string;
   LINKEDIN_REDIRECT_URI?: string;
   PINTEREST_APP_ID?: string;
+  PINTEREST_CLIENT_ID?: string;
   PINTEREST_APP_SECRET?: string;
+  PINTEREST_SECRET_KEY?: string;
   PINTEREST_CLIENT_SECRET?: string;
   PINTEREST_ACCESS_TOKEN?: string;
   PINTEREST_REDIRECT_URI?: string;
+  PINTEREST_SANDBOX?: string;
+  PINTEREST_API_BASE?: string;
   TUMBLR_CONSUMER_KEY?: string;
   TUMBLR_CONSUMER_SECRET?: string;
   TUMBLR_CLIENT_ID?: string;
@@ -602,8 +606,33 @@ function getProviderRedirectUri(
   }
 }
 
-function getPinterestSecret(env: IntegrationsEnv): string {
-  return String(env.PINTEREST_APP_SECRET || env.PINTEREST_CLIENT_SECRET || '').trim();
+function getPinterestCredentials(env: IntegrationsEnv): {
+  appId: string;
+  appSecret: string;
+  accessToken: string;
+  apiBase: string;
+} {
+  const rawBase = sanitizeCredential(env.PINTEREST_API_BASE).replace(/\/+$/, '');
+  const sandboxFlag = sanitizeCredential(env.PINTEREST_SANDBOX).toLowerCase();
+  const isSandbox =
+    sandboxFlag === 'true' ||
+    sandboxFlag === '1' ||
+    sandboxFlag === 'yes' ||
+    /api-sandbox\.pinterest\.com/i.test(rawBase);
+  const apiBase =
+    rawBase && /^https:\/\/api(-sandbox)?\.pinterest\.com$/i.test(rawBase)
+      ? rawBase
+      : isSandbox
+      ? 'https://api-sandbox.pinterest.com'
+      : 'https://api.pinterest.com';
+  return {
+    appId: sanitizeCredential(env.PINTEREST_APP_ID || env.PINTEREST_CLIENT_ID).replace(/\s+/g, ''),
+    appSecret: sanitizeCredential(
+      env.PINTEREST_APP_SECRET || env.PINTEREST_SECRET_KEY || env.PINTEREST_CLIENT_SECRET
+    ),
+    accessToken: sanitizeCredential(env.PINTEREST_ACCESS_TOKEN),
+    apiBase,
+  };
 }
 
 function getTumblrCredentials(env: IntegrationsEnv): { key: string; secret: string } {
@@ -698,7 +727,7 @@ function buildConfiguredProvidersSummary(
   const igDirect = getInstagramLoginCredentials(env);
   const threads = getThreadsCredentials(env);
   const tumblr = getTumblrCredentials(env);
-  const pinSecret = getPinterestSecret(env);
+  const pinterest = getPinterestCredentials(env);
   const tiktok = getTikTokCredentials(env);
   const mastodon = getMastodonCredentials(env);
   return {
@@ -713,8 +742,8 @@ function buildConfiguredProvidersSummary(
     linkedinOAuth: Boolean(
       String(env.LINKEDIN_CLIENT_ID || '').trim() && String(env.LINKEDIN_CLIENT_SECRET || '').trim()
     ),
-    pinterestOAuth: Boolean(String(env.PINTEREST_APP_ID || '').trim() && pinSecret),
-    pinterestEnvToken: Boolean(String(env.PINTEREST_ACCESS_TOKEN || '').trim()),
+    pinterestOAuth: Boolean(pinterest.appId && pinterest.appSecret),
+    pinterestEnvToken: Boolean(pinterest.accessToken),
     tumblrOAuth: Boolean(tumblr.key && tumblr.secret),
     mastodonOAuth: Boolean(mastodon.clientKey && mastodon.clientSecret),
     telegramApiConfigured: Boolean(
@@ -803,10 +832,14 @@ async function refreshSocialAccessTokenIfNeeded(
         nextExpiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : 0;
       }
     } else if (platform === 'pinterest') {
-      const appId = String(env.PINTEREST_APP_ID || '').trim();
-      const appSecret = getPinterestSecret(env);
+      const { appId, appSecret, apiBase } = getPinterestCredentials(env);
+      const pinBase =
+        typeof cfg.pinterestApiBase === 'string' &&
+        /^https:\/\/api(-sandbox)?\.pinterest\.com$/i.test(cfg.pinterestApiBase)
+          ? cfg.pinterestApiBase
+          : apiBase;
       if (!appId || !appSecret) return sec;
-      const res = await fetch('https://api.pinterest.com/v5/oauth/token', {
+      const res = await fetch(`${pinBase}/v5/oauth/token`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -1874,6 +1907,7 @@ async function verifyAndExtractSocialProfile(
     metaAppId?: string;
     metaAppSecret?: string;
     igApiHost?: string;
+    pinterestApiBase?: string;
   }
 ): Promise<{
   ok: boolean;
@@ -2388,17 +2422,42 @@ async function verifyAndExtractSocialProfile(
     }
 
     if (platform === 'pinterest') {
-      const res = await fetch('https://api.pinterest.com/v5/user_account', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data: any = await res.json().catch(() => ({}));
+      const preferredBase =
+        typeof payload.pinterestApiBase === 'string' &&
+        /^https:\/\/api(-sandbox)?\.pinterest\.com$/i.test(payload.pinterestApiBase)
+          ? payload.pinterestApiBase
+          : 'https://api.pinterest.com';
+      const fallbackBase =
+        preferredBase === 'https://api-sandbox.pinterest.com'
+          ? 'https://api.pinterest.com'
+          : 'https://api-sandbox.pinterest.com';
+      const fetchPinUser = async (base: string) => {
+        const r = await fetch(`${base}/v5/user_account`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const j: any = await r.json().catch(() => ({}));
+        return { res: r, data: j, base };
+      };
+      let attempt = await fetchPinUser(preferredBase);
+      if (
+        !attempt.res.ok &&
+        (attempt.res.status === 401 || attempt.res.status === 403)
+      ) {
+        const alt = await fetchPinUser(fallbackBase);
+        if (alt.res.ok && !alt.data?.code && (alt.data?.username || alt.data?.id)) {
+          attempt = alt;
+        }
+      }
+      const { res, data, base: usedBase } = attempt;
       if (!res.ok || data?.code || (!data?.username && !data?.id)) {
         return {
           ok: false,
           displayName: '',
           accountHandle: '',
           accountId: '',
-          error: data?.message || 'Failed to verify Pinterest access token.',
+          error:
+            data?.message ||
+            `Failed to verify Pinterest access token (HTTP ${res.status}). Check that your Pinterest token and app environment (Production vs Sandbox) match.`,
         };
       }
       return {
@@ -2406,6 +2465,7 @@ async function verifyAndExtractSocialProfile(
         displayName: displayName || data.business_name || data.username || 'Pinterest Business',
         accountHandle: handle || (data.username ? `@${data.username}` : String(data.id || '')),
         accountId: String(data.id || data.username || accountId || ''),
+        extraConfig: { pinterestApiBase: usedBase },
         analytics: {
           followers: Number(data.follower_count || 0) || 0,
           reach: Number(data.monthly_views || 0) || 0,
@@ -3507,14 +3567,26 @@ async function dispatchSocialPlatformPost(params: {
       if (videoPost) {
         return { ok: false, error: 'Pinterest Pins from Briivu currently support images (not videos).', at };
       }
+      const pinBase =
+        typeof params.config?.pinterestApiBase === 'string' &&
+        /^https:\/\/api(-sandbox)?\.pinterest\.com$/i.test(params.config.pinterestApiBase)
+          ? params.config.pinterestApiBase
+          : 'https://api.pinterest.com';
       let boardId = String(params.config?.boardId || '').trim();
       if (!boardId) {
         const bRes = await fetchWithTimeout(
-          'https://api.pinterest.com/v5/boards?page_size=1',
+          `${pinBase}/v5/boards?page_size=1`,
           { headers: { Authorization: `Bearer ${token}` } },
           10000
         );
         const bJson: any = await bRes.json().catch(() => ({}));
+        if (!bRes.ok) {
+          return {
+            ok: false,
+            error: bJson?.message || `Could not load Pinterest boards (HTTP ${bRes.status}). Reconnect Pinterest or enter a Board ID.`,
+            at,
+          };
+        }
         boardId = String(bJson?.items?.[0]?.id || '').trim();
       }
       if (!boardId) {
@@ -3534,7 +3606,7 @@ async function dispatchSocialPlatformPost(params: {
         return { ok: false, error: 'Could not read image for Pinterest Pin.', at };
       }
       const res = await fetchWithTimeout(
-        'https://api.pinterest.com/v5/pins',
+        `${pinBase}/v5/pins`,
         {
           method: 'POST',
           headers: {
@@ -4281,8 +4353,7 @@ export async function handleIntegrationsRoutes(params: {
         refreshToken = tokenJson.refresh_token || '';
         expiresAt = tokenJson.expires_in ? Date.now() + Number(tokenJson.expires_in) * 1000 : 0;
       } else if (provider === 'pinterest') {
-        const appId = String(env.PINTEREST_APP_ID || '').trim();
-        const appSecret = getPinterestSecret(env);
+        const { appId, appSecret, apiBase } = getPinterestCredentials(env);
         if (!appId || !appSecret) {
           throw new Error('PINTEREST_APP_ID and PINTEREST_APP_SECRET are required for Pinterest OAuth.');
         }
@@ -4291,7 +4362,7 @@ export async function handleIntegrationsRoutes(params: {
           code,
           redirect_uri: redirectUri,
         });
-        const tokenRes = await fetch('https://api.pinterest.com/v5/oauth/token', {
+        const tokenRes = await fetch(`${apiBase}/v5/oauth/token`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -4301,7 +4372,16 @@ export async function handleIntegrationsRoutes(params: {
         });
         const tokenJson: any = await tokenRes.json().catch(() => ({}));
         if (!tokenRes.ok || !tokenJson?.access_token) {
-          throw new Error(tokenJson?.message || 'Pinterest OAuth exchange failed.');
+          const pinErr =
+            tokenJson?.message ||
+            tokenJson?.error_description ||
+            tokenJson?.error ||
+            `Pinterest OAuth exchange failed (HTTP ${tokenRes.status}).`;
+          throw new Error(
+            tokenRes.status === 401
+              ? `${pinErr} Double-check that PINTEREST_APP_ID and PINTEREST_APP_SECRET match your Pinterest Developer Portal app.`
+              : pinErr
+          );
         }
         accessToken = tokenJson.access_token;
         refreshToken = tokenJson.refresh_token || '';
@@ -4387,8 +4467,15 @@ export async function handleIntegrationsRoutes(params: {
           provider === 'instagram' && callbackOauthMeta.flow === 'instagram_login'
             ? 'graph.instagram.com'
             : undefined,
+        pinterestApiBase: provider === 'pinterest' ? getPinterestCredentials(env).apiBase : undefined,
       });
-      if (!verified.ok && (provider === 'facebook' || provider === 'instagram' || provider === 'whatsapp')) {
+      if (
+        !verified.ok &&
+        (provider === 'facebook' ||
+          provider === 'instagram' ||
+          provider === 'whatsapp' ||
+          provider === 'pinterest')
+      ) {
         throw new Error(verified.error || `Could not complete ${provider} account setup.`);
       }
       const nowIso = new Date().toISOString();
@@ -6381,15 +6468,20 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('scope', 'openid profile email w_member_social');
       authUrl = u.toString();
     } else if (platform === 'pinterest') {
-      const appId = String(env.PINTEREST_APP_ID || '').trim();
-      const appSecret = getPinterestSecret(env);
+      const { appId, appSecret, accessToken: envPinToken } = getPinterestCredentials(env);
       if (!appId || !appSecret) {
+        const missing =
+          !appId && !appSecret
+            ? 'PINTEREST_APP_ID and PINTEREST_APP_SECRET'
+            : !appId
+            ? 'PINTEREST_APP_ID'
+            : 'PINTEREST_APP_SECRET';
         return jsonResponse(
           {
             ok: false,
-            error: env.PINTEREST_ACCESS_TOKEN
-              ? 'PINTEREST_APP_SECRET is not set yet. Click "Use Cloudflare Saved Token" to connect Pinterest immediately, or add PINTEREST_APP_SECRET in Cloudflare.'
-              : 'PINTEREST_APP_ID and PINTEREST_APP_SECRET are not configured on the Cloudflare Worker.',
+            error: envPinToken
+              ? `${missing} is not set on the Cloudflare Worker. Click "Use Cloudflare Saved Pinterest Token" to connect immediately, or add ${missing} and redeploy.`
+              : `${missing} is not configured on the Cloudflare Worker. Add it in Cloudflare Variables and redeploy.`,
           },
           400,
           corsHeaders
@@ -6522,7 +6614,7 @@ export async function handleIntegrationsRoutes(params: {
     if (platform !== 'pinterest') {
       return jsonResponse({ ok: false, error: 'Server token connect is only available for Pinterest.' }, 400, corsHeaders);
     }
-    const envToken = String(env.PINTEREST_ACCESS_TOKEN || '').trim();
+    const { accessToken: envToken, apiBase: pinApiBase } = getPinterestCredentials(env);
     if (!envToken) {
       return jsonResponse({ ok: false, error: 'PINTEREST_ACCESS_TOKEN is not configured on the Cloudflare Worker.' }, 400, corsHeaders);
     }
@@ -6530,6 +6622,7 @@ export async function handleIntegrationsRoutes(params: {
       accessToken: envToken,
       handle: body.handle,
       displayName: body.displayName,
+      pinterestApiBase: pinApiBase,
     });
     if (!verified.ok) {
       return jsonResponse({ ok: false, error: verified.error || 'Could not verify saved Pinterest token.' }, 400, corsHeaders);
@@ -6539,6 +6632,7 @@ export async function handleIntegrationsRoutes(params: {
       authMethod: 'token',
       source: 'env',
       boardId: body.boardId ? String(body.boardId).trim() : undefined,
+      ...(verified.extraConfig || {}),
     };
     await db
       .prepare(
@@ -6637,6 +6731,7 @@ export async function handleIntegrationsRoutes(params: {
       instanceUrl: body.instanceUrl || existingCfg.instanceUrl,
       metaAppId: metaCreds.appId,
       metaAppSecret: metaCreds.appSecret,
+      pinterestApiBase: platform === 'pinterest' ? existingCfg.pinterestApiBase || getPinterestCredentials(env).apiBase : undefined,
     });
     if (!verified.ok) {
       return jsonResponse({ ok: false, error: verified.error || 'Verification failed.' }, 400, corsHeaders);
@@ -7152,6 +7247,7 @@ export async function handleIntegrationsRoutes(params: {
             metaAppId: metaCredsAnalytics.appId,
             metaAppSecret: metaCredsAnalytics.appSecret,
             igApiHost: cfg.igApiHost,
+            pinterestApiBase: platform === 'pinterest' ? cfg.pinterestApiBase || getPinterestCredentials(env).apiBase : undefined,
           })
         : null;
 
