@@ -191,6 +191,33 @@ export const OnboardingBusinessTypeScreen: React.FC<OnboardingBusinessTypeScreen
         <span>Next: Business Name &amp; Country</span>
         <ArrowRight className="w-5 h-5 stroke-[2.5]" />
       </button>
+
+      {/* Minimal Legal Links for First-Time Visitors & OAuth Verification */}
+      <footer className="pt-1 flex items-center justify-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+        <a
+          href="https://briivu.com/privacypolicy"
+          onClick={(e) => {
+            e.preventDefault();
+            window.history.pushState({}, '', '/privacypolicy');
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          }}
+          className="font-medium hover:text-emerald-700 dark:hover:text-emerald-400 underline underline-offset-2"
+        >
+          Privacy Policy
+        </a>
+        <span aria-hidden="true">&middot;</span>
+        <a
+          href="https://briivu.com/termsofuse"
+          onClick={(e) => {
+            e.preventDefault();
+            window.history.pushState({}, '', '/termsofuse');
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          }}
+          className="font-medium hover:text-emerald-700 dark:hover:text-emerald-400 underline underline-offset-2"
+        >
+          Terms of Use
+        </a>
+      </footer>
     </div>
   );
 };
