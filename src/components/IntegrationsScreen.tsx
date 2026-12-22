@@ -186,7 +186,7 @@ const SOCIAL_PLATFORMS: SocialPlatformMeta[] = [
     name: 'LinkedIn',
     subtitle: 'Publish business updates & product links to your LinkedIn profile',
     supportsOAuth: true,
-    tokenHelp: 'Connect via LinkedIn OAuth (using your Cloudflare LinkedIn keys) or paste an Access Token.',
+    tokenHelp: 'Sign in with your LinkedIn account to connect and publish updates.',
     accentBg: 'bg-blue-700 text-white',
   },
   {
@@ -194,7 +194,7 @@ const SOCIAL_PLATFORMS: SocialPlatformMeta[] = [
     name: 'Pinterest',
     subtitle: 'Pin catalog product images directly to your Pinterest Boards',
     supportsOAuth: true,
-    tokenHelp: 'Connect using your saved Cloudflare Pinterest token, OAuth (with App Secret), or paste an Access Token.',
+    tokenHelp: 'Sign in with your Pinterest Business account to publish image Pins to your Boards.',
     accentBg: 'bg-rose-600 text-white',
   },
   {
@@ -202,7 +202,7 @@ const SOCIAL_PLATFORMS: SocialPlatformMeta[] = [
     name: 'Tumblr',
     subtitle: 'Publish product stories & photo posts to your Tumblr blog',
     supportsOAuth: true,
-    tokenHelp: 'Connect via Tumblr OAuth (using your Cloudflare Tumblr keys) or paste an OAuth 2.0 Access Token.',
+    tokenHelp: 'Sign in with your Tumblr account to connect and publish to your blog.',
     accentBg: 'bg-indigo-800 text-white',
   },
   {
@@ -492,27 +492,6 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       }
     } else if (!res.cancelled) {
       const msg = res.error || `Could not complete ${meta.name} OAuth.`;
-      setConnectModalError(msg);
-      showBanner('error', msg);
-    }
-  };
-
-  const handleConnectWithEnv = async (meta: SocialPlatformMeta) => {
-    setConnectingPlatform(meta.id);
-    const res = await IntegrationsService.connectSocialWithEnv({
-      platform: meta.id,
-      boardId: tokenForm.boardId || undefined,
-      handle: tokenForm.handle || undefined,
-      displayName: tokenForm.displayName || undefined,
-    });
-    setConnectingPlatform((curr) => (curr === meta.id ? null : curr));
-    if (res.ok) {
-      setConnectModalError('');
-      setConnectModalPlatform(null);
-      reloadLocalIntegrations();
-      showBanner('success', `${meta.name} connected securely using your Cloudflare server token.`);
-    } else {
-      const msg = res.error || `Could not connect ${meta.name} using saved server token.`;
       setConnectModalError(msg);
       showBanner('error', msg);
     }
@@ -2419,8 +2398,8 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {connectModalPlatform.supportsOAuth
-                      ? 'Secure OAuth sign-in verified server-side'
-                      : 'Credentials verified live and stored server-side'}
+                      ? 'Sign in with your account to connect'
+                      : 'Connect your account to start posting'}
                   </p>
                 </div>
               </div>
@@ -2432,27 +2411,6 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                 Close
               </button>
             </div>
-
-            {connectModalPlatform.id === 'pinterest' && configuredProviders.pinterestEnvToken && (
-              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 space-y-2">
-                <button
-                  type="button"
-                  disabled={isThisConnecting}
-                  onClick={() => handleConnectWithEnv(connectModalPlatform)}
-                  className="w-full py-2.5 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
-                >
-                  {isThisConnecting ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <ShieldCheck className="w-4 h-4" />
-                  )}
-                  <span>Use Cloudflare Saved Pinterest Token</span>
-                </button>
-                <p className="text-[10.5px] text-rose-700 dark:text-rose-300 text-center">
-                  Uses the PINTEREST_ACCESS_TOKEN stored safely on your Worker without exposing it.
-                </p>
-              </div>
-            )}
 
             {connectModalError && (
               <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
@@ -2645,10 +2603,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     {connectModalPlatform.id === 'pinterest' && (
                       <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
                         <p className="font-semibold text-slate-800 dark:text-slate-200">
-                          Pinterest setup note
+                          Before you connect
                         </p>
                         <p>
-                          Use a Pinterest Business account with at least one Board to publish image Pins. Redirect URI in Pinterest Developer Portal must be <strong>https://briivu.com/callback</strong>.
+                          Sign in with your Pinterest Business account and make sure you have at least one Board created so you can publish image Pins.
                         </p>
                       </div>
                     )}

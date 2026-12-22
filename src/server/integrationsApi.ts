@@ -6491,7 +6491,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('client_id', appId);
       u.searchParams.set('redirect_uri', redirectUri);
       u.searchParams.set('response_type', 'code');
-      u.searchParams.set('scope', 'user_accounts:read,boards:read,pins:read,pins:write');
+      u.searchParams.set('scope', 'user_accounts:read,boards:read,boards:write,pins:read,pins:write');
       u.searchParams.set('state', state);
       authUrl = u.toString();
     } else if (platform === 'tumblr') {
