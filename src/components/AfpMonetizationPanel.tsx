@@ -152,7 +152,7 @@ export const AfpMonetizationPanel: React.FC<AfpMonetizationPanelProps> = ({
     countryCode: 'UG',
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Kampala',
     siteType: (liveBrivuPages.length > 0 ? 'brivu_page' : 'external_website') as AfpSiteType,
-    domain: liveBrivuPages.length > 0 ? 'brivu.shapesmm7.workers.dev' : '',
+    domain: liveBrivuPages.length > 0 ? 'briivu.com' : '',
     publicPageId: liveBrivuPages[0]?.id || '',
     pageTitle: liveBrivuPages[0]?.title || '',
     policyAccepted: false,
@@ -238,7 +238,7 @@ export const AfpMonetizationPanel: React.FC<AfpMonetizationPanelProps> = ({
     setRegForm((p) => ({
       ...p,
       siteType: 'brivu_page',
-      domain: 'brivu.shapesmm7.workers.dev',
+      domain: 'briivu.com',
       publicPageId: pageId,
       pageTitle: picked?.title || '',
     }));
@@ -249,7 +249,7 @@ export const AfpMonetizationPanel: React.FC<AfpMonetizationPanelProps> = ({
     setNewSite((p) => ({
       ...p,
       siteType: 'brivu_page',
-      domain: 'brivu.shapesmm7.workers.dev',
+      domain: 'briivu.com',
       publicPageId: pageId,
       pageTitle: picked?.title || '',
     }));
@@ -265,7 +265,7 @@ export const AfpMonetizationPanel: React.FC<AfpMonetizationPanelProps> = ({
             countryCode: regForm.countryCode,
             timeZone: regForm.timeZone,
             siteType: 'brivu_page' as AfpSiteType,
-            domain: 'brivu.shapesmm7.workers.dev',
+            domain: 'briivu.com',
             publicPageId: regForm.publicPageId,
             pageTitle: regForm.pageTitle,
             policyAccepted: regForm.policyAccepted,
@@ -298,7 +298,7 @@ export const AfpMonetizationPanel: React.FC<AfpMonetizationPanelProps> = ({
       newSite.siteType === 'brivu_page'
         ? {
             siteType: 'brivu_page' as AfpSiteType,
-            domain: 'brivu.shapesmm7.workers.dev',
+            domain: 'briivu.com',
             publicPageId: newSite.publicPageId,
             pageTitle: newSite.pageTitle,
           }
@@ -654,7 +654,7 @@ export const AfpMonetizationPanel: React.FC<AfpMonetizationPanelProps> = ({
                         setRegForm((p) => ({
                           ...p,
                           siteType: 'brivu_page',
-                          domain: 'brivu.shapesmm7.workers.dev',
+                          domain: 'briivu.com',
                         }))
                       }
                       className={`px-3 py-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
@@ -672,7 +672,7 @@ export const AfpMonetizationPanel: React.FC<AfpMonetizationPanelProps> = ({
                         setRegForm((p) => ({
                           ...p,
                           siteType: 'external_website',
-                          domain: p.domain === 'brivu.shapesmm7.workers.dev' ? '' : p.domain,
+                          domain: p.domain === 'briivu.com' || p.domain === 'brivu.shapesmm7.workers.dev' ? '' : p.domain,
                         }))
                       }
                       className={`px-3 py-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
@@ -743,7 +743,7 @@ export const AfpMonetizationPanel: React.FC<AfpMonetizationPanelProps> = ({
                             setRegForm((p) => ({
                               ...p,
                               publicPageId: e.target.value,
-                              domain: 'brivu.shapesmm7.workers.dev',
+                              domain: 'briivu.com',
                             }))
                           }
                           placeholder="Enter your QR page ID (create one in QR Hosting)"
@@ -871,7 +871,7 @@ export const AfpMonetizationPanel: React.FC<AfpMonetizationPanelProps> = ({
                       setNewSite((p) => ({
                         ...p,
                         siteType: 'brivu_page',
-                        domain: 'brivu.shapesmm7.workers.dev',
+                        domain: 'briivu.com',
                       }))
                     }
                     className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 ${
@@ -889,7 +889,7 @@ export const AfpMonetizationPanel: React.FC<AfpMonetizationPanelProps> = ({
                       setNewSite((p) => ({
                         ...p,
                         siteType: 'external_website',
-                        domain: p.domain === 'brivu.shapesmm7.workers.dev' ? '' : p.domain,
+                        domain: p.domain === 'briivu.com' || p.domain === 'brivu.shapesmm7.workers.dev' ? '' : p.domain,
                       }))
                     }
                     className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 ${

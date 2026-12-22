@@ -186,7 +186,7 @@ export function getAfpPlatformStatus(env: AfpEnv, originUrl?: string): AfpPlatfo
   const configured = hasPlatformId && hasHostPublisherId && hasServiceAccount;
   const liveAdsEnabled = approvedFlag && configured;
 
-  const baseOrigin = String(env.APP_URL || originUrl || 'https://brivu.shapesmm7.workers.dev')
+  const baseOrigin = String(env.APP_URL || originUrl || 'https://briivu.com')
     .trim()
     .replace(/\/+$/, '');
   const adsTxtUrl = `${baseOrigin}/ads.txt`;
@@ -460,7 +460,7 @@ function normalizeSiteType(raw?: unknown, publicPageId?: string): AfpSiteType {
 
 function getBrivuHostDomain(env: AfpEnv): string {
   const fromEnv = normalizeSiteDomain(env.APP_URL);
-  return fromEnv || 'brivu.shapesmm7.workers.dev';
+  return fromEnv || 'briivu.com';
 }
 
 async function upsertAfpSite(
