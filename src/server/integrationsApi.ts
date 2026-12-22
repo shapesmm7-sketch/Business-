@@ -6349,7 +6349,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('client_key', clientKey);
       u.searchParams.set('redirect_uri', redirectUri);
       u.searchParams.set('state', state);
-      u.searchParams.set('scope', 'user.info.basic,user.info.stats,video.publish');
+      u.searchParams.set('scope', 'user.info.basic,user.info.stats,video.publish,video.upload');
       u.searchParams.set('response_type', 'code');
       u.searchParams.set('disable_auto_auth', '1');
       authUrl = u.toString();
