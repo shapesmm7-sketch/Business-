@@ -1669,16 +1669,7 @@ async function resolveWhatsAppPhoneNumberForToken(
 } | null> {
   if (!token) return null;
 
-  const bizRes = await fetchWithTimeout(
-    `https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}`,
-    { headers: { Authorization: `Bearer ${token}` } },
-    10000
-  ).catch(() => null);
-  const bizJson: any = bizRes ? await bizRes.json().catch(() => ({})) : {};
-  for (const biz of Array.isArray(bizJson?.data) ? bizJson.data : []) {
-    const wabas = Array.isArray(biz?.owned_whatsapp_business_accounts?.data)
-      ? biz.owned_whatsapp_business_accounts.data
-      : [];
+  const extractPhoneFromWabas = (wabas: any[]) => {
     for (const waba of wabas) {
       const phones = Array.isArray(waba?.phone_numbers?.data) ? waba.phone_numbers.data : [];
       if (phones.length > 0 && phones[0]?.id) {
@@ -1689,6 +1680,45 @@ async function resolveWhatsAppPhoneNumberForToken(
           wabaId: waba.id ? String(waba.id) : undefined,
         };
       }
+    }
+    return null;
+  };
+
+  const bizRes = await fetchWithTimeout(
+    `https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}},client_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    10000
+  ).catch(() => null);
+  const bizJson: any = bizRes ? await bizRes.json().catch(() => ({})) : {};
+  for (const biz of Array.isArray(bizJson?.data) ? bizJson.data : []) {
+    const owned = Array.isArray(biz?.owned_whatsapp_business_accounts?.data)
+      ? biz.owned_whatsapp_business_accounts.data
+      : [];
+    const client = Array.isArray(biz?.client_whatsapp_business_accounts?.data)
+      ? biz.client_whatsapp_business_accounts.data
+      : [];
+    const found = extractPhoneFromWabas([...owned, ...client]);
+    if (found) return found;
+  }
+
+  // Fallback: inspect client_business_id if user granted a Business Portfolio directly
+  const meBizRes = await fetchWithTimeout(
+    `https://graph.facebook.com/v21.0/me?fields=id,client_business_id`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    8000
+  ).catch(() => null);
+  const meBizJson: any = meBizRes ? await meBizRes.json().catch(() => ({})) : {};
+  const clientBizId = String(meBizJson?.client_business_id || '').trim();
+  if (clientBizId) {
+    for (const edge of ['owned_whatsapp_business_accounts', 'client_whatsapp_business_accounts']) {
+      const cbRes = await fetchWithTimeout(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(clientBizId)}/${edge}?fields=id,name,phone_numbers{id,display_phone_number,verified_name}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+        8000
+      ).catch(() => null);
+      const cbJson: any = cbRes ? await cbRes.json().catch(() => ({})) : {};
+      const found = extractPhoneFromWabas(Array.isArray(cbJson?.data) ? cbJson.data : []);
+      if (found) return found;
     }
   }
 
@@ -4337,12 +4367,19 @@ export async function handleIntegrationsRoutes(params: {
         throw new Error(`OAuth callback is not supported for ${provider}.`);
       }
 
+      const existingConnRow: any = await db
+        .prepare(`SELECT config_json FROM integrations_connections WHERE user_email = ? AND provider = ? LIMIT 1`)
+        .bind(stateRow.user_email, provider)
+        .first()
+        .catch(() => null);
+      const prevCfg = safeJsonParse<Record<string, any>>(existingConnRow?.config_json, {});
       const mastodonInstanceUrl =
         provider === 'mastodon' ? String((stateRow as any)._mastodonInstanceUrl || 'https://mastodon.social') : undefined;
       const metaCreds = getMetaCredentials(env);
       const verified = await verifyAndExtractSocialProfile(provider, {
         accessToken,
         accountId: igDirectUserId,
+        phoneNumberId: provider === 'whatsapp' && prevCfg.phoneNumberId ? String(prevCfg.phoneNumberId) : undefined,
         instanceUrl: mastodonInstanceUrl,
         metaAppId: metaCreds.appId,
         metaAppSecret: metaCreds.appSecret,
@@ -4354,12 +4391,6 @@ export async function handleIntegrationsRoutes(params: {
       if (!verified.ok && (provider === 'facebook' || provider === 'instagram' || provider === 'whatsapp')) {
         throw new Error(verified.error || `Could not complete ${provider} account setup.`);
       }
-      const existingConnRow: any = await db
-        .prepare(`SELECT config_json FROM integrations_connections WHERE user_email = ? AND provider = ? LIMIT 1`)
-        .bind(stateRow.user_email, provider)
-        .first()
-        .catch(() => null);
-      const prevCfg = safeJsonParse<Record<string, any>>(existingConnRow?.config_json, {});
       const nowIso = new Date().toISOString();
       const rowId = `int_${stateRow.user_email}_${provider}`;
       const connCfg: Record<string, any> = {
@@ -6280,7 +6311,7 @@ export async function handleIntegrationsRoutes(params: {
         } else {
           const scopes =
             platform === 'whatsapp'
-              ? 'whatsapp_business_management,whatsapp_business_messaging'
+              ? 'business_management,whatsapp_business_management,whatsapp_business_messaging'
               : 'pages_manage_posts,pages_read_engagement,pages_show_list';
           const u = new URL('https://www.facebook.com/v21.0/dialog/oauth');
           u.searchParams.set('client_id', appId);
