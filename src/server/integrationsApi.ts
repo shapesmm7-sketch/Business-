@@ -6305,7 +6305,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('client_id', appId);
       u.searchParams.set('redirect_uri', redirectUri);
       u.searchParams.set('state', state);
-      u.searchParams.set('scope', 'threads_basic,threads_content_publish,threads_manage_insights');
+      u.searchParams.set('scope', 'threads_basic,threads_content_publish');
       u.searchParams.set('response_type', 'code');
       authUrl = u.toString();
     } else if (platform === 'tiktok') {
