@@ -927,20 +927,18 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
   };
 
   const handleImportSelectedContacts = async () => {
-    if (!activeGroup || selectedContactIds.size === 0) {
-      setShowContactsModal(false);
+    if (!activeGroup || contactsToImport.length === 0) {
+      if (!activeGroup) setShowContactsModal(false);
       return;
     }
     const nowIso = new Date().toISOString();
-    const chosen: SmsRecipient[] = deviceContacts
-      .filter((c) => selectedContactIds.has(c.id))
-      .map((c) => ({
-        id: makeSmsId('rcp'),
-        name: c.name,
-        phone: normalizeSmsPhone(c.phone),
-        source: 'contacts',
-        addedAt: nowIso,
-      }));
+    const chosen: SmsRecipient[] = contactsToImport.map(({ contact: c }) => ({
+      id: makeSmsId('rcp'),
+      name: c.name,
+      phone: normalizeSmsPhone(c.phone),
+      source: 'contacts',
+      addedAt: nowIso,
+    }));
     const latest = storeRef.current;
     const latestGroup = latest.groups.find((g) => g.id === activeGroup.id);
     if (!latestGroup) {
@@ -957,7 +955,8 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
     if (saved) {
       setShowAddRecipientPanel(false);
       setShowPasteBox(false);
-      showBanner('success', `Imported ${added} contact(s) locally into "${latestGroup.name}".`);
+      const scopeSuffix = isCarrierScoped ? `${activeCarrierLabel} ` : '';
+      showBanner('success', `Imported ${added} ${scopeSuffix}contact(s) locally into "${latestGroup.name}".`);
     }
   };
 
@@ -1187,6 +1186,18 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
     if (filteredDeviceContacts.length === 0) return false;
     return filteredDeviceContacts.every(({ contact }) => selectedContactIds.has(contact.id));
   }, [filteredDeviceContacts, selectedContactIds]);
+
+  const isCarrierScoped = contactCarrierFilter !== 'all' && Boolean(activeCarrierLabel);
+
+  const contactsToImport = useMemo(() => {
+    if (contactCarrierFilter === 'all') {
+      return enrichedDeviceContacts.filter(({ contact }) => selectedContactIds.has(contact.id));
+    }
+    return enrichedDeviceContacts.filter(
+      ({ contact, carrier }) =>
+        carrier.key === contactCarrierFilter && selectedContactIds.has(contact.id)
+    );
+  }, [enrichedDeviceContacts, contactCarrierFilter, selectedContactIds]);
 
   const scheduledCampaigns = useMemo(
     () => store.campaigns.filter((c) => c.status === 'scheduled'),
@@ -3094,17 +3105,19 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
               <button
                 type="button"
                 onClick={() => setShowContactsModal(false)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer shrink-0"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={selectedContactIds.size === 0}
+                disabled={contactsToImport.length === 0}
                 onClick={() => void handleImportSelectedContacts()}
-                className="flex-1 py-2.5 rounded-xl bg-teal-600 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+                className="flex-1 py-2.5 px-3 rounded-xl bg-teal-600 disabled:opacity-40 text-white text-xs font-bold cursor-pointer truncate"
               >
-                Import ({selectedContactIds.size})
+                {isCarrierScoped
+                  ? `Import ${activeCarrierLabel} Only (${contactsToImport.length})`
+                  : `Import All (${contactsToImport.length})`}
               </button>
             </div>
           </div>
