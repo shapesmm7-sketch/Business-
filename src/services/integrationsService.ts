@@ -1926,21 +1926,45 @@ export const IntegrationsService = {
     }
   },
 
-  async refreshSocialAnalytics(): Promise<{ ok: boolean; error?: string }> {
+  async refreshSocialAnalytics(params?: {
+    range?: 'today' | 'yesterday' | 'this_week' | 'this_month' | 'this_year' | 'custom';
+    startDate?: string;
+    endDate?: string;
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    rows?: Array<{
+      platform: SocialPlatformId;
+      analytics: SocialAccountAnalytics;
+      accountName?: string;
+      handle?: string;
+    }>;
+    refreshedAt?: string;
+    rangeApplied?: { startDate: string; endDate: string; label?: string } | null;
+  }> {
     const { headers } = getAuthHeaders();
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/social/analytics`, {
-        method: 'GET',
-        headers,
-      });
+      const qs = new URLSearchParams();
+      if (params?.range) qs.set('range', params.range);
+      if (params?.startDate) qs.set('startDate', params.startDate);
+      if (params?.endDate) qs.set('endDate', params.endDate);
+      const query = qs.toString();
+      const res = await fetch(
+        `${getWorkerBaseUrl()}/api/integrations/social/analytics${query ? `?${query}` : ''}`,
+        {
+          method: 'GET',
+          headers,
+        }
+      );
       const data: any = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
         return { ok: false, error: data?.error || `HTTP ${res.status}` };
       }
-      if (Array.isArray(data.analytics)) {
+      const rows = Array.isArray(data.analytics) ? data.analytics : [];
+      if (rows.length > 0 && !params?.range) {
         const current = StorageService.getSocialConnections();
         const byPlat = new Map(current.map((c) => [c.platform, c]));
-        for (const row of data.analytics) {
+        for (const row of rows) {
           const prev = byPlat.get(row.platform);
           if (prev) {
             byPlat.set(row.platform, {
@@ -1954,7 +1978,12 @@ export const IntegrationsService = {
         }
         StorageService.saveSocialConnections(Array.from(byPlat.values()));
       }
-      return { ok: true };
+      return {
+        ok: true,
+        rows,
+        refreshedAt: data.refreshedAt,
+        rangeApplied: data.rangeApplied || null,
+      };
     } catch (err: any) {
       return { ok: false, error: String(err?.message || 'Analytics refresh failed.') };
     }

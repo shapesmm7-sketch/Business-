@@ -2382,6 +2382,7 @@ async function verifyAndExtractSocialProfile(
           reach: 0,
           impressions: 0,
           engagements: Number(u.likes_count || 0) || 0,
+          likes: Number(u.likes_count || 0) || 0,
           clicks: 0,
           postsPublished: Number(u.video_count || 0) || 0,
         },
@@ -6539,7 +6540,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('client_id', clientId);
       u.searchParams.set('redirect_uri', redirectUri);
       u.searchParams.set('state', state);
-      u.searchParams.set('scope', 'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload');
+      u.searchParams.set('scope', 'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/yt-analytics.readonly');
       u.searchParams.set('response_type', 'code');
       u.searchParams.set('access_type', 'offline');
       u.searchParams.set('prompt', 'consent');
@@ -7263,18 +7264,209 @@ export async function handleIntegrationsRoutes(params: {
 
   // 12. GET /api/integrations/social/analytics
   if (url.pathname === '/api/integrations/social/analytics' && request.method === 'GET') {
+    const allowedRanges = new Set(['today', 'yesterday', 'this_week', 'this_month', 'this_year', 'custom']);
+    const rawRange = String(url.searchParams.get('range') || '').trim().toLowerCase();
+    const rawStart = String(url.searchParams.get('startDate') || '').trim();
+    const rawEnd = String(url.searchParams.get('endDate') || '').trim();
+
+    const formatYmd = (d: Date): string => {
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const day = String(d.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    };
+
+    const parseYmdUtc = (str: string): Date | null => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return null;
+      const [yStr, mStr, dStr] = str.split('-');
+      const y = Number(yStr);
+      const m = Number(mStr);
+      const day = Number(dStr);
+      const dt = new Date(Date.UTC(y, m - 1, day, 0, 0, 0, 0));
+      if (
+        dt.getUTCFullYear() !== y ||
+        dt.getUTCMonth() !== m - 1 ||
+        dt.getUTCDate() !== day
+      ) {
+        return null;
+      }
+      return dt;
+    };
+
+    let rangeApplied: {
+      preset: string;
+      startDate: string;
+      endDate: string;
+      startMs: number;
+      endMs: number;
+      sinceSec: number;
+      untilSec: number;
+    } | null = null;
+
+    if (rawRange) {
+      if (!allowedRanges.has(rawRange)) {
+        return jsonResponse({ ok: false, error: 'Invalid analytics date range.' }, 400, corsHeaders);
+      }
+      const now = new Date();
+      let startDt: Date | null = null;
+      let endDt: Date | null = null;
+
+      if (rawRange === 'custom' || (rawStart && rawEnd)) {
+        startDt = parseYmdUtc(rawStart);
+        endDt = parseYmdUtc(rawEnd);
+        if (!startDt || !endDt) {
+          return jsonResponse({ ok: false, error: 'Invalid custom date format. Use YYYY-MM-DD.' }, 400, corsHeaders);
+        }
+        if (startDt.getTime() > endDt.getTime()) {
+          return jsonResponse({ ok: false, error: 'Start date must be on or before end date.' }, 400, corsHeaders);
+        }
+        const diffDays = (endDt.getTime() - startDt.getTime()) / (24 * 60 * 60 * 1000);
+        if (diffDays > 366) {
+          return jsonResponse({ ok: false, error: 'Date range cannot exceed 366 days.' }, 400, corsHeaders);
+        }
+      } else if (rawRange === 'today') {
+        startDt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+        endDt = new Date(startDt.getTime());
+      } else if (rawRange === 'yesterday') {
+        startDt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1));
+        endDt = new Date(startDt.getTime());
+      } else if (rawRange === 'this_week') {
+        const dayOfWeek = now.getUTCDay(); // 0 = Sun
+        const mondayOffset = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+        startDt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - mondayOffset));
+        endDt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+      } else if (rawRange === 'this_month') {
+        startDt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+        endDt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+      } else if (rawRange === 'this_year') {
+        startDt = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
+        endDt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+      }
+
+      if (startDt && endDt) {
+        const endExclusiveMs = endDt.getTime() + 24 * 60 * 60 * 1000 - 1;
+        rangeApplied = {
+          preset: rawRange,
+          startDate: formatYmd(startDt),
+          endDate: formatYmd(endDt),
+          startMs: startDt.getTime(),
+          endMs: endExclusiveMs,
+          sinceSec: Math.floor(startDt.getTime() / 1000),
+          untilSec: Math.floor((endDt.getTime() + 24 * 60 * 60 * 1000) / 1000),
+        };
+      }
+    }
+
+    const fetchYouTubeRangeMetrics = async (
+      accessToken: string,
+      startDate: string,
+      endDate: string
+    ): Promise<{ views: number; likes: number; watchHours: number } | null> => {
+      try {
+        const ytUrl = new URL('https://youtubeanalytics.googleapis.com/v2/reports');
+        ytUrl.searchParams.set('ids', 'channel==MINE');
+        ytUrl.searchParams.set('startDate', startDate);
+        ytUrl.searchParams.set('endDate', endDate);
+        ytUrl.searchParams.set('metrics', 'views,likes,estimatedMinutesWatched');
+        const res = await fetch(ytUrl.toString(), {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (!res.ok) return null;
+        const data: any = await res.json().catch(() => null);
+        const row = Array.isArray(data?.rows) && data.rows.length > 0 ? data.rows[0] : null;
+        if (!row) return { views: 0, likes: 0, watchHours: 0 };
+        const views = Number(row[0] || 0) || 0;
+        const likes = Number(row[1] || 0) || 0;
+        const minutes = Number(row[2] || 0) || 0;
+        return {
+          views,
+          likes,
+          watchHours: Math.round((minutes / 60) * 10) / 10,
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    const fetchMetaRangeMetrics = async (
+      platform: 'facebook' | 'instagram',
+      accountId: string,
+      apiHost: string | undefined,
+      accessToken: string,
+      sinceSec: number,
+      untilSec: number
+    ): Promise<{ views?: number; likes?: number } | null> => {
+      if (!accountId) return null;
+      try {
+        if (platform === 'facebook') {
+          const fbUrl = new URL(`https://graph.facebook.com/v21.0/${encodeURIComponent(accountId)}/insights`);
+          fbUrl.searchParams.set('metric', 'page_views_total,page_actions_post_reactions_like_total');
+          fbUrl.searchParams.set('period', 'day');
+          fbUrl.searchParams.set('since', String(sinceSec));
+          fbUrl.searchParams.set('until', String(untilSec));
+          const res = await fetch(fbUrl.toString(), {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (!res.ok) return null;
+          const data: any = await res.json().catch(() => null);
+          const items = Array.isArray(data?.data) ? data.data : [];
+          let views: number | undefined;
+          let likes: number | undefined;
+          for (const item of items) {
+            const vals = Array.isArray(item?.values) ? item.values : [];
+            const sum = vals.reduce((acc: number, v: any) => acc + (Number(v?.value || 0) || 0), 0);
+            if (item?.name === 'page_views_total') views = sum;
+            if (item?.name === 'page_actions_post_reactions_like_total') likes = sum;
+          }
+          return views !== undefined || likes !== undefined ? { views, likes } : null;
+        }
+
+        const host = apiHost === 'graph.instagram.com' ? 'graph.instagram.com' : 'graph.facebook.com';
+        const igUrl = new URL(`https://${host}/v21.0/${encodeURIComponent(accountId)}/insights`);
+        igUrl.searchParams.set('metric', 'views,likes');
+        igUrl.searchParams.set('metric_type', 'total_value');
+        igUrl.searchParams.set('period', 'day');
+        igUrl.searchParams.set('since', String(sinceSec));
+        igUrl.searchParams.set('until', String(untilSec));
+        const res = await fetch(igUrl.toString(), {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (!res.ok) return null;
+        const data: any = await res.json().catch(() => null);
+        const items = Array.isArray(data?.data) ? data.data : [];
+        let views: number | undefined;
+        let likes: number | undefined;
+        for (const item of items) {
+          const val = Number(item?.total_value?.value);
+          if (!Number.isFinite(val)) continue;
+          if (item?.name === 'views') views = val;
+          if (item?.name === 'likes') likes = val;
+        }
+        return views !== undefined || likes !== undefined ? { views, likes } : null;
+      } catch {
+        return null;
+      }
+    };
+
     const connRows: any = await db
       .prepare(`SELECT * FROM integrations_connections WHERE user_email = ? AND category = 'social'`)
       .bind(userEmail)
       .all();
     const postCountRes: any = await db
-      .prepare(`SELECT status, platforms_json FROM social_posts WHERE user_email = ?`)
+      .prepare(`SELECT status, platforms_json, published_at, created_at FROM social_posts WHERE user_email = ?`)
       .bind(userEmail)
       .all();
 
     const postCountsByPlatform: Record<string, number> = {};
     for (const p of postCountRes?.results || []) {
       if (p.status !== 'published') continue;
+      if (rangeApplied) {
+        const tsRaw = p.published_at || p.created_at;
+        const tsMs = tsRaw ? Date.parse(String(tsRaw)) : NaN;
+        if (!Number.isFinite(tsMs) || tsMs < rangeApplied.startMs || tsMs > rangeApplied.endMs) {
+          continue;
+        }
+      }
       for (const plat of safeJsonParse<string[]>(p.platforms_json, [])) {
         postCountsByPlatform[plat] = (postCountsByPlatform[plat] || 0) + 1;
       }
@@ -7282,6 +7474,11 @@ export async function handleIntegrationsRoutes(params: {
 
     const updatedConnections: any[] = [];
     const nowIso = new Date().toISOString();
+    const defaultStartDate = (() => {
+      const d = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000);
+      return formatYmd(d);
+    })();
+    const defaultEndDate = formatYmd(new Date());
 
     for (const row of connRows?.results || []) {
       const platform = row.provider as SocialPlatformId;
@@ -7300,22 +7497,40 @@ export async function handleIntegrationsRoutes(params: {
           db,
           row,
           appUrl: env.APP_URL,
-          limit: 25,
+          limit: 50,
         }).catch(() => null);
+
+        let likes = bsky?.ok && bsky.analytics ? Number(bsky.analytics.likes || 0) : Number(prevAnalytics.likes || 0);
+        let reposts = bsky?.ok && bsky.analytics ? Number(bsky.analytics.reposts || 0) : Number(prevAnalytics.reposts || 0);
+        let replies = bsky?.ok && bsky.analytics ? Number(bsky.analytics.replies || 0) : Number(prevAnalytics.replies || 0);
+        let quotes = bsky?.ok && bsky.analytics ? Number(bsky.analytics.quotes || 0) : Number(prevAnalytics.quotes || 0);
+        let engagements = bsky?.ok && bsky.analytics ? Number(bsky.analytics.engagements || 0) : Number(prevAnalytics.engagements || 0);
+        let postsPublished = bsky?.ok && bsky.analytics ? Number(bsky.analytics.postsPublished || 0) : Number(prevAnalytics.postsPublished || 0);
+
+        if (rangeApplied && bsky?.ok && Array.isArray(bsky.posts)) {
+          const filtered = bsky.posts.filter((p) => {
+            const ms = Date.parse(String(p.createdAt || ''));
+            return Number.isFinite(ms) && ms >= rangeApplied!.startMs && ms <= rangeApplied!.endMs;
+          });
+          likes = filtered.reduce((s, p) => s + Number(p.likeCount || 0), 0);
+          reposts = filtered.reduce((s, p) => s + Number(p.repostCount || 0), 0);
+          replies = filtered.reduce((s, p) => s + Number(p.replyCount || 0), 0);
+          quotes = filtered.reduce((s, p) => s + Number(p.quoteCount || 0), 0);
+          engagements = likes + reposts + replies + quotes;
+          postsPublished = filtered.length;
+        }
+
         const mergedBluesky: SocialAccountAnalytics = {
           followers: bsky?.ok && bsky.analytics ? bsky.analytics.followers : prevAnalytics.followers || 0,
           reach: 0,
           impressions: 0,
-          engagements: bsky?.ok && bsky.analytics ? bsky.analytics.engagements : prevAnalytics.engagements || 0,
+          engagements,
           clicks: 0,
-          postsPublished: Math.max(
-            bsky?.ok && bsky.analytics ? bsky.analytics.postsPublished : prevAnalytics.postsPublished || 0,
-            postCountsByPlatform[platform] || 0
-          ),
-          likes: bsky?.ok && bsky.analytics ? bsky.analytics.likes : prevAnalytics.likes,
-          reposts: bsky?.ok && bsky.analytics ? bsky.analytics.reposts : prevAnalytics.reposts,
-          replies: bsky?.ok && bsky.analytics ? bsky.analytics.replies : prevAnalytics.replies,
-          quotes: bsky?.ok && bsky.analytics ? bsky.analytics.quotes : prevAnalytics.quotes,
+          postsPublished: Math.max(postsPublished, postCountsByPlatform[platform] || 0),
+          likes,
+          reposts,
+          replies,
+          quotes,
         };
         updatedConnections.push({
           platform,
@@ -7346,23 +7561,59 @@ export async function handleIntegrationsRoutes(params: {
           })
         : null;
 
+      let ytRange: { views: number; likes: number; watchHours: number } | null = null;
+      if (platform === 'youtube' && sec.accessToken) {
+        ytRange = await fetchYouTubeRangeMetrics(
+          sec.accessToken,
+          rangeApplied ? rangeApplied.startDate : defaultStartDate,
+          rangeApplied ? rangeApplied.endDate : defaultEndDate
+        );
+      }
+
+      let metaRange: { views?: number; likes?: number } | null = null;
+      if ((platform === 'facebook' || platform === 'instagram') && sec.accessToken && rangeApplied) {
+        metaRange = await fetchMetaRangeMetrics(
+          platform,
+          row.account_id,
+          cfg.igApiHost,
+          sec.accessToken,
+          rangeApplied.sinceSec,
+          rangeApplied.untilSec
+        );
+      }
+
+      const baseReach = live?.ok && live.analytics ? live.analytics.reach : prevAnalytics.reach || 0;
+      const baseImpressions = live?.ok && live.analytics ? live.analytics.impressions : prevAnalytics.impressions || 0;
+      const baseLikes = live?.ok && live.analytics && live.analytics.likes !== undefined
+        ? live.analytics.likes
+        : prevAnalytics.likes;
+      const baseWatchHours = live?.ok && live.analytics && live.analytics.watchHours !== undefined
+        ? live.analytics.watchHours
+        : prevAnalytics.watchHours;
+
       const mergedAnalytics: SocialAccountAnalytics = {
         followers: live?.ok && live.analytics ? live.analytics.followers : prevAnalytics.followers || 0,
-        reach: live?.ok && live.analytics ? live.analytics.reach : prevAnalytics.reach || 0,
-        impressions: live?.ok && live.analytics ? live.analytics.impressions : prevAnalytics.impressions || 0,
+        reach: ytRange ? ytRange.views : metaRange?.views !== undefined ? metaRange.views : baseReach,
+        impressions: ytRange ? ytRange.views : metaRange?.views !== undefined ? metaRange.views : baseImpressions,
         engagements: live?.ok && live.analytics ? live.analytics.engagements : prevAnalytics.engagements || 0,
         clicks: prevAnalytics.clicks || 0,
-        postsPublished: Math.max(
-          live?.ok && live.analytics ? live.analytics.postsPublished : prevAnalytics.postsPublished || 0,
-          postCountsByPlatform[platform] || 0
-        ),
+        postsPublished: rangeApplied
+          ? postCountsByPlatform[platform] || 0
+          : Math.max(
+              live?.ok && live.analytics ? live.analytics.postsPublished : prevAnalytics.postsPublished || 0,
+              postCountsByPlatform[platform] || 0
+            ),
+        likes: ytRange ? ytRange.likes : metaRange?.likes !== undefined ? metaRange.likes : baseLikes,
+        watchHours: ytRange ? ytRange.watchHours : baseWatchHours,
       };
 
-      await db
-        .prepare(`UPDATE integrations_connections SET analytics_json = ?, last_synced_at = ? WHERE id = ?`)
-        .bind(JSON.stringify(mergedAnalytics), nowIso, row.id)
-        .run()
-        .catch(() => {});
+      if (!rangeApplied) {
+        await db
+          .prepare(`UPDATE integrations_connections SET analytics_json = ?, last_synced_at = ? WHERE id = ?`)
+          .bind(JSON.stringify(mergedAnalytics), nowIso, row.id)
+          .run()
+          .catch(() => {});
+      }
 
       updatedConnections.push({
         platform,
@@ -7374,7 +7625,18 @@ export async function handleIntegrationsRoutes(params: {
       });
     }
 
-    return jsonResponse({ ok: true, analytics: updatedConnections, refreshedAt: nowIso }, 200, corsHeaders);
+    return jsonResponse(
+      {
+        ok: true,
+        analytics: updatedConnections,
+        refreshedAt: nowIso,
+        rangeApplied: rangeApplied
+          ? { startDate: rangeApplied.startDate, endDate: rangeApplied.endDate, preset: rangeApplied.preset }
+          : null,
+      },
+      200,
+      corsHeaders
+    );
   }
 
   // 13. GET /api/integrations/bluesky/posts

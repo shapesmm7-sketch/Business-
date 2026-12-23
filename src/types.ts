@@ -2890,6 +2890,14 @@ export type SocialPlatformId =
   | 'bluesky'
   | 'mastodon';
 
+export type SocialAnalyticsRangePreset =
+  | 'today'
+  | 'yesterday'
+  | 'this_week'
+  | 'this_month'
+  | 'this_year'
+  | 'custom';
+
 export interface SocialAccountAnalytics {
   followers: number;
   reach: number;
@@ -2901,6 +2909,7 @@ export interface SocialAccountAnalytics {
   reposts?: number;
   replies?: number;
   quotes?: number;
+  watchHours?: number;
 }
 
 export interface BlueskyFeedPost {

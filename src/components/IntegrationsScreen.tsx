@@ -3,8 +3,10 @@ import {
   ArrowLeft,
   BarChart3,
   BookOpen,
+  Calendar,
   CalendarClock,
   Check,
+  Clock,
   Cloud,
   ExternalLink,
   Heart,
@@ -37,7 +39,9 @@ import {
   EfrisTaxCategory,
   GoogleIntegrationConnection,
   IntegrationsSectionKey,
+  SocialAccountAnalytics,
   SocialAccountConnection,
+  SocialAnalyticsRangePreset,
   SocialConfiguredProviders,
   SocialPlatformId,
   SocialScheduledPost,
@@ -55,6 +59,90 @@ function formatBytesShort(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+const ANALYTICS_DATE_PRESETS: Array<{ id: SocialAnalyticsRangePreset; label: string }> = [
+  { id: 'today', label: 'Today' },
+  { id: 'yesterday', label: 'Yesterday' },
+  { id: 'this_week', label: 'This Week' },
+  { id: 'this_month', label: 'This Month' },
+  { id: 'this_year', label: 'This Year' },
+  { id: 'custom', label: 'Date' },
+];
+
+function formatLocalYmd(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function parseLocalYmd(ymd: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return null;
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(y, m - 1, d, 0, 0, 0, 0);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+  return dt;
+}
+
+function formatShortDateLabel(d: Date): string {
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function getAnalyticsDateWindow(
+  preset: SocialAnalyticsRangePreset,
+  customStart: string,
+  customEnd: string
+): { startDate: string; endDate: string; startMs: number; endMs: number; label: string } {
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  let startDt = todayStart;
+  let endDt = todayStart;
+
+  if (preset === 'yesterday') {
+    startDt = new Date(todayStart.getFullYear(), todayStart.getMonth(), todayStart.getDate() - 1);
+    endDt = new Date(startDt.getTime());
+  } else if (preset === 'this_week') {
+    const dow = todayStart.getDay(); // 0 = Sun
+    const mondayOffset = dow === 0 ? 6 : dow - 1;
+    startDt = new Date(todayStart.getFullYear(), todayStart.getMonth(), todayStart.getDate() - mondayOffset);
+    endDt = todayStart;
+  } else if (preset === 'this_month') {
+    startDt = new Date(todayStart.getFullYear(), todayStart.getMonth(), 1);
+    endDt = todayStart;
+  } else if (preset === 'this_year') {
+    startDt = new Date(todayStart.getFullYear(), 0, 1);
+    endDt = todayStart;
+  } else if (preset === 'custom') {
+    const parsedStart = parseLocalYmd(customStart) || todayStart;
+    const parsedEnd = parseLocalYmd(customEnd) || parsedStart;
+    startDt = parsedStart.getTime() <= parsedEnd.getTime() ? parsedStart : parsedEnd;
+    endDt = parsedStart.getTime() <= parsedEnd.getTime() ? parsedEnd : parsedStart;
+  }
+
+  const endExclusiveMs = new Date(
+    endDt.getFullYear(),
+    endDt.getMonth(),
+    endDt.getDate(),
+    23,
+    59,
+    59,
+    999
+  ).getTime();
+  const startDate = formatLocalYmd(startDt);
+  const endDate = formatLocalYmd(endDt);
+  const label =
+    startDate === endDate
+      ? formatShortDateLabel(startDt)
+      : `${startDt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${formatShortDateLabel(endDt)}`;
+
+  return {
+    startDate,
+    endDate,
+    startMs: startDt.getTime(),
+    endMs: endExclusiveMs,
+    label,
+  };
 }
 
 async function prepareImageForSocialUpload(file: File): Promise<File> {
@@ -286,6 +374,12 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [connectingPlatform, setConnectingPlatform] = useState<SocialPlatformId | null>(null);
   const oauthAbortRef = useRef<AbortController | null>(null);
   const [isRefreshingAnalytics, setIsRefreshingAnalytics] = useState<boolean>(false);
+  const [analyticsRange, setAnalyticsRange] = useState<SocialAnalyticsRangePreset>('this_month');
+  const [analyticsCustomStart, setAnalyticsCustomStart] = useState<string>(() => formatLocalYmd(new Date()));
+  const [analyticsCustomEnd, setAnalyticsCustomEnd] = useState<string>(() => formatLocalYmd(new Date()));
+  const [filteredAnalyticsByPlatform, setFilteredAnalyticsByPlatform] = useState<
+    Partial<Record<SocialPlatformId, SocialAccountAnalytics>>
+  >({});
   const [blueskyIdentifier, setBlueskyIdentifier] = useState<string>('');
   const [blueskyPosts, setBlueskyPosts] = useState<BlueskyFeedPost[]>([]);
   const [isLoadingBlueskyPosts, setIsLoadingBlueskyPosts] = useState<boolean>(false);
@@ -382,26 +476,101 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     return map;
   }, [socialConnections]);
 
+  const analyticsWindow = useMemo(
+    () => getAnalyticsDateWindow(analyticsRange, analyticsCustomStart, analyticsCustomEnd),
+    [analyticsRange, analyticsCustomStart, analyticsCustomEnd]
+  );
+
+  const publishedPostsInWindowByPlatform = useMemo(() => {
+    const counts: Record<string, number> = {};
+    let total = 0;
+    for (const post of socialPosts) {
+      if (post.status !== 'published') continue;
+      const rawTs = post.publishedAt || post.createdAt;
+      const ms = rawTs ? Date.parse(rawTs) : NaN;
+      if (!Number.isFinite(ms) || ms < analyticsWindow.startMs || ms > analyticsWindow.endMs) continue;
+      total += 1;
+      for (const plat of post.platforms || []) {
+        counts[plat] = (counts[plat] || 0) + 1;
+      }
+    }
+    return { counts, total };
+  }, [socialPosts, analyticsWindow]);
+
+  const getEffectiveAnalytics = (platform: SocialPlatformId, conn?: SocialAccountConnection): SocialAccountAnalytics | undefined => {
+    if (!conn) return undefined;
+    const base = filteredAnalyticsByPlatform[platform] || conn.analytics;
+    if (!base) return undefined;
+    return base;
+  };
+
   const analyticsTotals = useMemo(() => {
     let followers = 0;
-    let reach = 0;
+    let views = 0;
+    let likes = 0;
+    let hasLikes = false;
     let engagements = 0;
-    let postsPublished = socialPosts.filter((p) => p.status === 'published').length;
+    let postsPublished = publishedPostsInWindowByPlatform.total;
     for (const c of socialConnections) {
-      if (!c.connected || !c.analytics) continue;
-      followers += Number(c.analytics.followers || 0);
-      reach += Number(c.analytics.reach || 0);
-      engagements += Number(c.analytics.engagements || 0);
-      postsPublished = Math.max(postsPublished, Number(c.analytics.postsPublished || 0));
+      if (!c.connected) continue;
+      const a = filteredAnalyticsByPlatform[c.platform] || c.analytics;
+      if (!a) continue;
+      followers += Number(a.followers || 0);
+      views += Number(a.reach || 0);
+      if (typeof a.likes === 'number') {
+        likes += a.likes;
+        hasLikes = true;
+      }
+      engagements += Number(a.engagements || 0);
+      postsPublished = Math.max(postsPublished, Number(a.postsPublished || 0));
     }
     return {
       connectedCount: socialConnections.filter((c) => c.connected).length,
       followers,
-      reach,
+      views,
+      likes,
+      hasLikes,
       engagements,
       postsPublished,
     };
-  }, [socialConnections, socialPosts]);
+  }, [socialConnections, filteredAnalyticsByPlatform, publishedPostsInWindowByPlatform]);
+
+  const connectedPlatformsKey = useMemo(
+    () =>
+      socialConnections
+        .filter((c) => c.connected)
+        .map((c) => c.platform)
+        .sort()
+        .join(','),
+    [socialConnections]
+  );
+
+  useEffect(() => {
+    if (socialTab !== 'analytics') return;
+    if (!connectedPlatformsKey) return;
+    let cancelled = false;
+    const run = async () => {
+      setIsRefreshingAnalytics(true);
+      const res = await IntegrationsService.refreshSocialAnalytics({
+        range: analyticsRange,
+        startDate: analyticsWindow.startDate,
+        endDate: analyticsWindow.endDate,
+      });
+      if (cancelled) return;
+      setIsRefreshingAnalytics(false);
+      if (res.ok && Array.isArray(res.rows)) {
+        const next: Partial<Record<SocialPlatformId, SocialAccountAnalytics>> = {};
+        for (const r of res.rows) {
+          next[r.platform] = r.analytics;
+        }
+        setFilteredAnalyticsByPlatform(next);
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [socialTab, analyticsRange, analyticsWindow.startDate, analyticsWindow.endDate, connectedPlatformsKey]);
 
   // Handlers: VAT
   const handleSaveVat = (e: React.FormEvent) => {
@@ -728,8 +897,19 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
 
   const handleRefreshAnalytics = async () => {
     setIsRefreshingAnalytics(true);
-    const res = await IntegrationsService.refreshSocialAnalytics();
+    const res = await IntegrationsService.refreshSocialAnalytics({
+      range: analyticsRange,
+      startDate: analyticsWindow.startDate,
+      endDate: analyticsWindow.endDate,
+    });
     setIsRefreshingAnalytics(false);
+    if (res.ok && Array.isArray(res.rows)) {
+      const next: Partial<Record<SocialPlatformId, SocialAccountAnalytics>> = {};
+      for (const r of res.rows) {
+        next[r.platform] = r.analytics;
+      }
+      setFilteredAnalyticsByPlatform(next);
+    }
     reloadLocalIntegrations();
     if (connectionByPlatform.has('bluesky')) {
       void handleLoadBlueskyPosts();
@@ -737,7 +917,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     showBanner(
       res.ok ? 'success' : 'error',
       res.ok
-        ? 'Live analytics updated from connected accounts.'
+        ? `Live analytics updated for ${analyticsWindow.label}.`
         : res.error || 'Could not refresh analytics.'
     );
   };
@@ -1844,21 +2024,94 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     Social Media Performance Analytics
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Followers, reach, engagements, and published campaign metrics pulled from connected channels
+                    Followers, subscribers, views, likes, watch hours, and published posts from connected channels
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={handleRefreshAnalytics}
                   disabled={isRefreshingAnalytics}
-                  className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-2 shrink-0"
+                  className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingAnalytics ? 'animate-spin' : ''}`} />
                   <span>Refresh Live Metrics</span>
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {/* Date Range Filter Bar */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+                    <Calendar className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                    <span>Date Filter</span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    {analyticsWindow.label}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {ANALYTICS_DATE_PRESETS.map((preset) => {
+                    const active = analyticsRange === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setAnalyticsRange(preset.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-sky-600 text-white shadow-xs'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {analyticsRange === 'custom' && (
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    <div className="space-y-1">
+                      <label className="text-[10.5px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                        From
+                      </label>
+                      <input
+                        type="date"
+                        value={analyticsCustomStart}
+                        max={formatLocalYmd(new Date())}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setAnalyticsCustomStart(val);
+                          if (val && analyticsCustomEnd && val > analyticsCustomEnd) {
+                            setAnalyticsCustomEnd(val);
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10.5px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                        To
+                      </label>
+                      <input
+                        type="date"
+                        value={analyticsCustomEnd}
+                        min={analyticsCustomStart}
+                        max={formatLocalYmd(new Date())}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setAnalyticsCustomEnd(val);
+                          if (val && analyticsCustomStart && val < analyticsCustomStart) {
+                            setAnalyticsCustomStart(val);
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
                   <div className="text-[11px] font-semibold uppercase text-slate-500 dark:text-slate-400">
                     Connected Channels
@@ -1877,13 +2130,21 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                 </div>
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
                   <div className="text-[11px] font-semibold uppercase text-slate-500 dark:text-slate-400">
-                    Reach / Views
+                    Views
                   </div>
                   <div className="text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums mt-1">
-                    {analyticsTotals.reach.toLocaleString()}
+                    {analyticsTotals.views.toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                  <div className="text-[11px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                    Likes
+                  </div>
+                  <div className="text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums mt-1">
+                    {analyticsTotals.hasLikes ? analyticsTotals.likes.toLocaleString() : '—'}
+                  </div>
+                </div>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 col-span-2 sm:col-span-1">
                   <div className="text-[11px] font-semibold uppercase text-slate-500 dark:text-slate-400">
                     Posts Published
                   </div>
@@ -1896,7 +2157,8 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {SOCIAL_PLATFORMS.map((meta) => {
                   const conn = connectionByPlatform.get(meta.id);
-                  const a = conn?.analytics;
+                  const a = getEffectiveAnalytics(meta.id, conn);
+                  const isYouTube = meta.id === 'youtube';
                   return (
                     <div
                       key={meta.id}
@@ -1918,46 +2180,70 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                           <button
                             type="button"
                             onClick={() => openSocialConnectModal(meta)}
-                            className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:underline"
+                            className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
                           >
                             Connect
                           </button>
                         )}
                       </div>
 
-                      <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 dark:bg-slate-800/50 rounded-lg p-2.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center bg-slate-50 dark:bg-slate-800/50 rounded-lg p-3">
                         <div>
-                          <div className="text-[10px] text-slate-500 uppercase">Followers</div>
-                          <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                          <div className="text-[10px] font-semibold text-slate-500 uppercase">
+                            {isYouTube ? 'Subscribers' : 'Followers'}
+                          </div>
+                          <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
                             {a ? a.followers.toLocaleString() : '—'}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[10px] text-slate-500 uppercase">
-                            {meta.id === 'bluesky' ? 'Engagements' : 'Reach'}
-                          </div>
-                          <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
-                            {a
-                              ? (meta.id === 'bluesky' ? a.engagements : a.reach).toLocaleString()
-                              : '—'}
+                          <div className="text-[10px] font-semibold text-slate-500 uppercase">Views</div>
+                          <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                            {a ? a.reach.toLocaleString() : '—'}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[10px] text-slate-500 uppercase">Posts</div>
-                          <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
-                            {a ? a.postsPublished.toLocaleString() : '—'}
+                          <div className="text-[10px] font-semibold text-slate-500 uppercase">Likes</div>
+                          <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                            {a && typeof a.likes === 'number' ? a.likes.toLocaleString() : '—'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-semibold text-slate-500 uppercase">Posts</div>
+                          <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                            {a
+                              ? Math.max(
+                                  Number(a.postsPublished || 0),
+                                  publishedPostsInWindowByPlatform.counts[meta.id] || 0
+                                ).toLocaleString()
+                              : '—'}
                           </div>
                         </div>
                       </div>
 
+                      {isYouTube && (
+                        <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-red-50/70 dark:bg-red-950/25 border border-red-100 dark:border-red-900/40">
+                          <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase text-red-700 dark:text-red-300">
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>Watch Hours</span>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                              {a && typeof a.watchHours === 'number'
+                                ? `${a.watchHours.toLocaleString(undefined, { maximumFractionDigits: 1 })} hrs`
+                                : '—'}
+                            </div>
+                            {conn && typeof a?.watchHours !== 'number' && (
+                              <div className="text-[9.5px] text-slate-500 dark:text-slate-400">
+                                Reconnect YouTube to sync
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       {meta.id === 'bluesky' && conn && a && (
                         <div className="grid grid-cols-4 gap-1.5 text-center text-[11px] pt-1">
-                          <div className="bg-slate-50 dark:bg-slate-800/40 rounded px-1.5 py-1">
-                            <div className="text-[9.5px] text-slate-500">Likes</div>
-                            <div className="font-bold text-slate-900 dark:text-white tabular-nums">
-                              {Number(a.likes || 0).toLocaleString()}
-                            </div>
-                          </div>
                           <div className="bg-slate-50 dark:bg-slate-800/40 rounded px-1.5 py-1">
                             <div className="text-[9.5px] text-slate-500">Reposts</div>
                             <div className="font-bold text-slate-900 dark:text-white tabular-nums">
@@ -1974,6 +2260,12 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                             <div className="text-[9.5px] text-slate-500">Quotes</div>
                             <div className="font-bold text-slate-900 dark:text-white tabular-nums">
                               {Number(a.quotes || 0).toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="bg-slate-50 dark:bg-slate-800/40 rounded px-1.5 py-1">
+                            <div className="text-[9.5px] text-slate-500">Engage</div>
+                            <div className="font-bold text-slate-900 dark:text-white tabular-nums">
+                              {Number(a.engagements || 0).toLocaleString()}
                             </div>
                           </div>
                         </div>
