@@ -3,11 +3,9 @@
     <cloud-backup>
         <exclude domain="file" path="briivu_sms_vault.enc" />
         <exclude domain="sharedpref" path="briivu_sms_prefs.xml" />
-        <exclude domain="no_backup" path="." />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="briivu_sms_vault.enc" />
         <exclude domain="sharedpref" path="briivu_sms_prefs.xml" />
-        <exclude domain="no_backup" path="." />
     </device-transfer>
 </data-extraction-rules>
