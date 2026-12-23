@@ -26,6 +26,7 @@ import {
   Scan,
   Building2,
   Plug,
+  MessageSquareText,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
@@ -697,6 +698,31 @@ export const Header: React.FC<HeaderProps> = ({
                   </p>
                 </div>
                 <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-sky-600 dark:group-hover:text-sky-400 group-hover:translate-x-0.5 transition-all shrink-0" />
+              </button>
+
+              {/* Bulk SMS Button (Local-only campaigns, templates & standalone Briivu SMS inbox) */}
+              <button
+                type="button"
+                id="menu-item-bulk-sms"
+                onClick={() => handleMenuSelect('bulk-sms')}
+                className={`w-full text-left p-3 rounded-2xl border transition-all flex items-center gap-3.5 group active:scale-[0.99] ${
+                  currentScreen === 'bulk-sms'
+                    ? 'bg-slate-50 dark:bg-slate-800/90 border-teal-500/40 dark:border-teal-500/40 shadow-xs'
+                    : 'bg-white dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800/90 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:border-slate-300'
+                }`}
+              >
+                <div className="w-10 h-10 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-teal-500/20 group-hover:scale-105 transition-transform">
+                  <MessageSquareText className="w-5 h-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <span className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-teal-600 dark:group-hover:text-teal-400 transition-colors">
+                    Bulk SMS
+                  </span>
+                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                    Local campaigns, templates &amp; SMS inbox
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-teal-600 dark:group-hover:text-teal-400 group-hover:translate-x-0.5 transition-all shrink-0" />
               </button>
 
               {menuSections.map((sec) => {

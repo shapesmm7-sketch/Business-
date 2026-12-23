@@ -11178,6 +11178,7 @@ export const StorageService = {
         'cloud-backup',
         'google-drive-sync',
         'integrations',
+        'bulk-sms',
         'app-lock-setup',
         'upgrade',
       ];

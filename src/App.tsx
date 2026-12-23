@@ -27,6 +27,8 @@ import { QrCodeScannerModal } from './components/QrCodeScannerModal';
 import { SyncToGoogleDriveScreen } from './components/SyncToGoogleDriveScreen';
 import { MoreFeaturesScreen } from './components/MoreFeaturesScreen';
 import { IntegrationsScreen } from './components/IntegrationsScreen';
+import { BulkSmsScreen } from './components/BulkSmsScreen';
+import { BriivuSmsInboxScreen } from './components/BriivuSmsInboxScreen';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { AdMobModalOverlay } from './components/AdMobModalOverlay';
 import { AppUpdatePromptModal } from './components/AppUpdatePromptModal';
@@ -47,6 +49,7 @@ import { PushNotificationService } from './services/pushNotificationService';
 import { OrderSyncService } from './services/orderSyncService';
 import { OrderService } from './services/orderService';
 import { IntegrationsService } from './services/integrationsService';
+import { SmsService, SmsLaunchContext } from './services/smsService';
 import { App as CapApp } from '@capacitor/app';
 import { BrivuAuthService } from './services/brivuAuthService';
 import { AlertCircle, Ticket, Sparkles, Loader2, Crown, X } from 'lucide-react';
@@ -316,6 +319,46 @@ export function App() {
       ? (startupDefaultPage.integrationsTab ?? 'hub')
       : 'hub'
   );
+  const [smsLaunchCtx, setSmsLaunchCtx] = useState<SmsLaunchContext | null>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('mode') === 'briivu-sms') {
+        return {
+          isAndroidNative: false,
+          isStandaloneSmsLauncher: true,
+          mode: 'sms-inbox',
+          initialRecipient: params.get('to') || '',
+          initialBody: params.get('body') || '',
+        };
+      }
+    }
+    return null;
+  });
+  useEffect(() => {
+    let active = true;
+    SmsService.getLaunchContext()
+      .then((ctx) => {
+        if (!active) return;
+        if (ctx.isAndroidNative) {
+          setSmsLaunchCtx(ctx);
+        } else if (typeof window !== 'undefined') {
+          const params = new URLSearchParams(window.location.search);
+          if (params.get('mode') === 'briivu-sms') {
+            setSmsLaunchCtx({
+              ...ctx,
+              isStandaloneSmsLauncher: true,
+              mode: 'sms-inbox',
+            });
+          } else {
+            setSmsLaunchCtx(ctx);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [isPosModeActive, setIsPosModeActive] = useState<boolean>(false);
   useEffect(() => {
     if (activeScreen !== 'inventory' && isPosModeActive) {
@@ -1722,6 +1765,7 @@ export function App() {
             'cloud-backup',
             'google-drive-sync',
             'integrations',
+            'bulk-sms',
             'receipts-invoices',
           ].includes(activeScreen)
         ) {
@@ -1761,6 +1805,7 @@ export function App() {
       'cloud-backup',
       'google-drive-sync',
       'integrations',
+      'bulk-sms',
       'onboarding-business-type',
       'onboarding-preferences',
       'hotel-menu',
@@ -2096,6 +2141,19 @@ export function App() {
   };
 
   const isPublicCustomerView = isCustomerPathFromUrl();
+
+  // Standalone Briivu SMS launcher activity — open directly into ordinary SMS inbox
+  if (smsLaunchCtx?.isStandaloneSmsLauncher) {
+    return (
+      <BriivuSmsInboxScreen
+        standalone
+        initialRecipient={smsLaunchCtx.initialRecipient}
+        initialBody={smsLaunchCtx.initialBody}
+        darkMode={settings.darkMode}
+        onToggleDarkMode={handleToggleDarkMode}
+      />
+    );
+  }
 
   if (legalRoute) {
     return (
@@ -2750,6 +2808,13 @@ export function App() {
           />
         )}
 
+        {activeScreen === 'bulk-sms' && (
+          <BulkSmsScreen
+            business={business}
+            onBack={() => handleNavigate('home')}
+          />
+        )}
+
         {/* Safety Catch-All Screen: Guarantees the UI never renders empty white space */}
         {![
           'home',
@@ -2776,6 +2841,7 @@ export function App() {
           'cloud-backup',
           'google-drive-sync',
           'integrations',
+          'bulk-sms',
           'more-features',
         ].includes(activeScreen) && (
           <HomeScreen

@@ -62,6 +62,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BrivuAuthPlugin.class);
         registerPlugin(BluetoothPrinterPlugin.class);
         registerPlugin(TorchPlugin.class);
+        registerPlugin(BriivuSmsPlugin.class);
 
         super.onCreate(savedInstanceState);
 

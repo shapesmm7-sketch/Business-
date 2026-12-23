@@ -1,0 +1,1127 @@
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import {
+  ArrowLeft,
+  Search,
+  MessageSquarePlus,
+  Send,
+  Trash2,
+  Check,
+  CheckCheck,
+  AlertCircle,
+  RefreshCw,
+  ShieldCheck,
+  Phone,
+  Users,
+  X,
+  Lock,
+  ExternalLink,
+  Moon,
+  Sun,
+  MessageSquareText,
+  MailOpen,
+  Loader2,
+  Smartphone,
+  Copy,
+} from 'lucide-react';
+import { StorageService } from '../services/storage';
+import {
+  SmsService,
+  SmsStatus,
+  SmsConversation,
+  SmsMessage,
+  SmsDeviceContact,
+  SmsSubscription,
+  calculateSmsSegments,
+  normalizeSmsPhone,
+  openDeviceSmsApp,
+  copyTextToClipboard,
+  smsPhoneKey,
+} from '../services/smsService';
+
+interface BriivuSmsInboxScreenProps {
+  standalone?: boolean;
+  initialRecipient?: string;
+  initialBody?: string;
+  darkMode?: boolean;
+  onToggleDarkMode?: () => void;
+  onBackToBulkSms?: () => void;
+}
+
+type InboxView = 'list' | 'thread' | 'compose';
+
+function formatSmsTime(ts: number): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  const diffDays = Math.floor((now.getTime() - d.getTime()) / (24 * 3600 * 1000));
+  if (diffDays < 7 && diffDays >= 0) {
+    return d.toLocaleDateString([], { weekday: 'short' });
+  }
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function formatFullTime(ts: number): string {
+  if (!ts) return '';
+  return new Date(ts).toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function getInitials(label: string): string {
+  const clean = (label || '').trim();
+  if (!clean) return '#';
+  const digitsOnly = clean.replace(/[^\d]/g, '');
+  if (digitsOnly && clean.replace(/[\d\s+\-()]/g, '').length === 0) {
+    return '#';
+  }
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+
+export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
+  standalone = false,
+  initialRecipient = '',
+  initialBody = '',
+  darkMode = false,
+  onToggleDarkMode,
+  onBackToBulkSms,
+}) => {
+  const [view, setView] = useState<InboxView>(initialRecipient ? 'compose' : 'list');
+  const [status, setStatus] = useState<SmsStatus | null>(null);
+  const [conversations, setConversations] = useState<SmsConversation[]>([]);
+  const [loadingList, setLoadingList] = useState<boolean>(true);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+
+  const [activeThread, setActiveThread] = useState<SmsConversation | null>(null);
+  const [messages, setMessages] = useState<SmsMessage[]>([]);
+  const [loadingThread, setLoadingThread] = useState<boolean>(false);
+  const [replyText, setReplyText] = useState<string>('');
+  const [sending, setSending] = useState<boolean>(false);
+
+  const [composeTo, setComposeTo] = useState<string>(initialRecipient);
+  const [composeBody, setComposeBody] = useState<string>(initialBody);
+  const [contacts, setContacts] = useState<SmsDeviceContact[]>([]);
+  const [contactSearch, setContactSearch] = useState<string>('');
+  const [loadingContacts, setLoadingContacts] = useState<boolean>(false);
+  const [showContactPicker, setShowContactPicker] = useState<boolean>(false);
+
+  const [subscriptions, setSubscriptions] = useState<SmsSubscription[]>([]);
+  const [selectedSubId, setSelectedSubId] = useState<number>(-1);
+
+  const [banner, setBanner] = useState<{ type: 'error' | 'info' | 'success'; text: string } | null>(null);
+  const [deleteConfirmThread, setDeleteConfirmThread] = useState<SmsConversation | null>(null);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const searchTimerRef = useRef<number | null>(null);
+
+  const showBanner = useCallback((type: 'error' | 'info' | 'success', text: string) => {
+    setBanner({ type, text });
+    window.setTimeout(() => {
+      setBanner((curr) => (curr?.text === text ? null : curr));
+    }, 4000);
+  }, []);
+
+  const refreshStatusAndList = useCallback(async (query?: string) => {
+    setLoadingList(true);
+    try {
+      const [st, store, subs] = await Promise.all([
+        SmsService.getStatus(),
+        SmsService.loadStore(),
+        SmsService.getSubscriptions(),
+      ]);
+      setStatus(st);
+      setSubscriptions(subs);
+      if (store.settings.preferredSubscriptionId >= 0) {
+        setSelectedSubId(store.settings.preferredSubscriptionId);
+      }
+      const list = await SmsService.getConversations(query ?? searchQuery);
+      setConversations(list);
+    } finally {
+      setLoadingList(false);
+    }
+  }, [searchQuery]);
+
+  const loadThread = useCallback(async (conv: SmsConversation, markRead = true) => {
+    setLoadingThread(true);
+    try {
+      const msgs = await SmsService.getThreadMessages(conv.threadId, conv.address);
+      setMessages(msgs);
+      if (markRead && conv.unreadCount > 0) {
+        await SmsService.markThreadRead(conv.threadId, conv.address);
+        setConversations((prev) =>
+          prev.map((c) => (c.threadId === conv.threadId ? { ...c, unreadCount: 0 } : c))
+        );
+      }
+    } finally {
+      setLoadingThread(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshStatusAndList('');
+  }, []);
+
+  useEffect(() => {
+    if (initialRecipient) {
+      setComposeTo(initialRecipient);
+      if (initialBody) setComposeBody(initialBody);
+      setView('compose');
+    }
+  }, [initialRecipient, initialBody]);
+
+  // Listen to live incoming SMS events from SmsDeliverReceiver & new smsto: intents
+  useEffect(() => {
+    let unsubRecv: (() => void) | null = null;
+    let unsubIntent: (() => void) | null = null;
+    let unsubStore: (() => void) | null = null;
+
+    void SmsService.onSmsReceived((evt) => {
+      void refreshStatusAndList();
+      if (activeThread && evt.address && normalizeSmsPhone(evt.address) === normalizeSmsPhone(activeThread.address)) {
+        void loadThread(activeThread, true);
+      }
+    }).then((fn) => {
+      unsubRecv = fn;
+    });
+
+    void SmsService.onSmsIntentUpdated((evt) => {
+      if (evt.recipient) {
+        setComposeTo(evt.recipient);
+        setComposeBody(evt.body || '');
+        setView('compose');
+      }
+    }).then((fn) => {
+      unsubIntent = fn;
+    });
+
+    unsubStore = SmsService.subscribe(() => {
+      if (!SmsService.isNativeAndroid()) {
+        void refreshStatusAndList();
+        if (activeThread) {
+          void loadThread(activeThread, false);
+        }
+      }
+    });
+
+    return () => {
+      unsubRecv?.();
+      unsubIntent?.();
+      unsubStore?.();
+    };
+  }, [activeThread, loadThread, refreshStatusAndList]);
+
+  useEffect(() => {
+    if (view === 'thread') {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages.length, view]);
+
+  useEffect(() => {
+    if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = window.setTimeout(() => {
+      void refreshStatusAndList(searchQuery);
+    }, 220);
+    return () => {
+      if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
+    };
+  }, [searchQuery]);
+
+  const handleOpenConversation = (conv: SmsConversation) => {
+    setActiveThread(conv);
+    setView('thread');
+    setReplyText('');
+    void loadThread(conv, true);
+  };
+
+  const handleGrantPermissions = async () => {
+    const next = await SmsService.requestPermissions();
+    setStatus(next);
+    if (next.permissions.readSms) {
+      await refreshStatusAndList(searchQuery);
+      showBanner('success', 'SMS permissions granted locally on your device.');
+    } else {
+      showBanner('error', 'SMS permissions were not granted. You can enable them in Android App Settings.');
+    }
+  };
+
+  const handleRequestDefaultRole = async () => {
+    const res = await SmsService.requestDefaultSmsRole();
+    setStatus(res);
+    if (res.isDefaultSms) {
+      showBanner('success', 'Briivu SMS is now your default SMS handler.');
+    } else if (res.error) {
+      showBanner('error', res.error);
+    } else {
+      showBanner('info', 'Briivu was not set as default SMS app. You can enable it anytime.');
+    }
+  };
+
+  const handleSendReply = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!activeThread || !replyText.trim() || sending) return;
+    setSending(true);
+    const body = replyText.trim();
+    try {
+      const res = await SmsService.sendSms(activeThread.address, body, selectedSubId);
+      if (res.ok) {
+        setReplyText('');
+        const newMsg: SmsMessage = {
+          id: res.id || `tmp_${Date.now()}`,
+          threadId: activeThread.threadId,
+          address: activeThread.address,
+          body,
+          timestamp: res.timestamp || Date.now(),
+          read: true,
+          direction: 'out',
+          status: 'sent',
+        };
+        setMessages((prev) => [...prev, newMsg]);
+        setConversations((prev) =>
+          prev
+            .map((c) =>
+              c.threadId === activeThread.threadId
+                ? { ...c, snippet: body, timestamp: newMsg.timestamp, messageCount: c.messageCount + 1 }
+                : c
+            )
+            .sort((a, b) => b.timestamp - a.timestamp)
+        );
+        if (!SmsService.isNativeAndroid() && res.smsUri) {
+          openDeviceSmsApp(activeThread.address, body);
+          showBanner('info', 'Saved locally and handed off to your device SMS app.');
+        }
+      } else {
+        showBanner('error', res.error || 'Could not send message.');
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSendNewMessage = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const to = normalizeSmsPhone(composeTo);
+    const body = composeBody.trim();
+    if (!to) {
+      showBanner('error', 'Enter a valid recipient phone number.');
+      return;
+    }
+    if (!body) {
+      showBanner('error', 'Write a message before sending.');
+      return;
+    }
+    setSending(true);
+    try {
+      const res = await SmsService.sendSms(to, body, selectedSubId);
+      if (res.ok) {
+        setComposeBody('');
+        setComposeTo('');
+        await refreshStatusAndList(searchQuery);
+        const existing = (await SmsService.getConversations('')).find(
+          (c) => normalizeSmsPhone(c.address) === to
+        );
+        if (existing) {
+          setActiveThread(existing);
+          setView('thread');
+          await loadThread(existing, false);
+        } else {
+          setView('list');
+        }
+        if (!SmsService.isNativeAndroid() && res.smsUri) {
+          openDeviceSmsApp(to, body);
+          showBanner('success', 'Saved locally and opening your device SMS app to send.');
+        } else {
+          showBanner('success', 'SMS sent directly from your device.');
+        }
+      } else {
+        showBanner('error', res.error || 'Could not send SMS.');
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleLoadContacts = async () => {
+    setShowContactPicker(true);
+    setLoadingContacts(true);
+    try {
+      if (SmsService.isNativeAndroid()) {
+        const list = await SmsService.getDeviceContacts('');
+        setContacts(list);
+      } else {
+        // Web: merge local Briivu Customers + saved Bulk SMS group recipients (100% local)
+        const store = await SmsService.loadStore();
+        const seen = new Set<string>();
+        const merged: SmsDeviceContact[] = [];
+        for (const c of StorageService.getCustomers()) {
+          const ph = normalizeSmsPhone(c.contact || '');
+          const key = smsPhoneKey(ph);
+          if (!ph || !key || seen.has(key)) continue;
+          seen.add(key);
+          merged.push({ id: `cust_${c.id}`, name: c.name || ph, phone: ph });
+        }
+        for (const g of store.groups) {
+          for (const r of g.recipients) {
+            const ph = normalizeSmsPhone(r.phone || '');
+            const key = smsPhoneKey(ph);
+            if (!ph || !key || seen.has(key)) continue;
+            seen.add(key);
+            merged.push({ id: `grp_${r.id}`, name: r.name || ph, phone: ph });
+          }
+        }
+        merged.sort((a, b) => a.name.localeCompare(b.name));
+        setContacts(merged);
+      }
+    } finally {
+      setLoadingContacts(false);
+    }
+  };
+
+  const handlePickWebContact = async () => {
+    const picked = await SmsService.pickWebContacts();
+    if (picked.length > 0) {
+      setComposeTo(picked[0].phone);
+      setShowContactPicker(false);
+      showBanner('success', `Selected ${picked[0].name}.`);
+    }
+  };
+
+  const filteredContacts = useMemo(() => {
+    const q = contactSearch.trim().toLowerCase();
+    if (!q) return contacts.slice(0, 120);
+    return contacts
+      .filter((c) => c.name.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q))
+      .slice(0, 120);
+  }, [contacts, contactSearch]);
+
+  const handleConfirmDeleteThread = async () => {
+    if (!deleteConfirmThread) return;
+    const target = deleteConfirmThread;
+    setDeleteConfirmThread(null);
+    const res = await SmsService.deleteThread(target.threadId);
+    if (res.ok) {
+      setConversations((prev) => prev.filter((c) => c.threadId !== target.threadId));
+      if (activeThread?.threadId === target.threadId) {
+        setActiveThread(null);
+        setMessages([]);
+        setView('list');
+      }
+      showBanner('info', 'Conversation deleted locally.');
+    } else {
+      showBanner('error', res.error || 'Could not delete conversation.');
+    }
+  };
+
+  const handleDeleteMessage = async (msgId: string) => {
+    const res = await SmsService.deleteMessage(msgId);
+    if (res.ok) {
+      setMessages((prev) => prev.filter((m) => m.id !== msgId));
+    } else {
+      showBanner('error', res.error || 'Could not delete message.');
+    }
+  };
+
+  const replyStats = useMemo(() => calculateSmsSegments(replyText), [replyText]);
+  const composeStats = useMemo(() => calculateSmsSegments(composeBody), [composeBody]);
+
+  const needsPermissions =
+    status && status.isAndroidNative && (!status.permissions.readSms || !status.permissions.sendSms);
+  const needsDefaultRole = status && status.isAndroidNative && !status.isDefaultSms;
+  const totalUnread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+
+  return (
+    <div className="min-h-screen bg-[#F7F9F7] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      {/* Top App Bar */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-3xl mx-auto px-3 sm:px-4 h-14 flex items-center gap-2.5">
+          {view !== 'list' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setView('list');
+                setActiveThread(null);
+                setShowContactPicker(false);
+              }}
+              aria-label="Back to messages"
+              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+          ) : onBackToBulkSms ? (
+            <button
+              type="button"
+              onClick={onBackToBulkSms}
+              aria-label="Back to Bulk SMS"
+              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+          ) : (
+            <div className="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <MessageSquareText className="w-5 h-5" />
+            </div>
+          )}
+
+          {view === 'list' && !searchOpen && (
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="text-base font-extrabold tracking-tight truncate">Briivu SMS</h1>
+                {totalUnread > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-teal-600 text-white text-[10px] font-bold">
+                    {totalUnread}
+                  </span>
+                )}
+              </div>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 flex items-center gap-1 truncate">
+                <Lock className="w-2.5 h-2.5 text-teal-600 shrink-0" />
+                On-device only · Never synced to cloud
+              </p>
+            </div>
+          )}
+
+          {view === 'list' && searchOpen && (
+            <div className="flex-1 flex items-center gap-2 bg-slate-100 dark:bg-slate-800 rounded-xl px-3 py-1.5">
+              <Search className="w-4 h-4 text-slate-400 shrink-0" />
+              <input
+                type="text"
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search contacts, numbers, messages..."
+                className="flex-1 bg-transparent text-sm focus:outline-hidden"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSearchOpen(false);
+                }}
+                className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {view === 'thread' && activeThread && (
+            <div className="flex-1 min-w-0">
+              <h2 className="text-sm font-extrabold truncate">{activeThread.displayName}</h2>
+              {activeThread.displayName !== activeThread.address && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {activeThread.address}
+                </p>
+              )}
+            </div>
+          )}
+
+          {view === 'compose' && (
+            <div className="flex-1 min-w-0">
+              <h2 className="text-sm font-extrabold">New SMS</h2>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                {SmsService.isNativeAndroid()
+                  ? 'Sent directly from your SIM card'
+                  : 'Saved locally & opened in your device SMS app'}
+              </p>
+            </div>
+          )}
+
+          {/* Right toolbar actions */}
+          <div className="flex items-center gap-1 shrink-0">
+            {view === 'list' && !searchOpen && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen(true)}
+                  aria-label="Search SMS"
+                  className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Search className="w-4.5 h-4.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void refreshStatusAndList(searchQuery)}
+                  aria-label="Refresh messages"
+                  className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <RefreshCw className={`w-4.5 h-4.5 ${loadingList ? 'animate-spin' : ''}`} />
+                </button>
+                {standalone && onToggleDarkMode && (
+                  <button
+                    type="button"
+                    onClick={onToggleDarkMode}
+                    aria-label="Toggle theme"
+                    className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    {darkMode ? <Sun className="w-4.5 h-4.5" /> : <Moon className="w-4.5 h-4.5" />}
+                  </button>
+                )}
+                {standalone && (
+                  SmsService.isNativeAndroid() ? (
+                    <button
+                      type="button"
+                      onClick={() => void SmsService.openMainBriivuActivity()}
+                      title="Open Briivu App"
+                      className="p-2 rounded-xl text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/50 cursor-pointer"
+                    >
+                      <ExternalLink className="w-4.5 h-4.5" />
+                    </button>
+                  ) : (
+                    <a
+                      href="/"
+                      title="Open Briivu App"
+                      className="p-2 rounded-xl text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/50"
+                    >
+                      <ExternalLink className="w-4.5 h-4.5" />
+                    </a>
+                  )
+                )}
+              </>
+            )}
+
+            {view === 'thread' && activeThread && (
+              <>
+                <a
+                  href={`tel:${encodeURIComponent(activeThread.address)}`}
+                  aria-label="Call sender"
+                  className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Phone className="w-4.5 h-4.5" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirmThread(activeThread)}
+                  aria-label="Delete conversation"
+                  className="p-2 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                >
+                  <Trash2 className="w-4.5 h-4.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Notification Banner */}
+      {banner && (
+        <div className="max-w-3xl w-full mx-auto px-3 sm:px-4 pt-2">
+          <div
+            className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 border ${
+              banner.type === 'error'
+                ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
+                : banner.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+                : 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-900 text-sky-700 dark:text-sky-300'
+            }`}
+          >
+            <span>{banner.text}</span>
+            <button type="button" onClick={() => setBanner(null)} className="opacity-70 hover:opacity-100 cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-3xl w-full mx-auto flex flex-col">
+        {/* LIST VIEW */}
+        {view === 'list' && (
+          <div className="flex-1 p-3 sm:p-4 space-y-3 pb-24">
+            {/* Permissions / Default SMS notices */}
+            {(needsPermissions || needsDefaultRole) && (
+              <div className="p-3.5 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="w-5 h-5 text-teal-600 shrink-0 mt-0.5" />
+                  <div className="text-xs text-teal-900 dark:text-teal-100 space-y-1">
+                    <p className="font-bold">
+                      {needsPermissions ? 'Grant SMS permissions to load your inbox' : 'Set Briivu as Default SMS App'}
+                    </p>
+                    <p className="text-[11px] text-teal-800/80 dark:text-teal-200/80">
+                      {needsPermissions
+                        ? 'Allow SMS and Contacts access locally on this phone. Nothing is ever uploaded.'
+                        : 'Required by Android to receive new texts, mark conversations read, and delete threads.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {needsPermissions && (
+                    <button
+                      type="button"
+                      onClick={() => void handleGrantPermissions()}
+                      className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Grant Permissions
+                    </button>
+                  )}
+                  {needsDefaultRole && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRequestDefaultRole()}
+                      className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-teal-300 dark:border-teal-700 text-teal-700 dark:text-teal-300 text-xs font-bold cursor-pointer"
+                    >
+                      Make Default SMS App
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {!SmsService.isNativeAndroid() && (
+              <div className="px-3 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900/60 text-[11px] text-sky-900 dark:text-sky-200 flex items-center gap-2">
+                <Smartphone className="w-4 h-4 shrink-0 text-sky-600" />
+                <span>
+                  <strong>Web SMS Mode:</strong> Threads stay saved locally in this browser. Sending hands messages directly to your device&apos;s SMS app (<code>sms:</code>) with zero cloud uploads.
+                </span>
+              </div>
+            )}
+
+            {loadingList && conversations.length === 0 ? (
+              <div className="py-16 flex flex-col items-center gap-2 text-slate-400">
+                <Loader2 className="w-6 h-6 animate-spin text-teal-600" />
+                <span className="text-xs font-semibold">Loading local SMS conversations...</span>
+              </div>
+            ) : conversations.length === 0 ? (
+              <div className="py-16 px-4 text-center space-y-3">
+                <div className="w-14 h-14 mx-auto rounded-2xl bg-teal-100 dark:bg-teal-950 text-teal-600 flex items-center justify-center">
+                  <MessageSquareText className="w-7 h-7" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                    {searchQuery ? 'No matching SMS conversations' : 'No SMS conversations yet'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto">
+                    {searchQuery
+                      ? 'Try searching a different name, phone number, or message keyword.'
+                      : 'Tap New SMS to start a conversation. All messages stay strictly on your device.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setComposeTo('');
+                    setComposeBody('');
+                    setView('compose');
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-md shadow-teal-600/20 cursor-pointer"
+                >
+                  <MessageSquarePlus className="w-4 h-4" />
+                  <span>Compose SMS</span>
+                </button>
+              </div>
+            ) : (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden shadow-xs">
+                {conversations.map((conv) => (
+                  <div
+                    key={conv.threadId}
+                    className="flex items-center gap-3 p-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleOpenConversation(conv)}
+                      className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
+                    >
+                      <div
+                        className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 text-sm font-black ${
+                          conv.unreadCount > 0
+                            ? 'bg-teal-600 text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {getInitials(conv.displayName)}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-sm truncate ${
+                              conv.unreadCount > 0
+                                ? 'font-extrabold text-slate-900 dark:text-white'
+                                : 'font-bold text-slate-800 dark:text-slate-100'
+                            }`}
+                          >
+                            {conv.displayName}
+                          </span>
+                          <span className="text-[10.5px] text-slate-400 shrink-0">
+                            {formatSmsTime(conv.timestamp)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 mt-0.5">
+                          <p
+                            className={`text-xs truncate ${
+                              conv.unreadCount > 0
+                                ? 'font-semibold text-slate-700 dark:text-slate-200'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {conv.snippet || '(No text)'}
+                          </p>
+                          {conv.unreadCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-teal-600 text-white text-[10px] font-bold shrink-0">
+                              {conv.unreadCount}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {conv.unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await SmsService.markThreadRead(conv.threadId, conv.address);
+                            setConversations((prev) =>
+                              prev.map((c) => (c.threadId === conv.threadId ? { ...c, unreadCount: 0 } : c))
+                            );
+                          }}
+                          title="Mark as read"
+                          className="p-2 rounded-lg text-slate-400 hover:text-teal-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <MailOpen className="w-4 h-4" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setDeleteConfirmThread(conv)}
+                        title="Delete conversation"
+                        className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* THREAD VIEW */}
+        {view === 'thread' && activeThread && (
+          <div className="flex-1 flex flex-col min-h-[calc(100vh-3.5rem)]">
+            <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5">
+              {loadingThread && messages.length === 0 ? (
+                <div className="py-12 flex justify-center">
+                  <Loader2 className="w-5 h-5 animate-spin text-teal-600" />
+                </div>
+              ) : messages.length === 0 ? (
+                <p className="text-center text-xs text-slate-400 py-10">No messages in this thread yet.</p>
+              ) : (
+                messages.map((msg) => {
+                  const isOut = msg.direction === 'out';
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}
+                    >
+                      <div
+                        className={`group max-w-[82%] px-3.5 py-2.5 rounded-2xl text-sm whitespace-pre-wrap break-words shadow-xs ${
+                          isOut
+                            ? 'bg-teal-600 text-white rounded-br-md'
+                            : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 rounded-bl-md'
+                        }`}
+                      >
+                        {msg.body}
+                      </div>
+                      <div className="flex items-center gap-1.5 mt-1 px-1 text-[10px] text-slate-400">
+                        <span>{formatFullTime(msg.timestamp)}</span>
+                        {isOut && (
+                          msg.status === 'failed' ? (
+                            <AlertCircle className="w-3 h-3 text-rose-500" />
+                          ) : msg.status === 'sending' ? (
+                            <Check className="w-3 h-3 text-slate-400" />
+                          ) : (
+                            <CheckCheck className="w-3 h-3 text-teal-600" />
+                          )
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await copyTextToClipboard(msg.body);
+                            showBanner(ok ? 'success' : 'error', ok ? 'Message copied.' : 'Could not copy.');
+                          }}
+                          title="Copy message"
+                          className="ml-1 opacity-60 hover:opacity-100 hover:text-teal-600 cursor-pointer"
+                        >
+                          <Copy className="w-2.5 h-2.5" />
+                        </button>
+                        {!SmsService.isNativeAndroid() && isOut && (
+                          <button
+                            type="button"
+                            onClick={() => openDeviceSmsApp(msg.address, msg.body)}
+                            title="Open in device SMS app"
+                            className="opacity-60 hover:opacity-100 hover:text-teal-600 cursor-pointer"
+                          >
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteMessage(msg.id)}
+                          title="Delete message"
+                          className="opacity-60 hover:opacity-100 hover:text-rose-500 cursor-pointer"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* Reply Composer */}
+            <form
+              onSubmit={handleSendReply}
+              className="sticky bottom-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 p-2.5 sm:p-3 space-y-1.5"
+            >
+              {subscriptions.length > 1 && (
+                <div className="flex items-center gap-2 text-[11px]">
+                  <span className="text-slate-500 font-semibold">SIM:</span>
+                  {subscriptions.map((sub) => (
+                    <button
+                      key={sub.subscriptionId}
+                      type="button"
+                      onClick={() => setSelectedSubId(sub.subscriptionId)}
+                      className={`px-2 py-0.5 rounded-lg border font-semibold cursor-pointer ${
+                        selectedSubId === sub.subscriptionId
+                          ? 'bg-teal-600 border-teal-600 text-white'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {sub.displayName || `SIM ${sub.slotIndex + 1}`}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-end gap-2">
+                <textarea
+                  rows={1}
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSendReply();
+                    }
+                  }}
+                  placeholder="Write an SMS reply..."
+                  className="flex-1 resize-none max-h-28 px-3.5 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 text-sm focus:outline-hidden focus:ring-2 focus:ring-teal-500/40"
+                />
+                <button
+                  type="submit"
+                  disabled={!replyText.trim() || sending}
+                  aria-label="Send SMS"
+                  className="w-11 h-11 rounded-full bg-teal-600 hover:bg-teal-700 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-md cursor-pointer"
+                >
+                  {sending ? <Loader2 className="w-4.5 h-4.5 animate-spin" /> : <Send className="w-4.5 h-4.5" />}
+                </button>
+              </div>
+              {replyText.length > 0 && (
+                <div className="text-[10px] text-slate-400 px-1">
+                  {replyStats.chars} chars · {replyStats.segments} SMS ({replyStats.encoding})
+                </div>
+              )}
+            </form>
+          </div>
+        )}
+
+        {/* COMPOSE VIEW */}
+        {view === 'compose' && (
+          <form onSubmit={handleSendNewMessage} className="p-3 sm:p-4 space-y-4">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-xs">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Recipient Phone Number
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="tel"
+                    value={composeTo}
+                    onChange={(e) => setComposeTo(e.target.value)}
+                    placeholder="+256700000000"
+                    className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden focus:ring-2 focus:ring-teal-500/40"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadContacts()}
+                    className="px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <Users className="w-4 h-4 text-teal-600" />
+                    <span>Contacts</span>
+                  </button>
+                </div>
+              </div>
+
+              {subscriptions.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-slate-500 font-semibold">Send via:</span>
+                  {subscriptions.map((sub) => (
+                    <button
+                      key={sub.subscriptionId}
+                      type="button"
+                      onClick={() => setSelectedSubId(sub.subscriptionId)}
+                      className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ${
+                        selectedSubId === sub.subscriptionId
+                          ? 'bg-teal-600 border-teal-600 text-white'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {sub.displayName || `SIM ${sub.slotIndex + 1}`}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Message</label>
+                <textarea
+                  rows={5}
+                  value={composeBody}
+                  onChange={(e) => setComposeBody(e.target.value)}
+                  placeholder="Type your SMS message..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden focus:ring-2 focus:ring-teal-500/40 resize-none"
+                />
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span>
+                    {composeStats.chars} chars · {composeStats.segments} SMS part(s) ({composeStats.encoding})
+                  </span>
+                  <span className="flex items-center gap-1 text-teal-600 dark:text-teal-400 font-semibold">
+                    <Lock className="w-3 h-3" /> Local only
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={sending || !composeTo.trim() || !composeBody.trim()}
+                className="w-full py-3 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-md shadow-teal-600/20 cursor-pointer"
+              >
+                {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                <span>{sending ? 'Sending...' : 'Send SMS'}</span>
+              </button>
+            </div>
+
+            {showContactPicker && (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold">
+                    {SmsService.isNativeAndroid() ? 'Select Local Contact' : 'Select Briivu / Saved Contact'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {!SmsService.isNativeAndroid() && status?.webContactPickerSupported && (
+                      <button
+                        type="button"
+                        onClick={() => void handlePickWebContact()}
+                        className="text-[11px] font-bold text-teal-600 hover:underline cursor-pointer"
+                      >
+                        Device Picker
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowContactPicker(false)}
+                      className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={contactSearch}
+                  onChange={(e) => setContactSearch(e.target.value)}
+                  placeholder="Search contacts..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
+                />
+                {loadingContacts ? (
+                  <div className="py-6 flex justify-center">
+                    <Loader2 className="w-5 h-5 animate-spin text-teal-600" />
+                  </div>
+                ) : filteredContacts.length === 0 ? (
+                  <p className="text-xs text-slate-400 text-center py-4">
+                    {SmsService.isNativeAndroid()
+                      ? 'No contacts found. Ensure Contacts permission is granted.'
+                      : 'No local Briivu customers or saved SMS group contacts found yet.'}
+                  </p>
+                ) : (
+                  <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredContacts.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setComposeTo(c.phone);
+                          setShowContactPicker(false);
+                        }}
+                        className="w-full py-2 px-1 text-left flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                      >
+                        <span className="text-xs font-bold truncate">{c.name}</span>
+                        <span className="text-[11px] text-slate-500 shrink-0">{c.phone}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </form>
+        )}
+      </main>
+
+      {/* Floating New SMS Button on List View */}
+      {view === 'list' && (
+        <button
+          type="button"
+          onClick={() => {
+            setComposeTo('');
+            setComposeBody('');
+            setView('compose');
+          }}
+          aria-label="New SMS"
+          className="fixed bottom-6 right-5 w-14 h-14 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white shadow-xl shadow-teal-600/30 flex items-center justify-center active:scale-95 transition-transform cursor-pointer z-20"
+        >
+          <MessageSquarePlus className="w-6 h-6" />
+        </button>
+      )}
+
+      {/* Delete Conversation Modal */}
+      {deleteConfirmThread && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
+            <h3 className="text-base font-extrabold">Delete conversation?</h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              This removes all messages with <strong>{deleteConfirmThread.displayName}</strong> from this {SmsService.isNativeAndroid() ? 'phone' : 'browser'}. This cannot be undone.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmThread(null)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDeleteThread()}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

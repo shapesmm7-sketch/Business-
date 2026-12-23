@@ -2170,7 +2170,8 @@ export type ActiveScreen =
   | 'cloud-backup'
   | 'google-drive-sync'
   | 'more-features'
-  | 'integrations';
+  | 'integrations'
+  | 'bulk-sms';
 
 export type QrCategoryId =
   | 'business'

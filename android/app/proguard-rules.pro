@@ -68,6 +68,16 @@
 -keep public class com.brivu.myapp.BluetoothPrinterPlugin {
     public *;
 }
+-keep public class com.brivu.myapp.TorchPlugin {
+    public *;
+}
+-keep public class com.brivu.myapp.BriivuSmsActivity
+-keep public class com.brivu.myapp.BriivuSmsPlugin {
+    public *;
+}
+-keep public class com.brivu.myapp.SmsDeliverReceiver
+-keep public class com.brivu.myapp.MmsWapPushDeliverReceiver
+-keep public class com.brivu.myapp.HeadlessSmsSendService
 
 # 6. AndroidX & WebKit
 -keep public class * extends android.app.Activity
