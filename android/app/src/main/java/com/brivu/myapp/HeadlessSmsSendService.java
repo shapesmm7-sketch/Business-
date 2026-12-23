@@ -8,6 +8,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.provider.Telephony;
 import android.telephony.SmsManager;
+import android.telephony.TelephonyManager;
 import android.util.Log;
 import androidx.annotation.Nullable;
 import java.util.ArrayList;
@@ -22,7 +23,7 @@ public class HeadlessSmsSendService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         try {
-            if (intent != null && Telephony.Sms.Intents.ACTION_RESPOND_VIA_MESSAGE.equals(intent.getAction())) {
+            if (intent != null && TelephonyManager.ACTION_RESPOND_VIA_MESSAGE.equals(intent.getAction())) {
                 Uri uri = intent.getData();
                 String message = intent.getStringExtra(Intent.EXTRA_TEXT);
                 if (uri != null && message != null && !message.trim().isEmpty()) {
