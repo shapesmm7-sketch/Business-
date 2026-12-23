@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { BusinessProfile } from '../types';
 import { StorageService } from '../services/storage';
+import { ConfirmActionModal } from './ConfirmActionModal';
 import {
   SmsService,
   SmsStatus,
@@ -143,6 +144,7 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
   const [manualPhone, setManualPhone] = useState('');
   const [pasteInput, setPasteInput] = useState('');
   const [showPasteBox, setShowPasteBox] = useState(false);
+  const [showAddRecipientPanel, setShowAddRecipientPanel] = useState(false);
 
   // Device contacts picker modal
   const [showContactsModal, setShowContactsModal] = useState(false);
@@ -160,8 +162,14 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
   const [tplCategory, setTplCategory] = useState<NonNullable<SmsTemplate['category']>>('promo');
   const [showTemplateForm, setShowTemplateForm] = useState(false);
 
-  // Wipe confirmation modal
+  // Wipe & delete confirmation modals
   const [confirmWipeOpen, setConfirmWipeOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
 
   // Web interactive dispatch queue state (real sms: hand-off with zero cloud servers)
   const [webQueueCampId, setWebQueueCampId] = useState<string | null>(null);
@@ -181,6 +189,8 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
 
   const selectGroup = useCallback((groupId: string | null) => {
     setSelectedGroupId(groupId);
+    setShowAddRecipientPanel(false);
+    setShowPasteBox(false);
     SmsService.setLastSelectedGroupId(groupId);
   }, []);
 
@@ -646,13 +656,18 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
         showBanner('error', 'No valid phone numbers found in that file.');
         return;
       }
-      const merged = deduplicateRecipients([...activeGroup.recipients, ...parsed]);
-      const added = merged.length - activeGroup.recipients.length;
-      const nextGroups = store.groups.map((g) =>
-        g.id === activeGroup.id ? { ...g, recipients: merged, updatedAt: new Date().toISOString() } : g
-      );
-      await persistStore({ ...store, groups: nextGroups });
-      showBanner('success', `Imported ${added} contact(s) from ${file.name} locally.`);
+      const mapped: SmsDeviceContact[] = parsed.map((r) => ({
+        id: r.id || makeSmsId('fc'),
+        name: r.name,
+        phone: normalizeSmsPhone(r.phone),
+      }));
+      setDeviceContacts(mapped);
+      setSelectedContactIds(new Set(mapped.map((c) => c.id)));
+      setContactSearch('');
+      setContactCarrierFilter('all');
+      setVisibleContactsLimit(200);
+      setLoadingContacts(false);
+      setShowContactsModal(true);
     } catch {
       showBanner('error', 'Could not read that file. Use a .csv, .vcf, or .txt contact list.');
     }
@@ -668,28 +683,13 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
       showBanner('info', 'No contacts selected.');
       return;
     }
-    const nowIso = new Date().toISOString();
-    const chosen: SmsRecipient[] = picked.map((c) => ({
-      id: makeSmsId('rcp'),
-      name: c.name,
-      phone: normalizeSmsPhone(c.phone),
-      source: 'contacts',
-      addedAt: nowIso,
-    }));
-    const latest = storeRef.current;
-    const latestGroup = latest.groups.find((g) => g.id === activeGroup.id);
-    if (!latestGroup) return;
-    const merged = deduplicateRecipients([...latestGroup.recipients, ...chosen]);
-    const added = merged.length - latestGroup.recipients.length;
-    const saved = await persistStore({
-      ...latest,
-      groups: latest.groups.map((g) =>
-        g.id === latestGroup.id ? { ...g, recipients: merged, updatedAt: nowIso } : g
-      ),
-    });
-    if (saved) {
-      showBanner('success', `Imported ${added} contact(s) locally into "${latestGroup.name}".`);
-    }
+    setDeviceContacts(picked);
+    setSelectedContactIds(new Set(picked.map((c) => c.id)));
+    setContactSearch('');
+    setContactCarrierFilter('all');
+    setVisibleContactsLimit(200);
+    setLoadingContacts(false);
+    setShowContactsModal(true);
   };
 
   const handleOpenBriivuCustomersModal = () => {
@@ -741,6 +741,8 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
     });
     setShowCustomersModal(false);
     if (saved) {
+      setShowAddRecipientPanel(false);
+      setShowPasteBox(false);
       showBanner('success', `Added ${added} Briivu customer(s) locally into "${latestGroup.name}".`);
     }
   };
@@ -875,6 +877,8 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
     setManualName('');
     setManualPhone('');
     if (saved) {
+      setShowAddRecipientPanel(false);
+      setShowPasteBox(false);
       showBanner('success', 'Recipient saved locally.');
     }
   };
@@ -898,6 +902,7 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
     setPasteInput('');
     setShowPasteBox(false);
     if (saved) {
+      setShowAddRecipientPanel(false);
       showBanner('success', `Added ${added} new recipient(s) (${parsed.length - added} duplicates skipped).`);
     }
   };
@@ -950,17 +955,21 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
     const saved = await persistStore({ ...latest, groups: nextGroups });
     setShowContactsModal(false);
     if (saved) {
+      setShowAddRecipientPanel(false);
+      setShowPasteBox(false);
       showBanner('success', `Imported ${added} contact(s) locally into "${latestGroup.name}".`);
     }
   };
 
   const handleRemoveRecipient = async (groupId: string, recId: string) => {
-    const nextGroups = store.groups.map((g) =>
+    const latest = storeRef.current;
+    const nextGroups = latest.groups.map((g) =>
       g.id === groupId
         ? { ...g, recipients: g.recipients.filter((r) => r.id !== recId), updatedAt: new Date().toISOString() }
         : g
     );
-    await persistStore({ ...store, groups: nextGroups });
+    await persistStore({ ...latest, groups: nextGroups });
+    showBanner('info', 'Recipient removed.');
   };
 
   // Templates helpers
@@ -995,7 +1004,8 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
   };
 
   const handleDeleteTemplate = async (tplId: string) => {
-    await persistStore({ ...store, templates: store.templates.filter((t) => t.id !== tplId) });
+    const latest = storeRef.current;
+    await persistStore({ ...latest, templates: latest.templates.filter((t) => t.id !== tplId) });
     showBanner('info', 'Template deleted.');
   };
 
@@ -1079,7 +1089,8 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
     if (activeRunIdRef.current === campId) {
       cancelledRunRef.current = true;
     }
-    await persistStore({ ...store, campaigns: store.campaigns.filter((c) => c.id !== campId) });
+    const latest = storeRef.current;
+    await persistStore({ ...latest, campaigns: latest.campaigns.filter((c) => c.id !== campId) });
     showBanner('info', 'Campaign removed from local history.');
   };
 
@@ -2046,7 +2057,15 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                           </div>
                           <button
                             type="button"
-                            onClick={() => void handleDeleteCampaign(camp.id)}
+                            onClick={() =>
+                              setPendingDelete({
+                                title: 'Delete campaign?',
+                                message: `This permanently removes "${camp.name}" from your local campaign history. This cannot be undone.`,
+                                confirmLabel: 'Delete Campaign',
+                                onConfirm: () => handleDeleteCampaign(camp.id),
+                              })
+                            }
+                            aria-label={`Delete ${camp.name}`}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0 cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -2302,34 +2321,14 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                                 </p>
                               </div>
                             </button>
-                            <div className="flex items-center gap-0.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleStartEditGroup(g)}
-                                title="Edit group"
-                                aria-label={`Edit ${g.name}`}
-                                className="p-2 rounded-lg text-slate-500 hover:text-teal-600 hover:bg-teal-50 dark:hover:bg-teal-950/40 cursor-pointer"
-                              >
-                                <Edit3 className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteGroup(g.id)}
-                                title="Delete group"
-                                aria-label={`Delete ${g.name}`}
-                                className="p-2 rounded-lg text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => selectGroup(g.id)}
-                                aria-label={`Open ${g.name}`}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                              >
-                                <ChevronRight className="w-4 h-4" />
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => selectGroup(g.id)}
+                              aria-label={`Open ${g.name}`}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0 cursor-pointer"
+                            >
+                              <ChevronRight className="w-4 h-4" />
+                            </button>
                           </div>
                         )
                       )}
@@ -2407,9 +2406,19 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleDeleteGroup(activeGroup.id)}
+                          onClick={() =>
+                            setPendingDelete({
+                              title: 'Delete recipient group?',
+                              message: `This removes "${activeGroup.name}" and its ${activeGroup.recipients.length} saved contact${
+                                activeGroup.recipients.length === 1 ? '' : 's'
+                              } from your local list. This cannot be undone.`,
+                              confirmLabel: 'Delete Group',
+                              onConfirm: () => handleDeleteGroup(activeGroup.id),
+                            })
+                          }
                           className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                           title="Delete group"
+                          aria-label={`Delete ${activeGroup.name}`}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -2417,127 +2426,195 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                     </div>
                   )}
 
-                  {/* Quick Add Manual Form */}
-                  <form onSubmit={handleAddManualRecipient} className="grid sm:grid-cols-3 gap-2">
-                    <input
-                      type="text"
-                      value={manualName}
-                      onChange={(e) => setManualName(e.target.value)}
-                      placeholder="Name (optional)"
-                      className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
-                    />
-                    <input
-                      type="tel"
-                      value={manualPhone}
-                      onChange={(e) => setManualPhone(e.target.value)}
-                      placeholder="+256700000000"
-                      className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
-                    />
-                    <button
-                      type="submit"
-                      className="py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold cursor-pointer"
-                    >
-                      Add Recipient
-                    </button>
-                  </form>
+                  {showAddRecipientPanel ? (
+                    <div className="space-y-4">
+                      <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAddRecipientPanel(false);
+                            setShowPasteBox(false);
+                          }}
+                          title="Back to recipients"
+                          aria-label="Back to recipients"
+                          className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+                        >
+                          <ArrowLeft className="w-4 h-4" />
+                        </button>
+                        <div className="min-w-0">
+                          <h4 className="text-sm font-extrabold truncate">Add Recipients</h4>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            Saving into {activeGroup.name}
+                          </p>
+                        </div>
+                      </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    {isAndroidNative ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleOpenContactsPicker()}
-                        className="px-3 py-2 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Users className="w-3.5 h-3.5" />
-                        <span>Import Phone Contacts</span>
-                      </button>
-                    ) : status?.webContactPickerSupported ? (
-                      <button
-                        type="button"
-                        onClick={() => void handlePickWebDeviceContacts()}
-                        className="px-3 py-2 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Users className="w-3.5 h-3.5" />
-                        <span>Import Device Contacts</span>
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={handleOpenBriivuCustomersModal}
-                      className="px-3 py-2 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>Briivu Customers</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => recipientFileInputRef.current?.click()}
-                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Upload CSV / vCard</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowPasteBox((v) => !v)}
-                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Paste Numbers</span>
-                    </button>
-                    {activeGroup.recipients.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handleExportGroupCsv(activeGroup)}
-                        className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Export CSV</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {showPasteBox && (
-                    <div className="space-y-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                      <textarea
-                        rows={4}
-                        value={pasteInput}
-                        onChange={(e) => setPasteInput(e.target.value)}
-                        placeholder="Paste one per line:&#10;Alice, +256701234567&#10;+256771234567"
-                        className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void handleImportPasted()}
-                        className="px-3.5 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold cursor-pointer"
-                      >
-                        Import Pasted Numbers
-                      </button>
-                    </div>
-                  )}
-
-                  {activeGroup.recipients.length === 0 ? (
-                    <p className="text-xs text-slate-400 text-center py-6">
-                      No recipients in this group yet.
-                    </p>
-                  ) : (
-                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
-                      {activeGroup.recipients.map((r) => (
-                        <div key={r.id} className="py-2 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold truncate">{r.name}</p>
-                            <p className="text-[11px] text-slate-500">{r.phone}</p>
-                          </div>
+                      {/* Import Options */}
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Import Contacts
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {isAndroidNative ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenContactsPicker()}
+                              className="px-3.5 py-3 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 text-xs font-bold flex items-center gap-2 cursor-pointer"
+                            >
+                              <Users className="w-4 h-4 shrink-0" />
+                              <span>Import Phone Contacts</span>
+                            </button>
+                          ) : status?.webContactPickerSupported ? (
+                            <button
+                              type="button"
+                              onClick={() => void handlePickWebDeviceContacts()}
+                              className="px-3.5 py-3 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 text-xs font-bold flex items-center gap-2 cursor-pointer"
+                            >
+                              <Users className="w-4 h-4 shrink-0" />
+                              <span>Import Device Contacts</span>
+                            </button>
+                          ) : null}
                           <button
                             type="button"
-                            onClick={() => void handleRemoveRecipient(activeGroup.id, r.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                            onClick={handleOpenBriivuCustomersModal}
+                            className="px-3.5 py-3 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 text-xs font-bold flex items-center gap-2 cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <UserPlus className="w-4 h-4 shrink-0" />
+                            <span>Briivu Customers</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => recipientFileInputRef.current?.click()}
+                            className="px-3.5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-2 cursor-pointer"
+                          >
+                            <Upload className="w-4 h-4 shrink-0" />
+                            <span>Upload CSV / vCard</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowPasteBox((v) => !v)}
+                            className={`px-3.5 py-3 rounded-xl border text-xs font-bold flex items-center gap-2 cursor-pointer ${
+                              showPasteBox
+                                ? 'border-teal-400 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            <Copy className="w-4 h-4 shrink-0" />
+                            <span>Paste Numbers</span>
                           </button>
                         </div>
-                      ))}
+                      </div>
+
+                      {showPasteBox && (
+                        <div className="space-y-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                          <textarea
+                            rows={4}
+                            value={pasteInput}
+                            onChange={(e) => setPasteInput(e.target.value)}
+                            placeholder="Paste one per line:&#10;Alice, +256701234567&#10;+256771234567"
+                            className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleImportPasted()}
+                            className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Save Pasted Numbers
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Add Manually Form */}
+                      <form
+                        onSubmit={handleAddManualRecipient}
+                        className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-slate-800"
+                      >
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Add Manually
+                        </p>
+                        <div className="grid sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={manualName}
+                            onChange={(e) => setManualName(e.target.value)}
+                            placeholder="Name (optional)"
+                            className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
+                          />
+                          <input
+                            type="tel"
+                            value={manualPhone}
+                            onChange={(e) => setManualPhone(e.target.value)}
+                            placeholder="+256700000000"
+                            className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Save Recipient
+                        </button>
+                      </form>
                     </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowPasteBox(false);
+                            setShowAddRecipientPanel(true);
+                          }}
+                          className="flex-1 py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>Add Recipient</span>
+                        </button>
+                        {activeGroup.recipients.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleExportGroupCsv(activeGroup)}
+                            title="Export CSV"
+                            className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Export</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {activeGroup.recipients.length === 0 ? (
+                        <p className="text-xs text-slate-400 text-center py-8">
+                          No recipients in this group yet. Tap Add Recipient to add or import contacts.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
+                          {activeGroup.recipients.map((r) => (
+                            <div key={r.id} className="py-2.5 flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold truncate">{r.name}</p>
+                                <p className="text-[11px] text-slate-500">{r.phone}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingDelete({
+                                    title: 'Remove recipient?',
+                                    message: `Remove ${r.name} (${r.phone}) from "${activeGroup.name}"?`,
+                                    confirmLabel: 'Remove',
+                                    onConfirm: () => handleRemoveRecipient(activeGroup.id, r.id),
+                                  })
+                                }
+                                aria-label={`Remove ${r.name}`}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -2697,7 +2774,15 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleDeleteTemplate(tpl.id)}
+                            onClick={() =>
+                              setPendingDelete({
+                                title: 'Delete template?',
+                                message: `This permanently deletes the "${tpl.name}" message template. This cannot be undone.`,
+                                confirmLabel: 'Delete Template',
+                                onConfirm: () => handleDeleteTemplate(tpl.id),
+                              })
+                            }
+                            aria-label={`Delete ${tpl.name}`}
                             className="p-2 rounded-xl border border-rose-200 dark:border-rose-900 text-rose-600 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -2766,7 +2851,14 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleDeleteCampaign(camp.id)}
+                          onClick={() =>
+                            setPendingDelete({
+                              title: 'Cancel and delete campaign?',
+                              message: `This cancels the scheduled campaign "${camp.name}" and removes it permanently. This cannot be undone.`,
+                              confirmLabel: 'Cancel & Delete',
+                              onConfirm: () => handleDeleteCampaign(camp.id),
+                            })
+                          }
                           className="px-3.5 py-1.5 rounded-xl border border-rose-200 dark:border-rose-900 text-rose-600 text-xs font-bold cursor-pointer"
                         >
                           Cancel &amp; Delete
@@ -3149,35 +3241,35 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
       )}
 
       {/* Confirm Wipe Local Data Modal */}
-      {confirmWipeOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
-            <div className="flex items-center gap-2 text-rose-600">
-              <AlertTriangle className="w-5 h-5" />
-              <h3 className="text-base font-extrabold">Delete all local SMS data?</h3>
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              This permanently removes your recipient groups, message templates, and campaign history stored on this {isAndroidNative ? 'device' : 'browser'}. {isAndroidNative ? "Your phone's ordinary Android SMS inbox messages will not be deleted." : 'Export a local JSON backup first if you want to keep a copy.'}
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmWipeOpen(false)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleWipeAllData()}
-                className="flex-1 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
-              >
-                Delete Data
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmActionModal
+        open={confirmWipeOpen}
+        title="Delete all local SMS data?"
+        message={`This permanently removes your recipient groups, message templates, and campaign history stored on this ${
+          isAndroidNative ? 'device' : 'browser'
+        }. ${
+          isAndroidNative
+            ? "Your phone's ordinary Android SMS inbox messages will not be deleted."
+            : 'Export a local JSON backup first if you want to keep a copy.'
+        }`}
+        confirmLabel="Delete Data"
+        onCancel={() => setConfirmWipeOpen(false)}
+        onConfirm={() => void handleWipeAllData()}
+      />
+
+      {/* Confirm Delete Item Modal */}
+      <ConfirmActionModal
+        open={Boolean(pendingDelete)}
+        title={pendingDelete?.title || 'Confirm delete'}
+        message={pendingDelete?.message || ''}
+        confirmLabel={pendingDelete?.confirmLabel || 'Delete'}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          const action = pendingDelete.onConfirm;
+          setPendingDelete(null);
+          void action();
+        }}
+      />
     </div>
   );
 };

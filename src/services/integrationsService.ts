@@ -355,6 +355,7 @@ async function launchAndAwaitOAuth(opts: {
     const finish = (result: { ok: boolean; error?: string; cancelled?: boolean }) => {
       if (settled) return;
       settled = true;
+      clearOAuthReturnContext();
       cleanup();
       resolve(result);
     };
@@ -523,9 +524,11 @@ async function launchAndAwaitOAuth(opts: {
     if (!popup) {
       // Seamless fallback when browsers block popups after async fetch (e.g. mobile Chrome/Safari)
       try {
+        markOAuthReturnRedirected();
         window.location.href = opts.authUrl;
         return;
       } catch {
+        clearOAuthReturnContext();
         finish({ ok: false, error: 'Popup blocked by browser. Please allow popups and try again.' });
         return;
       }
@@ -543,6 +546,108 @@ async function launchAndAwaitOAuth(opts: {
       }
     }, 600);
   });
+}
+
+const OAUTH_RETURN_CTX_KEY = 'briivu_oauth_return_ctx_v1';
+const OAUTH_FLASH_NOTICE_KEY = 'briivu_oauth_flash_notice_v1';
+const OAUTH_RETURN_TTL_MS = 15 * 60 * 1000;
+
+export interface OAuthReturnContext {
+  section: 'hub' | 'tax' | 'google' | 'social';
+  socialTab?: 'accounts' | 'composer' | 'queue' | 'analytics';
+  provider?: string;
+  redirected?: boolean;
+  savedAt: number;
+}
+
+export interface OAuthFlashNotice {
+  type: 'success' | 'error' | 'info';
+  text: string;
+}
+
+export function saveOAuthReturnContext(ctx: {
+  section: 'hub' | 'tax' | 'google' | 'social';
+  socialTab?: 'accounts' | 'composer' | 'queue' | 'analytics';
+  provider?: string;
+}): void {
+  try {
+    const payload: OAuthReturnContext = {
+      ...ctx,
+      redirected: false,
+      savedAt: Date.now(),
+    };
+    window.localStorage.setItem(OAUTH_RETURN_CTX_KEY, JSON.stringify(payload));
+  } catch {}
+}
+
+export function markOAuthReturnRedirected(): void {
+  try {
+    const raw = window.localStorage.getItem(OAUTH_RETURN_CTX_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Partial<OAuthReturnContext>;
+    if (!parsed || typeof parsed !== 'object') return;
+    window.localStorage.setItem(
+      OAUTH_RETURN_CTX_KEY,
+      JSON.stringify({ ...parsed, redirected: true, savedAt: Date.now() })
+    );
+  } catch {}
+}
+
+export function peekOAuthReturnContext(providerHint?: string): OAuthReturnContext | null {
+  try {
+    const raw = window.localStorage.getItem(OAUTH_RETURN_CTX_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as OAuthReturnContext;
+      if (
+        parsed &&
+        typeof parsed.savedAt === 'number' &&
+        Date.now() - parsed.savedAt <= OAUTH_RETURN_TTL_MS &&
+        ['hub', 'tax', 'google', 'social'].includes(parsed.section)
+      ) {
+        return parsed;
+      }
+    }
+  } catch {}
+  if (providerHint) {
+    return {
+      section: providerHint.startsWith('google:') ? 'google' : 'social',
+      socialTab: providerHint.startsWith('google:') ? undefined : 'accounts',
+      provider: providerHint,
+      savedAt: Date.now(),
+    };
+  }
+  return null;
+}
+
+export function consumeOAuthReturnContext(providerHint?: string): OAuthReturnContext | null {
+  const ctx = peekOAuthReturnContext(providerHint);
+  clearOAuthReturnContext();
+  return ctx;
+}
+
+export function clearOAuthReturnContext(): void {
+  try {
+    window.localStorage.removeItem(OAUTH_RETURN_CTX_KEY);
+  } catch {}
+}
+
+export function saveOAuthFlashNotice(notice: OAuthFlashNotice): void {
+  try {
+    window.sessionStorage.setItem(OAUTH_FLASH_NOTICE_KEY, JSON.stringify(notice));
+  } catch {}
+}
+
+export function consumeOAuthFlashNotice(): OAuthFlashNotice | null {
+  try {
+    const raw = window.sessionStorage.getItem(OAUTH_FLASH_NOTICE_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(OAUTH_FLASH_NOTICE_KEY);
+    const parsed = JSON.parse(raw) as OAuthFlashNotice;
+    if (parsed && typeof parsed.text === 'string' && parsed.text.trim()) {
+      return parsed;
+    }
+  } catch {}
+  return null;
 }
 
 function getAuthHeaders(): { headers: Record<string, string>; email: string } {

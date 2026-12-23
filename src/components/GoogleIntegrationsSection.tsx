@@ -27,7 +27,8 @@ import {
   GoogleIntegrationId,
   SocialConfiguredProviders,
 } from '../types';
-import { IntegrationsService } from '../services/integrationsService';
+import { IntegrationsService, saveOAuthReturnContext } from '../services/integrationsService';
+import { ConfirmActionModal } from './ConfirmActionModal';
 
 interface GoogleServiceMeta {
   id: GoogleIntegrationId;
@@ -169,6 +170,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
   const [actionResult, setActionResult] = useState<any>(null);
   const [actionError, setActionError] = useState('');
   const [showConnectedOptions, setShowConnectedOptions] = useState(false);
+  const [pendingDisconnect, setPendingDisconnect] = useState<GoogleServiceMeta | null>(null);
 
   const [formState, setFormState] = useState({
     propertyId: '',
@@ -218,6 +220,10 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
   const handleOAuthConnect = async (meta: GoogleServiceMeta) => {
     setIsConnecting(true);
     setActionError('');
+    saveOAuthReturnContext({
+      section: 'google',
+      provider: `google:${meta.id}`,
+    });
     const res = await IntegrationsService.startGoogleOAuthPopup(meta.id);
     setIsConnecting(false);
     if (res.ok) {
@@ -483,7 +489,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                       <div className="flex flex-wrap gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={() => handleDisconnect(activeService.id)}
+                          onClick={() => setPendingDisconnect(activeService)}
                           className="flex-1 py-2 px-3 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Unplug className="w-3.5 h-3.5" />
@@ -875,6 +881,19 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
           </div>
         </div>
       )}
+      <ConfirmActionModal
+        open={Boolean(pendingDisconnect)}
+        title={`Disconnect ${pendingDisconnect?.name || 'service'}?`}
+        message="This will unlink this Google integration and stop syncing until you reconnect it. Are you sure you want to continue?"
+        confirmLabel="Disconnect"
+        onCancel={() => setPendingDisconnect(null)}
+        onConfirm={() => {
+          if (!pendingDisconnect) return;
+          const targetId = pendingDisconnect.id;
+          setPendingDisconnect(null);
+          void handleDisconnect(targetId);
+        }}
+      />
     </div>
   );
 };

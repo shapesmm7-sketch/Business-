@@ -39,6 +39,7 @@ import {
   copyTextToClipboard,
   smsPhoneKey,
 } from '../services/smsService';
+import { ConfirmActionModal } from './ConfirmActionModal';
 
 interface BriivuSmsInboxScreenProps {
   standalone?: boolean;
@@ -192,6 +193,7 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
 
   const [banner, setBanner] = useState<{ type: 'error' | 'info' | 'success'; text: string } | null>(null);
   const [deleteConfirmThread, setDeleteConfirmThread] = useState<SmsConversation | null>(null);
+  const [deleteConfirmMessage, setDeleteConfirmMessage] = useState<SmsMessage | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const searchTimerRef = useRef<number | null>(null);
@@ -674,7 +676,11 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
   return (
     <div
       className={`${
-        view === 'compose' ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+        view === 'compose'
+          ? standalone
+            ? 'h-[100dvh] overflow-hidden'
+            : 'h-[calc(100dvh-4.5rem)] overflow-hidden'
+          : 'min-h-screen'
       } bg-[#F7F9F7] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col`}
     >
       {/* Top App Bar */}
@@ -872,7 +878,7 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
       <main className={`flex-1 max-w-3xl w-full mx-auto flex flex-col ${view === 'compose' ? 'min-h-0' : ''}`}>
         {/* LIST VIEW */}
         {view === 'list' && (
-          <div className="flex-1 p-3 sm:p-4 space-y-3 pb-24">
+          <div className={`flex-1 p-3 sm:p-4 space-y-3 ${standalone ? 'pb-24' : 'pb-36'}`}>
             {/* Permissions / Default SMS notices */}
             {(needsPermissions || needsDefaultRole) && (
               <div className="p-3.5 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 space-y-2.5">
@@ -1102,8 +1108,9 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={() => void handleDeleteMessage(msg.id)}
+                          onClick={() => setDeleteConfirmMessage(msg)}
                           title="Delete message"
+                          aria-label="Delete message"
                           className="opacity-60 hover:opacity-100 hover:text-rose-500 cursor-pointer"
                         >
                           <Trash2 className="w-2.5 h-2.5" />
@@ -1595,39 +1602,47 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
             setView('compose');
           }}
           aria-label="New SMS"
-          className="fixed bottom-6 right-5 w-14 h-14 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white shadow-xl shadow-teal-600/30 flex items-center justify-center active:scale-95 transition-transform cursor-pointer z-20"
+          className={`fixed right-4 sm:right-6 h-12 px-4 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white shadow-xl shadow-teal-600/30 flex items-center gap-2 text-xs font-extrabold active:scale-95 transition-transform cursor-pointer ${
+            standalone ? 'bottom-6 z-30' : 'bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-50'
+          }`}
         >
-          <MessageSquarePlus className="w-6 h-6" />
+          <MessageSquarePlus className="w-5 h-5" />
+          <span>New SMS</span>
         </button>
       )}
 
       {/* Delete Conversation Modal */}
-      {deleteConfirmThread && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
-            <h3 className="text-base font-extrabold">Delete conversation?</h3>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              This removes all messages with <strong>{deleteConfirmThread.displayName}</strong> from this {SmsService.isNativeAndroid() ? 'phone' : 'browser'}. This cannot be undone.
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setDeleteConfirmThread(null)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmDeleteThread()}
-                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
-              >
-                Delete
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmActionModal
+        open={Boolean(deleteConfirmThread)}
+        title="Delete conversation?"
+        message={
+          deleteConfirmThread
+            ? `This removes all messages with ${deleteConfirmThread.displayName} from this ${
+                SmsService.isNativeAndroid() ? 'phone' : 'browser'
+              }. This cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete"
+        onCancel={() => setDeleteConfirmThread(null)}
+        onConfirm={() => void handleConfirmDeleteThread()}
+      />
+
+      {/* Delete Single Message Modal */}
+      <ConfirmActionModal
+        open={Boolean(deleteConfirmMessage)}
+        title="Delete message?"
+        message={`This removes this message from your ${
+          SmsService.isNativeAndroid() ? 'phone' : 'browser'
+        }. This cannot be undone.`}
+        confirmLabel="Delete"
+        onCancel={() => setDeleteConfirmMessage(null)}
+        onConfirm={() => {
+          if (!deleteConfirmMessage) return;
+          const id = deleteConfirmMessage.id;
+          setDeleteConfirmMessage(null);
+          void handleDeleteMessage(id);
+        }}
+      />
     </div>
   );
 };

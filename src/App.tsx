@@ -48,7 +48,12 @@ import { PdfGenerator } from './services/pdfGenerator';
 import { PushNotificationService } from './services/pushNotificationService';
 import { OrderSyncService } from './services/orderSyncService';
 import { OrderService } from './services/orderService';
-import { IntegrationsService } from './services/integrationsService';
+import {
+  IntegrationsService,
+  peekOAuthReturnContext,
+  clearOAuthReturnContext,
+  saveOAuthFlashNotice,
+} from './services/integrationsService';
 import { SmsService, SmsLaunchContext } from './services/smsService';
 import { App as CapApp } from '@capacitor/app';
 import { BrivuAuthService } from './services/brivuAuthService';
@@ -237,6 +242,16 @@ export function App() {
     if (isCustomerPathFromUrl()) {
       return 'qr-customer-view';
     }
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('integrations_oauth')) {
+        return 'integrations';
+      }
+      const pendingOAuth = peekOAuthReturnContext();
+      if (pendingOAuth?.redirected) {
+        return 'integrations';
+      }
+    }
     const initUser = BrivuAuthService.getCurrentUser();
     if (initUser?.isWorkerSession && !initUser?.isAssignedAdmin) {
       const ctx = StorageService.getActiveActorContext();
@@ -314,11 +329,25 @@ export function App() {
       ? (startupDefaultPage.moreFeatureKey ?? null)
       : null
   );
-  const [integrationsInitialTab, setIntegrationsInitialTab] = useState<IntegrationsSectionKey>(() =>
-    startupDefaultPage?.screen === 'integrations'
+  const [integrationsInitialTab, setIntegrationsInitialTab] = useState<IntegrationsSectionKey>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const oauthParam = params.get('integrations_oauth');
+      const providerParam = params.get('provider') || '';
+      if (oauthParam) {
+        const ctx = peekOAuthReturnContext(providerParam);
+        if (ctx?.section) return ctx.section;
+        return providerParam.startsWith('google:') ? 'google' : providerParam ? 'social' : 'hub';
+      }
+      const pendingOAuth = peekOAuthReturnContext();
+      if (pendingOAuth?.redirected && pendingOAuth.section) {
+        return pendingOAuth.section;
+      }
+    }
+    return startupDefaultPage?.screen === 'integrations'
       ? (startupDefaultPage.integrationsTab ?? 'hub')
-      : 'hub'
-  );
+      : 'hub';
+  });
   const [smsLaunchCtx, setSmsLaunchCtx] = useState<SmsLaunchContext | null>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -624,6 +653,34 @@ export function App() {
       const hasCustomerParam = Boolean(qrPageId || photoIdParam || itemIdParam || tabParam || isCustomerPathFromUrl());
 
       if (!hasCustomerParam && integrationsOAuthParam) {
+        const oauthErrorParam = params.get('oauth_error') || '';
+        const ctx = peekOAuthReturnContext(integrationsProviderParam);
+        const targetSection: IntegrationsSectionKey =
+          ctx?.section ||
+          (integrationsProviderParam.startsWith('google:')
+            ? 'google'
+            : integrationsProviderParam
+            ? 'social'
+            : 'hub');
+        const label = integrationsProviderParam
+          ? integrationsProviderParam.replace(/^google:/, '').replace(/[-_]/g, ' ')
+          : 'Account';
+        const prettyLabel = label.charAt(0).toUpperCase() + label.slice(1);
+        const flashNotice =
+          integrationsOAuthParam === 'success'
+            ? {
+                type: 'success' as const,
+                text: `${prettyLabel} connected to Briivu.`,
+              }
+            : {
+                type: 'error' as const,
+                text: oauthErrorParam || `Could not complete ${prettyLabel} authorization.`,
+              };
+        saveOAuthFlashNotice(flashNotice);
+        try {
+          window.dispatchEvent(new CustomEvent('briivu_oauth_flash_notice', { detail: flashNotice }));
+        } catch {}
+        clearOAuthReturnContext();
         params.delete('integrations_oauth');
         params.delete('provider');
         params.delete('oauth_error');
@@ -632,9 +689,7 @@ export function App() {
         try {
           window.history.replaceState({}, '', cleanUrl);
         } catch {}
-        setIntegrationsInitialTab(
-          integrationsProviderParam.startsWith('google:') ? 'google' : 'hub'
-        );
+        setIntegrationsInitialTab(targetSection);
         setActiveScreen('integrations');
         void IntegrationsService.fetchIntegrationsStatus();
       }

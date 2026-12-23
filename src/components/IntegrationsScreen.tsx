@@ -48,11 +48,18 @@ import {
   VatSettings,
 } from '../types';
 import { StorageService } from '../services/storage';
-import { IntegrationsService } from '../services/integrationsService';
+import {
+  IntegrationsService,
+  saveOAuthReturnContext,
+  peekOAuthReturnContext,
+  clearOAuthReturnContext,
+  consumeOAuthFlashNotice,
+} from '../services/integrationsService';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { GoogleIntegrationsSection } from './GoogleIntegrationsSection';
 import { SocialPlatformIcon } from './SocialPlatformIcon';
 import { EfrisWorkspace } from './EfrisWorkspace';
+import { ConfirmActionModal } from './ConfirmActionModal';
 
 function formatBytesShort(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
@@ -320,7 +327,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
 }) => {
   const [activeSection, setActiveSection] = useState<IntegrationsSectionKey>(initialSection);
   const [taxTab, setTaxTab] = useState<'vat' | 'efris'>('efris');
-  const [socialTab, setSocialTab] = useState<'accounts' | 'composer' | 'queue' | 'analytics'>('accounts');
+  const [socialTab, setSocialTab] = useState<'accounts' | 'composer' | 'queue' | 'analytics'>(() => {
+    const ctx = peekOAuthReturnContext();
+    return ctx?.socialTab || 'accounts';
+  });
 
   const [banner, setBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const showBanner = (type: 'success' | 'error' | 'info', text: string) => {
@@ -358,6 +368,12 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [connectModalError, setConnectModalError] = useState<string>('');
   const [manageConnectedPlatform, setManageConnectedPlatform] = useState<SocialPlatformMeta | null>(null);
   const [guidelinesModalPlatform, setGuidelinesModalPlatform] = useState<SocialPlatformMeta | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
   const [tokenForm, setTokenForm] = useState({
     accessToken: '',
     appPassword: '',
@@ -431,6 +447,17 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   };
 
   useEffect(() => {
+    const notice = consumeOAuthFlashNotice();
+    if (notice) {
+      showBanner(notice.type, notice.text);
+    }
+    const ctx = peekOAuthReturnContext();
+    if (ctx?.socialTab) {
+      setSocialTab(ctx.socialTab);
+    }
+    if (ctx?.redirected) {
+      clearOAuthReturnContext();
+    }
     void refreshIntegrationsFromServer();
     const onChange = () => reloadLocalIntegrations();
     const onGoogleChange = (ev: Event) => {
@@ -442,6 +469,14 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         setConfiguredProviders(detail.configuredProviders);
       }
     };
+    const onOAuthFlash = (ev: Event) => {
+      const stored = consumeOAuthFlashNotice();
+      const detail = (ev as CustomEvent<{ type?: 'success' | 'error' | 'info'; text?: string }>)?.detail;
+      const flash = stored || (detail?.type && detail?.text ? { type: detail.type, text: detail.text } : null);
+      if (flash) {
+        showBanner(flash.type, flash.text);
+      }
+    };
     const onFocusOrVisible = () => {
       if (document.visibilityState === 'visible') {
         void refreshIntegrationsFromServer();
@@ -449,11 +484,13 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     };
     window.addEventListener('brivu_integrations_changed', onChange);
     window.addEventListener('brivu_google_connections_changed', onGoogleChange);
+    window.addEventListener('briivu_oauth_flash_notice', onOAuthFlash);
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       window.removeEventListener('brivu_integrations_changed', onChange);
       window.removeEventListener('brivu_google_connections_changed', onGoogleChange);
+      window.removeEventListener('briivu_oauth_flash_notice', onOAuthFlash);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       if (mediaPreviewUrlRef.current) {
@@ -645,6 +682,11 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     cancelPendingOAuth();
     const controller = new AbortController();
     oauthAbortRef.current = controller;
+    saveOAuthReturnContext({
+      section: activeSection,
+      socialTab,
+      provider: meta.id,
+    });
     setConnectingPlatform(meta.id);
     const res = await IntegrationsService.startSocialOAuthPopup(meta.id, idArg, controller.signal);
     if (oauthAbortRef.current === controller) {
@@ -1983,21 +2025,32 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                           <button
                             type="button"
                             disabled={deletingPostId === post.id}
-                            onClick={async () => {
-                              setDeletingPostId(post.id);
-                              try {
-                                const res = await IntegrationsService.deleteSocialPost(post.id);
-                                reloadLocalIntegrations();
-                                if (res.ok) {
-                                  showBanner('success', 'Post deleted.');
-                                } else {
-                                  showBanner('info', res.error || 'Removed from queue.');
-                                }
-                              } finally {
-                                setDeletingPostId((curr) => (curr === post.id ? null : curr));
-                              }
+                            onClick={() => {
+                              const snippet = String(post.content || '').trim();
+                              const preview = snippet.length > 70 ? `${snippet.slice(0, 70)}...` : snippet;
+                              setPendingConfirm({
+                                title: 'Delete social post?',
+                                message: preview
+                                  ? `This removes "${preview}" from your queue/history. This cannot be undone.`
+                                  : 'This permanently removes this post from your queue/history. This cannot be undone.',
+                                confirmLabel: 'Delete Post',
+                                onConfirm: async () => {
+                                  setDeletingPostId(post.id);
+                                  try {
+                                    const res = await IntegrationsService.deleteSocialPost(post.id);
+                                    reloadLocalIntegrations();
+                                    if (res.ok) {
+                                      showBanner('success', 'Post deleted.');
+                                    } else {
+                                      showBanner('info', res.error || 'Removed from queue.');
+                                    }
+                                  } finally {
+                                    setDeletingPostId((curr) => (curr === post.id ? null : curr));
+                                  }
+                                },
+                              });
                             }}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-red-600 hover:border-red-300 dark:hover:border-red-800 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-red-600 hover:border-red-300 dark:hover:border-red-800 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                             title="Delete post"
                           >
                             {deletingPostId === post.id ? (
@@ -2634,10 +2687,17 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               <div className="space-y-2">
                 <button
                   type="button"
-                  onClick={async () => {
+                  onClick={() => {
                     const target = manageConnectedPlatform;
-                    setManageConnectedPlatform(null);
-                    await handleDisconnectSocial(target.id);
+                    setPendingConfirm({
+                      title: `Disconnect ${target.name}?`,
+                      message: `This will unlink your ${target.name} account and revoke publishing/analytics access until you reconnect it. Are you sure?`,
+                      confirmLabel: 'Disconnect',
+                      onConfirm: async () => {
+                        setManageConnectedPlatform(null);
+                        await handleDisconnectSocial(target.id);
+                      },
+                    });
                   }}
                   className="w-full py-2.5 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
                 >
@@ -3035,6 +3095,19 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         </div>
         );
       })()}
+      <ConfirmActionModal
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title || 'Confirm action'}
+        message={pendingConfirm?.message || ''}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Delete'}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          if (!pendingConfirm) return;
+          const action = pendingConfirm.onConfirm;
+          setPendingConfirm(null);
+          void action();
+        }}
+      />
     </div>
   );
 };
