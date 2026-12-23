@@ -86,6 +86,9 @@ public class BriivuSmsPlugin extends Plugin {
     private static final String ANDROID_KEYSTORE = "AndroidKeyStore";
     private static final int GCM_IV_LEN = 12;
     private static final int GCM_TAG_BITS = 128;
+    private static final byte[] VAULT_V2_MAGIC = new byte[] { 'B', 'S', 'M', 'S', 'V', '2', 0, 0 };
+    private static final int VAULT_CHUNK_BYTES = 32 * 1024;
+    private static final Object VAULT_LOCK = new Object();
 
     private static final CopyOnWriteArrayList<WeakReference<BriivuSmsPlugin>> ACTIVE_INSTANCES =
         new CopyOnWriteArrayList<>();
@@ -324,17 +327,54 @@ public class BriivuSmsPlugin extends Plugin {
                 return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
             }
         }
-        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
-        KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build();
-        kg.init(spec);
-        return kg.generateKey();
+        try {
+            KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
+            KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build();
+            kg.init(spec);
+            return kg.generateKey();
+        } catch (Exception e) {
+            Log.w(TAG, "256-bit Keystore key fallback to 128-bit: " + e.getMessage());
+            KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
+            KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(128)
+                .build();
+            kg.init(spec);
+            return kg.generateKey();
+        }
+    }
+
+    private static boolean hasV2Magic(byte[] data) {
+        if (data == null || data.length < VAULT_V2_MAGIC.length) return false;
+        for (int i = 0; i < VAULT_V2_MAGIC.length; i++) {
+            if (data[i] != VAULT_V2_MAGIC[i]) return false;
+        }
+        return true;
+    }
+
+    private static int readIntBE(byte[] data, int offset) {
+        return ((data[offset] & 0xFF) << 24)
+            | ((data[offset + 1] & 0xFF) << 16)
+            | ((data[offset + 2] & 0xFF) << 8)
+            | (data[offset + 3] & 0xFF);
+    }
+
+    private static void writeIntBE(ByteArrayOutputStream out, int v) {
+        out.write((v >>> 24) & 0xFF);
+        out.write((v >>> 16) & 0xFF);
+        out.write((v >>> 8) & 0xFF);
+        out.write(v & 0xFF);
     }
 
     private File getVaultFile() {
@@ -342,107 +382,158 @@ public class BriivuSmsPlugin extends Plugin {
     }
 
     @PluginMethod
-    public synchronized void loadLocalStore(PluginCall call) {
-        JSObject ret = new JSObject();
-        try {
-            File file = getVaultFile();
-            if (!file.exists()) {
-                ret.put("json", "");
-                call.resolve(ret);
-                return;
-            }
-            byte[] data;
-            try (FileInputStream fis = new FileInputStream(file);
-                 ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = fis.read(buf)) != -1) {
-                    bos.write(buf, 0, n);
+    public void loadLocalStore(PluginCall call) {
+        synchronized (VAULT_LOCK) {
+            JSObject ret = new JSObject();
+            try {
+                File file = getVaultFile();
+                if (!file.exists()) {
+                    ret.put("json", "");
+                    call.resolve(ret);
+                    return;
                 }
-                data = bos.toByteArray();
-            }
-            if (data.length <= GCM_IV_LEN) {
-                ret.put("json", "");
-                call.resolve(ret);
-                return;
-            }
-            byte[] iv = new byte[GCM_IV_LEN];
-            byte[] ciphertext = new byte[data.length - GCM_IV_LEN];
-            System.arraycopy(data, 0, iv, 0, GCM_IV_LEN);
-            System.arraycopy(data, GCM_IV_LEN, ciphertext, 0, ciphertext.length);
+                byte[] data;
+                try (FileInputStream fis = new FileInputStream(file);
+                     ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = fis.read(buf)) != -1) {
+                        bos.write(buf, 0, n);
+                    }
+                    data = bos.toByteArray();
+                }
 
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateVaultKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
-            byte[] plaintext = cipher.doFinal(ciphertext);
-            ret.put("json", new String(plaintext, StandardCharsets.UTF_8));
-            call.resolve(ret);
-        } catch (Exception e) {
-            Log.w(TAG, "loadLocalStore error: " + e.getMessage());
-            ret.put("json", "");
-            ret.put("error", e.getMessage());
-            call.resolve(ret);
+                SecretKey key = getOrCreateVaultKey();
+                if (hasV2Magic(data)) {
+                    int pos = VAULT_V2_MAGIC.length;
+                    ByteArrayOutputStream plainOut = new ByteArrayOutputStream();
+                    while (pos + 4 <= data.length) {
+                        int frameLen = readIntBE(data, pos);
+                        pos += 4;
+                        if (frameLen <= GCM_IV_LEN || pos + frameLen > data.length) {
+                            throw new IllegalStateException("Corrupted vault chunk.");
+                        }
+                        byte[] iv = new byte[GCM_IV_LEN];
+                        System.arraycopy(data, pos, iv, 0, GCM_IV_LEN);
+                        byte[] ct = new byte[frameLen - GCM_IV_LEN];
+                        System.arraycopy(data, pos + GCM_IV_LEN, ct, 0, ct.length);
+                        pos += frameLen;
+
+                        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
+                        byte[] chunkPlain = cipher.doFinal(ct);
+                        plainOut.write(chunkPlain);
+                    }
+                    ret.put("json", new String(plainOut.toByteArray(), StandardCharsets.UTF_8));
+                    call.resolve(ret);
+                    return;
+                }
+
+                // Legacy single-block V1 vault format
+                if (data.length <= GCM_IV_LEN) {
+                    ret.put("json", "");
+                    call.resolve(ret);
+                    return;
+                }
+                byte[] iv = new byte[GCM_IV_LEN];
+                byte[] ciphertext = new byte[data.length - GCM_IV_LEN];
+                System.arraycopy(data, 0, iv, 0, GCM_IV_LEN);
+                System.arraycopy(data, GCM_IV_LEN, ciphertext, 0, ciphertext.length);
+
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
+                byte[] plaintext = cipher.doFinal(ciphertext);
+                ret.put("json", new String(plaintext, StandardCharsets.UTF_8));
+                call.resolve(ret);
+            } catch (Exception e) {
+                Log.w(TAG, "loadLocalStore error: " + e.getMessage());
+                ret.put("json", "");
+                ret.put("error", e.getMessage() != null ? e.getMessage() : "Vault read error");
+                call.resolve(ret);
+            }
         }
     }
 
     @PluginMethod
-    public synchronized void saveLocalStore(PluginCall call) {
+    public void saveLocalStore(PluginCall call) {
         String json = call.getString("json", "");
-        JSObject ret = new JSObject();
-        try {
-            File file = getVaultFile();
-            if (json == null || json.isEmpty()) {
+        synchronized (VAULT_LOCK) {
+            JSObject ret = new JSObject();
+            try {
+                File file = getVaultFile();
+                if (json == null || json.isEmpty()) {
+                    if (file.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        file.delete();
+                    }
+                    ret.put("ok", true);
+                    call.resolve(ret);
+                    return;
+                }
+
+                byte[] plainBytes = json.getBytes(StandardCharsets.UTF_8);
+                SecretKey key = getOrCreateVaultKey();
+                ByteArrayOutputStream encoded = new ByteArrayOutputStream(plainBytes.length + 128);
+                encoded.write(VAULT_V2_MAGIC);
+
+                for (int offset = 0; offset < plainBytes.length; offset += VAULT_CHUNK_BYTES) {
+                    int len = Math.min(VAULT_CHUNK_BYTES, plainBytes.length - offset);
+                    Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                    cipher.init(Cipher.ENCRYPT_MODE, key);
+                    byte[] iv = cipher.getIV();
+                    byte[] encrypted = cipher.doFinal(plainBytes, offset, len);
+                    writeIntBE(encoded, iv.length + encrypted.length);
+                    encoded.write(iv);
+                    encoded.write(encrypted);
+                }
+
+                byte[] finalBytes = encoded.toByteArray();
+                File dir = getContext().getNoBackupFilesDir();
+                if (!dir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                }
+                File tmp = new File(dir, VAULT_FILE + ".tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
+                    fos.write(finalBytes);
+                    fos.getFD().sync();
+                }
+                if (!tmp.renameTo(file)) {
+                    try (FileOutputStream fos = new FileOutputStream(file, false)) {
+                        fos.write(finalBytes);
+                        fos.getFD().sync();
+                    }
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                Log.w(TAG, "saveLocalStore error: " + e.getMessage());
+                ret.put("ok", false);
+                ret.put("error", e.getMessage() != null ? e.getMessage() : "Vault write error");
+                call.resolve(ret);
+            }
+        }
+    }
+
+    @PluginMethod
+    public void clearLocalStore(PluginCall call) {
+        synchronized (VAULT_LOCK) {
+            JSObject ret = new JSObject();
+            try {
+                File file = getVaultFile();
                 if (file.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     file.delete();
                 }
                 ret.put("ok", true);
-                call.resolve(ret);
-                return;
+            } catch (Exception e) {
+                ret.put("ok", false);
+                ret.put("error", e.getMessage());
             }
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateVaultKey());
-            byte[] iv = cipher.getIV();
-            byte[] encrypted = cipher.doFinal(json.getBytes(StandardCharsets.UTF_8));
-
-            File tmp = new File(getContext().getNoBackupFilesDir(), VAULT_FILE + ".tmp");
-            try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
-                fos.write(iv);
-                fos.write(encrypted);
-                fos.getFD().sync();
-            }
-            if (!tmp.renameTo(file)) {
-                try (FileOutputStream fos = new FileOutputStream(file, false)) {
-                    fos.write(iv);
-                    fos.write(encrypted);
-                }
-                //noinspection ResultOfMethodCallIgnored
-                tmp.delete();
-            }
-            ret.put("ok", true);
-            call.resolve(ret);
-        } catch (Exception e) {
-            Log.w(TAG, "saveLocalStore error: " + e.getMessage());
-            ret.put("ok", false);
-            ret.put("error", e.getMessage());
             call.resolve(ret);
         }
-    }
-
-    @PluginMethod
-    public synchronized void clearLocalStore(PluginCall call) {
-        JSObject ret = new JSObject();
-        try {
-            File file = getVaultFile();
-            if (file.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                file.delete();
-            }
-            ret.put("ok", true);
-        } catch (Exception e) {
-            ret.put("ok", false);
-            ret.put("error", e.getMessage());
-        }
-        call.resolve(ret);
     }
 
     // =========================================================================
@@ -494,7 +585,7 @@ public class BriivuSmsPlugin extends Plugin {
         }
         String query = call.getString("query", "");
         String qLower = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
-        int limit = Math.max(1, Math.min(2000, call.getInt("limit", 1000)));
+        int limit = Math.max(1, Math.min(5000, call.getInt("limit", 2500)));
 
         getBridge().execute(() -> {
             JSArray results = new JSArray();

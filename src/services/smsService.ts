@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { detectPhoneCarrier } from './carrierLookup';
 
 /**
  * STRICT PRIVACY GUARANTEE:
@@ -172,6 +173,109 @@ const BriivuSmsNative = registerPlugin<BriivuSmsNativePlugin>('BriivuSms');
 
 const WEB_VAULT_KEY = 'briivu_sms_local_vault_v1';
 const WEB_STATE_KEY = 'briivu_sms_web_role_v1';
+const LAST_GROUP_KEY = 'briivu_sms_last_group_v1';
+const IDB_DB_NAME = 'briivu_sms_local_vault_db_v1';
+const IDB_STORE_NAME = 'vault';
+const IDB_VAULT_RECORD_KEY = 'store_v1';
+
+let lastSaveError: string | null = null;
+
+function openWebVaultDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+          db.createObjectStore(IDB_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbGetVaultJson(): Promise<string | null> {
+  const db = await openWebVaultDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE_NAME, 'readonly');
+      const store = tx.objectStore(IDB_STORE_NAME);
+      const req = store.get(IDB_VAULT_RECORD_KEY);
+      req.onsuccess = () => {
+        const val = req.result;
+        resolve(typeof val === 'string' ? val : null);
+      };
+      req.onerror = () => resolve(null);
+      tx.oncomplete = () => db.close();
+      tx.onabort = () => db.close();
+    } catch {
+      try {
+        db.close();
+      } catch {}
+      resolve(null);
+    }
+  });
+}
+
+async function idbSetVaultJson(json: string): Promise<boolean> {
+  const db = await openWebVaultDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(IDB_STORE_NAME);
+      store.put(json, IDB_VAULT_RECORD_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      try {
+        db.close();
+      } catch {}
+      resolve(false);
+    }
+  });
+}
+
+async function idbDeleteVault(): Promise<void> {
+  const db = await openWebVaultDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
+      tx.objectStore(IDB_STORE_NAME).delete(IDB_VAULT_RECORD_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      try {
+        db.close();
+      } catch {}
+      resolve();
+    }
+  });
+}
 
 const isNativeAndroid = (): boolean => {
   try {
@@ -194,6 +298,15 @@ export function smsPhoneKey(raw: string): string {
   const digits = String(raw || '').replace(/[^\d]/g, '');
   if (digits.length >= 9) return digits.slice(-9);
   return digits;
+}
+
+export type UgandaCarrierFilter = 'all' | 'mtn' | 'airtel';
+
+export function detectUgandaCarrier(phone: string): 'mtn' | 'airtel' | 'other' {
+  const detected = detectPhoneCarrier(phone, '256');
+  if (detected.key === 'mtn') return 'mtn';
+  if (detected.key === 'airtel') return 'airtel';
+  return 'other';
 }
 
 export function makeSmsId(prefix: string): string {
@@ -372,6 +485,46 @@ export function buildSmsUri(phone: string, body = ''): string {
 export function openDeviceSmsApp(phone: string, body = ''): boolean {
   if (typeof window === 'undefined') return false;
   const uri = buildSmsUri(phone, body);
+  try {
+    const a = document.createElement('a');
+    a.href = uri;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    return true;
+  } catch {
+    try {
+      window.location.href = uri;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export function buildMultiSmsUri(phones: string[], body = ''): string {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of phones) {
+    const clean = normalizeSmsPhone(raw);
+    const key = smsPhoneKey(clean);
+    if (!clean || !key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(clean);
+  }
+  const encodedBody = encodeURIComponent(String(body || ''));
+  const addrPart = unique.join(',');
+  if (!encodedBody) {
+    return `sms:${addrPart}`;
+  }
+  const sep = isIosBrowser() ? '&' : '?';
+  return `sms:${addrPart}${sep}body=${encodedBody}`;
+}
+
+export function openDeviceSmsAppMulti(phones: string[], body = ''): boolean {
+  if (typeof window === 'undefined') return false;
+  const uri = buildMultiSmsUri(phones, body);
   try {
     const a = document.createElement('a');
     a.href = uri;
@@ -731,6 +884,29 @@ export const SmsService = {
     }
   },
 
+  getLastSaveError(): string | null {
+    return lastSaveError;
+  },
+
+  getLastSelectedGroupId(): string | null {
+    try {
+      const val = localStorage.getItem(LAST_GROUP_KEY);
+      return val && val.trim() ? val.trim() : null;
+    } catch {
+      return null;
+    }
+  },
+
+  setLastSelectedGroupId(groupId: string | null): void {
+    try {
+      if (groupId) {
+        localStorage.setItem(LAST_GROUP_KEY, groupId);
+      } else {
+        localStorage.removeItem(LAST_GROUP_KEY);
+      }
+    } catch {}
+  },
+
   async loadStore(): Promise<BriivuSmsLocalStore> {
     if (isNativeAndroid()) {
       try {
@@ -738,47 +914,101 @@ export const SmsService = {
         if (res?.json) {
           return coerceStore(JSON.parse(res.json));
         }
+        if (res?.error) {
+          lastSaveError = res.error;
+        }
+      } catch (err: any) {
+        lastSaveError = String(err?.message || 'Could not read local SMS vault.');
+      }
+      // Fallback check: if native vault returned empty/error, check localStorage backup copy
+      try {
+        const rawFallback = localStorage.getItem(WEB_VAULT_KEY);
+        if (rawFallback) {
+          const parsed = coerceStore(JSON.parse(rawFallback));
+          if (parsed.groups.length > 0 || parsed.templates.length > 0 || parsed.campaigns.length > 0) {
+            return parsed;
+          }
+        }
       } catch {}
       return createDefaultSmsStore();
     }
+    // Web: prefer IndexedDB (large quota, never collides with main Briivu localStorage)
+    try {
+      const idbRaw = await idbGetVaultJson();
+      if (idbRaw) {
+        return coerceStore(JSON.parse(idbRaw));
+      }
+    } catch {}
+    // One-time migration from legacy localStorage key into IndexedDB
     try {
       const raw = localStorage.getItem(WEB_VAULT_KEY);
-      if (raw) return coerceStore(JSON.parse(raw));
+      if (raw) {
+        const parsed = coerceStore(JSON.parse(raw));
+        void idbSetVaultJson(JSON.stringify(parsed));
+        return parsed;
+      }
     } catch {}
     return createDefaultSmsStore();
   },
 
   async saveStore(store: BriivuSmsLocalStore): Promise<boolean> {
+    lastSaveError = null;
     const serialized = JSON.stringify(store);
     if (isNativeAndroid()) {
       try {
         const res = await BriivuSmsNative.saveLocalStore({ json: serialized });
-        if (res?.ok) emitStoreChange(store);
-        return Boolean(res?.ok);
+        if (res?.ok) {
+          try {
+            localStorage.removeItem(WEB_VAULT_KEY);
+          } catch {}
+          emitStoreChange(store);
+          return true;
+        }
+        lastSaveError = res?.error || 'Could not write encrypted local SMS vault.';
+      } catch (err: any) {
+        lastSaveError = String(err?.message || 'Could not save local SMS data.');
+      }
+      // Best-effort localStorage fallback on Android WebView if Keystore write fails
+      try {
+        localStorage.setItem(WEB_VAULT_KEY, serialized);
+        emitStoreChange(store);
+        return true;
       } catch {
         return false;
       }
     }
+    // Web: save primarily in IndexedDB (supports thousands of contacts reliably)
+    const idbOk = await idbSetVaultJson(serialized);
+    let lsOk = false;
     try {
-      localStorage.setItem(WEB_VAULT_KEY, serialized);
+      if (serialized.length < 1_500_000) {
+        localStorage.setItem(WEB_VAULT_KEY, serialized);
+        lsOk = true;
+      }
+    } catch {
+      lsOk = false;
+    }
+    if (idbOk || lsOk) {
       emitStoreChange(store);
       return true;
-    } catch {
-      return false;
     }
+    lastSaveError = 'Browser local storage is full. Export a backup and clear space.';
+    return false;
   },
 
   async clearAllLocalData(): Promise<boolean> {
+    lastSaveError = null;
     if (isNativeAndroid()) {
       try {
         await BriivuSmsNative.clearLocalStore();
       } catch {}
-    } else {
-      try {
-        localStorage.removeItem(WEB_VAULT_KEY);
-        localStorage.removeItem(WEB_STATE_KEY);
-      } catch {}
     }
+    await idbDeleteVault();
+    try {
+      localStorage.removeItem(WEB_VAULT_KEY);
+      localStorage.removeItem(WEB_STATE_KEY);
+      localStorage.removeItem(LAST_GROUP_KEY);
+    } catch {}
     emitStoreChange(createDefaultSmsStore());
     return true;
   },
@@ -812,7 +1042,7 @@ export const SmsService = {
   async getDeviceContacts(query = ''): Promise<SmsDeviceContact[]> {
     if (!isNativeAndroid()) return [];
     try {
-      const res = await BriivuSmsNative.getDeviceContacts({ query, limit: 1500 });
+      const res = await BriivuSmsNative.getDeviceContacts({ query, limit: 5000 });
       return Array.isArray(res?.contacts) ? res.contacts : [];
     } catch {
       return [];

@@ -22,6 +22,7 @@ import {
   Loader2,
   Smartphone,
   Copy,
+  Plus,
 } from 'lucide-react';
 import { StorageService } from '../services/storage';
 import {
@@ -34,6 +35,7 @@ import {
   calculateSmsSegments,
   normalizeSmsPhone,
   openDeviceSmsApp,
+  openDeviceSmsAppMulti,
   copyTextToClipboard,
   smsPhoneKey,
 } from '../services/smsService';
@@ -91,6 +93,68 @@ function getInitials(label: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
+function getContactAvatarLetter(label: string): string {
+  const clean = (label || '').trim();
+  if (!clean) return '#';
+  const firstAlpha = clean.match(/[A-Za-z]/);
+  if (firstAlpha) return firstAlpha[0].toUpperCase();
+  return '#';
+}
+
+const CONTACT_AVATAR_COLORS = [
+  'bg-violet-500 text-white',
+  'bg-emerald-500 text-white',
+  'bg-amber-400 text-white',
+  'bg-sky-500 text-white',
+  'bg-pink-500 text-white',
+  'bg-teal-500 text-white',
+  'bg-indigo-500 text-white',
+  'bg-orange-400 text-white',
+];
+
+function getContactAvatarColor(seed: string): string {
+  const s = seed || '';
+  let hash = 0;
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash * 31 + s.charCodeAt(i)) | 0;
+  }
+  return CONTACT_AVATAR_COLORS[Math.abs(hash) % CONTACT_AVATAR_COLORS.length];
+}
+
+function extractPhonesFromInput(raw: string): string[] {
+  const parts = String(raw || '')
+    .split(/[\r\n,;]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    const clean = normalizeSmsPhone(part);
+    const digits = clean.replace(/[^\d]/g, '');
+    if (digits.length < 6) continue;
+    const key = smsPhoneKey(clean);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+function parseInitialRecipients(raw: string): SmsDeviceContact[] {
+  return extractPhonesFromInput(raw).map((phone) => ({
+    id: `init_${smsPhoneKey(phone) || phone}`,
+    name: phone,
+    phone,
+  }));
+}
+
+function looksLikePhoneInput(raw: string): boolean {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  if (!/^[\d+\s\-()]+$/.test(trimmed)) return false;
+  return trimmed.replace(/[^\d]/g, '').length >= 6;
+}
+
 export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
   standalone = false,
   initialRecipient = '',
@@ -112,12 +176,16 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
   const [replyText, setReplyText] = useState<string>('');
   const [sending, setSending] = useState<boolean>(false);
 
-  const [composeTo, setComposeTo] = useState<string>(initialRecipient);
+  const [composeRecipients, setComposeRecipients] = useState<SmsDeviceContact[]>(() =>
+    parseInitialRecipients(initialRecipient)
+  );
+  const [composeToInput, setComposeToInput] = useState<string>('');
   const [composeBody, setComposeBody] = useState<string>(initialBody);
   const [contacts, setContacts] = useState<SmsDeviceContact[]>([]);
-  const [contactSearch, setContactSearch] = useState<string>('');
   const [loadingContacts, setLoadingContacts] = useState<boolean>(false);
-  const [showContactPicker, setShowContactPicker] = useState<boolean>(false);
+  const [contactsLoadedOnce, setContactsLoadedOnce] = useState<boolean>(false);
+  const [visibleContactCount, setVisibleContactCount] = useState<number>(250);
+  const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
 
   const [subscriptions, setSubscriptions] = useState<SmsSubscription[]>([]);
   const [selectedSubId, setSelectedSubId] = useState<number>(-1);
@@ -127,6 +195,8 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const searchTimerRef = useRef<number | null>(null);
+  const composeInputRef = useRef<HTMLInputElement | null>(null);
+  const composeBodyRef = useRef<HTMLTextAreaElement | null>(null);
 
   const showBanner = useCallback((type: 'error' | 'info' | 'success', text: string) => {
     setBanner({ type, text });
@@ -177,7 +247,8 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
 
   useEffect(() => {
     if (initialRecipient) {
-      setComposeTo(initialRecipient);
+      setComposeRecipients(parseInitialRecipients(initialRecipient));
+      setComposeToInput('');
       if (initialBody) setComposeBody(initialBody);
       setView('compose');
     }
@@ -200,7 +271,8 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
 
     void SmsService.onSmsIntentUpdated((evt) => {
       if (evt.recipient) {
-        setComposeTo(evt.recipient);
+        setComposeRecipients(parseInitialRecipients(evt.recipient));
+        setComposeToInput('');
         setComposeBody(evt.body || '');
         setView('compose');
       }
@@ -311,51 +383,66 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
     }
   };
 
-  const handleSendNewMessage = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const to = normalizeSmsPhone(composeTo);
-    const body = composeBody.trim();
-    if (!to) {
-      showBanner('error', 'Enter a valid recipient phone number.');
-      return;
+  const selectedRecipientKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const r of composeRecipients) {
+      const k = smsPhoneKey(r.phone);
+      if (k) keys.add(k);
     }
-    if (!body) {
-      showBanner('error', 'Write a message before sending.');
-      return;
-    }
-    setSending(true);
-    try {
-      const res = await SmsService.sendSms(to, body, selectedSubId);
-      if (res.ok) {
-        setComposeBody('');
-        setComposeTo('');
-        await refreshStatusAndList(searchQuery);
-        const existing = (await SmsService.getConversations('')).find(
-          (c) => normalizeSmsPhone(c.address) === to
-        );
-        if (existing) {
-          setActiveThread(existing);
-          setView('thread');
-          await loadThread(existing, false);
-        } else {
-          setView('list');
-        }
-        if (!SmsService.isNativeAndroid() && res.smsUri) {
-          openDeviceSmsApp(to, body);
-          showBanner('success', 'Saved locally and opening your device SMS app to send.');
-        } else {
-          showBanner('success', 'SMS sent directly from your device.');
-        }
-      } else {
-        showBanner('error', res.error || 'Could not send SMS.');
-      }
-    } finally {
-      setSending(false);
-    }
-  };
+    return keys;
+  }, [composeRecipients]);
 
-  const handleLoadContacts = async () => {
-    setShowContactPicker(true);
+  const addRecipientContacts = useCallback((toAdd: SmsDeviceContact[]) => {
+    if (toAdd.length === 0) return;
+    setComposeRecipients((prev) => {
+      const seen = new Set(prev.map((r) => smsPhoneKey(r.phone)).filter(Boolean));
+      const next = [...prev];
+      for (const item of toAdd) {
+        const clean = normalizeSmsPhone(item.phone);
+        const key = smsPhoneKey(clean);
+        if (!clean || !key || seen.has(key)) continue;
+        seen.add(key);
+        next.push({ id: item.id || `manual_${key}`, name: item.name || clean, phone: clean });
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleRecipientContact = useCallback((contact: SmsDeviceContact) => {
+    const clean = normalizeSmsPhone(contact.phone);
+    const key = smsPhoneKey(clean);
+    if (!clean || !key) return;
+    setComposeRecipients((prev) => {
+      const exists = prev.some((r) => smsPhoneKey(r.phone) === key);
+      if (exists) {
+        return prev.filter((r) => smsPhoneKey(r.phone) !== key);
+      }
+      return [...prev, { id: contact.id, name: contact.name || clean, phone: clean }];
+    });
+  }, []);
+
+  const removeRecipientByKey = useCallback((phoneKey: string) => {
+    setComposeRecipients((prev) => prev.filter((r) => smsPhoneKey(r.phone) !== phoneKey));
+  }, []);
+
+  const commitTypedRecipients = useCallback(
+    (rawText: string): boolean => {
+      const phones = extractPhonesFromInput(rawText);
+      if (phones.length === 0) return false;
+      addRecipientContacts(
+        phones.map((phone) => ({
+          id: `manual_${smsPhoneKey(phone)}`,
+          name: phone,
+          phone,
+        }))
+      );
+      setComposeToInput('');
+      return true;
+    },
+    [addRecipientContacts]
+  );
+
+  const handleLoadContacts = useCallback(async () => {
     setLoadingContacts(true);
     try {
       if (SmsService.isNativeAndroid()) {
@@ -385,27 +472,169 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
         merged.sort((a, b) => a.name.localeCompare(b.name));
         setContacts(merged);
       }
+      setContactsLoadedOnce(true);
     } finally {
       setLoadingContacts(false);
+    }
+  }, []);
+
+  // Automatically load the full local contact list when opening New SMS
+  useEffect(() => {
+    if (view === 'compose') {
+      setVisibleContactCount(250);
+      if (!contactsLoadedOnce || !SmsService.isNativeAndroid()) {
+        void handleLoadContacts();
+      }
+    }
+  }, [view, contactsLoadedOnce, handleLoadContacts]);
+
+  const handleSendNewMessage = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const typedPhones = extractPhonesFromInput(composeToInput);
+    const seen = new Set<string>();
+    const targets: SmsDeviceContact[] = [];
+    for (const r of composeRecipients) {
+      const clean = normalizeSmsPhone(r.phone);
+      const key = smsPhoneKey(clean);
+      if (!clean || !key || seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ ...r, phone: clean });
+    }
+    for (const ph of typedPhones) {
+      const key = smsPhoneKey(ph);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ id: `manual_${key}`, name: ph, phone: ph });
+    }
+
+    const body = composeBody.trim();
+    if (targets.length === 0) {
+      showBanner('error', 'Add at least one recipient phone number or tap contacts from the list.');
+      composeInputRef.current?.focus();
+      return;
+    }
+    if (!body) {
+      showBanner('error', 'Write a message before sending.');
+      composeBodyRef.current?.focus();
+      return;
+    }
+
+    setSending(true);
+    setSendProgress({ done: 0, total: targets.length });
+    let sentCount = 0;
+    let failCount = 0;
+    let lastError = '';
+    const sentPhones: string[] = [];
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const target = targets[i];
+        const res = await SmsService.sendSms(target.phone, body, selectedSubId);
+        if (res.ok) {
+          sentCount += 1;
+          sentPhones.push(target.phone);
+        } else {
+          failCount += 1;
+          lastError = res.error || 'Could not send SMS.';
+        }
+        setSendProgress({ done: i + 1, total: targets.length });
+        if (SmsService.isNativeAndroid() && i < targets.length - 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 250));
+        }
+      }
+
+      if (sentCount > 0) {
+        setComposeBody('');
+        setComposeRecipients([]);
+        setComposeToInput('');
+        await refreshStatusAndList(searchQuery);
+
+        if (!SmsService.isNativeAndroid()) {
+          if (sentPhones.length === 1) {
+            openDeviceSmsApp(sentPhones[0], body);
+          } else {
+            openDeviceSmsAppMulti(sentPhones, body);
+          }
+        }
+
+        if (targets.length === 1 && sentCount === 1) {
+          const existing = (await SmsService.getConversations('')).find(
+            (c) => smsPhoneKey(c.address) === smsPhoneKey(targets[0].phone)
+          );
+          if (existing) {
+            setActiveThread(existing);
+            setView('thread');
+            await loadThread(existing, false);
+          } else {
+            setView('list');
+          }
+          showBanner(
+            'success',
+            SmsService.isNativeAndroid()
+              ? 'SMS sent directly from your device.'
+              : 'Saved locally and opening your device SMS app to send.'
+          );
+        } else {
+          setView('list');
+          if (failCount === 0) {
+            showBanner(
+              'success',
+              SmsService.isNativeAndroid()
+                ? `SMS sent to ${sentCount} recipients directly from your device.`
+                : `Saved for ${sentCount} recipients and opening your device SMS app.`
+            );
+          } else {
+            showBanner(
+              'info',
+              `Sent to ${sentCount} of ${targets.length} recipients (${failCount} failed).`
+            );
+          }
+        }
+      } else {
+        showBanner('error', lastError || 'Could not send SMS.');
+      }
+    } finally {
+      setSending(false);
+      setSendProgress(null);
     }
   };
 
   const handlePickWebContact = async () => {
     const picked = await SmsService.pickWebContacts();
     if (picked.length > 0) {
-      setComposeTo(picked[0].phone);
-      setShowContactPicker(false);
-      showBanner('success', `Selected ${picked[0].name}.`);
+      addRecipientContacts(picked);
+      showBanner(
+        'success',
+        picked.length === 1 ? `Added ${picked[0].name}.` : `Added ${picked.length} contacts.`
+      );
     }
   };
 
   const filteredContacts = useMemo(() => {
-    const q = contactSearch.trim().toLowerCase();
-    if (!q) return contacts.slice(0, 120);
-    return contacts
-      .filter((c) => c.name.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q))
-      .slice(0, 120);
-  }, [contacts, contactSearch]);
+    const q = composeToInput.trim().toLowerCase();
+    if (!q) return contacts;
+    const qDigits = q.replace(/[^\d]/g, '');
+    return contacts.filter((c) => {
+      if (c.name.toLowerCase().includes(q)) return true;
+      if (c.phone.toLowerCase().includes(q)) return true;
+      if (qDigits.length >= 2 && c.phone.replace(/[^\d]/g, '').includes(qDigits)) return true;
+      return false;
+    });
+  }, [contacts, composeToInput]);
+
+  const displayedContacts = useMemo(
+    () => filteredContacts.slice(0, visibleContactCount),
+    [filteredContacts, visibleContactCount]
+  );
+
+  const totalPendingRecipients = useMemo(() => {
+    const keys = new Set(selectedRecipientKeys);
+    for (const ph of extractPhonesFromInput(composeToInput)) {
+      const k = smsPhoneKey(ph);
+      if (k) keys.add(k);
+    }
+    return keys.size;
+  }, [selectedRecipientKeys, composeToInput]);
 
   const handleConfirmDeleteThread = async () => {
     if (!deleteConfirmThread) return;
@@ -443,7 +672,11 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
   const totalUnread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
 
   return (
-    <div className="min-h-screen bg-[#F7F9F7] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+    <div
+      className={`${
+        view === 'compose' ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+      } bg-[#F7F9F7] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col`}
+    >
       {/* Top App Bar */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
         <div className="max-w-3xl mx-auto px-3 sm:px-4 h-14 flex items-center gap-2.5">
@@ -453,7 +686,6 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
               onClick={() => {
                 setView('list');
                 setActiveThread(null);
-                setShowContactPicker(false);
               }}
               aria-label="Back to messages"
               className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
@@ -530,9 +762,11 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
           {view === 'compose' && (
             <div className="flex-1 min-w-0">
               <h2 className="text-sm font-extrabold">New SMS</h2>
-              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                {SmsService.isNativeAndroid()
-                  ? 'Sent directly from your SIM card'
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                {composeRecipients.length > 0
+                  ? `${composeRecipients.length} recipient${composeRecipients.length === 1 ? '' : 's'} selected · Local only`
+                  : SmsService.isNativeAndroid()
+                  ? 'Select contacts or enter numbers'
                   : 'Saved locally & opened in your device SMS app'}
               </p>
             </div>
@@ -635,7 +869,7 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
       )}
 
       {/* Main Content */}
-      <main className="flex-1 max-w-3xl w-full mx-auto flex flex-col">
+      <main className={`flex-1 max-w-3xl w-full mx-auto flex flex-col ${view === 'compose' ? 'min-h-0' : ''}`}>
         {/* LIST VIEW */}
         {view === 'list' && (
           <div className="flex-1 p-3 sm:p-4 space-y-3 pb-24">
@@ -710,7 +944,8 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setComposeTo('');
+                    setComposeRecipients([]);
+                    setComposeToInput('');
                     setComposeBody('');
                     setView('compose');
                   }}
@@ -937,42 +1172,351 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
           </div>
         )}
 
-        {/* COMPOSE VIEW */}
+        {/* COMPOSE VIEW — Full-height contact picker + single multi-recipient To: box + docked composer */}
         {view === 'compose' && (
-          <form onSubmit={handleSendNewMessage} className="p-3 sm:p-4 space-y-4">
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-xs">
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Recipient Phone Number
-                </label>
-                <div className="flex gap-2">
+          <div className="flex-1 flex flex-col min-h-0">
+            {/* Sticky Single Multi-Recipient "To:" Box */}
+            <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200/80 dark:border-slate-800 px-3 pt-2.5 pb-2 space-y-1.5">
+              <div
+                onClick={() => composeInputRef.current?.focus()}
+                className="flex items-start gap-2 px-3 py-2 rounded-2xl bg-slate-100 dark:bg-slate-800 focus-within:ring-2 focus-within:ring-teal-500/40 cursor-text"
+              >
+                <span className="text-xs font-bold text-slate-600 dark:text-slate-300 pt-1 shrink-0">
+                  To:
+                </span>
+                <div className="flex-1 min-w-0 flex flex-wrap items-center gap-1.5 max-h-24 overflow-y-auto">
+                  {composeRecipients.map((r) => {
+                    const key = smsPhoneKey(r.phone);
+                    const chipLabel = r.name && r.name !== r.phone ? r.name : r.phone;
+                    return (
+                      <span
+                        key={key || r.id}
+                        className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full bg-teal-600 text-white text-xs font-semibold shadow-2xs"
+                      >
+                        <span className="truncate max-w-[140px]">{chipLabel}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeRecipientByKey(key);
+                          }}
+                          aria-label={`Remove ${chipLabel}`}
+                          className="p-0.5 rounded-full hover:bg-teal-700 cursor-pointer shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
                   <input
-                    type="tel"
-                    value={composeTo}
-                    onChange={(e) => setComposeTo(e.target.value)}
-                    placeholder="+256700000000"
-                    className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden focus:ring-2 focus:ring-teal-500/40"
+                    ref={composeInputRef}
+                    type="text"
+                    inputMode="text"
+                    value={composeToInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      // If user typed a comma or semicolon after a phone number, convert immediately to a chip
+                      if (/[,;\n]/.test(val)) {
+                        const parts = val.split(/[,;\n]+/);
+                        const tail = parts.pop() || '';
+                        const head = parts.join(',');
+                        const added = extractPhonesFromInput(head);
+                        if (added.length > 0) {
+                          addRecipientContacts(
+                            added.map((phone) => ({
+                              id: `manual_${smsPhoneKey(phone)}`,
+                              name: phone,
+                              phone,
+                            }))
+                          );
+                          setComposeToInput(tail.trimStart());
+                          return;
+                        }
+                      }
+                      setComposeToInput(val);
+                      setVisibleContactCount(250);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
+                        if (composeToInput.trim()) {
+                          const committed = commitTypedRecipients(composeToInput);
+                          if (committed) {
+                            e.preventDefault();
+                          } else if (e.key === 'Enter' && filteredContacts.length === 1) {
+                            e.preventDefault();
+                            toggleRecipientContact(filteredContacts[0]);
+                            setComposeToInput('');
+                          }
+                        }
+                      } else if (
+                        e.key === 'Backspace' &&
+                        !composeToInput &&
+                        composeRecipients.length > 0
+                      ) {
+                        const last = composeRecipients[composeRecipients.length - 1];
+                        removeRecipientByKey(smsPhoneKey(last.phone));
+                      }
+                    }}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData.getData('text');
+                      if (pasted && /[,;\r\n]/.test(pasted)) {
+                        const phones = extractPhonesFromInput(pasted);
+                        if (phones.length > 0) {
+                          e.preventDefault();
+                          addRecipientContacts(
+                            phones.map((phone) => ({
+                              id: `manual_${smsPhoneKey(phone)}`,
+                              name: phone,
+                              phone,
+                            }))
+                          );
+                          setComposeToInput('');
+                        }
+                      }
+                    }}
+                    placeholder={
+                      composeRecipients.length === 0
+                        ? 'Name, phone number, or paste many'
+                        : 'Add another contact...'
+                    }
+                    className="flex-1 min-w-[140px] bg-transparent py-0.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-hidden"
                   />
-                  <button
-                    type="button"
-                    onClick={() => void handleLoadContacts()}
-                    className="px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    <Users className="w-4 h-4 text-teal-600" />
-                    <span>Contacts</span>
-                  </button>
+                </div>
+                <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                  {looksLikePhoneInput(composeToInput) && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        commitTypedRecipients(composeToInput);
+                      }}
+                      title="Add number"
+                      className="px-2 py-1 rounded-full bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add</span>
+                    </button>
+                  )}
+                  {!SmsService.isNativeAndroid() && status?.webContactPickerSupported && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handlePickWebContact();
+                      }}
+                      title="Pick from device contacts"
+                      className="p-1.5 rounded-full text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/50 cursor-pointer"
+                    >
+                      <Users className="w-4 h-4" />
+                    </button>
+                  )}
+                  {composeToInput && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setComposeToInput('');
+                      }}
+                      aria-label="Clear search"
+                      className="p-1 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
 
+              {(composeRecipients.length > 0 || (filteredContacts.length > 0 && composeToInput.trim())) && (
+                <div className="flex items-center justify-between px-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>
+                    {composeRecipients.length > 0
+                      ? `${composeRecipients.length} added · Tap contacts below to add or remove`
+                      : `${filteredContacts.length} matching contact${filteredContacts.length === 1 ? '' : 's'}`}
+                  </span>
+                  <div className="flex items-center gap-3">
+                    {filteredContacts.length > 0 &&
+                      composeToInput.trim() &&
+                      filteredContacts.length <= 200 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            addRecipientContacts(filteredContacts);
+                            setComposeToInput('');
+                          }}
+                          className="font-bold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                        >
+                          Select all ({filteredContacts.length})
+                        </button>
+                      )}
+                    {composeRecipients.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setComposeRecipients([])}
+                        className="font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                      >
+                        Clear all
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Full-Height Scrollable Contact List */}
+            <div
+              className="flex-1 min-h-0 overflow-y-auto bg-white dark:bg-slate-900"
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                if (
+                  el.scrollHeight - el.scrollTop - el.clientHeight < 240 &&
+                  visibleContactCount < filteredContacts.length
+                ) {
+                  setVisibleContactCount((c) => Math.min(filteredContacts.length, c + 250));
+                }
+              }}
+            >
+              {/* Quick row to add raw typed phone number */}
+              {looksLikePhoneInput(composeToInput) && (
+                <button
+                  type="button"
+                  onClick={() => commitTypedRecipients(composeToInput)}
+                  className="w-full px-4 py-3 flex items-center gap-3.5 text-left bg-teal-50/70 dark:bg-teal-950/30 border-b border-slate-100 dark:border-slate-800 hover:bg-teal-50 dark:hover:bg-teal-950/50 cursor-pointer"
+                >
+                  <div className="w-10 h-10 rounded-full bg-teal-600 text-white flex items-center justify-center shrink-0">
+                    <Plus className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                      Add {normalizeSmsPhone(composeToInput)}
+                    </p>
+                    <p className="text-xs text-teal-700 dark:text-teal-300">
+                      Add this number to recipients
+                    </p>
+                  </div>
+                </button>
+              )}
+
+              {SmsService.isNativeAndroid() && status && !status.permissions.readContacts && (
+                <div className="m-3 p-3.5 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 flex items-center justify-between gap-3">
+                  <div className="text-xs text-teal-900 dark:text-teal-100">
+                    <p className="font-bold">Allow Contacts to browse your phonebook</p>
+                    <p className="text-[11px] opacity-80">Contacts stay strictly on your phone.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = await SmsService.requestPermissions();
+                      setStatus(next);
+                      if (next.permissions.readContacts) {
+                        void handleLoadContacts();
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shrink-0 cursor-pointer"
+                  >
+                    Allow
+                  </button>
+                </div>
+              )}
+
+              {loadingContacts && contacts.length === 0 ? (
+                <div className="py-16 flex flex-col items-center gap-2 text-slate-400">
+                  <Loader2 className="w-6 h-6 animate-spin text-teal-600" />
+                  <span className="text-xs font-semibold">Loading local contacts...</span>
+                </div>
+              ) : filteredContacts.length === 0 ? (
+                <div className="py-12 px-4 text-center space-y-1.5">
+                  <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                    {composeToInput.trim()
+                      ? 'No matching contacts'
+                      : SmsService.isNativeAndroid()
+                      ? 'No phone contacts found yet'
+                      : 'No local Briivu customers or saved contacts yet'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto">
+                    {composeToInput.trim()
+                      ? 'Enter a full phone number above and tap Add or press Enter.'
+                      : SmsService.isNativeAndroid()
+                      ? 'Type any phone numbers in the To: box above to send.'
+                      : 'Add customers in Briivu, save SMS groups, or type numbers in the To: box above.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100/90 dark:divide-slate-800/80">
+                  {displayedContacts.map((c) => {
+                    const key = smsPhoneKey(c.phone);
+                    const isSelected = Boolean(key && selectedRecipientKeys.has(key));
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => toggleRecipientContact(c)}
+                        className={`w-full px-4 py-2.5 flex items-center gap-3.5 text-left transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-teal-50/80 dark:bg-teal-950/40'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                        }`}
+                      >
+                        <div
+                          className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-base font-bold transition-colors ${
+                            isSelected
+                              ? 'bg-teal-600 text-white'
+                              : getContactAvatarColor(c.name || c.phone)
+                          }`}
+                        >
+                          {isSelected ? (
+                            <Check className="w-5 h-5" />
+                          ) : (
+                            getContactAvatarLetter(c.name || c.phone)
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 truncate leading-snug">
+                            {c.name}
+                          </p>
+                          <p className="text-[12.5px] text-slate-500 dark:text-slate-400 truncate leading-tight mt-0.5">
+                            {c.phone}
+                          </p>
+                        </div>
+                        {isSelected && (
+                          <span className="px-2 py-0.5 rounded-full bg-teal-600/10 text-teal-700 dark:text-teal-300 text-[10.5px] font-bold shrink-0">
+                            Added
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+
+                  {visibleContactCount < filteredContacts.length && (
+                    <div className="p-3 text-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibleContactCount((c) => Math.min(filteredContacts.length, c + 250))
+                        }
+                        className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-teal-700 dark:text-teal-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Show more ({filteredContacts.length - visibleContactCount} remaining)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Compact Docked Bottom Message Composer */}
+            <form
+              onSubmit={handleSendNewMessage}
+              className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 p-2.5 sm:p-3 space-y-1.5 shadow-[0_-4px_16px_rgba(15,23,42,0.05)]"
+            >
               {subscriptions.length > 1 && (
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="text-slate-500 font-semibold">Send via:</span>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] px-0.5">
+                  <span className="text-slate-500 font-semibold">SIM:</span>
                   {subscriptions.map((sub) => (
                     <button
                       key={sub.subscriptionId}
                       type="button"
                       onClick={() => setSelectedSubId(sub.subscriptionId)}
-                      className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ${
+                      className={`px-2 py-0.5 rounded-lg border font-semibold cursor-pointer ${
                         selectedSubId === sub.subscriptionId
                           ? 'bg-teal-600 border-teal-600 text-white'
                           : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
@@ -984,98 +1528,59 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Message</label>
+              <div className="flex items-end gap-2">
                 <textarea
-                  rows={5}
+                  ref={composeBodyRef}
+                  rows={1}
                   value={composeBody}
-                  onChange={(e) => setComposeBody(e.target.value)}
-                  placeholder="Type your SMS message..."
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden focus:ring-2 focus:ring-teal-500/40 resize-none"
+                  onChange={(e) => {
+                    setComposeBody(e.target.value);
+                    const el = e.currentTarget;
+                    el.style.height = 'auto';
+                    el.style.height = `${Math.min(128, el.scrollHeight)}px`;
+                  }}
+                  placeholder={
+                    totalPendingRecipients > 1
+                      ? `Type SMS for ${totalPendingRecipients} recipients...`
+                      : 'Type your SMS message...'
+                  }
+                  className="flex-1 resize-none max-h-32 min-h-[42px] px-3.5 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 text-sm focus:outline-hidden focus:ring-2 focus:ring-teal-500/40"
                 />
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
-                  <span>
-                    {composeStats.chars} chars · {composeStats.segments} SMS part(s) ({composeStats.encoding})
-                  </span>
-                  <span className="flex items-center gap-1 text-teal-600 dark:text-teal-400 font-semibold">
-                    <Lock className="w-3 h-3" /> Local only
-                  </span>
-                </div>
+                <button
+                  type="submit"
+                  disabled={sending || totalPendingRecipients === 0 || !composeBody.trim()}
+                  aria-label="Send SMS"
+                  className="relative w-11 h-11 rounded-full bg-teal-600 hover:bg-teal-700 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-md shadow-teal-600/20 cursor-pointer"
+                >
+                  {sending ? (
+                    <Loader2 className="w-4.5 h-4.5 animate-spin" />
+                  ) : (
+                    <Send className="w-4.5 h-4.5" />
+                  )}
+                  {!sending && totalPendingRecipients > 1 && (
+                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[10px] font-extrabold flex items-center justify-center shadow-xs">
+                      {totalPendingRecipients}
+                    </span>
+                  )}
+                </button>
               </div>
 
-              <button
-                type="submit"
-                disabled={sending || !composeTo.trim() || !composeBody.trim()}
-                className="w-full py-3 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-md shadow-teal-600/20 cursor-pointer"
-              >
-                {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                <span>{sending ? 'Sending...' : 'Send SMS'}</span>
-              </button>
-            </div>
-
-            {showContactPicker && (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold">
-                    {SmsService.isNativeAndroid() ? 'Select Local Contact' : 'Select Briivu / Saved Contact'}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {!SmsService.isNativeAndroid() && status?.webContactPickerSupported && (
-                      <button
-                        type="button"
-                        onClick={() => void handlePickWebContact()}
-                        className="text-[11px] font-bold text-teal-600 hover:underline cursor-pointer"
-                      >
-                        Device Picker
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowContactPicker(false)}
-                      className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-                <input
-                  type="text"
-                  value={contactSearch}
-                  onChange={(e) => setContactSearch(e.target.value)}
-                  placeholder="Search contacts..."
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
-                />
-                {loadingContacts ? (
-                  <div className="py-6 flex justify-center">
-                    <Loader2 className="w-5 h-5 animate-spin text-teal-600" />
-                  </div>
-                ) : filteredContacts.length === 0 ? (
-                  <p className="text-xs text-slate-400 text-center py-4">
-                    {SmsService.isNativeAndroid()
-                      ? 'No contacts found. Ensure Contacts permission is granted.'
-                      : 'No local Briivu customers or saved SMS group contacts found yet.'}
-                  </p>
-                ) : (
-                  <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                    {filteredContacts.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          setComposeTo(c.phone);
-                          setShowContactPicker(false);
-                        }}
-                        className="w-full py-2 px-1 text-left flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
-                      >
-                        <span className="text-xs font-bold truncate">{c.name}</span>
-                        <span className="text-[11px] text-slate-500 shrink-0">{c.phone}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
+              <div className="flex items-center justify-between text-[10.5px] text-slate-400 px-1">
+                <span>
+                  {sendProgress
+                    ? `Sending ${sendProgress.done} / ${sendProgress.total}...`
+                    : composeBody.length > 0
+                    ? `${composeStats.chars} chars · ${composeStats.segments} SMS part(s) (${composeStats.encoding})`
+                    : totalPendingRecipients > 0
+                    ? `Ready to send to ${totalPendingRecipients} recipient${totalPendingRecipients === 1 ? '' : 's'}`
+                    : 'Tap contacts or type numbers above'}
+                </span>
+                <span className="flex items-center gap-1 text-teal-600 dark:text-teal-400 font-semibold">
+                  <Lock className="w-2.5 h-2.5" /> Local only
+                </span>
               </div>
-            )}
-          </form>
+            </form>
+          </div>
         )}
       </main>
 
@@ -1084,7 +1589,8 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
         <button
           type="button"
           onClick={() => {
-            setComposeTo('');
+            setComposeRecipients([]);
+            setComposeToInput('');
             setComposeBody('');
             setView('compose');
           }}

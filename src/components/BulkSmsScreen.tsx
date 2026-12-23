@@ -34,6 +34,7 @@ import {
   SkipForward,
   UserPlus,
   Globe,
+  ChevronRight,
 } from 'lucide-react';
 import { BusinessProfile } from '../types';
 import { StorageService } from '../services/storage';
@@ -64,6 +65,14 @@ import {
   requestWebNotificationPermission,
   notifyWebScheduledCampaignDue,
 } from '../services/smsService';
+import {
+  DetectedCarrier,
+  detectPhoneCarrier,
+  inferDefaultCountryCode,
+  getCarrierBadgeClasses,
+  getCarrierActiveTabClasses,
+  getCarrierDotClasses,
+} from '../services/carrierLookup';
 import { BriivuSmsInboxScreen } from './BriivuSmsInboxScreen';
 
 interface BulkSmsScreenProps {
@@ -104,6 +113,7 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
   const pausedRunRef = useRef<boolean>(false);
   const cancelledRunRef = useRef<boolean>(false);
   const storeRef = useRef<BriivuSmsLocalStore>(store);
+  const saveQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
   storeRef.current = store;
 
   // Campaign composer state
@@ -126,6 +136,9 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupDesc, setNewGroupDesc] = useState('');
   const [showNewGroupForm, setShowNewGroupForm] = useState(false);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [editGroupName, setEditGroupName] = useState('');
+  const [editGroupDesc, setEditGroupDesc] = useState('');
   const [manualName, setManualName] = useState('');
   const [manualPhone, setManualPhone] = useState('');
   const [pasteInput, setPasteInput] = useState('');
@@ -136,6 +149,8 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
   const [deviceContacts, setDeviceContacts] = useState<SmsDeviceContact[]>([]);
   const [loadingContacts, setLoadingContacts] = useState(false);
   const [contactSearch, setContactSearch] = useState('');
+  const [contactCarrierFilter, setContactCarrierFilter] = useState<string>('all');
+  const [visibleContactsLimit, setVisibleContactsLimit] = useState(200);
   const [selectedContactIds, setSelectedContactIds] = useState<Set<string>>(new Set());
 
   // Templates state
@@ -164,11 +179,33 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
 
   const isAndroidNative = SmsService.isNativeAndroid();
 
-  const persistStore = useCallback(async (next: BriivuSmsLocalStore) => {
-    storeRef.current = next;
-    setStore(next);
-    await SmsService.saveStore(next);
+  const selectGroup = useCallback((groupId: string | null) => {
+    setSelectedGroupId(groupId);
+    SmsService.setLastSelectedGroupId(groupId);
   }, []);
+
+  const persistStore = useCallback(
+    async (next: BriivuSmsLocalStore): Promise<boolean> => {
+      storeRef.current = next;
+      setStore(next);
+      const pending = saveQueueRef.current
+        .catch(() => true)
+        .then(() => SmsService.saveStore(next));
+      saveQueueRef.current = pending;
+      const ok = await pending;
+      if (!ok) {
+        const reason = SmsService.getLastSaveError();
+        showBanner(
+          'error',
+          reason
+            ? `Could not save locally on this device: ${reason}`
+            : 'Could not save locally on this device. Free up storage space and try again.'
+        );
+      }
+      return ok;
+    },
+    [showBanner]
+  );
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
@@ -185,7 +222,14 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
       setCampDelaySec(loaded.settings.defaultDelaySeconds || 2);
       setCampSubId(loaded.settings.preferredSubscriptionId ?? -1);
       if (loaded.groups.length > 0) {
-        setSelectedGroupId((prev) => prev || loaded.groups[0].id);
+        const savedGroupId = SmsService.getLastSelectedGroupId();
+        setSelectedGroupId((prev) => {
+          if (prev && loaded.groups.some((g) => g.id === prev)) return prev;
+          if (savedGroupId && loaded.groups.some((g) => g.id === savedGroupId)) return savedGroupId;
+          return null;
+        });
+      } else {
+        setSelectedGroupId(null);
       }
       setActiveTab((curr) => {
         if (!loaded.settings.enabled) return 'setup';
@@ -632,15 +676,20 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
       source: 'contacts',
       addedAt: nowIso,
     }));
-    const merged = deduplicateRecipients([...activeGroup.recipients, ...chosen]);
-    const added = merged.length - activeGroup.recipients.length;
-    await persistStore({
-      ...store,
-      groups: store.groups.map((g) =>
-        g.id === activeGroup.id ? { ...g, recipients: merged, updatedAt: nowIso } : g
+    const latest = storeRef.current;
+    const latestGroup = latest.groups.find((g) => g.id === activeGroup.id);
+    if (!latestGroup) return;
+    const merged = deduplicateRecipients([...latestGroup.recipients, ...chosen]);
+    const added = merged.length - latestGroup.recipients.length;
+    const saved = await persistStore({
+      ...latest,
+      groups: latest.groups.map((g) =>
+        g.id === latestGroup.id ? { ...g, recipients: merged, updatedAt: nowIso } : g
       ),
     });
-    showBanner('success', `Imported ${added} contact(s) locally into "${activeGroup.name}".`);
+    if (saved) {
+      showBanner('success', `Imported ${added} contact(s) locally into "${latestGroup.name}".`);
+    }
   };
 
   const handleOpenBriivuCustomersModal = () => {
@@ -676,16 +725,24 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
         source: 'contacts',
         addedAt: nowIso,
       }));
-    const merged = deduplicateRecipients([...activeGroup.recipients, ...chosen]);
-    const added = merged.length - activeGroup.recipients.length;
-    await persistStore({
-      ...store,
-      groups: store.groups.map((g) =>
-        g.id === activeGroup.id ? { ...g, recipients: merged, updatedAt: nowIso } : g
+    const latest = storeRef.current;
+    const latestGroup = latest.groups.find((g) => g.id === activeGroup.id);
+    if (!latestGroup) {
+      setShowCustomersModal(false);
+      return;
+    }
+    const merged = deduplicateRecipients([...latestGroup.recipients, ...chosen]);
+    const added = merged.length - latestGroup.recipients.length;
+    const saved = await persistStore({
+      ...latest,
+      groups: latest.groups.map((g) =>
+        g.id === latestGroup.id ? { ...g, recipients: merged, updatedAt: nowIso } : g
       ),
     });
     setShowCustomersModal(false);
-    showBanner('success', `Added ${added} Briivu customer(s) locally into "${activeGroup.name}".`);
+    if (saved) {
+      showBanner('success', `Added ${added} Briivu customer(s) locally into "${latestGroup.name}".`);
+    }
   };
 
   const handleExportLocalBackup = () => {
@@ -733,19 +790,61 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
       createdAt: nowIso,
       updatedAt: nowIso,
     };
-    await persistStore({ ...store, groups: [g, ...store.groups] });
-    setSelectedGroupId(g.id);
+    const latest = storeRef.current;
+    const saved = await persistStore({ ...latest, groups: [g, ...latest.groups] });
     setNewGroupName('');
     setNewGroupDesc('');
     setShowNewGroupForm(false);
-    showBanner('success', `Group "${g.name}" created locally.`);
+    if (saved) {
+      showBanner('success', `Group "${g.name}" created locally.`);
+    }
+  };
+
+  const handleStartEditGroup = (group: SmsRecipientGroup) => {
+    setEditingGroupId(group.id);
+    setEditGroupName(group.name);
+    setEditGroupDesc(group.description || '');
+  };
+
+  const handleSaveEditGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingGroupId) return;
+    const cleanName = editGroupName.trim();
+    if (!cleanName) return;
+    const latest = storeRef.current;
+    const nowIso = new Date().toISOString();
+    const saved = await persistStore({
+      ...latest,
+      groups: latest.groups.map((g) =>
+        g.id === editingGroupId
+          ? {
+              ...g,
+              name: cleanName,
+              description: editGroupDesc.trim() || undefined,
+              updatedAt: nowIso,
+            }
+          : g
+      ),
+    });
+    setEditingGroupId(null);
+    setEditGroupName('');
+    setEditGroupDesc('');
+    if (saved) {
+      showBanner('success', `Group updated to "${cleanName}".`);
+    }
   };
 
   const handleDeleteGroup = async (groupId: string) => {
-    const remaining = store.groups.filter((g) => g.id !== groupId);
-    await persistStore({ ...store, groups: remaining });
+    const latest = storeRef.current;
+    const remaining = latest.groups.filter((g) => g.id !== groupId);
+    await persistStore({ ...latest, groups: remaining });
+    if (editingGroupId === groupId) {
+      setEditingGroupId(null);
+      setEditGroupName('');
+      setEditGroupDesc('');
+    }
     if (selectedGroupId === groupId) {
-      setSelectedGroupId(remaining[0]?.id || null);
+      selectGroup(null);
     }
     showBanner('info', 'Recipient group removed.');
   };
@@ -765,14 +864,19 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
       source: 'manual',
       addedAt: new Date().toISOString(),
     };
-    const merged = deduplicateRecipients([...activeGroup.recipients, nextRec]);
-    const nextGroups = store.groups.map((g) =>
-      g.id === activeGroup.id ? { ...g, recipients: merged, updatedAt: new Date().toISOString() } : g
+    const latest = storeRef.current;
+    const latestGroup = latest.groups.find((g) => g.id === activeGroup.id);
+    if (!latestGroup) return;
+    const merged = deduplicateRecipients([...latestGroup.recipients, nextRec]);
+    const nextGroups = latest.groups.map((g) =>
+      g.id === latestGroup.id ? { ...g, recipients: merged, updatedAt: new Date().toISOString() } : g
     );
-    await persistStore({ ...store, groups: nextGroups });
+    const saved = await persistStore({ ...latest, groups: nextGroups });
     setManualName('');
     setManualPhone('');
-    showBanner('success', 'Recipient saved locally.');
+    if (saved) {
+      showBanner('success', 'Recipient saved locally.');
+    }
   };
 
   const handleImportPasted = async () => {
@@ -782,15 +886,20 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
       showBanner('error', 'No valid phone numbers found. Use one per line (or Name, Phone).');
       return;
     }
-    const merged = deduplicateRecipients([...activeGroup.recipients, ...parsed]);
-    const added = merged.length - activeGroup.recipients.length;
-    const nextGroups = store.groups.map((g) =>
-      g.id === activeGroup.id ? { ...g, recipients: merged, updatedAt: new Date().toISOString() } : g
+    const latest = storeRef.current;
+    const latestGroup = latest.groups.find((g) => g.id === activeGroup.id);
+    if (!latestGroup) return;
+    const merged = deduplicateRecipients([...latestGroup.recipients, ...parsed]);
+    const added = merged.length - latestGroup.recipients.length;
+    const nextGroups = latest.groups.map((g) =>
+      g.id === latestGroup.id ? { ...g, recipients: merged, updatedAt: new Date().toISOString() } : g
     );
-    await persistStore({ ...store, groups: nextGroups });
+    const saved = await persistStore({ ...latest, groups: nextGroups });
     setPasteInput('');
     setShowPasteBox(false);
-    showBanner('success', `Added ${added} new recipient(s) (${parsed.length - added} duplicates skipped).`);
+    if (saved) {
+      showBanner('success', `Added ${added} new recipient(s) (${parsed.length - added} duplicates skipped).`);
+    }
   };
 
   const handleOpenContactsPicker = async () => {
@@ -801,6 +910,8 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
     setShowContactsModal(true);
     setSelectedContactIds(new Set());
     setContactSearch('');
+    setContactCarrierFilter('all');
+    setVisibleContactsLimit(200);
     setLoadingContacts(true);
     try {
       const list = await SmsService.getDeviceContacts('');
@@ -825,14 +936,22 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
         source: 'contacts',
         addedAt: nowIso,
       }));
-    const merged = deduplicateRecipients([...activeGroup.recipients, ...chosen]);
-    const added = merged.length - activeGroup.recipients.length;
-    const nextGroups = store.groups.map((g) =>
-      g.id === activeGroup.id ? { ...g, recipients: merged, updatedAt: new Date().toISOString() } : g
+    const latest = storeRef.current;
+    const latestGroup = latest.groups.find((g) => g.id === activeGroup.id);
+    if (!latestGroup) {
+      setShowContactsModal(false);
+      return;
+    }
+    const merged = deduplicateRecipients([...latestGroup.recipients, ...chosen]);
+    const added = merged.length - latestGroup.recipients.length;
+    const nextGroups = latest.groups.map((g) =>
+      g.id === latestGroup.id ? { ...g, recipients: merged, updatedAt: new Date().toISOString() } : g
     );
-    await persistStore({ ...store, groups: nextGroups });
+    const saved = await persistStore({ ...latest, groups: nextGroups });
     setShowContactsModal(false);
-    showBanner('success', `Imported ${added} contact(s) locally into "${activeGroup.name}".`);
+    if (saved) {
+      showBanner('success', `Imported ${added} contact(s) locally into "${latestGroup.name}".`);
+    }
   };
 
   const handleRemoveRecipient = async (groupId: string, recId: string) => {
@@ -976,13 +1095,87 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
     showBanner('info', 'All local SMS data cleared from this device.');
   };
 
-  const filteredDeviceContacts = useMemo(() => {
+  const inferredCountryCode = useMemo(
+    () =>
+      inferDefaultCountryCode(
+        deviceContacts.map((c) => c.phone),
+        business?.phone || ''
+      ),
+    [deviceContacts, business?.phone]
+  );
+
+  const enrichedDeviceContacts = useMemo(
+    () =>
+      deviceContacts.map((contact) => ({
+        contact,
+        carrier: detectPhoneCarrier(contact.phone, inferredCountryCode),
+      })),
+    [deviceContacts, inferredCountryCode]
+  );
+
+  const searchedDeviceContacts = useMemo(() => {
     const q = contactSearch.trim().toLowerCase();
-    if (!q) return deviceContacts.slice(0, 150);
-    return deviceContacts
-      .filter((c) => c.name.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q))
-      .slice(0, 150);
-  }, [deviceContacts, contactSearch]);
+    if (!q) return enrichedDeviceContacts;
+    const qDigits = q.replace(/[^\d]/g, '');
+    return enrichedDeviceContacts.filter(({ contact, carrier }) => {
+      if (contact.name.toLowerCase().includes(q) || contact.phone.toLowerCase().includes(q)) return true;
+      if (carrier.label.toLowerCase().includes(q) || carrier.countryName.toLowerCase().includes(q)) return true;
+      if (qDigits.length >= 2 && contact.phone.replace(/[^\d]/g, '').includes(qDigits)) return true;
+      return false;
+    });
+  }, [enrichedDeviceContacts, contactSearch]);
+
+  const carrierFilterTabs = useMemo(() => {
+    const buckets = new Map<string, { carrier: DetectedCarrier; count: number }>();
+    for (const item of searchedDeviceContacts) {
+      const existing = buckets.get(item.carrier.key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        buckets.set(item.carrier.key, { carrier: item.carrier, count: 1 });
+      }
+    }
+    const sorted = Array.from(buckets.values()).sort((a, b) => {
+      if (a.carrier.key === 'other') return 1;
+      if (b.carrier.key === 'other') return -1;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.carrier.label.localeCompare(b.carrier.label);
+    });
+    return [
+      {
+        key: 'all',
+        label: 'All',
+        count: searchedDeviceContacts.length,
+        style: 'intl' as const,
+      },
+      ...sorted.map((b) => ({
+        key: b.carrier.key,
+        label: b.carrier.label,
+        count: b.count,
+        style: b.carrier.style,
+      })),
+    ];
+  }, [searchedDeviceContacts]);
+
+  const activeCarrierLabel = useMemo(() => {
+    if (contactCarrierFilter === 'all') return '';
+    return carrierFilterTabs.find((t) => t.key === contactCarrierFilter)?.label || '';
+  }, [carrierFilterTabs, contactCarrierFilter]);
+
+  const filteredDeviceContacts = useMemo(() => {
+    if (contactCarrierFilter === 'all') return searchedDeviceContacts;
+    return searchedDeviceContacts.filter(({ carrier }) => carrier.key === contactCarrierFilter);
+  }, [searchedDeviceContacts, contactCarrierFilter]);
+
+  const visibleDeviceContacts = useMemo(
+    () => filteredDeviceContacts.slice(0, visibleContactsLimit),
+    [filteredDeviceContacts, visibleContactsLimit]
+  );
+
+  const allFilteredContactsSelected = useMemo(() => {
+    if (filteredDeviceContacts.length === 0) return false;
+    return filteredDeviceContacts.every(({ contact }) => selectedContactIds.has(contact.id));
+  }, [filteredDeviceContacts, selectedContactIds]);
 
   const scheduledCampaigns = useMemo(
     () => store.campaigns.filter((c) => c.status === 'scheduled'),
@@ -1065,7 +1258,14 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => {
+                    if (tab.id === 'recipients') {
+                      setEditingGroupId(null);
+                      setShowPasteBox(false);
+                      selectGroup(null);
+                    }
+                    setActiveTab(tab.id);
+                  }}
                   className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-all shrink-0 cursor-pointer ${
                     active
                       ? 'bg-teal-600 text-white shadow-sm shadow-teal-600/25'
@@ -1559,57 +1759,24 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                   onSubmit={handleCreateCampaign}
                   className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-800/80 space-y-3.5 shadow-sm"
                 >
-                  <div className="grid sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        Campaign Name
-                      </label>
-                      <input
-                        type="text"
-                        value={campName}
-                        onChange={(e) => setCampName(e.target.value)}
-                        placeholder="e.g. Weekend Discount Offer"
-                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden focus:ring-2 focus:ring-teal-500/40"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        Load Template (optional)
-                      </label>
-                      <select
-                        value={campTemplateId}
-                        onChange={(e) => {
-                          const id = e.target.value;
-                          setCampTemplateId(id);
-                          const tpl = store.templates.find((t) => t.id === id);
-                          if (tpl) setCampBody(tpl.body);
-                        }}
-                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden"
-                      >
-                        <option value="">Write custom message</option>
-                        {store.templates.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                      Campaign Name
+                    </label>
+                    <input
+                      type="text"
+                      value={campName}
+                      onChange={(e) => setCampName(e.target.value)}
+                      placeholder="e.g. Weekend Discount Offer"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden focus:ring-2 focus:ring-teal-500/40"
+                    />
                   </div>
 
                   {/* Recipient Groups */}
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        Recipient Groups
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('recipients')}
-                        className="text-[11px] font-bold text-teal-600 hover:underline cursor-pointer"
-                      >
-                        + Manage Groups
-                      </button>
-                    </div>
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                      Recipient Groups
+                    </label>
                     {store.groups.length === 0 ? (
                       <p className="text-[11px] text-slate-400">
                         No groups yet. Paste numbers below or create a group in the Recipients tab.
@@ -1657,8 +1824,8 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                     </p>
                   </div>
 
-                  {/* Message Body + Merge Tags */}
-                  <div className="space-y-1.5">
+                  {/* Message Body + Template + Merge Tags */}
+                  <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
                         Message
@@ -1676,11 +1843,32 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                         ))}
                       </div>
                     </div>
+                    <select
+                      value={campTemplateId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        setCampTemplateId(id);
+                        if (!id) {
+                          setCampBody('');
+                          return;
+                        }
+                        const tpl = store.templates.find((t) => t.id === id);
+                        if (tpl) setCampBody(tpl.body);
+                      }}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500/40"
+                    >
+                      <option value="">Choose a template (optional)...</option>
+                      {store.templates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
                     <textarea
                       rows={4}
                       value={campBody}
                       onChange={(e) => setCampBody(e.target.value)}
-                      placeholder="Hi {name}, enjoy 15% off today at {business}!"
+                      placeholder="Write a message (e.g. Hi {name}, enjoy 15% off today at {business}!) or pick a template above"
                       className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden focus:ring-2 focus:ring-teal-500/40 resize-none"
                     />
                     <div className="flex items-center justify-between text-[11px] text-slate-400">
@@ -1711,25 +1899,25 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                       <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
                         Delivery Timing
                       </label>
-                      <div className="flex gap-2">
+                      <div className="flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 gap-1">
                         <button
                           type="button"
                           onClick={() => setCampScheduleMode('now')}
-                          className={`flex-1 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                          className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                             campScheduleMode === 'now'
-                              ? 'bg-teal-600 border-teal-600 text-white'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                              ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-xs ring-1 ring-teal-500/25'
+                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
                           }`}
                         >
-                          Send Now
+                          Now
                         </button>
                         <button
                           type="button"
                           onClick={() => setCampScheduleMode('later')}
-                          className={`flex-1 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                          className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                             campScheduleMode === 'later'
-                              ? 'bg-teal-600 border-teal-600 text-white'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                              ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-xs ring-1 ring-teal-500/25'
+                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
                           }`}
                         >
                           Schedule
@@ -1984,106 +2172,250 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
           {/* ================================================================= */}
           {store.settings.enabled && activeTab === 'recipients' && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-extrabold">Recipient Lists</h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {totalRecipientsCount} unique contact(s) stored strictly on this phone
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowNewGroupForm((v) => !v)}
-                  className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>New Group</span>
-                </button>
-              </div>
-
-              {showNewGroupForm && (
-                <form
-                  onSubmit={handleCreateGroup}
-                  className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-800 space-y-2.5"
-                >
-                  <input
-                    type="text"
-                    required
-                    value={newGroupName}
-                    onChange={(e) => setNewGroupName(e.target.value)}
-                    placeholder="Group name (e.g. VIP Customers)"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden"
-                  />
-                  <input
-                    type="text"
-                    value={newGroupDesc}
-                    onChange={(e) => setNewGroupDesc(e.target.value)}
-                    placeholder="Short note (optional)"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
-                  />
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowNewGroupForm(false)}
-                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="flex-1 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold cursor-pointer"
-                    >
-                      Create Group
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {store.groups.length > 0 && (
-                <div className="flex gap-2 overflow-x-auto pb-1">
-                  {store.groups.map((g) => (
-                    <button
-                      key={g.id}
-                      type="button"
-                      onClick={() => setSelectedGroupId(g.id)}
-                      className={`px-3.5 py-2 rounded-xl border text-xs font-bold whitespace-nowrap cursor-pointer ${
-                        selectedGroupId === g.id
-                          ? 'bg-teal-600 border-teal-600 text-white'
-                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      {g.name} ({g.recipients.length})
-                    </button>
-                  ))}
-                </div>
-              )}
-
               {!activeGroup ? (
-                <div className="p-10 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
-                  <Users className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
-                  <p className="text-sm font-bold">Create your first recipient group</p>
-                  <p className="text-xs text-slate-500">
-                    Organize customers into local lists to reuse across bulk SMS campaigns.
-                  </p>
-                </div>
-              ) : (
-                <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3.5">
-                  <div className="flex items-start justify-between gap-2">
+                <>
+                  {/* Groups List View — only group names, Edit, and Delete */}
+                  <div className="flex items-center justify-between gap-2">
                     <div>
-                      <h3 className="text-sm font-extrabold">{activeGroup.name}</h3>
-                      {activeGroup.description && (
-                        <p className="text-xs text-slate-500">{activeGroup.description}</p>
-                      )}
+                      <h2 className="text-sm font-extrabold">Recipient Lists</h2>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {totalRecipientsCount} unique contact(s) stored strictly on this {isAndroidNative ? 'phone' : 'device'}
+                      </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => void handleDeleteGroup(activeGroup.id)}
-                      className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                      title="Delete group"
+                      onClick={() => setShowNewGroupForm((v) => !v)}
+                      className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>New Group</span>
                     </button>
                   </div>
+
+                  {showNewGroupForm && (
+                    <form
+                      onSubmit={handleCreateGroup}
+                      className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-800 space-y-2.5"
+                    >
+                      <input
+                        type="text"
+                        required
+                        value={newGroupName}
+                        onChange={(e) => setNewGroupName(e.target.value)}
+                        placeholder="Group name (e.g. VIP Customers)"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden"
+                      />
+                      <input
+                        type="text"
+                        value={newGroupDesc}
+                        onChange={(e) => setNewGroupDesc(e.target.value)}
+                        placeholder="Short note (optional)"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowNewGroupForm(false)}
+                          className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="flex-1 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Create Group
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {store.groups.length === 0 ? (
+                    <div className="p-10 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
+                      <Users className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                      <p className="text-sm font-bold">Create your first recipient group</p>
+                      <p className="text-xs text-slate-500">
+                        Organize customers into local lists to reuse across bulk SMS campaigns.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden shadow-xs">
+                      {store.groups.map((g) =>
+                        editingGroupId === g.id ? (
+                          <form
+                            key={g.id}
+                            onSubmit={handleSaveEditGroup}
+                            className="p-3.5 space-y-2.5 bg-teal-50/40 dark:bg-teal-950/20"
+                          >
+                            <input
+                              type="text"
+                              required
+                              autoFocus
+                              value={editGroupName}
+                              onChange={(e) => setEditGroupName(e.target.value)}
+                              placeholder="Group name"
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden"
+                            />
+                            <input
+                              type="text"
+                              value={editGroupDesc}
+                              onChange={(e) => setEditGroupDesc(e.target.value)}
+                              placeholder="Short note (optional)"
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
+                            />
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingGroupId(null)}
+                                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="submit"
+                                className="flex-1 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold cursor-pointer"
+                              >
+                                Save Changes
+                              </button>
+                            </div>
+                          </form>
+                        ) : (
+                          <div
+                            key={g.id}
+                            className="flex items-center gap-2 px-3.5 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => selectGroup(g.id)}
+                              className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
+                            >
+                              <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-300 flex items-center justify-center shrink-0">
+                                <Users className="w-5 h-5" />
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
+                                  {g.name}
+                                </p>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  {g.recipients.length} contact{g.recipients.length === 1 ? '' : 's'}
+                                  {g.description ? ` · ${g.description}` : ''}
+                                </p>
+                              </div>
+                            </button>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditGroup(g)}
+                                title="Edit group"
+                                aria-label={`Edit ${g.name}`}
+                                className="p-2 rounded-lg text-slate-500 hover:text-teal-600 hover:bg-teal-50 dark:hover:bg-teal-950/40 cursor-pointer"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteGroup(g.id)}
+                                title="Delete group"
+                                aria-label={`Delete ${g.name}`}
+                                className="p-2 rounded-lg text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => selectGroup(g.id)}
+                                aria-label={`Open ${g.name}`}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                              >
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3.5">
+                  {editingGroupId === activeGroup.id ? (
+                    <form onSubmit={handleSaveEditGroup} className="space-y-2.5">
+                      <input
+                        type="text"
+                        required
+                        autoFocus
+                        value={editGroupName}
+                        onChange={(e) => setEditGroupName(e.target.value)}
+                        placeholder="Group name"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-hidden"
+                      />
+                      <input
+                        type="text"
+                        value={editGroupDesc}
+                        onChange={(e) => setEditGroupDesc(e.target.value)}
+                        placeholder="Short note (optional)"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-hidden"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingGroupId(null)}
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="flex-1 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Save Changes
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingGroupId(null);
+                            setShowPasteBox(false);
+                            selectGroup(null);
+                          }}
+                          title="Back to groups"
+                          aria-label="Back to groups"
+                          className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+                        >
+                          <ArrowLeft className="w-4 h-4" />
+                        </button>
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-extrabold truncate">{activeGroup.name}</h3>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {activeGroup.recipients.length} contact{activeGroup.recipients.length === 1 ? '' : 's'}
+                            {activeGroup.description ? ` · ${activeGroup.description}` : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditGroup(activeGroup)}
+                          className="p-2 rounded-lg text-slate-500 hover:text-teal-600 hover:bg-teal-50 dark:hover:bg-teal-950/40 cursor-pointer"
+                          title="Edit group"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteGroup(activeGroup.id)}
+                          className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                          title="Delete group"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Quick Add Manual Form */}
                   <form onSubmit={handleAddManualRecipient} className="grid sm:grid-cols-3 gap-2">
@@ -2451,9 +2783,9 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
 
       {/* Device Contacts Multi-Select Modal */}
       {showContactsModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full max-h-[85vh] flex flex-col overflow-hidden shadow-xl">
-            <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full max-h-[90vh] flex flex-col overflow-hidden shadow-xl">
+            <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-extrabold">Import Phone Contacts</h3>
                 <p className="text-[10.5px] text-slate-500">Read locally · Never uploaded</p>
@@ -2466,60 +2798,204 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2">
-                <Search className="w-4 h-4 text-slate-400 shrink-0" />
-                <input
-                  type="text"
-                  value={contactSearch}
-                  onChange={(e) => setContactSearch(e.target.value)}
-                  placeholder="Search contacts..."
-                  className="flex-1 bg-transparent text-xs focus:outline-hidden"
-                />
+
+            {/* Dynamic Worldwide Network/Country Filter + Search + Select All */}
+            <div className="p-3 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                {carrierFilterTabs.map((tab) => {
+                  const isActive = contactCarrierFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => {
+                        setContactCarrierFilter(tab.key);
+                        setVisibleContactsLimit(200);
+                      }}
+                      className={`shrink-0 py-1.5 px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        isActive
+                          ? tab.key === 'all'
+                            ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
+                            : getCarrierActiveTabClasses(tab.style)
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/70'
+                      }`}
+                    >
+                      {!isActive && (
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            tab.key === 'all' ? 'bg-teal-500' : getCarrierDotClasses(tab.style)
+                          }`}
+                        />
+                      )}
+                      <span>{tab.label}</span>
+                      <span
+                        className={`text-[10.5px] font-bold ${
+                          isActive ? 'opacity-90' : 'text-slate-400'
+                        }`}
+                      >
+                        ({tab.count})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="flex-1 flex items-center gap-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2">
+                  <Search className="w-4 h-4 text-slate-400 shrink-0" />
+                  <input
+                    type="text"
+                    value={contactSearch}
+                    onChange={(e) => {
+                      setContactSearch(e.target.value);
+                      setVisibleContactsLimit(200);
+                    }}
+                    placeholder="Search name, number, or carrier..."
+                    className="flex-1 min-w-0 bg-transparent text-xs focus:outline-hidden"
+                  />
+                  {contactSearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContactSearch('');
+                        setVisibleContactsLimit(200);
+                      }}
+                      className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={filteredDeviceContacts.length === 0 || loadingContacts}
+                  onClick={() => {
+                    setSelectedContactIds((prev) => {
+                      const next = new Set(prev);
+                      if (allFilteredContactsSelected) {
+                        for (const { contact } of filteredDeviceContacts) next.delete(contact.id);
+                      } else {
+                        for (const { contact } of filteredDeviceContacts) next.add(contact.id);
+                      }
+                      return next;
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 text-xs font-bold disabled:opacity-40 cursor-pointer"
+                >
+                  <div
+                    className={`w-4 h-4 rounded-sm border flex items-center justify-center shrink-0 ${
+                      allFilteredContactsSelected && filteredDeviceContacts.length > 0
+                        ? 'bg-teal-600 border-teal-600 text-white'
+                        : 'border-teal-400 dark:border-teal-600 bg-white dark:bg-slate-900'
+                    }`}
+                  >
+                    {allFilteredContactsSelected && filteredDeviceContacts.length > 0 && (
+                      <Check className="w-3 h-3" />
+                    )}
+                  </div>
+                  <span>
+                    {allFilteredContactsSelected && filteredDeviceContacts.length > 0
+                      ? `Deselect ${activeCarrierLabel || 'all'}`
+                      : `Select all ${activeCarrierLabel ? `${activeCarrierLabel} ` : ''}(${filteredDeviceContacts.length})`}
+                  </span>
+                </button>
+
+                {selectedContactIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedContactIds(new Set())}
+                    className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                  >
+                    Clear ({selectedContactIds.size})
+                  </button>
+                )}
               </div>
             </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 px-3">
+
+            <div
+              className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 px-3"
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                if (
+                  el.scrollHeight - el.scrollTop - el.clientHeight < 220 &&
+                  visibleContactsLimit < filteredDeviceContacts.length
+                ) {
+                  setVisibleContactsLimit((prev) => Math.min(filteredDeviceContacts.length, prev + 200));
+                }
+              }}
+            >
               {loadingContacts ? (
                 <div className="py-12 flex justify-center">
                   <Loader2 className="w-5 h-5 animate-spin text-teal-600" />
                 </div>
               ) : filteredDeviceContacts.length === 0 ? (
                 <p className="text-xs text-slate-400 text-center py-8">
-                  No contacts found. Check that Contacts permission is granted.
+                  {deviceContacts.length === 0
+                    ? 'No contacts found. Check that Contacts permission is granted.'
+                    : `No ${activeCarrierLabel || 'matching'} contacts found.`}
                 </p>
               ) : (
-                filteredDeviceContacts.map((c) => {
-                  const checked = selectedContactIds.has(c.id);
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedContactIds((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(c.id)) next.delete(c.id);
-                          else next.add(c.id);
-                          return next;
-                        });
-                      }}
-                      className="w-full py-2.5 flex items-center gap-3 text-left cursor-pointer"
-                    >
-                      <div
-                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
-                          checked
-                            ? 'bg-teal-600 border-teal-600 text-white'
-                            : 'border-slate-300 dark:border-slate-600'
-                        }`}
+                <>
+                  {visibleDeviceContacts.map(({ contact: c, carrier }) => {
+                    const checked = selectedContactIds.has(c.id);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedContactIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(c.id)) next.delete(c.id);
+                            else next.add(c.id);
+                            return next;
+                          });
+                        }}
+                        className="w-full py-2.5 flex items-center gap-3 text-left cursor-pointer"
                       >
-                        {checked && <Check className="w-3.5 h-3.5" />}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold truncate">{c.name}</p>
-                        <p className="text-[11px] text-slate-500">{c.phone}</p>
-                      </div>
-                    </button>
-                  );
-                })
+                        <div
+                          className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                            checked
+                              ? 'bg-teal-600 border-teal-600 text-white'
+                              : 'border-slate-300 dark:border-slate-600'
+                          }`}
+                        >
+                          {checked && <Check className="w-3.5 h-3.5" />}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs font-bold truncate">{c.name}</p>
+                          <p className="text-[11px] text-slate-500">{c.phone}</p>
+                        </div>
+                        {carrier.label && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-extrabold shrink-0 ${getCarrierBadgeClasses(
+                              carrier.style
+                            )}`}
+                          >
+                            {carrier.label}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {visibleContactsLimit < filteredDeviceContacts.length && (
+                    <div className="py-3 text-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibleContactsLimit((prev) =>
+                            Math.min(filteredDeviceContacts.length, prev + 200)
+                          )
+                        }
+                        className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-teal-700 dark:text-teal-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Show more ({filteredDeviceContacts.length - visibleContactsLimit} remaining)
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
             <div className="p-3 border-t border-slate-100 dark:border-slate-800 flex gap-2">
