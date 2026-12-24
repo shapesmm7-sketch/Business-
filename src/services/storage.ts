@@ -7360,11 +7360,22 @@ export const StorageService = {
 
   // --- SCHOOL TERMS CONFIGURATION, ARCHIVES & ACTIVE FILTER ---
   getSchoolTerms(): SchoolTermConfig[] {
+    const currentYear = String(new Date().getFullYear());
     const defaults: SchoolTermConfig[] = [
-      { id: 'term1', name: 'Term 1', startDate: '', endDate: '', status: 'planned' },
-      { id: 'term2', name: 'Term 2', startDate: '', endDate: '', status: 'planned' },
-      { id: 'term3', name: 'Term 3', startDate: '', endDate: '', status: 'planned' },
+      { id: 'term1', name: 'Term 1', academicYear: currentYear, startDate: '', endDate: '', status: 'planned' },
+      { id: 'term2', name: 'Term 2', academicYear: currentYear, startDate: '', endDate: '', status: 'planned' },
+      { id: 'term3', name: 'Term 3', academicYear: currentYear, startDate: '', endDate: '', status: 'planned' },
     ];
+    const normalizeYear = (yr?: string, start?: string, end?: string, created?: string): string => {
+      for (const candidate of [yr, start, end, created]) {
+        const match = candidate ? String(candidate).match(/\b(19\d{2}|20\d{2}|21\d{2})\b/) : null;
+        if (match) {
+          const n = Number(match[1]);
+          if (n >= 1990 && n <= 2100) return String(n);
+        }
+      }
+      return currentYear;
+    };
     const saved = readFromStorage<SchoolTermConfig[]>(STORAGE_KEYS.SCHOOL_TERMS, []);
     if (!Array.isArray(saved) || saved.length === 0) return defaults;
     const validSaved = saved.filter((s) => s && typeof s.id === 'string' && s.id.trim().length > 0);
@@ -7374,11 +7385,30 @@ export const StorageService = {
       endDate: '',
       status: s.status || 'planned',
       ...s,
+      academicYear: normalizeYear(s.academicYear, s.startDate, s.endDate, s.createdAt),
     }));
   },
 
   saveSchoolTerms(terms: SchoolTermConfig[]): boolean {
-    const ok = writeToStorage(STORAGE_KEYS.SCHOOL_TERMS, terms);
+    const currentYear = String(new Date().getFullYear());
+    const normalized = terms.map((t) => {
+      let canonical = currentYear;
+      for (const candidate of [t.academicYear, t.startDate, t.endDate, t.createdAt]) {
+        const match = candidate ? String(candidate).match(/\b(19\d{2}|20\d{2}|21\d{2})\b/) : null;
+        if (match) {
+          const n = Number(match[1]);
+          if (n >= 1990 && n <= 2100) {
+            canonical = String(n);
+            break;
+          }
+        }
+      }
+      return {
+        ...t,
+        academicYear: canonical,
+      };
+    });
+    const ok = writeToStorage(STORAGE_KEYS.SCHOOL_TERMS, normalized);
     if (ok) {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('brivu_school_terms_changed'));

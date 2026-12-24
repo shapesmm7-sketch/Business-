@@ -42,6 +42,7 @@ import {
   todayIsoDate,
 } from './schoolShared';
 import {
+  CalendarYearPicker,
   SchoolBadge,
   SchoolEmptyState,
   SchoolModal,
@@ -53,6 +54,7 @@ import {
   schoolPrimaryBtnCls,
   schoolSecondaryBtnCls,
 } from './SchoolUi';
+import { normalizeCanonicalYear, resolveTermAcademicYear } from './schoolTermService';
 import {
   BankQuestionRecord,
   DEFAULT_FORMAT_SETTINGS,
@@ -270,12 +272,12 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
     const currentYear = String(new Date().getFullYear());
     set.add(currentYear);
     for (const t of terms) {
-      if (t.academicYear) set.add(t.academicYear);
+      set.add(resolveTermAcademicYear(t));
     }
     for (const p of papers) {
-      if (p.academicYear) set.add(p.academicYear);
+      if (p.academicYear) set.add(normalizeCanonicalYear(p.academicYear));
     }
-    return Array.from(set).sort((a, b) => b.localeCompare(a));
+    return Array.from(set).sort((a, b) => Number(b) - Number(a));
   }, [terms, papers]);
 
   const defaultTerm = useMemo(
@@ -365,7 +367,7 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
       if (filterSubject !== 'all' && p.subject.toLowerCase() !== filterSubject.toLowerCase()) {
         return false;
       }
-      if (filterYear !== 'all' && p.academicYear !== filterYear) return false;
+      if (filterYear !== 'all' && normalizeCanonicalYear(p.academicYear) !== filterYear) return false;
       if (filterStatus !== 'all' && p.status !== filterStatus) return false;
       if (filterTeacherScope === 'mine' && p.authorId && p.authorId !== currentActorId) {
         return false;
@@ -392,8 +394,9 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
   const groupedPapers = useMemo(() => {
     const groups = new Map<string, { label: string; items: ExamPaperData[] }>();
     for (const p of filteredPapers) {
-      const key = `${p.academicYear || 'Year'}::${p.termName || 'General'}`;
-      const label = [p.academicYear, p.termName].filter(Boolean).join(' · ') || 'General Papers';
+      const yr = normalizeCanonicalYear(p.academicYear);
+      const key = `${yr}::${p.termName || 'General'}`;
+      const label = [yr, p.termName].filter(Boolean).join(' · ') || 'General Papers';
       const existing = groups.get(key);
       if (existing) {
         existing.items.push(p);
@@ -1503,15 +1506,13 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <label className={schoolLabelCls}>Academic Year</label>
-                <input
-                  type="text"
-                  value={draftPaper.academicYear}
-                  onChange={(e) =>
-                    setDraftPaper((prev) => ({ ...prev, academicYear: e.target.value }))
+                <label className={schoolLabelCls}>Academic Year (Calendar)</label>
+                <CalendarYearPicker
+                  value={normalizeCanonicalYear(draftPaper.academicYear)}
+                  onChange={(yr) =>
+                    setDraftPaper((prev) => ({ ...prev, academicYear: yr }))
                   }
-                  placeholder="2026"
-                  className={schoolInputCls}
+                  title="Select Exam Academic Year"
                 />
               </div>
               <div>
@@ -1524,14 +1525,14 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
                       ...prev,
                       termId: e.target.value,
                       termName: t?.name || prev.termName,
-                      academicYear: t?.academicYear || prev.academicYear,
+                      academicYear: t ? resolveTermAcademicYear(t) : prev.academicYear,
                     }));
                   }}
                   className={schoolInputCls}
                 >
                   {terms.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.name} ({t.academicYear})
+                      {t.name} ({resolveTermAcademicYear(t)})
                     </option>
                   ))}
                 </select>

@@ -55,13 +55,18 @@ import {
   closeAndArchiveSchoolTerm,
   exportArchivedReportCardPdf,
   exportTermArchivePdf,
+  findDuplicateTerm,
   formatTermDateRange,
   getTermStatus,
+  normalizeCanonicalYear,
   reopenClosedSchoolTerm,
+  resolveTermAcademicYear,
   startNewSchoolTerm,
   suggestNextClassName,
+  suggestNextTermNameForYear,
 } from './schoolTermService';
 import {
+  CalendarYearPicker,
   SchoolBadge,
   SchoolEmptyState,
   SchoolModal,
@@ -73,6 +78,18 @@ import {
   schoolPrimaryBtnCls,
   schoolSecondaryBtnCls,
 } from './SchoolUi';
+
+function shiftIsoDateToYear(dateStr: string, targetYear: string): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  const yr = normalizeCanonicalYear(targetYear);
+  const rest = dateStr.slice(4);
+  if (rest === '-02-29') {
+    const yNum = Number(yr);
+    const isLeap = (yNum % 4 === 0 && yNum % 100 !== 0) || yNum % 400 === 0;
+    return isLeap ? `${yr}-02-29` : `${yr}-02-28`;
+  }
+  return `${yr}${rest}`;
+}
 
 interface SchoolTermManagementPanelProps extends SchoolModuleProps {
   business: BusinessProfile;
@@ -126,6 +143,10 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
     return buildTermArchiveSnapshot(currentActiveTerm);
   }, [currentActiveTerm, tick]);
 
+  // Overview & History Year Filters
+  const [selectedOverviewYear, setSelectedOverviewYear] = useState<string>('all');
+  const [selectedHistoryYear, setSelectedHistoryYear] = useState<string>('all');
+
   // Create / Edit Term Modal
   const [termModalOpen, setTermModalOpen] = useState(false);
   const [editingTerm, setEditingTerm] = useState<SchoolTermConfig | null>(null);
@@ -134,6 +155,7 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
   const [formStartDate, setFormStartDate] = useState('');
   const [formEndDate, setFormEndDate] = useState('');
   const [formTermNotes, setFormTermNotes] = useState('');
+  const [formNameCustom, setFormNameCustom] = useState(false);
 
   // Close & Archive Term Modal
   const [closingTermTarget, setClosingTermTarget] = useState<SchoolTermConfig | null>(null);
@@ -147,6 +169,7 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
   const [wizardMode, setWizardMode] = useState<'create' | 'existing'>('create');
   const [wizardExistingTermId, setWizardExistingTermId] = useState('');
   const [wizardTermName, setWizardTermName] = useState('');
+  const [wizardNameCustom, setWizardNameCustom] = useState(false);
   const [wizardYear, setWizardYear] = useState(() => String(new Date().getFullYear()));
   const [wizardStartDate, setWizardStartDate] = useState(todayIsoDate());
   const [wizardEndDate, setWizardEndDate] = useState('');
@@ -195,6 +218,92 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
   const [profileStatusFilter, setProfileStatusFilter] = useState<'all' | 'Active' | 'Graduated' | 'Inactive'>('all');
   const [inspectingStudent, setInspectingStudent] = useState<SectorRecord | null>(null);
 
+  const termCountsByYear = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const t of terms) {
+      const yr = resolveTermAcademicYear(t);
+      counts[yr] = (counts[yr] || 0) + 1;
+    }
+    return counts;
+  }, [terms]);
+
+  const termsGroupedByYear = useMemo(() => {
+    const map = new Map<string, SchoolTermConfig[]>();
+    for (const t of terms) {
+      const yr = resolveTermAcademicYear(t);
+      const list = map.get(yr) || [];
+      list.push(t);
+      map.set(yr, list);
+    }
+    const years = Array.from(map.keys()).sort((a, b) => Number(b) - Number(a));
+    return years.map((yr) => {
+      const yearTerms = (map.get(yr) || []).slice().sort((a, b) => {
+        if (a.startDate && b.startDate && a.startDate !== b.startDate) {
+          return a.startDate.localeCompare(b.startDate);
+        }
+        return a.name.localeCompare(b.name, undefined, { numeric: true });
+      });
+      const yearArchives = archives.filter((a) => resolveTermAcademicYear(a) === yr);
+      const archiveByTermId = new Map(yearArchives.map((a) => [a.termId, a]));
+
+      let feesCollected = 0;
+      let feesBilled = 0;
+      let examEntries = 0;
+      let expensesAmount = 0;
+
+      for (const term of yearTerms) {
+        const arch = archiveByTermId.get(term.id);
+        if (arch) {
+          feesCollected += arch.summary.totalFeesCollected || 0;
+          feesBilled += arch.summary.totalFeesBilled || 0;
+          examEntries += arch.summary.examEntriesCount || 0;
+          expensesAmount += arch.summary.totalExpensesAmount || 0;
+        } else if (currentActiveTerm && term.id === currentActiveTerm.id && activeLivePreview) {
+          feesCollected += activeLivePreview.summary.totalFeesCollected || 0;
+          feesBilled += activeLivePreview.summary.totalFeesBilled || 0;
+          examEntries += activeLivePreview.summary.examEntriesCount || 0;
+          expensesAmount += activeLivePreview.summary.totalExpensesAmount || 0;
+        }
+      }
+
+      return {
+        year: yr,
+        terms: yearTerms,
+        activeCount: yearTerms.filter((t) => getTermStatus(t) === 'active').length,
+        plannedCount: yearTerms.filter((t) => getTermStatus(t) === 'planned').length,
+        closedCount: yearTerms.filter((t) => getTermStatus(t) === 'closed').length,
+        feesCollected,
+        feesBilled,
+        examEntries,
+        expensesAmount,
+      };
+    });
+  }, [terms, archives, currentActiveTerm, activeLivePreview]);
+
+  const archivesGroupedByYear = useMemo(() => {
+    const map = new Map<string, SchoolTermArchive[]>();
+    for (const arch of archives) {
+      const yr = resolveTermAcademicYear(arch);
+      const list = map.get(yr) || [];
+      list.push(arch);
+      map.set(yr, list);
+    }
+    return Array.from(map.keys())
+      .sort((a, b) => Number(b) - Number(a))
+      .map((yr) => {
+        const list = map.get(yr) || [];
+        return {
+          year: yr,
+          archives: list,
+          feesCollected: list.reduce((s, a) => s + (a.summary.totalFeesCollected || 0), 0),
+          feesBilled: list.reduce((s, a) => s + (a.summary.totalFeesBilled || 0), 0),
+          examEntries: list.reduce((s, a) => s + (a.summary.examEntriesCount || 0), 0),
+          reportCards: list.reduce((s, a) => s + (a.summary.reportCardsCount || 0), 0),
+          expensesAmount: list.reduce((s, a) => s + (a.summary.totalExpensesAmount || 0), 0),
+        };
+      });
+  }, [archives]);
+
   // Helper: initialize Start New Term wizard defaults
   const initWizardDefaults = (preselectPlannedTerm?: SchoolTermConfig) => {
     const classNames = Array.from(
@@ -235,19 +344,22 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
     setCloseActiveFirst(Boolean(currentActiveTerm));
 
     if (preselectPlannedTerm) {
+      const resolvedYr = resolveTermAcademicYear(preselectPlannedTerm);
       setWizardMode('existing');
       setWizardExistingTermId(preselectPlannedTerm.id);
       setWizardTermName(preselectPlannedTerm.name);
-      setWizardYear(preselectPlannedTerm.academicYear || String(new Date().getFullYear()));
+      setWizardNameCustom(true);
+      setWizardYear(resolvedYr);
       setWizardStartDate(preselectPlannedTerm.startDate || todayIsoDate());
       setWizardEndDate(preselectPlannedTerm.endDate || '');
       setWizardNotes(preselectPlannedTerm.notes || '');
     } else {
-      const nextNum = terms.length + 1;
+      const defaultYr = String(new Date().getFullYear());
       setWizardMode('create');
       setWizardExistingTermId('');
-      setWizardTermName(`Term ${nextNum}`);
-      setWizardYear(String(new Date().getFullYear()));
+      setWizardTermName(suggestNextTermNameForYear(terms, defaultYr));
+      setWizardNameCustom(false);
+      setWizardYear(defaultYr);
       setWizardStartDate(todayIsoDate());
       setWizardEndDate('');
       setWizardNotes('');
@@ -255,11 +367,41 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
     setTab('start_term');
   };
 
+  const handleWizardYearPicked = (pickedYear: string) => {
+    const canonical = normalizeCanonicalYear(pickedYear);
+    setWizardYear(canonical);
+    if (wizardMode === 'create') {
+      const shiftedStart = shiftIsoDateToYear(wizardStartDate, canonical);
+      setWizardStartDate(shiftedStart);
+      if (wizardEndDate && shiftedStart && wizardEndDate < shiftedStart) {
+        setWizardEndDate('');
+      }
+      if (!wizardNameCustom || /^term \d+$/i.test(wizardTermName.trim())) {
+        setWizardTermName(suggestNextTermNameForYear(terms, canonical));
+      }
+    }
+  };
+
+  const handleWizardStartDateChange = (nextDate: string) => {
+    setWizardStartDate(nextDate);
+    if (wizardMode === 'create' && /^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+      const dateYear = normalizeCanonicalYear(nextDate.slice(0, 4));
+      if (dateYear !== wizardYear) {
+        setWizardYear(dateYear);
+        if (!wizardNameCustom || /^term \d+$/i.test(wizardTermName.trim())) {
+          setWizardTermName(suggestNextTermNameForYear(terms, dateYear));
+        }
+      }
+    }
+  };
+
   // Term Modal handlers
-  const openCreateTermModal = () => {
+  const openCreateTermModal = (presetYear?: string) => {
+    const yr = normalizeCanonicalYear(presetYear);
     setEditingTerm(null);
-    setFormTermName(`Term ${terms.length + 1}`);
-    setFormAcademicYear(String(new Date().getFullYear()));
+    setFormTermName(suggestNextTermNameForYear(terms, yr));
+    setFormNameCustom(false);
+    setFormAcademicYear(yr);
     setFormStartDate('');
     setFormEndDate('');
     setFormTermNotes('');
@@ -269,19 +411,56 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
   const openEditTermModal = (t: SchoolTermConfig) => {
     setEditingTerm(t);
     setFormTermName(t.name);
-    setFormAcademicYear(t.academicYear || String(new Date().getFullYear()));
+    setFormNameCustom(true);
+    setFormAcademicYear(resolveTermAcademicYear(t));
     setFormStartDate(t.startDate || '');
     setFormEndDate(t.endDate || '');
     setFormTermNotes(t.notes || '');
     setTermModalOpen(true);
   };
 
+  const handleFormYearPicked = (pickedYear: string) => {
+    const canonical = normalizeCanonicalYear(pickedYear);
+    setFormAcademicYear(canonical);
+    if (formStartDate) {
+      const shiftedStart = shiftIsoDateToYear(formStartDate, canonical);
+      setFormStartDate(shiftedStart);
+      if (formEndDate && shiftedStart && formEndDate < shiftedStart) {
+        setFormEndDate('');
+      }
+    }
+    if (!editingTerm && (!formNameCustom || /^term \d+$/i.test(formTermName.trim()))) {
+      setFormTermName(suggestNextTermNameForYear(terms, canonical));
+    }
+  };
+
+  const handleFormStartDateChange = (nextDate: string) => {
+    setFormStartDate(nextDate);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+      const dateYear = normalizeCanonicalYear(nextDate.slice(0, 4));
+      if (dateYear !== formAcademicYear) {
+        setFormAcademicYear(dateYear);
+        if (!editingTerm && (!formNameCustom || /^term \d+$/i.test(formTermName.trim()))) {
+          setFormTermName(suggestNextTermNameForYear(terms, dateYear));
+        }
+      }
+    }
+  };
+
   const handleSaveTermConfig = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formTermName.trim()) {
+    const cleanName = formTermName.trim();
+    if (!cleanName) {
       showToast('Enter a term name.');
       return;
     }
+    const canonicalYear = normalizeCanonicalYear(formAcademicYear, formStartDate);
+    const duplicate = findDuplicateTerm(terms, cleanName, canonicalYear, editingTerm?.id);
+    if (duplicate) {
+      showToast(`"${duplicate.name}" already exists under ${canonicalYear}. Choose a different term name or year.`);
+      return;
+    }
+
     const nowIso = new Date().toISOString();
     let nextTerms: SchoolTermConfig[];
     if (editingTerm) {
@@ -289,8 +468,8 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
         t.id === editingTerm.id
           ? {
               ...t,
-              name: formTermName.trim(),
-              academicYear: formAcademicYear.trim() || undefined,
+              name: cleanName,
+              academicYear: canonicalYear,
               startDate: formStartDate,
               endDate: formEndDate,
               notes: formTermNotes.trim() || undefined,
@@ -300,13 +479,13 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
       StorageService.logActivity({
         module: 'Term Management',
         action: 'edited',
-        summary: `Updated term "${formTermName.trim()}"`,
+        summary: `Updated term "${cleanName}" (${canonicalYear})`,
       });
     } else {
       const created: SchoolTermConfig = {
         id: `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: formTermName.trim(),
-        academicYear: formAcademicYear.trim() || undefined,
+        name: cleanName,
+        academicYear: canonicalYear,
         startDate: formStartDate,
         endDate: formEndDate,
         notes: formTermNotes.trim() || undefined,
@@ -317,12 +496,12 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
       StorageService.logActivity({
         module: 'Term Management',
         action: 'added',
-        summary: `Created term "${created.name}"`,
+        summary: `Created term "${created.name}" (${canonicalYear})`,
       });
     }
     StorageService.saveSchoolTerms(nextTerms);
     setTermModalOpen(false);
-    showToast(editingTerm ? 'Term updated.' : 'Term created.');
+    showToast(editingTerm ? 'Term updated.' : `Term created under ${canonicalYear}.`);
     reload();
   };
 
@@ -470,8 +649,22 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
 
   const handleLaunchNewTerm = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!wizardTermName.trim()) {
+    const cleanName = wizardTermName.trim();
+    if (!cleanName) {
       showToast('Enter a name for the new term.');
+      return;
+    }
+    const canonicalYear = normalizeCanonicalYear(wizardYear, wizardStartDate || todayIsoDate());
+    const duplicate = findDuplicateTerm(
+      terms,
+      cleanName,
+      canonicalYear,
+      wizardMode === 'existing' ? wizardExistingTermId : undefined
+    );
+    if (duplicate) {
+      showToast(
+        `"${duplicate.name}" already exists under ${canonicalYear}. Choose a different name or select it from Start Planned.`
+      );
       return;
     }
     const stdFees: Record<string, number> = {};
@@ -498,8 +691,8 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
     const res = startNewSchoolTerm({
       mode: wizardMode,
       existingTermId: wizardMode === 'existing' ? wizardExistingTermId : undefined,
-      name: wizardTermName.trim(),
-      academicYear: wizardYear.trim(),
+      name: cleanName,
+      academicYear: canonicalYear,
       startDate: wizardStartDate || todayIsoDate(),
       endDate: wizardEndDate,
       notes: wizardNotes.trim(),
@@ -515,7 +708,7 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
     });
 
     showToast(
-      `Started "${res.term.name}" · ${res.promotedCount} promoted, ${res.carriedCount} carried forward, ${res.newStudentsCount} new.`
+      `Started "${res.term.name}" (${canonicalYear}) · ${res.promotedCount} promoted, ${res.carriedCount} carried forward, ${res.newStudentsCount} new.`
     );
     setTab('terms');
     reload();
@@ -663,7 +856,7 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
                 {adminPerms.add && (
                   <button
                     type="button"
-                    onClick={openCreateTermModal}
+                    onClick={() => openCreateTermModal()}
                     className={schoolSecondaryBtnCls}
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -729,164 +922,253 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
             )}
           </div>
 
-          {/* All Academic Terms List */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between px-1">
-              <h3 className="text-xs font-black text-slate-700 dark:text-slate-200">
-                Academic Terms ({terms.length})
-              </h3>
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                Permanent profiles stay intact across all terms
-              </span>
+          {/* Academic Terms Grouped by Canonical Calendar Year */}
+          <div className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
+              <div>
+                <h3 className="text-xs font-black text-slate-700 dark:text-slate-200">
+                  Terms by Academic Year ({terms.length} total across {termsGroupedByYear.length} year{termsGroupedByYear.length === 1 ? '' : 's'})
+                </h3>
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Every term lives under a single calendar year for clean analytics &amp; history
+                </span>
+              </div>
+
+              {termsGroupedByYear.length > 1 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedOverviewYear('all')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap cursor-pointer border ${
+                      selectedOverviewYear === 'all'
+                        ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    All Years
+                  </button>
+                  {termsGroupedByYear.map((yg) => (
+                    <button
+                      key={yg.year}
+                      type="button"
+                      onClick={() => setSelectedOverviewYear(yg.year)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap tabular-nums cursor-pointer border ${
+                        selectedOverviewYear === yg.year
+                          ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      {yg.year} ({yg.terms.length})
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
-            {terms.map((term) => {
-              const status = getTermStatus(term);
-              const linkedArchive = archives.find((a) => a.termId === term.id);
-              const isAppFilter = activeFilterTermId === term.id;
-
-              return (
+            {termsGroupedByYear
+              .filter((yg) => selectedOverviewYear === 'all' || yg.year === selectedOverviewYear)
+              .map((yg) => (
                 <div
-                  key={term.id}
-                  className={`${schoolCardCls} flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                    status === 'active'
-                      ? 'border-emerald-300 dark:border-emerald-800'
-                      : ''
-                  }`}
+                  key={yg.year}
+                  className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3 space-y-2.5"
                 >
-                  <div className="space-y-1 min-w-0">
+                  {/* Year Header + Analytics Strip */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-800">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h4 className="text-sm font-black text-slate-900 dark:text-white truncate">
-                        {term.name}
-                      </h4>
-                      <SchoolBadge
-                        label={
-                          status === 'active'
-                            ? 'Active Term'
-                            : status === 'closed'
-                            ? 'Closed & Archived'
-                            : 'Planned'
-                        }
-                        tone={
-                          status === 'active'
-                            ? 'emerald'
-                            : status === 'closed'
-                            ? 'slate'
-                            : 'blue'
-                        }
-                      />
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#0E6A33] text-white text-xs font-black tabular-nums">
+                        <Calendar className="w-3.5 h-3.5" />
+                        <span>{yg.year}</span>
+                      </span>
+                      <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                        {yg.terms.length} Term{yg.terms.length === 1 ? '' : 's'}
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        {[
+                          yg.activeCount > 0 ? `${yg.activeCount} active` : null,
+                          yg.plannedCount > 0 ? `${yg.plannedCount} planned` : null,
+                          yg.closedCount > 0 ? `${yg.closedCount} archived` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
                     </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                      {[
-                        term.academicYear ? `Year ${term.academicYear}` : null,
-                        formatTermDateRange(term),
-                        linkedArchive
-                          ? `${linkedArchive.summary.totalStudents} students · ${linkedArchive.summary.examEntriesCount} exams · ${formatCurrency(linkedArchive.summary.totalFeesCollected, currency)} fees`
-                          : null,
-                        isAppFilter ? 'Current app view' : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </p>
-                    {term.notes && (
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 italic truncate">
-                        {term.notes}
-                      </p>
-                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(yg.feesCollected > 0 || yg.feesBilled > 0 || yg.examEntries > 0) && (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                          <span className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                            Fees: {formatCurrency(yg.feesCollected, currency)}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                            Marks: {yg.examEntries}
+                          </span>
+                        </div>
+                      )}
+                      {adminPerms.add && (
+                        <button
+                          type="button"
+                          onClick={() => openCreateTermModal(yg.year)}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Add Term to {yg.year}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {status === 'planned' && adminPerms.edit && (
-                      <button
-                        type="button"
-                        onClick={() => initWizardDefaults(term)}
-                        className={schoolPrimaryBtnCls}
-                      >
-                        <Play className="w-3.5 h-3.5" />
-                        <span>Start Term</span>
-                      </button>
-                    )}
+                  {/* Terms inside this Calendar Year */}
+                  <div className="space-y-2">
+                    {yg.terms.map((term) => {
+                      const status = getTermStatus(term);
+                      const linkedArchive = archives.find((a) => a.termId === term.id);
+                      const isAppFilter = activeFilterTermId === term.id;
 
-                    {status === 'active' && adminPerms.edit && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCloseNotes('');
-                          setClosingTermTarget(term);
-                        }}
-                        className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Archive className="w-3.5 h-3.5" />
-                        <span>Close & Archive</span>
-                      </button>
-                    )}
+                      return (
+                        <div
+                          key={term.id}
+                          className={`${schoolCardCls} flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                            status === 'active'
+                              ? 'border-emerald-300 dark:border-emerald-800'
+                              : ''
+                          }`}
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className="text-sm font-black text-slate-900 dark:text-white truncate">
+                                {term.name}
+                              </h4>
+                              <SchoolBadge
+                                label={
+                                  status === 'active'
+                                    ? 'Active Term'
+                                    : status === 'closed'
+                                    ? 'Closed & Archived'
+                                    : 'Planned'
+                                }
+                                tone={
+                                  status === 'active'
+                                    ? 'emerald'
+                                    : status === 'closed'
+                                    ? 'slate'
+                                    : 'blue'
+                                }
+                              />
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {[
+                                `Year ${yg.year}`,
+                                formatTermDateRange(term),
+                                linkedArchive
+                                  ? `${linkedArchive.summary.totalStudents} students · ${linkedArchive.summary.examEntriesCount} exams · ${formatCurrency(linkedArchive.summary.totalFeesCollected, currency)} fees`
+                                  : null,
+                                isAppFilter ? 'Current app view' : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                            {term.notes && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 italic truncate">
+                                {term.notes}
+                              </p>
+                            )}
+                          </div>
 
-                    {status === 'closed' && linkedArchive && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedArchiveId(linkedArchive.id);
-                          setTab('history');
-                        }}
-                        className={schoolPrimaryBtnCls}
-                      >
-                        <History className="w-3.5 h-3.5" />
-                        <span>View Archive</span>
-                      </button>
-                    )}
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {status === 'planned' && adminPerms.edit && (
+                              <button
+                                type="button"
+                                onClick={() => initWizardDefaults(term)}
+                                className={schoolPrimaryBtnCls}
+                              >
+                                <Play className="w-3.5 h-3.5" />
+                                <span>Start Term</span>
+                              </button>
+                            )}
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        StorageService.setActiveSchoolTerm(isAppFilter ? 'all' : term.id);
-                        showToast(
-                          isAppFilter
-                            ? 'Showing all terms across school pages.'
-                            : `School pages filtered to "${term.name}".`
-                        );
-                        reload();
-                      }}
-                      className={schoolSecondaryBtnCls}
-                    >
-                      <span>{isAppFilter ? 'Show All Terms' : 'Filter App View'}</span>
-                    </button>
+                            {status === 'active' && adminPerms.edit && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCloseNotes('');
+                                  setClosingTermTarget(term);
+                                }}
+                                className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Archive className="w-3.5 h-3.5" />
+                                <span>Close & Archive</span>
+                              </button>
+                            )}
 
-                    {status === 'closed' && adminPerms.edit && (
-                      <button
-                        type="button"
-                        onClick={() => setReopenTarget(term)}
-                        className={schoolSecondaryBtnCls}
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Reopen</span>
-                      </button>
-                    )}
+                            {status === 'closed' && linkedArchive && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedArchiveId(linkedArchive.id);
+                                  setTab('history');
+                                }}
+                                className={schoolPrimaryBtnCls}
+                              >
+                                <History className="w-3.5 h-3.5" />
+                                <span>View Archive</span>
+                              </button>
+                            )}
 
-                    {adminPerms.edit && (
-                      <button
-                        type="button"
-                        onClick={() => openEditTermModal(term)}
-                        className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
-                        aria-label="Edit term"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                StorageService.setActiveSchoolTerm(isAppFilter ? 'all' : term.id);
+                                showToast(
+                                  isAppFilter
+                                    ? 'Showing all terms across school pages.'
+                                    : `School pages filtered to "${term.name}".`
+                                );
+                                reload();
+                              }}
+                              className={schoolSecondaryBtnCls}
+                            >
+                              <span>{isAppFilter ? 'Show All Terms' : 'Filter App View'}</span>
+                            </button>
 
-                    {status === 'planned' && adminPerms.delete && terms.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTermTarget(term)}
-                        className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 cursor-pointer"
-                        aria-label="Delete planned term"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                            {status === 'closed' && adminPerms.edit && (
+                              <button
+                                type="button"
+                                onClick={() => setReopenTarget(term)}
+                                className={schoolSecondaryBtnCls}
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Reopen</span>
+                              </button>
+                            )}
+
+                            {adminPerms.edit && (
+                              <button
+                                type="button"
+                                onClick={() => openEditTermModal(term)}
+                                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                                aria-label="Edit term"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+
+                            {status === 'planned' && adminPerms.delete && terms.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTermTarget(term)}
+                                className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 cursor-pointer"
+                                aria-label="Delete planned term"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
-              );
-            })}
+              ))}
           </div>
         </div>
       )}
@@ -926,7 +1208,8 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
                       if (first) {
                         setWizardExistingTermId(first.id);
                         setWizardTermName(first.name);
-                        setWizardYear(first.academicYear || wizardYear);
+                        setWizardNameCustom(true);
+                        setWizardYear(resolveTermAcademicYear(first));
                         setWizardStartDate(first.startDate || wizardStartDate);
                         setWizardEndDate(first.endDate || '');
                       }
@@ -953,7 +1236,8 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
                     setWizardExistingTermId(e.target.value);
                     if (found) {
                       setWizardTermName(found.name);
-                      setWizardYear(found.academicYear || wizardYear);
+                      setWizardNameCustom(true);
+                      setWizardYear(resolveTermAcademicYear(found));
                       setWizardStartDate(found.startDate || wizardStartDate);
                       setWizardEndDate(found.endDate || '');
                     }
@@ -962,7 +1246,7 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
                 >
                   {plannedTerms.map((pt) => (
                     <option key={pt.id} value={pt.id}>
-                      {pt.name} {pt.academicYear ? `(${pt.academicYear})` : ''}
+                      {pt.name} ({resolveTermAcademicYear(pt)})
                     </option>
                   ))}
                 </select>
@@ -975,20 +1259,22 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
                 <input
                   type="text"
                   value={wizardTermName}
-                  onChange={(e) => setWizardTermName(e.target.value)}
-                  placeholder="e.g. Term 2 2026"
+                  onChange={(e) => {
+                    setWizardTermName(e.target.value);
+                    setWizardNameCustom(true);
+                  }}
+                  placeholder={`e.g. Term 1 (${wizardYear})`}
                   className={schoolInputCls}
                   required
                 />
               </div>
               <div>
-                <label className={schoolLabelCls}>Academic Year</label>
-                <input
-                  type="text"
+                <label className={schoolLabelCls}>Academic Year (Calendar)</label>
+                <CalendarYearPicker
                   value={wizardYear}
-                  onChange={(e) => setWizardYear(e.target.value)}
-                  placeholder="2026"
-                  className={schoolInputCls}
+                  onChange={handleWizardYearPicked}
+                  termCountsByYear={termCountsByYear}
+                  title="Select Academic Year"
                 />
               </div>
               <div>
@@ -996,7 +1282,7 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
                 <input
                   type="date"
                   value={wizardStartDate}
-                  onChange={(e) => setWizardStartDate(e.target.value)}
+                  onChange={(e) => handleWizardStartDateChange(e.target.value)}
                   className={schoolInputCls}
                   required
                 />
@@ -1503,30 +1789,109 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
             />
           ) : (
             <>
+              {/* Year Filter & Annual Analytics Rollup */}
+              {archivesGroupedByYear.length > 0 && (
+                <div className={`${schoolCardCls} space-y-2.5`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400" />
+                      <h3 className="text-xs font-black text-slate-900 dark:text-white">
+                        Academic History by Year
+                      </h3>
+                    </div>
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedHistoryYear('all')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap cursor-pointer border ${
+                          selectedHistoryYear === 'all'
+                            ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        All Years ({archives.length})
+                      </button>
+                      {archivesGroupedByYear.map((yg) => (
+                        <button
+                          key={yg.year}
+                          type="button"
+                          onClick={() => {
+                            setSelectedHistoryYear(yg.year);
+                            if (yg.archives[0]) setSelectedArchiveId(yg.archives[0].id);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap tabular-nums cursor-pointer border ${
+                            selectedHistoryYear === yg.year
+                              ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {yg.year} ({yg.archives.length})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {selectedHistoryYear !== 'all' && (() => {
+                    const yrStats = archivesGroupedByYear.find((g) => g.year === selectedHistoryYear);
+                    if (!yrStats) return null;
+                    return (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <SchoolStatCard
+                          label={`${yrStats.year} Archived Terms`}
+                          value={yrStats.archives.length}
+                          tone="emerald"
+                        />
+                        <SchoolStatCard
+                          label={`${yrStats.year} Fees Collected`}
+                          value={formatCurrency(yrStats.feesCollected, currency)}
+                          sub={`of ${formatCurrency(yrStats.feesBilled, currency)} billed`}
+                          tone="indigo"
+                        />
+                        <SchoolStatCard
+                          label={`${yrStats.year} Exams & Reports`}
+                          value={`${yrStats.examEntries} / ${yrStats.reportCards}`}
+                          tone="blue"
+                        />
+                        <SchoolStatCard
+                          label={`${yrStats.year} Expenses`}
+                          value={formatCurrency(yrStats.expensesAmount, currency)}
+                          tone="amber"
+                        />
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
               {/* Archived Term Selector */}
               <div className="flex flex-wrap items-center gap-1.5 overflow-x-auto pb-0.5">
-                {archives.map((arch) => {
-                  const isSel = selectedArchive?.id === arch.id;
-                  return (
-                    <button
-                      key={arch.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedArchiveId(arch.id);
-                        setArchiveSearch('');
-                        setArchiveClassFilter('all');
-                      }}
-                      className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold whitespace-nowrap shrink-0 transition cursor-pointer ${
-                        isSel
-                          ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
-                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
-                      }`}
-                    >
-                      {arch.termName}
-                      {arch.academicYear ? ` (${arch.academicYear})` : ''}
-                    </button>
-                  );
-                })}
+                {archives
+                  .filter(
+                    (arch) =>
+                      selectedHistoryYear === 'all' ||
+                      resolveTermAcademicYear(arch) === selectedHistoryYear
+                  )
+                  .map((arch) => {
+                    const isSel = selectedArchive?.id === arch.id;
+                    return (
+                      <button
+                        key={arch.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedArchiveId(arch.id);
+                          setArchiveSearch('');
+                          setArchiveClassFilter('all');
+                        }}
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                          isSel
+                            ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {arch.termName} ({resolveTermAcademicYear(arch)})
+                      </button>
+                    );
+                  })}
               </div>
 
               {selectedArchive && (
@@ -2269,7 +2634,7 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
       <SchoolModal
         open={termModalOpen}
         title={editingTerm ? `Edit ${editingTerm.name}` : 'Create Academic Term'}
-        subtitle="Define term dates and academic year"
+        subtitle="Select calendar year and term dates"
         onClose={() => setTermModalOpen(false)}
       >
         <form onSubmit={handleSaveTermConfig} className="space-y-3">
@@ -2279,20 +2644,22 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
               <input
                 type="text"
                 value={formTermName}
-                onChange={(e) => setFormTermName(e.target.value)}
+                onChange={(e) => {
+                  setFormTermName(e.target.value);
+                  setFormNameCustom(true);
+                }}
                 placeholder="e.g. Term 1"
                 className={schoolInputCls}
                 required
               />
             </div>
             <div>
-              <label className={schoolLabelCls}>Academic Year</label>
-              <input
-                type="text"
+              <label className={schoolLabelCls}>Academic Year (Calendar)</label>
+              <CalendarYearPicker
                 value={formAcademicYear}
-                onChange={(e) => setFormAcademicYear(e.target.value)}
-                placeholder="2026"
-                className={schoolInputCls}
+                onChange={handleFormYearPicked}
+                termCountsByYear={termCountsByYear}
+                title="Select Academic Year"
               />
             </div>
           </div>
@@ -2302,7 +2669,7 @@ export const SchoolTermManagementPanel: React.FC<SchoolTermManagementPanelProps>
               <input
                 type="date"
                 value={formStartDate}
-                onChange={(e) => setFormStartDate(e.target.value)}
+                onChange={(e) => handleFormStartDateChange(e.target.value)}
                 className={schoolInputCls}
               />
             </div>

@@ -73,6 +73,7 @@ export const SCHOOL_SECTION_KEYS = {
   SP_MATCHES: 'school_sp_matches',
 
   // 10. Trips & Excursions
+  TP_CATEGORIES: 'school_tp_categories',
   TP_TRIPS: 'school_tp_trips',
   TP_PARTICIPANTS: 'school_tp_participants',
   TP_EXPENSES: 'school_tp_expenses',

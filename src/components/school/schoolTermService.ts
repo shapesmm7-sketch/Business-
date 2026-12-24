@@ -57,6 +57,63 @@ function resolveGradeBand(score: number, bands: GradeBand[]): GradeBand {
   );
 }
 
+export function normalizeCanonicalYear(raw?: string, fallbackDate?: string): string {
+  const currentYear = String(new Date().getFullYear());
+  const tryExtract = (input?: string): string | null => {
+    if (!input) return null;
+    const match = String(input).match(/\b(19\d{2}|20\d{2}|21\d{2})\b/);
+    if (!match) return null;
+    const num = Number(match[1]);
+    if (num >= 1990 && num <= 2100) return String(num);
+    return null;
+  };
+  return tryExtract(raw) || tryExtract(fallbackDate) || currentYear;
+}
+
+export function resolveTermAcademicYear(term: {
+  academicYear?: string;
+  startDate?: string;
+  endDate?: string;
+  createdAt?: string;
+  closedAt?: string;
+}): string {
+  return normalizeCanonicalYear(
+    term.academicYear,
+    term.startDate || term.endDate || term.createdAt || term.closedAt
+  );
+}
+
+export function suggestNextTermNameForYear(
+  terms: SchoolTermConfig[],
+  academicYear: string
+): string {
+  const canonical = normalizeCanonicalYear(academicYear);
+  const termsInYear = terms.filter((t) => resolveTermAcademicYear(t) === canonical);
+  const existingNames = new Set(termsInYear.map((t) => t.name.trim().toLowerCase()));
+  let num = 1;
+  while (existingNames.has(`term ${num}`)) {
+    num += 1;
+  }
+  return `Term ${num}`;
+}
+
+export function findDuplicateTerm(
+  terms: SchoolTermConfig[],
+  termName: string,
+  academicYear: string,
+  excludeTermId?: string
+): SchoolTermConfig | undefined {
+  const normalizedName = termName.trim().toLowerCase();
+  const canonicalYear = normalizeCanonicalYear(academicYear);
+  if (!normalizedName) return undefined;
+  return terms.find(
+    (t) =>
+      t.id !== excludeTermId &&
+      t.name.trim().toLowerCase() === normalizedName &&
+      resolveTermAcademicYear(t) === canonicalYear
+  );
+}
+
 export function getTermStatus(term: SchoolTermConfig): SchoolTermStatus {
   if (term.status === 'active' || term.status === 'closed' || term.status === 'planned') {
     return term.status;
@@ -675,7 +732,7 @@ export function buildTermArchiveSnapshot(
     id: `arch-${term.id}-${Date.now()}`,
     termId: term.id,
     termName: term.name,
-    academicYear: term.academicYear,
+    academicYear: resolveTermAcademicYear(term),
     startDate: term.startDate,
     endDate: term.endDate,
     closedAt: nowIso,
@@ -885,11 +942,16 @@ export function startNewSchoolTerm(payload: StartNewTermPayload): {
 
   if (payload.mode === 'existing' && payload.existingTermId) {
     const found = terms.find((t) => t.id === payload.existingTermId);
+    const resolvedStart = payload.startDate || found?.startDate || todayIsoDate();
+    const resolvedYear = normalizeCanonicalYear(
+      payload.academicYear || found?.academicYear,
+      resolvedStart
+    );
     targetTerm = {
       ...(found || { id: payload.existingTermId, name: payload.name, startDate: '', endDate: '' }),
       name: payload.name.trim() || found?.name || 'New Term',
-      academicYear: payload.academicYear?.trim() || found?.academicYear,
-      startDate: payload.startDate || found?.startDate || todayIsoDate(),
+      academicYear: resolvedYear,
+      startDate: resolvedStart,
       endDate: payload.endDate || found?.endDate || '',
       notes: payload.notes?.trim() || found?.notes,
       status: 'active',
@@ -899,11 +961,12 @@ export function startNewSchoolTerm(payload: StartNewTermPayload): {
     terms = terms.map((t) => (t.id === targetTerm.id ? targetTerm : t));
   } else {
     const newId = `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const resolvedStart = payload.startDate || todayIsoDate();
     targetTerm = {
       id: newId,
       name: payload.name.trim() || 'New Term',
-      academicYear: payload.academicYear?.trim() || String(new Date().getFullYear()),
-      startDate: payload.startDate || todayIsoDate(),
+      academicYear: normalizeCanonicalYear(payload.academicYear, resolvedStart),
+      startDate: resolvedStart,
       endDate: payload.endDate || '',
       notes: payload.notes?.trim() || undefined,
       status: 'active',

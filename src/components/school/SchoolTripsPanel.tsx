@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bus,
   CalendarRange,
@@ -17,6 +17,7 @@ import {
   UserPlus,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { PaymentMethod, SectorRecord } from '../../types';
 import { StorageService } from '../../services/storage';
@@ -55,6 +56,37 @@ import {
 type TripsTab = 'trips' | 'roster' | 'payments' | 'expenses';
 type ConsentStatus = 'Pending' | 'Signed' | 'Declined';
 type TripAttendanceStatus = 'Registered' | 'Boarded' | 'Returned' | 'Absent';
+
+interface TripBudgetItem {
+  id: string;
+  title: string;
+  qty: number;
+  unitPrice: number;
+  total: number;
+}
+
+const normalizeBudgetItems = (raw: unknown): TripBudgetItem[] => {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry: any, idx: number) => {
+      const title = String(entry?.title ?? entry?.item ?? entry?.name ?? '').trim();
+      const qty = Math.max(1, Number(entry?.qty ?? entry?.quantity) || 1);
+      const unitPrice = Math.max(0, Number(entry?.unitPrice ?? entry?.price ?? entry?.amount) || 0);
+      const total = Math.max(0, Number(entry?.total) || qty * unitPrice);
+      if (!title) return null;
+      return {
+        id: String(entry?.id || `tb_${idx}_${Date.now()}`),
+        title,
+        qty,
+        unitPrice,
+        total: qty * unitPrice || total,
+      };
+    })
+    .filter((item): item is TripBudgetItem => Boolean(item));
+};
+
+const calcBudgetItemsTotal = (items: TripBudgetItem[]): number =>
+  items.reduce((sum, it) => sum + Math.max(0, Number(it.total) || 0), 0);
 
 const TRIP_CATEGORIES = [
   'Educational Trip',
@@ -102,9 +134,31 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
   const students = useMemo(() => getSchoolStudents(), [tick]);
   const staff = useMemo(() => getSchoolStaff(), [tick]);
   const classes = useMemo(() => getSchoolClasses(), [tick]);
+  const customers = useMemo(() => StorageService.getCustomers(), [tick]);
   const vehicles = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.TR_VEHICLES), [tick]);
 
+  const allTripCategories = useMemo(
+    () => getSchoolRecords(SCHOOL_SECTION_KEYS.TP_CATEGORIES),
+    [tick]
+  );
   const allTrips = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.TP_TRIPS), [tick]);
+
+  const tripCategoryOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const addUnique = (val?: string) => {
+      const clean = (val || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(clean);
+    };
+    TRIP_CATEGORIES.forEach(addUnique);
+    allTripCategories.forEach((c) => addUnique(c.title));
+    allTrips.forEach((t) => addUnique(t.category));
+    return list;
+  }, [allTripCategories, allTrips]);
   const allParticipants = useMemo(
     () => getSchoolRecords(SCHOOL_SECTION_KEYS.TP_PARTICIPANTS),
     [tick]
@@ -147,6 +201,8 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
   const [editTrip, setEditTrip] = useState<SectorRecord | null>(null);
   const [tTitle, setTTitle] = useState('');
   const [tCategory, setTCategory] = useState<string>(TRIP_CATEGORIES[0]);
+  const [customCatOpen, setCustomCatOpen] = useState(false);
+  const [customCatInput, setCustomCatInput] = useState('');
   const [tDestination, setTDestination] = useState('');
   const [tPurpose, setTPurpose] = useState('');
   const [tDepDate, setTDepDate] = useState(todayIsoDate());
@@ -157,18 +213,32 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
   const [tDriverInfo, setTDriverInfo] = useState('');
   const [tFeePerStudent, setTFeePerStudent] = useState('0');
   const [tBudget, setTBudget] = useState('0');
+  const [tBudgetItems, setTBudgetItems] = useState<TripBudgetItem[]>([]);
+  const [tBudgetItemTitle, setTBudgetItemTitle] = useState('');
+  const [tBudgetItemQty, setTBudgetItemQty] = useState('1');
+  const [tBudgetItemPrice, setTBudgetItemPrice] = useState('');
   const [tTeacherIds, setTTeacherIds] = useState<string[]>([]);
   const [tStatus, setTStatus] = useState<'Planned' | 'Ongoing' | 'Completed' | 'Cancelled'>(
     'Planned'
   );
   const [tTermId, setTTermId] = useState(defaultTerm.id);
+  const [tTeacherSearch, setTTeacherSearch] = useState('');
 
   // Register Student / Class / Teacher modal
   const [regOpen, setRegOpen] = useState(false);
   const [regMode, setRegMode] = useState<'student' | 'class' | 'teacher'>('student');
   const [regStudentId, setRegStudentId] = useState('');
+  const [regStudentSearch, setRegStudentSearch] = useState('');
+  const [regParentName, setRegParentName] = useState('');
+  const [regParentPhone, setRegParentPhone] = useState('');
   const [regClassLabel, setRegClassLabel] = useState('');
+  const [regClassSearch, setRegClassSearch] = useState('');
+  const [regClassExcludedIds, setRegClassExcludedIds] = useState<Record<string, boolean>>({});
+  const [regClassParentOverrides, setRegClassParentOverrides] = useState<
+    Record<string, { parentName: string; parentPhone: string }>
+  >({});
   const [regStaffId, setRegStaffId] = useState('');
+  const [regStaffSearch, setRegStaffSearch] = useState('');
   const [regConsent, setRegConsent] = useState<ConsentStatus>('Pending');
   const [regPaidNow, setRegPaidNow] = useState('0');
   const [regPayMethod, setRegPayMethod] = useState<PaymentMethod>('Cash');
@@ -182,7 +252,9 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
   const [consentNote, setConsentNote] = useState('');
 
   // Fee Payment Modal
+  const [payOpen, setPayOpen] = useState(false);
   const [payTarget, setPayTarget] = useState<SectorRecord | null>(null);
+  const [payPickerSearch, setPayPickerSearch] = useState('');
   const [payAmt, setPayAmt] = useState('');
   const [payMethod, setPayMethod] = useState<PaymentMethod>('Cash');
   const [payDate, setPayDate] = useState(todayIsoDate());
@@ -196,6 +268,15 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
   const [expMethod, setExpMethod] = useState<PaymentMethod>('Cash');
   const [expDate, setExpDate] = useState(todayIsoDate());
   const [expNotes, setExpNotes] = useState('');
+
+  // Tab Budget Breakdown quick-add & edit state
+  const [tabBudgetItemTitle, setTabBudgetItemTitle] = useState('');
+  const [tabBudgetItemQty, setTabBudgetItemQty] = useState('1');
+  const [tabBudgetItemPrice, setTabBudgetItemPrice] = useState('');
+  const [editingBudgetItemId, setEditingBudgetItemId] = useState<string | null>(null);
+  const [editBudgetTitle, setEditBudgetTitle] = useState('');
+  const [editBudgetQty, setEditBudgetQty] = useState('1');
+  const [editBudgetPrice, setEditBudgetPrice] = useState('');
 
   // Printable Attendance & Consent Manifest Modal
   const [manifestOpen, setManifestOpen] = useState(false);
@@ -225,7 +306,9 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
   const openTripModal = (tr?: SectorRecord) => {
     setEditTrip(tr || null);
     setTTitle(tr?.title || '');
-    setTCategory(tr?.category || TRIP_CATEGORIES[0]);
+    setTCategory(tr?.category || tripCategoryOptions[0] || TRIP_CATEGORIES[0]);
+    setCustomCatOpen(false);
+    setCustomCatInput('');
     setTDestination(tr?.subtitle || '');
     setTPurpose(tr?.notes || '');
     setTDepDate(tr?.date || todayIsoDate());
@@ -239,7 +322,14 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
     setTTransportDetails(tr?.schoolMeta?.transportDetails || '');
     setTDriverInfo(tr?.schoolMeta?.driverInfo || '');
     setTFeePerStudent(String(tr?.schoolMeta?.feePerStudent ?? 0));
-    setTBudget(String(tr?.amount ?? 0));
+    const loadedItems = normalizeBudgetItems(tr?.schoolMeta?.budgetItems);
+    setTBudgetItems(loadedItems);
+    setTBudget(
+      String(loadedItems.length > 0 ? calcBudgetItemsTotal(loadedItems) : (tr?.amount ?? 0))
+    );
+    setTBudgetItemTitle('');
+    setTBudgetItemQty('1');
+    setTBudgetItemPrice('');
     setTTeacherIds(
       Array.isArray(tr?.schoolMeta?.teacherIds) ? tr.schoolMeta.teacherIds : []
     );
@@ -247,7 +337,189 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
       (tr?.status as 'Planned' | 'Ongoing' | 'Completed' | 'Cancelled') || 'Planned'
     );
     setTTermId(tr?.schoolMeta?.termId || defaultTerm.id);
+    setTTeacherSearch('');
     setTripOpen(true);
+  };
+
+  const handleAddModalBudgetItem = () => {
+    const title = tBudgetItemTitle.trim();
+    const qty = Math.max(1, Number(tBudgetItemQty) || 1);
+    const unitPrice = Math.max(0, Number(tBudgetItemPrice) || 0);
+    if (!title) {
+      showToast('Enter a budget item name.');
+      return;
+    }
+    if (unitPrice <= 0) {
+      showToast('Enter a valid price greater than 0.');
+      return;
+    }
+    const nextItem: TripBudgetItem = {
+      id: makeSchoolRecordId('tbi'),
+      title,
+      qty,
+      unitPrice,
+      total: qty * unitPrice,
+    };
+    const nextList = [...tBudgetItems, nextItem];
+    setTBudgetItems(nextList);
+    setTBudget(String(calcBudgetItemsTotal(nextList)));
+    setTBudgetItemTitle('');
+    setTBudgetItemQty('1');
+    setTBudgetItemPrice('');
+  };
+
+  const handleUpdateModalBudgetItem = (
+    itemId: string,
+    patch: Partial<{ title: string; qty: number; unitPrice: number }>
+  ) => {
+    const nextList = tBudgetItems.map((it) => {
+      if (it.id !== itemId) return it;
+      const qty = patch.qty !== undefined ? Math.max(1, patch.qty) : it.qty;
+      const unitPrice = patch.unitPrice !== undefined ? Math.max(0, patch.unitPrice) : it.unitPrice;
+      const title = patch.title !== undefined ? patch.title : it.title;
+      return {
+        ...it,
+        title,
+        qty,
+        unitPrice,
+        total: qty * unitPrice,
+      };
+    });
+    setTBudgetItems(nextList);
+    setTBudget(String(calcBudgetItemsTotal(nextList)));
+  };
+
+  const handleRemoveModalBudgetItem = (itemId: string) => {
+    const nextList = tBudgetItems.filter((it) => it.id !== itemId);
+    setTBudgetItems(nextList);
+    setTBudget(String(nextList.length > 0 ? calcBudgetItemsTotal(nextList) : 0));
+  };
+
+  const resolveStudentParentInfo = (
+    stu?: SectorRecord | null
+  ): { parentName: string; parentPhone: string; hasRegisteredParent: boolean } => {
+    if (!stu) return { parentName: '', parentPhone: '', hasRegisteredParent: false };
+    const directName = String(
+      stu.partyName || stu.schoolMeta?.parentName || stu.schoolMeta?.guardianName || ''
+    ).trim();
+    const directPhone = String(
+      stu.partyPhone || stu.schoolMeta?.parentPhone || stu.schoolMeta?.guardianPhone || ''
+    ).trim();
+    if (directName || directPhone) {
+      return {
+        parentName: directName,
+        parentPhone: directPhone,
+        hasRegisteredParent: true,
+      };
+    }
+    const stuNameLower = stu.title.trim().toLowerCase();
+    const linkedCustomer = customers.find((c) => {
+      if (!stuNameLower) return false;
+      const notes = `${c.notes || ''}`.toLowerCase();
+      return notes.includes(stuNameLower);
+    });
+    const custName = (linkedCustomer?.name || '').trim();
+    const custPhone = (linkedCustomer?.contact || '').trim();
+    return {
+      parentName: custName,
+      parentPhone: custPhone,
+      hasRegisteredParent: Boolean(custName || custPhone),
+    };
+  };
+
+  const matchesClassLabel = (studentClassRaw: string | undefined, selectedClassLabel: string): boolean => {
+    const cleanSel = selectedClassLabel.replace(/·/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!cleanSel) return false;
+    const cleanStu = (studentClassRaw || '').replace(/·/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!cleanStu) return false;
+    if (cleanStu === cleanSel) return true;
+    const hasStream = selectedClassLabel.includes('·');
+    if (hasStream) {
+      return cleanStu.startsWith(`${cleanSel} `);
+    }
+    const baseLower = selectedClassLabel.split('·')[0].trim().toLowerCase();
+    return cleanStu === baseLower || cleanStu.startsWith(`${baseLower} `);
+  };
+
+  const selectedRegStudent = useMemo(
+    () => students.find((s) => s.id === regStudentId) || null,
+    [students, regStudentId]
+  );
+
+  const selectedRegStudentResolvedParent = useMemo(
+    () => resolveStudentParentInfo(selectedRegStudent),
+    [selectedRegStudent, customers]
+  );
+
+  useEffect(() => {
+    if (!regOpen || regMode !== 'student') return;
+    const info = resolveStudentParentInfo(selectedRegStudent);
+    setRegParentName(info.parentName);
+    setRegParentPhone(info.parentPhone);
+  }, [regOpen, regMode, selectedRegStudent?.id]);
+
+  const classPreviewStudents = useMemo(() => {
+    if (!regClassLabel) return [];
+    return students.filter((s) => matchesClassLabel(s.subtitle, regClassLabel));
+  }, [students, regClassLabel]);
+
+  const openRegModal = (initialMode: 'student' | 'class' | 'teacher' = 'student') => {
+    setRegMode(initialMode);
+    setRegStudentSearch('');
+    setRegClassSearch('');
+    setRegStaffSearch('');
+    const firstStu = students[0] || null;
+    setRegStudentId(firstStu?.id || '');
+    const firstParent = resolveStudentParentInfo(firstStu);
+    setRegParentName(firstParent.parentName);
+    setRegParentPhone(firstParent.parentPhone);
+    setRegClassLabel(classes[0] ? normalizeClassName(classes[0]) : '');
+    setRegClassExcludedIds({});
+    setRegClassParentOverrides({});
+    setRegStaffId(staff[0]?.id || '');
+    setRegOpen(true);
+  };
+
+  const persistCustomTripCategory = (rawName: string): string | null => {
+    const clean = rawName.trim();
+    if (!clean) return null;
+    const existing = tripCategoryOptions.find((c) => c.toLowerCase() === clean.toLowerCase());
+    if (existing) return existing;
+    saveSchoolRecord(
+      {
+        id: makeSchoolRecordId('tpcat'),
+        sectionKey: SCHOOL_SECTION_KEYS.TP_CATEGORIES,
+        title: clean,
+        status: 'Active',
+      },
+      {
+        module: 'Trips',
+        action: 'added',
+        summary: `Added custom trip category "${clean}"`,
+      }
+    );
+    return clean;
+  };
+
+  const handleAddCustomCategory = () => {
+    const clean = customCatInput.trim();
+    if (!clean) {
+      showToast('Enter a custom category name.');
+      return;
+    }
+    const existing = tripCategoryOptions.find((c) => c.toLowerCase() === clean.toLowerCase());
+    const chosen = persistCustomTripCategory(clean);
+    if (chosen) {
+      setTCategory(chosen);
+      setCustomCatInput('');
+      setCustomCatOpen(false);
+      if (existing) {
+        showToast(`Selected existing category "${existing}".`);
+      } else {
+        showToast(`Added trip category "${chosen}".`);
+        reload();
+      }
+    }
   };
 
   const handleSaveTrip = (e: React.FormEvent) => {
@@ -255,6 +527,12 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
     if (!tTitle.trim() || !tDestination.trim()) {
       showToast('Enter trip title and destination.');
       return;
+    }
+
+    let finalCategory = tCategory;
+    if (customCatOpen && customCatInput.trim()) {
+      const savedCat = persistCustomTripCategory(customCatInput);
+      if (savedCat) finalCategory = savedCat;
     }
 
     const termObj = terms.find((t) => t.id === tTermId) || defaultTerm;
@@ -272,7 +550,37 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
 
     const tripId = editTrip?.id || makeSchoolRecordId('trip');
     const feeVal = Math.max(0, Number(tFeePerStudent) || 0);
-    const budgetVal = Math.max(0, Number(tBudget) || 0);
+
+    // Include an unadded draft item if the user typed one before saving
+    let finalBudgetItems = tBudgetItems
+      .map((it) => ({
+        ...it,
+        title: it.title.trim(),
+        qty: Math.max(1, Number(it.qty) || 1),
+        unitPrice: Math.max(0, Number(it.unitPrice) || 0),
+        total: Math.max(1, Number(it.qty) || 1) * Math.max(0, Number(it.unitPrice) || 0),
+      }))
+      .filter((it) => it.title.length > 0);
+
+    if (tBudgetItemTitle.trim() && (Number(tBudgetItemPrice) || 0) > 0) {
+      const draftQty = Math.max(1, Number(tBudgetItemQty) || 1);
+      const draftPrice = Math.max(0, Number(tBudgetItemPrice) || 0);
+      finalBudgetItems = [
+        ...finalBudgetItems,
+        {
+          id: makeSchoolRecordId('tbi'),
+          title: tBudgetItemTitle.trim(),
+          qty: draftQty,
+          unitPrice: draftPrice,
+          total: draftQty * draftPrice,
+        },
+      ];
+    }
+
+    const budgetVal =
+      finalBudgetItems.length > 0
+        ? calcBudgetItemsTotal(finalBudgetItems)
+        : Math.max(0, Number(tBudget) || 0);
 
     saveSchoolRecord(
       {
@@ -280,7 +588,7 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
         sectionKey: SCHOOL_SECTION_KEYS.TP_TRIPS,
         title: tTitle.trim(),
         subtitle: tDestination.trim(),
-        category: tCategory,
+        category: finalCategory,
         amount: budgetVal,
         date: tDepDate || todayIsoDate(),
         dueOrExpiryDate: tRetDate || tDepDate || todayIsoDate(),
@@ -288,12 +596,14 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
         status: tStatus,
         notes: tPurpose.trim() || undefined,
         schoolMeta: {
+          ...editTrip?.schoolMeta,
           purpose: tPurpose.trim(),
           transportMode: tTransportMode,
           vehicleId: bus?.id || '',
           transportDetails: transportSummary,
           driverInfo: driverSummary,
           feePerStudent: feeVal,
+          budgetItems: finalBudgetItems,
           teacherIds: tTeacherIds,
           teacherNames,
           termId: termObj.id,
@@ -354,12 +664,35 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
     trip: SectorRecord,
     consent: ConsentStatus,
     paidNow: number,
-    method: PaymentMethod
+    method: PaymentMethod,
+    parentOverride?: { parentName?: string; parentPhone?: string }
   ): boolean => {
     const exists = allParticipants.some(
       (p) => p.schoolMeta?.tripId === trip.id && p.schoolMeta?.studentId === stu.id
     );
     if (exists) return false;
+
+    const resolved = resolveStudentParentInfo(stu);
+    const finalParentName = (parentOverride?.parentName ?? resolved.parentName ?? '').trim();
+    const finalParentPhone = (parentOverride?.parentPhone ?? resolved.parentPhone ?? '').trim();
+
+    // If the student was originally registered without parent details and user supplied them now, enrich their profile too
+    if ((!stu.partyName && finalParentName) || (!stu.partyPhone && finalParentPhone)) {
+      StorageService.saveSectorRecord({
+        ...stu,
+        partyName: stu.partyName || finalParentName || undefined,
+        partyPhone: stu.partyPhone || finalParentPhone || undefined,
+        updatedAt: new Date().toISOString(),
+      });
+      if (finalParentName || finalParentPhone) {
+        StorageService.syncStudentParentToCustomers({
+          studentName: stu.title,
+          studentClass: stu.subtitle,
+          parentName: finalParentName,
+          parentPhone: finalParentPhone,
+        });
+      }
+    }
 
     const fee = Math.max(0, Number(trip.schoolMeta?.feePerStudent) || 0);
     const paid = Math.min(fee, Math.max(0, paidNow));
@@ -370,7 +703,7 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
         sourceRefId: recId,
         categoryLabel: 'Trip Fee',
         studentName: stu.title,
-        parentPhone: stu.partyPhone,
+        parentPhone: finalParentPhone || undefined,
         itemLabel: `${trip.title} (${trip.subtitle || 'Excursion'})`,
         totalAmount: fee,
         totalPaid: paid,
@@ -389,8 +722,8 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
       subtitle: stu.subtitle || 'Student',
       category: trip.title,
       codeOrRef: stu.codeOrRef,
-      partyName: stu.partyName,
-      partyPhone: stu.partyPhone,
+      partyName: finalParentName || undefined,
+      partyPhone: finalParentPhone || undefined,
       amount: fee,
       amountPaid: paid,
       status: fee <= 0 ? 'Sponsored' : paid >= fee ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid',
@@ -402,8 +735,8 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
         studentId: stu.id,
         className: stu.subtitle || '',
         consentStatus: consent,
-        consentGuardian: stu.partyName || '',
-        consentPhone: stu.partyPhone || '',
+        consentGuardian: finalParentName,
+        consentPhone: finalParentPhone,
         consentDate: consent === 'Signed' ? todayIsoDate() : '',
         attendanceStatus: 'Registered' as TripAttendanceStatus,
         termId: trip.schoolMeta?.termId || defaultTerm.id,
@@ -431,7 +764,11 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
         activeTrip,
         regConsent,
         Number(regPaidNow) || 0,
-        regPayMethod
+        regPayMethod,
+        {
+          parentName: regParentName,
+          parentPhone: regParentPhone,
+        }
       );
       if (!ok) {
         showToast(`${stu.title} is already registered for ${activeTrip.title}.`);
@@ -448,18 +785,18 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
         showToast('Select a class.');
         return;
       }
-      const clsLower = regClassLabel.split('·')[0].trim().toLowerCase();
-      const matchingStudents = students.filter((s) =>
-        (s.subtitle || '').toLowerCase().includes(clsLower)
-      );
+      const selectedStudents = classPreviewStudents.filter((stu) => !regClassExcludedIds[stu.id]);
       let added = 0;
-      for (const stu of matchingStudents) {
-        if (registerSingleStudent(stu, activeTrip, 'Pending', 0, 'Cash')) {
+      for (const stu of selectedStudents) {
+        const override = regClassParentOverrides[stu.id];
+        if (
+          registerSingleStudent(stu, activeTrip, 'Pending', 0, 'Cash', override)
+        ) {
           added += 1;
         }
       }
       if (added === 0) {
-        showToast('No new students from that class to add.');
+        showToast('No new students selected from that class to add.');
         return;
       }
       StorageService.logActivity({
@@ -593,10 +930,33 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
         summary: `Collected ${formatCurrency(delta, currency)} trip fee from ${payTarget.title}`,
       }
     );
+    setPayOpen(false);
     setPayTarget(null);
     setPayAmt('');
     showToast('Trip payment recorded & synced to Finance.');
     reload();
+  };
+
+  const openAddPaymentModal = () => {
+    if (!activeTrip) return;
+    const feePerStu = Number(activeTrip.schoolMeta?.feePerStudent) || 0;
+    if (feePerStu <= 0 && activeTripFeeRoster.length === 0) {
+      showToast('Set a Fee per Student on this trip to collect trip payments.');
+      return;
+    }
+    if (activeTripFeeRoster.length === 0) {
+      showToast('Add students to this trip first before recording payments.');
+      return;
+    }
+    const firstUnpaid =
+      activeTripFeeRoster.find(
+        (p) => Math.max(0, (Number(p.amount) || 0) - (Number(p.amountPaid) || 0)) > 0
+      ) || activeTripFeeRoster[0];
+    const rem = Math.max(0, (Number(firstUnpaid.amount) || 0) - (Number(firstUnpaid.amountPaid) || 0));
+    setPayPickerSearch('');
+    setPayTarget(firstUnpaid);
+    setPayAmt(rem > 0 ? String(rem) : '');
+    setPayOpen(true);
   };
 
   const handleSaveTripExpense = (e: React.FormEvent) => {
@@ -652,6 +1012,102 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
     reload();
   };
 
+  const persistActiveTripBudgetItems = (
+    tripRec: SectorRecord,
+    nextItems: TripBudgetItem[],
+    actionSummary: string
+  ) => {
+    const nextTotal = calcBudgetItemsTotal(nextItems);
+    saveSchoolRecord(
+      {
+        ...tripRec,
+        amount: nextTotal,
+        schoolMeta: {
+          ...tripRec.schoolMeta,
+          budgetItems: nextItems,
+        },
+      },
+      {
+        module: 'Trips',
+        action: 'edited',
+        summary: actionSummary,
+      }
+    );
+    reload();
+  };
+
+  const handleAddTabBudgetItem = () => {
+    if (!activeTrip) return;
+    const title = tabBudgetItemTitle.trim();
+    const qty = Math.max(1, Number(tabBudgetItemQty) || 1);
+    const unitPrice = Math.max(0, Number(tabBudgetItemPrice) || 0);
+    if (!title) {
+      showToast('Enter an item needed for the trip budget.');
+      return;
+    }
+    if (unitPrice <= 0) {
+      showToast('Enter a valid price greater than 0.');
+      return;
+    }
+    const existing = normalizeBudgetItems(activeTrip.schoolMeta?.budgetItems);
+    const nextItems: TripBudgetItem[] = [
+      ...existing,
+      {
+        id: makeSchoolRecordId('tbi'),
+        title,
+        qty,
+        unitPrice,
+        total: qty * unitPrice,
+      },
+    ];
+    persistActiveTripBudgetItems(
+      activeTrip,
+      nextItems,
+      `Added budget item "${title}" (${formatCurrency(qty * unitPrice, currency)}) to "${activeTrip.title}"`
+    );
+    setTabBudgetItemTitle('');
+    setTabBudgetItemQty('1');
+    setTabBudgetItemPrice('');
+    showToast(`Added "${title}" to trip budget.`);
+  };
+
+  const handleSaveEditedTabBudgetItem = (itemId: string) => {
+    if (!activeTrip) return;
+    const title = editBudgetTitle.trim();
+    const qty = Math.max(1, Number(editBudgetQty) || 1);
+    const unitPrice = Math.max(0, Number(editBudgetPrice) || 0);
+    if (!title || unitPrice <= 0) {
+      showToast('Enter a valid item name and price.');
+      return;
+    }
+    const existing = normalizeBudgetItems(activeTrip.schoolMeta?.budgetItems);
+    const nextItems = existing.map((it) =>
+      it.id === itemId
+        ? { ...it, title, qty, unitPrice, total: qty * unitPrice }
+        : it
+    );
+    persistActiveTripBudgetItems(
+      activeTrip,
+      nextItems,
+      `Updated budget item "${title}" in "${activeTrip.title}"`
+    );
+    setEditingBudgetItemId(null);
+    showToast('Budget item updated.');
+  };
+
+  const handleRemoveTabBudgetItem = (item: TripBudgetItem) => {
+    if (!activeTrip) return;
+    const existing = normalizeBudgetItems(activeTrip.schoolMeta?.budgetItems);
+    const nextItems = existing.filter((it) => it.id !== item.id);
+    persistActiveTripBudgetItems(
+      activeTrip,
+      nextItems,
+      `Removed budget item "${item.title}" from "${activeTrip.title}"`
+    );
+    if (editingBudgetItemId === item.id) setEditingBudgetItemId(null);
+    showToast(`Removed "${item.title}" from budget.`);
+  };
+
   // =========================================================================
   // FILTERED VIEWS
   // =========================================================================
@@ -669,9 +1125,45 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
       : participants;
     if (!qLower) return base;
     return base.filter((p) =>
-      `${p.title} ${p.subtitle || ''} ${p.partyName || ''}`.toLowerCase().includes(qLower)
+      `${p.title} ${p.subtitle || ''} ${p.partyName || ''} ${p.partyPhone || ''} ${
+        p.schoolMeta?.attendanceStatus || ''
+      } ${p.schoolMeta?.consentStatus || ''}`
+        .toLowerCase()
+        .includes(qLower)
     );
   }, [participants, activeTrip, qLower]);
+
+  const filteredModalStudents = useMemo(() => {
+    const q = regStudentSearch.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter((s) =>
+      `${s.title} ${s.subtitle || ''} ${s.codeOrRef || ''} ${s.partyName || ''}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [students, regStudentSearch]);
+
+  const filteredModalClasses = useMemo(() => {
+    const q = regClassSearch.trim().toLowerCase();
+    if (!q) return classes;
+    return classes.filter((c) => normalizeClassName(c).toLowerCase().includes(q));
+  }, [classes, regClassSearch]);
+
+  const filteredModalStaff = useMemo(() => {
+    const q = regStaffSearch.trim().toLowerCase();
+    if (!q) return staff;
+    return staff.filter((w) =>
+      `${w.name} ${w.role || ''} ${w.phone || ''}`.toLowerCase().includes(q)
+    );
+  }, [staff, regStaffSearch]);
+
+  const filteredPlanTeachers = useMemo(() => {
+    const q = tTeacherSearch.trim().toLowerCase();
+    if (!q) return staff;
+    return staff.filter((w) =>
+      `${w.name} ${w.role || ''} ${w.phone || ''}`.toLowerCase().includes(q)
+    );
+  }, [staff, tTeacherSearch]);
 
   const activeTripFeeRoster = useMemo(
     () =>
@@ -736,7 +1228,7 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
               <span>Plan New Trip</span>
             </button>
           )}
-          {(tab === 'roster' || tab === 'payments') && activeTrip && adminPerms.add && (
+          {tab === 'roster' && activeTrip && adminPerms.add && (
             <>
               <button
                 type="button"
@@ -748,17 +1240,31 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setRegMode('student');
-                  setRegStudentId(students[0]?.id || '');
-                  setRegClassLabel(classes[0] ? normalizeClassName(classes[0]) : '');
-                  setRegStaffId(staff[0]?.id || '');
-                  setRegOpen(true);
-                }}
+                onClick={() => openRegModal('student')}
                 className={schoolPrimaryBtnCls}
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>Add Participants</span>
+              </button>
+            </>
+          )}
+          {tab === 'payments' && activeTrip && (adminPerms.add || adminPerms.edit) && (
+            <>
+              <button
+                type="button"
+                onClick={() => setManifestOpen(true)}
+                className={schoolSecondaryBtnCls}
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print List</span>
+              </button>
+              <button
+                type="button"
+                onClick={openAddPaymentModal}
+                className={schoolPrimaryBtnCls}
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                <span>Add Payments</span>
               </button>
             </>
           )}
@@ -767,6 +1273,9 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
               type="button"
               onClick={() => {
                 setExpTripId(activeTrip.id);
+                setExpTitle('');
+                setExpAmount('');
+                setExpNotes('');
                 setExpOpen(true);
               }}
               className={schoolPrimaryBtnCls}
@@ -793,7 +1302,10 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
         {tab !== 'trips' && trips.length > 0 && (
           <select
             value={activeTrip?.id || ''}
-            onChange={(e) => setSelectedTripId(e.target.value)}
+            onChange={(e) => {
+              setSelectedTripId(e.target.value);
+              setEditingBudgetItemId(null);
+            }}
             className={`${schoolInputCls} sm:w-64`}
           >
             {trips.map((tr) => (
@@ -834,7 +1346,11 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
               const spentAmt = tripExpenses
                 .filter((e) => e.schoolMeta?.tripId === tr.id)
                 .reduce((s, e) => s + (Number(e.amount) || 0), 0);
-              const budgetAmt = Number(tr.amount) || 0;
+              const trBudgetItems = normalizeBudgetItems(tr.schoolMeta?.budgetItems);
+              const budgetAmt =
+                trBudgetItems.length > 0
+                  ? calcBudgetItemsTotal(trBudgetItems)
+                  : Number(tr.amount) || 0;
 
               return (
                 <div key={tr.id} className={`${schoolCardCls} space-y-2.5`}>
@@ -902,7 +1418,8 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                             : 'Sponsored'}
                         </strong>{' '}
                         · Collected: <strong>{formatCurrency(collectedAmt, currency)}</strong> ·{' '}
-                        Budget: <strong>{formatCurrency(budgetAmt, currency)}</strong> · Spent:{' '}
+                        Budget: <strong>{formatCurrency(budgetAmt, currency)}</strong>
+                        {trBudgetItems.length > 0 ? ` (${trBudgetItems.length} items)` : ''} · Spent:{' '}
                         <strong>{formatCurrency(spentAmt, currency)}</strong>
                       </p>
                     </div>
@@ -978,13 +1495,7 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
               title={`No Participants in ${activeTrip.title}`}
               description="Register individual students, add an entire class at once, or assign supervising teachers."
               actionLabel={adminPerms.add ? 'Add Participants' : undefined}
-              onAction={() => {
-                setRegMode('student');
-                setRegStudentId(students[0]?.id || '');
-                setRegClassLabel(classes[0] ? normalizeClassName(classes[0]) : '');
-                setRegStaffId(staff[0]?.id || '');
-                setRegOpen(true);
-              }}
+              onAction={() => openRegModal('student')}
             />
           ) : (
             activeTripRoster.map((part) => {
@@ -1142,8 +1653,10 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        setPayPickerSearch('');
                         setPayTarget(part);
                         setPayAmt(String(bal));
+                        setPayOpen(true);
                       }}
                       className={schoolPrimaryBtnCls}
                     >
@@ -1163,64 +1676,299 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
       {/* =================================================================== */}
       {tab === 'expenses' && (
         <div className="space-y-3">
-          {activeTrip && (
-            <div className={`${schoolCardCls} grid grid-cols-2 sm:grid-cols-4 gap-3 text-center`}>
-              {(() => {
-                const budget = Number(activeTrip.amount) || 0;
-                const collected = participants
-                  .filter(
-                    (p) => p.schoolMeta?.tripId === activeTrip.id && p.schoolMeta?.role !== 'teacher'
-                  )
-                  .reduce((s, p) => s + (Number(p.amountPaid) || 0), 0);
-                const spent = tripExpenses
-                  .filter((e) => e.schoolMeta?.tripId === activeTrip.id)
-                  .reduce((s, e) => s + (Number(e.amount) || 0), 0);
-                const budgetRem = budget - spent;
-                return (
-                  <>
+          {activeTrip && (() => {
+            const activeBudgetItems = normalizeBudgetItems(activeTrip.schoolMeta?.budgetItems);
+            const itemsSum = calcBudgetItemsTotal(activeBudgetItems);
+            const budget = activeBudgetItems.length > 0 ? itemsSum : Number(activeTrip.amount) || 0;
+            const collected = participants
+              .filter(
+                (p) => p.schoolMeta?.tripId === activeTrip.id && p.schoolMeta?.role !== 'teacher'
+              )
+              .reduce((s, p) => s + (Number(p.amountPaid) || 0), 0);
+            const spent = tripExpenses
+              .filter((e) => e.schoolMeta?.tripId === activeTrip.id)
+              .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+            const budgetRem = budget - spent;
+            const canEditBudget = adminPerms.add || adminPerms.edit;
+            const draftLineTotal =
+              Math.max(1, Number(tabBudgetItemQty) || 1) *
+              Math.max(0, Number(tabBudgetItemPrice) || 0);
+
+            return (
+              <>
+                <div className={`${schoolCardCls} grid grid-cols-2 sm:grid-cols-4 gap-3 text-center`}>
+                  <div>
+                    <span className="block text-[10px] font-bold uppercase text-slate-400">
+                      Total Trip Budget
+                    </span>
+                    <strong className="text-sm font-black tabular-nums">
+                      {formatCurrency(budget, currency)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] font-bold uppercase text-slate-400">
+                      Fees Collected
+                    </span>
+                    <strong className="text-sm font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                      {formatCurrency(collected, currency)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] font-bold uppercase text-slate-400">
+                      Actual Spent
+                    </span>
+                    <strong className="text-sm font-black text-amber-700 dark:text-amber-400 tabular-nums">
+                      {formatCurrency(spent, currency)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] font-bold uppercase text-slate-400">
+                      Budget Remaining
+                    </span>
+                    <strong
+                      className={`text-sm font-black tabular-nums ${
+                        budgetRem < 0
+                          ? 'text-rose-600'
+                          : 'text-[#0E6A33] dark:text-emerald-400'
+                      }`}
+                    >
+                      {formatCurrency(budgetRem, currency)}
+                    </strong>
+                  </div>
+                </div>
+
+                {/* Trip Budget Breakdown Section */}
+                <div className={`${schoolCardCls} space-y-3`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
+                      <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <Wallet className="w-4 h-4 text-[#0E6A33]" />
+                        <span>Trip Budget Breakdown</span>
+                        <SchoolBadge label={`${activeBudgetItems.length} items`} tone="emerald" />
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        List the items needed and their prices — Total Budget updates automatically.
+                      </p>
+                    </div>
+                    <div className="text-right">
                       <span className="block text-[10px] font-bold uppercase text-slate-400">
-                        Trip Budget
+                        Calculated Total
                       </span>
-                      <strong className="text-sm font-black tabular-nums">
+                      <strong className="text-base font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums">
                         {formatCurrency(budget, currency)}
                       </strong>
                     </div>
-                    <div>
-                      <span className="block text-[10px] font-bold uppercase text-slate-400">
-                        Fees Collected
-                      </span>
-                      <strong className="text-sm font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
-                        {formatCurrency(collected, currency)}
-                      </strong>
+                  </div>
+
+                  {canEditBudget && (
+                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                        <div className="sm:col-span-5">
+                          <label className={schoolLabelCls}>Item Needed *</label>
+                          <input
+                            type="text"
+                            value={tabBudgetItemTitle}
+                            onChange={(e) => setTabBudgetItemTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddTabBudgetItem();
+                              }
+                            }}
+                            placeholder="e.g. Bus Fuel, Entry Tickets, Lunch"
+                            className={schoolInputCls}
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className={schoolLabelCls}>Qty</label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={tabBudgetItemQty}
+                            onChange={(e) => setTabBudgetItemQty(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddTabBudgetItem();
+                              }
+                            }}
+                            className={schoolInputCls}
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className={schoolLabelCls}>Price ({currency}) *</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={tabBudgetItemPrice}
+                            onChange={(e) => setTabBudgetItemPrice(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddTabBudgetItem();
+                              }
+                            }}
+                            placeholder="0"
+                            className={schoolInputCls}
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <button
+                            type="button"
+                            onClick={handleAddTabBudgetItem}
+                            className={`${schoolPrimaryBtnCls} w-full justify-center`}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add</span>
+                          </button>
+                        </div>
+                      </div>
+                      {(tabBudgetItemTitle.trim() || Number(tabBudgetItemPrice) > 0) && (
+                        <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                          Item Total: {formatCurrency(draftLineTotal, currency)}
+                        </div>
+                      )}
                     </div>
-                    <div>
-                      <span className="block text-[10px] font-bold uppercase text-slate-400">
-                        Actual Spent
-                      </span>
-                      <strong className="text-sm font-black text-amber-700 dark:text-amber-400 tabular-nums">
-                        {formatCurrency(spent, currency)}
-                      </strong>
+                  )}
+
+                  {activeBudgetItems.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                      {budget > 0
+                        ? `Current lump-sum estimate is ${formatCurrency(
+                            budget,
+                            currency
+                          )}. Add itemized needs above to break down this trip budget automatically.`
+                        : 'No budget items added yet. Enter items and prices above to automatically calculate your total trip budget.'}
                     </div>
-                    <div>
-                      <span className="block text-[10px] font-bold uppercase text-slate-400">
-                        Budget Remaining
-                      </span>
-                      <strong
-                        className={`text-sm font-black tabular-nums ${
-                          budgetRem < 0
-                            ? 'text-rose-600'
-                            : 'text-[#0E6A33] dark:text-emerald-400'
-                        }`}
-                      >
-                        {formatCurrency(budgetRem, currency)}
-                      </strong>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                      {activeBudgetItems.map((item, idx) => {
+                        const isEditing = editingBudgetItemId === item.id;
+                        return (
+                          <div
+                            key={item.id}
+                            className="p-2.5 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                          >
+                            {isEditing ? (
+                              <div className="flex-1 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                                <input
+                                  type="text"
+                                  value={editBudgetTitle}
+                                  onChange={(e) => setEditBudgetTitle(e.target.value)}
+                                  className={`${schoolInputCls} sm:col-span-5`}
+                                />
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={editBudgetQty}
+                                  onChange={(e) => setEditBudgetQty(e.target.value)}
+                                  className={`${schoolInputCls} sm:col-span-2`}
+                                />
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={editBudgetPrice}
+                                  onChange={(e) => setEditBudgetPrice(e.target.value)}
+                                  className={`${schoolInputCls} sm:col-span-3`}
+                                />
+                                <div className="sm:col-span-2 flex gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveEditedTabBudgetItem(item.id)}
+                                    className={`${schoolPrimaryBtnCls} flex-1 justify-center`}
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingBudgetItemId(null)}
+                                    className={schoolSecondaryBtnCls}
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-black text-slate-900 dark:text-white truncate">
+                                    {idx + 1}. {item.title}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    Qty {item.qty} × {formatCurrency(item.unitPrice, currency)}
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  <strong className="text-xs font-black text-slate-900 dark:text-white tabular-nums mr-1">
+                                    {formatCurrency(item.total, currency)}
+                                  </strong>
+                                  {adminPerms.add && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setExpTripId(activeTrip.id);
+                                        setExpTitle(item.title);
+                                        setExpAmount(String(item.total));
+                                        setExpNotes(`Budgeted: ${item.qty} × ${item.unitPrice}`);
+                                        setExpOpen(true);
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-400 text-[10.5px] font-bold cursor-pointer"
+                                    >
+                                      Log Expense
+                                    </button>
+                                  )}
+                                  {adminPerms.edit && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingBudgetItemId(item.id);
+                                        setEditBudgetTitle(item.title);
+                                        setEditBudgetQty(String(item.qty));
+                                        setEditBudgetPrice(String(item.unitPrice));
+                                      }}
+                                      className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                                      aria-label={`Edit ${item.title}`}
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  {adminPerms.delete && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveTabBudgetItem(item)}
+                                      className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 cursor-pointer"
+                                      aria-label={`Delete ${item.title}`}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                      <div className="px-3 py-2 bg-emerald-50/70 dark:bg-emerald-950/30 flex items-center justify-between text-xs font-black">
+                        <span className="text-slate-700 dark:text-slate-200">
+                          Total Budget ({activeBudgetItems.length}{' '}
+                          {activeBudgetItems.length === 1 ? 'item' : 'items'})
+                        </span>
+                        <span className="text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                          {formatCurrency(itemsSum, currency)}
+                        </span>
+                      </div>
                     </div>
-                  </>
-                );
-              })()}
-            </div>
-          )}
+                  )}
+                </div>
+              </>
+            );
+          })()}
+
+          <div className="flex items-center justify-between pt-1">
+            <h4 className="text-xs font-black uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              Actual Expenses Recorded ({activeTripExpenses.length})
+            </h4>
+          </div>
 
           {activeTripExpenses.length === 0 ? (
             <SchoolEmptyState
@@ -1230,6 +1978,9 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
               actionLabel={activeTrip && adminPerms.add ? 'Log Trip Expense' : undefined}
               onAction={() => {
                 if (activeTrip) setExpTripId(activeTrip.id);
+                setExpTitle('');
+                setExpAmount('');
+                setExpNotes('');
                 setExpOpen(true);
               }}
             />
@@ -1296,18 +2047,69 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
               />
             </div>
             <div>
-              <label className={schoolLabelCls}>Trip Category</label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                  Trip Category
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomCatOpen((prev) => !prev);
+                    setCustomCatInput('');
+                  }}
+                  className="text-[10.5px] font-extrabold text-[#0E6A33] dark:text-emerald-400 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>{customCatOpen ? 'Close' : 'Custom'}</span>
+                </button>
+              </div>
               <select
                 value={tCategory}
-                onChange={(e) => setTCategory(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__add_custom__') {
+                    setCustomCatOpen(true);
+                    setCustomCatInput('');
+                    return;
+                  }
+                  setTCategory(val);
+                  setCustomCatOpen(false);
+                }}
                 className={schoolInputCls}
               >
-                {TRIP_CATEGORIES.map((c) => (
+                {tripCategoryOptions.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
                 ))}
+                <option value="__add_custom__">+ Add Custom Category...</option>
               </select>
+
+              {customCatOpen && (
+                <div className="flex items-center gap-1.5 mt-1.5">
+                  <input
+                    type="text"
+                    value={customCatInput}
+                    onChange={(e) => setCustomCatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomCategory();
+                      }
+                    }}
+                    placeholder="Enter custom category (e.g. Geography Fieldwork)"
+                    className={schoolInputCls}
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomCategory}
+                    className={`${schoolPrimaryBtnCls} shrink-0`}
+                  >
+                    Add
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1464,49 +2266,232 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
               />
             </div>
             <div>
-              <label className={schoolLabelCls}>Estimated Trip Budget ({currency})</label>
+              <label className={schoolLabelCls}>
+                Total Trip Budget ({currency})
+                {tBudgetItems.length > 0 ? ' · Auto' : ''}
+              </label>
               <input
                 type="number"
                 min={0}
-                value={tBudget}
-                onChange={(e) => setTBudget(e.target.value)}
-                className={schoolInputCls}
+                value={
+                  tBudgetItems.length > 0
+                    ? String(calcBudgetItemsTotal(tBudgetItems))
+                    : tBudget
+                }
+                onChange={(e) => {
+                  if (tBudgetItems.length === 0) setTBudget(e.target.value);
+                }}
+                readOnly={tBudgetItems.length > 0}
+                className={`${schoolInputCls} ${
+                  tBudgetItems.length > 0
+                    ? 'bg-emerald-50/70 dark:bg-emerald-950/30 font-black text-[#0E6A33] dark:text-emerald-400'
+                    : ''
+                }`}
               />
             </div>
           </div>
 
+          {/* Itemized Trip Budget Breakdown */}
+          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="text-xs font-black text-slate-800 dark:text-slate-100">
+                  Trip Budget Breakdown ({tBudgetItems.length} items)
+                </span>
+                <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                  Add items needed and their prices to automatically compute total budget.
+                </p>
+              </div>
+              <span className="text-xs font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums shrink-0">
+                {formatCurrency(
+                  tBudgetItems.length > 0
+                    ? calcBudgetItemsTotal(tBudgetItems)
+                    : Math.max(0, Number(tBudget) || 0),
+                  currency
+                )}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+              <div className="sm:col-span-5">
+                <label className={schoolLabelCls}>Item Needed</label>
+                <input
+                  type="text"
+                  value={tBudgetItemTitle}
+                  onChange={(e) => setTBudgetItemTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddModalBudgetItem();
+                    }
+                  }}
+                  placeholder="e.g. Fuel, Park Entry, Meals"
+                  className={schoolInputCls}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className={schoolLabelCls}>Qty</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={tBudgetItemQty}
+                  onChange={(e) => setTBudgetItemQty(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddModalBudgetItem();
+                    }
+                  }}
+                  className={schoolInputCls}
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className={schoolLabelCls}>Price ({currency})</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={tBudgetItemPrice}
+                  onChange={(e) => setTBudgetItemPrice(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddModalBudgetItem();
+                    }
+                  }}
+                  placeholder="0"
+                  className={schoolInputCls}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <button
+                  type="button"
+                  onClick={handleAddModalBudgetItem}
+                  className={`${schoolPrimaryBtnCls} w-full justify-center`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                </button>
+              </div>
+            </div>
+
+            {tBudgetItems.length > 0 && (
+              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                {tBudgetItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                  >
+                    <input
+                      type="text"
+                      value={item.title}
+                      onChange={(e) =>
+                        handleUpdateModalBudgetItem(item.id, { title: e.target.value })
+                      }
+                      className={`${schoolInputCls} sm:col-span-5 text-xs py-1.5`}
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      value={item.qty}
+                      onChange={(e) =>
+                        handleUpdateModalBudgetItem(item.id, {
+                          qty: Number(e.target.value) || 1,
+                        })
+                      }
+                      className={`${schoolInputCls} sm:col-span-2 text-xs py-1.5`}
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={item.unitPrice}
+                      onChange={(e) =>
+                        handleUpdateModalBudgetItem(item.id, {
+                          unitPrice: Number(e.target.value) || 0,
+                        })
+                      }
+                      className={`${schoolInputCls} sm:col-span-3 text-xs py-1.5`}
+                    />
+                    <div className="sm:col-span-2 flex items-center justify-between sm:justify-end gap-1.5">
+                      <span className="text-[11px] font-black text-slate-700 dark:text-slate-200 tabular-nums">
+                        {formatCurrency(item.total, currency)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveModalBudgetItem(item.id)}
+                        className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 cursor-pointer shrink-0"
+                        aria-label={`Remove ${item.title}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Supervising Teachers */}
-          <div>
+          <div className="space-y-1.5">
             <label className={schoolLabelCls}>
               Supervising Teachers / Staff ({tTeacherIds.length} selected)
             </label>
             {staff.length === 0 ? (
               <p className="text-[11px] text-slate-400">No active staff members registered yet.</p>
             ) : (
-              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-                {staff.map((w) => {
-                  const selected = tTeacherIds.includes(w.id);
-                  return (
-                    <button
-                      key={w.id}
-                      type="button"
-                      onClick={() =>
-                        setTTeacherIds((prev) =>
-                          prev.includes(w.id) ? prev.filter((id) => id !== w.id) : [...prev, w.id]
-                        )
-                      }
-                      className={`px-2.5 py-1 rounded-xl text-xs font-bold border inline-flex items-center gap-1 cursor-pointer ${
-                        selected
-                          ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
-                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                      }`}
-                    >
-                      {selected && <Check className="w-3 h-3" />}
-                      <span>{w.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <>
+                {staff.length > 4 && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={tTeacherSearch}
+                      onChange={(e) => setTTeacherSearch(e.target.value)}
+                      placeholder="Search teacher or staff name..."
+                      className={`${schoolInputCls} pl-8 pr-8`}
+                    />
+                    {tTeacherSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setTTeacherSearch('')}
+                        className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                        aria-label="Clear search"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                  {filteredPlanTeachers.length === 0 ? (
+                    <span className="text-[11px] text-slate-400">No matching staff found.</span>
+                  ) : (
+                    filteredPlanTeachers.map((w) => {
+                      const selected = tTeacherIds.includes(w.id);
+                      return (
+                        <button
+                          key={w.id}
+                          type="button"
+                          onClick={() =>
+                            setTTeacherIds((prev) =>
+                              prev.includes(w.id)
+                                ? prev.filter((id) => id !== w.id)
+                                : [...prev, w.id]
+                            )
+                          }
+                          className={`px-2.5 py-1 rounded-xl text-xs font-bold border inline-flex items-center gap-1 cursor-pointer ${
+                            selected
+                              ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {selected && <Check className="w-3 h-3" />}
+                          <span>{w.name}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
             )}
           </div>
 
@@ -1558,22 +2543,133 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
 
           {regMode === 'student' && (
             <>
-              <div>
-                <label className={schoolLabelCls}>Student *</label>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                    Student *
+                  </label>
+                  <span className="text-[10px] font-semibold text-slate-400 tabular-nums">
+                    {filteredModalStudents.length} of {students.length}
+                  </span>
+                </div>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={regStudentSearch}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRegStudentSearch(val);
+                      const q = val.trim().toLowerCase();
+                      const matches = q
+                        ? students.filter((s) =>
+                            `${s.title} ${s.subtitle || ''} ${s.codeOrRef || ''} ${s.partyName || ''}`
+                              .toLowerCase()
+                              .includes(q)
+                          )
+                        : students;
+                      if (matches.length > 0 && !matches.some((m) => m.id === regStudentId)) {
+                        setRegStudentId(matches[0].id);
+                      } else if (matches.length === 0) {
+                        setRegStudentId('');
+                      }
+                    }}
+                    placeholder="Search student name, class or ID..."
+                    className={`${schoolInputCls} pl-8 pr-8`}
+                  />
+                  {regStudentSearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRegStudentSearch('');
+                        if (!regStudentId && students[0]) setRegStudentId(students[0].id);
+                      }}
+                      className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                      aria-label="Clear student search"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
                 <select
                   value={regStudentId}
                   onChange={(e) => setRegStudentId(e.target.value)}
                   className={schoolInputCls}
                   required
                 >
-                  <option value="">-- Select student --</option>
-                  {students.map((s) => (
+                  <option value="">
+                    {filteredModalStudents.length === 0
+                      ? '-- No matching students --'
+                      : '-- Select student --'}
+                  </option>
+                  {filteredModalStudents.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.title} {s.subtitle ? `(${s.subtitle})` : ''}
                     </option>
                   ))}
                 </select>
               </div>
+
+              {/* Auto-filled Student & Parent / Guardian Details */}
+              {selectedRegStudent && (
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-black text-slate-900 dark:text-white truncate">
+                        {selectedRegStudent.title}
+                      </div>
+                      <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                        {[
+                          selectedRegStudent.subtitle || 'Unassigned Class',
+                          selectedRegStudent.codeOrRef ? `ID: ${selectedRegStudent.codeOrRef}` : null,
+                          selectedRegStudent.category || null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    </div>
+                    <SchoolBadge
+                      label={
+                        selectedRegStudentResolvedParent.hasRegisteredParent
+                          ? 'Parent Auto-Filled'
+                          : 'No Parent on File'
+                      }
+                      tone={selectedRegStudentResolvedParent.hasRegisteredParent ? 'emerald' : 'amber'}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className={schoolLabelCls}>
+                        Parent / Guardian Name
+                        {!selectedRegStudentResolvedParent.hasRegisteredParent && ' (enter now)'}
+                      </label>
+                      <input
+                        type="text"
+                        value={regParentName}
+                        onChange={(e) => setRegParentName(e.target.value)}
+                        placeholder={
+                          selectedRegStudentResolvedParent.hasRegisteredParent
+                            ? 'Parent name'
+                            : 'Student registered without parent — enter name'
+                        }
+                        className={schoolInputCls}
+                      />
+                    </div>
+                    <div>
+                      <label className={schoolLabelCls}>Parent / Guardian Phone</label>
+                      <input
+                        type="tel"
+                        value={regParentPhone}
+                        onChange={(e) => setRegParentPhone(e.target.value)}
+                        placeholder="Phone number"
+                        className={schoolInputCls}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className={schoolLabelCls}>Parent Consent</label>
@@ -1616,38 +2712,260 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
           )}
 
           {regMode === 'class' && (
-            <div>
-              <label className={schoolLabelCls}>Select Class to Register *</label>
-              <select
-                value={regClassLabel}
-                onChange={(e) => setRegClassLabel(e.target.value)}
-                className={schoolInputCls}
-                required
-              >
-                <option value="">-- Select class --</option>
-                {classes.map((c) => (
-                  <option key={c.id} value={normalizeClassName(c)}>
-                    {normalizeClassName(c)}
+            <div className="space-y-2.5">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                    Select Class to Register *
+                  </label>
+                  <span className="text-[10px] font-semibold text-slate-400 tabular-nums">
+                    {filteredModalClasses.length} of {classes.length}
+                  </span>
+                </div>
+                {classes.length > 0 && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={regClassSearch}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setRegClassSearch(val);
+                        const q = val.trim().toLowerCase();
+                        const matches = q
+                          ? classes.filter((c) => normalizeClassName(c).toLowerCase().includes(q))
+                          : classes;
+                        if (
+                          matches.length > 0 &&
+                          !matches.some((c) => normalizeClassName(c) === regClassLabel)
+                        ) {
+                          setRegClassLabel(normalizeClassName(matches[0]));
+                          setRegClassExcludedIds({});
+                          setRegClassParentOverrides({});
+                        } else if (matches.length === 0) {
+                          setRegClassLabel('');
+                        }
+                      }}
+                      placeholder="Search class name..."
+                      className={`${schoolInputCls} pl-8 pr-8`}
+                    />
+                    {regClassSearch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRegClassSearch('');
+                          if (!regClassLabel && classes[0]) setRegClassLabel(normalizeClassName(classes[0]));
+                        }}
+                        className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                        aria-label="Clear class search"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+                <select
+                  value={regClassLabel}
+                  onChange={(e) => {
+                    setRegClassLabel(e.target.value);
+                    setRegClassExcludedIds({});
+                    setRegClassParentOverrides({});
+                  }}
+                  className={schoolInputCls}
+                  required
+                >
+                  <option value="">
+                    {filteredModalClasses.length === 0 ? '-- No matching classes --' : '-- Select class --'}
                   </option>
-                ))}
-              </select>
-              <p className="text-[10.5px] text-slate-400 mt-1">
-                Adds all students in that class with Pending consent and auto-billed trip fee.
+                  {filteredModalClasses.map((c) => (
+                    <option key={c.id} value={normalizeClassName(c)}>
+                      {normalizeClassName(c)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Automatically picked students in the selected class & their parent details */}
+              {regClassLabel && (
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200">
+                      Picked Students ({classPreviewStudents.filter((s) => !regClassExcludedIds[s.id]).length}/{classPreviewStudents.length})
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                      Parent details auto-filled
+                    </span>
+                  </div>
+
+                  {classPreviewStudents.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      No students found in {regClassLabel}.
+                    </p>
+                  ) : (
+                    <div className="max-h-52 overflow-y-auto space-y-1.5 pr-0.5">
+                      {classPreviewStudents.map((stu) => {
+                        const parentInfo = resolveStudentParentInfo(stu);
+                        const alreadyOnTrip = Boolean(
+                          activeTrip &&
+                            allParticipants.some(
+                              (p) => p.schoolMeta?.tripId === activeTrip.id && p.schoolMeta?.studentId === stu.id
+                            )
+                        );
+                        const isChecked = !alreadyOnTrip && !regClassExcludedIds[stu.id];
+                        const override = regClassParentOverrides[stu.id] || {
+                          parentName: parentInfo.parentName,
+                          parentPhone: parentInfo.parentPhone,
+                        };
+
+                        return (
+                          <div
+                            key={stu.id}
+                            className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-1.5"
+                          >
+                            <label className="flex items-center justify-between gap-2 cursor-pointer">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  disabled={alreadyOnTrip}
+                                  checked={isChecked}
+                                  onChange={(e) =>
+                                    setRegClassExcludedIds((prev) => ({
+                                      ...prev,
+                                      [stu.id]: !e.target.checked,
+                                    }))
+                                  }
+                                  className="rounded border-slate-300 text-[#0E6A33]"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                                    {stu.title}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 truncate">
+                                    {stu.subtitle || regClassLabel}
+                                    {stu.codeOrRef ? ` · ${stu.codeOrRef}` : ''}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {alreadyOnTrip ? (
+                                <SchoolBadge label="Already Added" tone="slate" />
+                              ) : parentInfo.hasRegisteredParent ? (
+                                <SchoolBadge
+                                  label={`Parent: ${parentInfo.parentName || parentInfo.parentPhone}`}
+                                  tone="emerald"
+                                />
+                              ) : (
+                                <SchoolBadge label="Add Parent Below" tone="amber" />
+                              )}
+                            </label>
+
+                            {!alreadyOnTrip && !parentInfo.hasRegisteredParent && isChecked && (
+                              <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                                <input
+                                  type="text"
+                                  value={override.parentName}
+                                  onChange={(e) =>
+                                    setRegClassParentOverrides((prev) => ({
+                                      ...prev,
+                                      [stu.id]: {
+                                        ...override,
+                                        parentName: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                  placeholder="Parent / Guardian name"
+                                  className={`${schoolInputCls} py-1.5 text-[11px]`}
+                                />
+                                <input
+                                  type="tel"
+                                  value={override.parentPhone}
+                                  onChange={(e) =>
+                                    setRegClassParentOverrides((prev) => ({
+                                      ...prev,
+                                      [stu.id]: {
+                                        ...override,
+                                        parentPhone: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                  placeholder="Parent phone"
+                                  className={`${schoolInputCls} py-1.5 text-[11px]`}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <p className="text-[10.5px] text-slate-400">
+                Student &amp; parent details auto-fill from registered profiles and auto-bill the trip fee.
               </p>
             </div>
           )}
 
           {regMode === 'teacher' && (
-            <div>
-              <label className={schoolLabelCls}>Teacher / Staff Member *</label>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                  Teacher / Staff Member *
+                </label>
+                <span className="text-[10px] font-semibold text-slate-400 tabular-nums">
+                  {filteredModalStaff.length} of {staff.length}
+                </span>
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={regStaffSearch}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setRegStaffSearch(val);
+                    const q = val.trim().toLowerCase();
+                    const matches = q
+                      ? staff.filter((w) =>
+                          `${w.name} ${w.role || ''} ${w.phone || ''}`.toLowerCase().includes(q)
+                        )
+                      : staff;
+                    if (matches.length > 0 && !matches.some((m) => m.id === regStaffId)) {
+                      setRegStaffId(matches[0].id);
+                    } else if (matches.length === 0) {
+                      setRegStaffId('');
+                    }
+                  }}
+                  placeholder="Search teacher or staff name, role..."
+                  className={`${schoolInputCls} pl-8 pr-8`}
+                />
+                {regStaffSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegStaffSearch('');
+                      if (!regStaffId && staff[0]) setRegStaffId(staff[0].id);
+                    }}
+                    className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                    aria-label="Clear staff search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
               <select
                 value={regStaffId}
                 onChange={(e) => setRegStaffId(e.target.value)}
                 className={schoolInputCls}
                 required
               >
-                <option value="">-- Select teacher/staff --</option>
-                {staff.map((w) => (
+                <option value="">
+                  {filteredModalStaff.length === 0
+                    ? '-- No matching staff --'
+                    : '-- Select teacher/staff --'}
+                </option>
+                {filteredModalStaff.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.name} {w.role ? `(${w.role})` : ''}
                   </option>
@@ -1750,61 +3068,164 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
 
       {/* Collect Trip Fee Payment Modal */}
       <SchoolModal
-        open={Boolean(payTarget)}
-        title="Collect Trip Fee Payment"
+        open={payOpen && Boolean(payTarget)}
+        title="Add Trip Fee Payment"
         subtitle={payTarget ? `${payTarget.title} · ${payTarget.category}` : ''}
-        onClose={() => setPayTarget(null)}
+        onClose={() => {
+          setPayOpen(false);
+          setPayTarget(null);
+        }}
       >
-        <form onSubmit={handleRecordTripPayment} className="space-y-3">
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className={schoolLabelCls}>Amount ({currency}) *</label>
-              <input
-                type="number"
-                min={1}
-                value={payAmt}
-                onChange={(e) => setPayAmt(e.target.value)}
-                className={schoolInputCls}
-                required
-              />
-            </div>
-            <div>
-              <label className={schoolLabelCls}>Date</label>
-              <input
-                type="date"
-                value={payDate}
-                onChange={(e) => setPayDate(e.target.value)}
-                className={schoolInputCls}
-              />
-            </div>
-          </div>
-          <div>
-            <label className={schoolLabelCls}>Payment Method</label>
-            <select
-              value={payMethod}
-              onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
-              className={schoolInputCls}
-            >
-              {SCHOOL_PAYMENT_METHODS.map((pm) => (
-                <option key={pm} value={pm}>
-                  {pm}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setPayTarget(null)}
-              className={`${schoolSecondaryBtnCls} flex-1`}
-            >
-              Cancel
-            </button>
-            <button type="submit" className={`${schoolPrimaryBtnCls} flex-1`}>
-              Save Payment
-            </button>
-          </div>
-        </form>
+        {payTarget && (() => {
+          const totalFee = Number(payTarget.amount) || 0;
+          const paidSoFar = Number(payTarget.amountPaid) || 0;
+          const remBal = Math.max(0, totalFee - paidSoFar);
+          const pq = payPickerSearch.trim().toLowerCase();
+          const filteredPayRoster = pq
+            ? activeTripFeeRoster.filter((p) =>
+                `${p.title} ${p.subtitle || ''} ${p.partyName || ''}`.toLowerCase().includes(pq)
+              )
+            : activeTripFeeRoster;
+
+          return (
+            <form onSubmit={handleRecordTripPayment} className="space-y-3">
+              {activeTripFeeRoster.length > 0 && (
+                <div className="space-y-1.5">
+                  <label className={schoolLabelCls}>Select Student</label>
+                  {activeTripFeeRoster.length > 4 && (
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={payPickerSearch}
+                        onChange={(e) => setPayPickerSearch(e.target.value)}
+                        placeholder="Search student name or class..."
+                        className={`${schoolInputCls} pl-8 pr-8`}
+                      />
+                      {payPickerSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setPayPickerSearch('')}
+                          className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                          aria-label="Clear student search"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <select
+                    value={payTarget.id}
+                    onChange={(e) => {
+                      const next = activeTripFeeRoster.find((p) => p.id === e.target.value);
+                      if (next) {
+                        const nextRem = Math.max(
+                          0,
+                          (Number(next.amount) || 0) - (Number(next.amountPaid) || 0)
+                        );
+                        setPayTarget(next);
+                        setPayAmt(nextRem > 0 ? String(nextRem) : '');
+                      }
+                    }}
+                    className={schoolInputCls}
+                  >
+                    {filteredPayRoster.map((p) => {
+                      const pBal = Math.max(0, (Number(p.amount) || 0) - (Number(p.amountPaid) || 0));
+                      return (
+                        <option key={p.id} value={p.id}>
+                          {p.title} ({p.subtitle || 'Student'}) —{' '}
+                          {pBal > 0 ? `Bal: ${formatCurrency(pBal, currency)}` : 'Paid Full'}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                <span>
+                  Fee: <strong>{formatCurrency(totalFee, currency)}</strong>
+                </span>
+                <span>
+                  Paid:{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    {formatCurrency(paidSoFar, currency)}
+                  </strong>
+                </span>
+                <span>
+                  Balance:{' '}
+                  <strong className={remBal > 0 ? 'text-rose-600' : 'text-emerald-700 dark:text-emerald-400'}>
+                    {formatCurrency(remBal, currency)}
+                  </strong>
+                </span>
+              </div>
+
+              {remBal <= 0 ? (
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-[#0E6A33] dark:text-emerald-300">
+                  {payTarget.title} has already paid the full trip fee.
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className={schoolLabelCls}>Amount ({currency}) *</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={remBal}
+                        value={payAmt}
+                        onChange={(e) => setPayAmt(e.target.value)}
+                        className={schoolInputCls}
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className={schoolLabelCls}>Date</label>
+                      <input
+                        type="date"
+                        value={payDate}
+                        onChange={(e) => setPayDate(e.target.value)}
+                        className={schoolInputCls}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className={schoolLabelCls}>Payment Method</label>
+                    <select
+                      value={payMethod}
+                      onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
+                      className={schoolInputCls}
+                    >
+                      {SCHOOL_PAYMENT_METHODS.map((pm) => (
+                        <option key={pm} value={pm}>
+                          {pm}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              )}
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPayOpen(false);
+                    setPayTarget(null);
+                  }}
+                  className={`${schoolSecondaryBtnCls} flex-1`}
+                >
+                  {remBal <= 0 ? 'Close' : 'Cancel'}
+                </button>
+                {remBal > 0 && (
+                  <button type="submit" className={`${schoolPrimaryBtnCls} flex-1`}>
+                    Save Payment
+                  </button>
+                )}
+              </div>
+            </form>
+          );
+        })()}
       </SchoolModal>
 
       {/* Log Trip Expense Modal */}

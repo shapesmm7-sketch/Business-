@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { Calendar, Check, SlidersHorizontal, X } from 'lucide-react';
 import { SchoolTermConfig, SchoolTermFilterId } from '../types';
 import { StorageService } from '../services/storage';
+import { CalendarYearPicker } from './school/SchoolUi';
+import { normalizeCanonicalYear, resolveTermAcademicYear } from './school/schoolTermService';
 
 export const formatShortTermDate = (dateStr?: string): string => {
   if (!dateStr) return '';
@@ -78,7 +80,7 @@ export const SchoolTermBar: React.FC<SchoolTermBarProps> = ({
   }, [terms]);
 
   const openSetupModal = () => {
-    setDraftTerms(terms.map((t) => ({ ...t })));
+    setDraftTerms(terms.map((t) => ({ ...t, academicYear: resolveTermAcademicYear(t) })));
     setSavedNotice(false);
     setIsModalOpen(true);
   };
@@ -102,6 +104,7 @@ export const SchoolTermBar: React.FC<SchoolTermBarProps> = ({
 
   const activeTermObj = activeTerm !== 'all' ? terms.find((t) => t.id === activeTerm) : undefined;
   const activeHasDates = Boolean(activeTermObj && (activeTermObj.startDate || activeTermObj.endDate));
+  const distinctYearsCount = new Set(terms.map((t) => resolveTermAcademicYear(t))).size;
 
   return (
     <>
@@ -118,7 +121,7 @@ export const SchoolTermBar: React.FC<SchoolTermBarProps> = ({
             </span>
             {activeTermObj && activeHasDates && (
               <span className="text-[10px] font-bold text-[#0E6A33] dark:text-emerald-400 truncate">
-                · {formatShortTermDate(activeTermObj.startDate) || '...'} – {formatShortTermDate(activeTermObj.endDate) || '...'}
+                · {resolveTermAcademicYear(activeTermObj)} · {formatShortTermDate(activeTermObj.startDate) || '...'} – {formatShortTermDate(activeTermObj.endDate) || '...'}
               </span>
             )}
           </div>
@@ -149,6 +152,7 @@ export const SchoolTermBar: React.FC<SchoolTermBarProps> = ({
 
           {terms.map((term) => {
             const isActive = activeTerm === term.id;
+            const termYear = resolveTermAcademicYear(term);
             const hasRange = Boolean(term.startDate || term.endDate);
             const rangeText = hasRange
               ? `${formatShortTermDate(term.startDate) || '?'}–${formatShortTermDate(term.endDate) || '?'}`
@@ -159,6 +163,14 @@ export const SchoolTermBar: React.FC<SchoolTermBarProps> = ({
                 : term.status === 'closed'
                 ? 'Closed'
                 : '';
+            const metaText = [
+              distinctYearsCount > 1 ? termYear : '',
+              statusSuffix,
+              rangeText,
+            ]
+              .filter(Boolean)
+              .join(' · ');
+
             return (
               <button
                 key={term.id}
@@ -171,13 +183,13 @@ export const SchoolTermBar: React.FC<SchoolTermBarProps> = ({
                 }`}
               >
                 <span>{term.name}</span>
-                {(statusSuffix || rangeText) && (
+                {metaText && (
                   <span
                     className={`text-[9px] font-semibold ${
                       isActive ? 'text-emerald-100' : 'text-slate-400 dark:text-slate-500'
                     }`}
                   >
-                    ({[statusSuffix, rangeText].filter(Boolean).join(' · ')})
+                    ({metaText})
                   </span>
                 )}
               </button>
@@ -214,7 +226,7 @@ export const SchoolTermBar: React.FC<SchoolTermBarProps> = ({
                     <span>Set School Terms</span>
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Set start &amp; end dates for Term 1, Term 2, and Term 3 to filter all school pages
+                    Pick calendar year &amp; term dates to organize school records cleanly
                   </p>
                 </div>
                 <button
@@ -236,21 +248,37 @@ export const SchoolTermBar: React.FC<SchoolTermBarProps> = ({
                       <span className="font-extrabold text-slate-800 dark:text-white text-xs">
                         {term.name}
                       </span>
-                      {(term.startDate || term.endDate) && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDraftTerms((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, startDate: '', endDate: '' } : item
+                      <div className="flex items-center gap-2">
+                        <div className="w-24">
+                          <CalendarYearPicker
+                            compact
+                            value={resolveTermAcademicYear(term)}
+                            onChange={(yr) =>
+                              setDraftTerms((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, academicYear: yr } : item
+                                )
                               )
-                            )
-                          }
-                          className="text-[10px] font-bold text-rose-500 hover:underline cursor-pointer"
-                        >
-                          Clear
-                        </button>
-                      )}
+                            }
+                            title={`Select Year for ${term.name}`}
+                          />
+                        </div>
+                        {(term.startDate || term.endDate) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftTerms((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, startDate: '', endDate: '' } : item
+                                )
+                              )
+                            }
+                            className="text-[10px] font-bold text-rose-500 hover:underline cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
@@ -264,7 +292,18 @@ export const SchoolTermBar: React.FC<SchoolTermBarProps> = ({
                           onChange={(e) => {
                             const val = e.target.value;
                             setDraftTerms((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, startDate: val } : item))
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? {
+                                      ...item,
+                                      startDate: val,
+                                      academicYear:
+                                        /^\d{4}-\d{2}-\d{2}$/.test(val)
+                                          ? normalizeCanonicalYear(val.slice(0, 4))
+                                          : item.academicYear,
+                                    }
+                                  : item
+                              )
                             );
                           }}
                           className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500"

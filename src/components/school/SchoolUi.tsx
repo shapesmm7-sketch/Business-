@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
+import { Calendar, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react';
 
 export const schoolInputCls =
   'w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-emerald-500/40 focus:border-[#0E6A33]';
@@ -220,5 +220,219 @@ export const SchoolModal: React.FC<SchoolModalProps> = ({
       </div>
     </div>,
     document.body
+  );
+};
+
+interface CalendarYearPickerProps {
+  value: string;
+  onChange: (year: string) => void;
+  minYear?: number;
+  maxYear?: number;
+  termCountsByYear?: Record<string, number>;
+  disabled?: boolean;
+  compact?: boolean;
+  title?: string;
+}
+
+export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
+  value,
+  onChange,
+  minYear = 2020,
+  maxYear = 2050,
+  termCountsByYear,
+  disabled = false,
+  compact = false,
+  title = 'Pick Academic Year',
+}) => {
+  const currentYear = new Date().getFullYear();
+  const parsedValue = (() => {
+    const match = String(value || '').match(/\b(19\d{2}|20\d{2}|21\d{2})\b/);
+    const n = match ? Number(match[1]) : currentYear;
+    return n >= minYear && n <= maxYear ? n : currentYear;
+  })();
+
+  const [open, setOpen] = useState(false);
+  const [windowStart, setWindowStart] = useState<number>(() => {
+    const base = Math.floor((parsedValue - 1) / 12) * 12;
+    return Math.max(minYear, Math.min(base, maxYear - 11));
+  });
+
+  useEffect(() => {
+    if (open) {
+      const base = Math.max(minYear, parsedValue - 4);
+      setWindowStart(Math.min(base, Math.max(minYear, maxYear - 11)));
+    }
+  }, [open, parsedValue, minYear, maxYear]);
+
+  const yearsGrid = Array.from({ length: 12 }, (_, idx) => windowStart + idx).filter(
+    (yr) => yr >= minYear && yr <= maxYear
+  );
+
+  const canPrev = windowStart > minYear;
+  const canNext = windowStart + 12 <= maxYear;
+
+  return (
+    <>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => !disabled && setOpen(true)}
+        className={`${schoolInputCls} flex items-center justify-between gap-2 text-left cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+          compact ? 'py-1.5 px-2.5 text-[11px]' : ''
+        }`}
+        aria-label={title}
+      >
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <Calendar className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-400 shrink-0" />
+          <span className="font-extrabold tabular-nums text-slate-900 dark:text-white truncate">
+            {parsedValue}
+          </span>
+        </span>
+        <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+      </button>
+
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[10050] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setOpen(false);
+            }}
+          >
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-xs w-full overflow-hidden shadow-2xl my-auto">
+              <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-xl bg-[#EAF6EC] dark:bg-emerald-950/70 text-[#0E6A33] dark:text-emerald-400 flex items-center justify-center">
+                    <Calendar className="w-3.5 h-3.5" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-black text-slate-900 dark:text-white">{title}</h4>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      Select calendar year
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  aria-label="Close year picker"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={!canPrev}
+                    onClick={() => setWindowStart((prev) => Math.max(minYear, prev - 12))}
+                    className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-35 cursor-pointer"
+                    aria-label="Previous years"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="text-xs font-black text-slate-700 dark:text-slate-200 tabular-nums">
+                    {yearsGrid[0]} – {yearsGrid[yearsGrid.length - 1]}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!canNext}
+                    onClick={() =>
+                      setWindowStart((prev) => Math.min(Math.max(minYear, maxYear - 11), prev + 12))
+                    }
+                    className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-35 cursor-pointer"
+                    aria-label="Next years"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {yearsGrid.map((yr) => {
+                    const yrStr = String(yr);
+                    const isSelected = yr === parsedValue;
+                    const isCurrent = yr === currentYear;
+                    const existingCount = termCountsByYear?.[yrStr] || 0;
+                    return (
+                      <button
+                        key={yr}
+                        type="button"
+                        onClick={() => {
+                          onChange(yrStr);
+                          setOpen(false);
+                        }}
+                        className={`py-2.5 px-2 rounded-2xl border text-center transition cursor-pointer flex flex-col items-center justify-center ${
+                          isSelected
+                            ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-xs'
+                            : isCurrent
+                            ? 'bg-[#EAF6EC]/70 dark:bg-emerald-950/40 text-[#0E6A33] dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:border-[#0E6A33]'
+                            : 'bg-slate-50 dark:bg-slate-800/60 text-slate-800 dark:text-slate-100 border-slate-200/80 dark:border-slate-700/80 hover:border-emerald-400'
+                        }`}
+                      >
+                        <span className="text-sm font-black tabular-nums leading-tight">{yr}</span>
+                        {existingCount > 0 ? (
+                          <span
+                            className={`text-[9px] font-bold mt-0.5 ${
+                              isSelected ? 'text-emerald-100' : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {existingCount} term{existingCount === 1 ? '' : 's'}
+                          </span>
+                        ) : isCurrent ? (
+                          <span
+                            className={`text-[9px] font-bold mt-0.5 ${
+                              isSelected ? 'text-emerald-100' : 'text-[#0E6A33] dark:text-emerald-400'
+                            }`}
+                          >
+                            Current
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChange(String(currentYear));
+                        setOpen(false);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      {currentYear}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChange(String(currentYear + 1));
+                        setOpen(false);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-[#EAF6EC] dark:bg-emerald-950/60 hover:bg-[#DCF0DF] text-[11px] font-extrabold text-[#0E6A33] dark:text-emerald-300 cursor-pointer"
+                    >
+                      {currentYear + 1}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOpen(false)}
+                    className="px-3 py-1.5 rounded-xl text-[11px] font-bold text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
   );
 };
