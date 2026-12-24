@@ -91,6 +91,8 @@ import {
   ReturnedItemRecord,
   CashRegisterSession,
   CashRegisterMovement,
+  CashRegisterSessionMetrics,
+  CashRegisterBreakdownItem,
   SalesLead,
   MoneyTransaction,
   FinancialYearConfig,
@@ -1396,6 +1398,54 @@ export const StorageService = {
 
     if (success && receiptToSave.documentType !== 'quotation') {
       this.syncStaffSaleForReceipt(receiptToSave);
+      const prevNetPaid = existingReceipt
+        ? existingReceipt.total > 0
+          ? Math.min(existingReceipt.total, Number(existingReceipt.amountPaid || 0))
+          : Number(existingReceipt.amountPaid || 0)
+        : 0;
+      const newNetPaid =
+        receiptToSave.total > 0
+          ? Math.min(receiptToSave.total, Number(receiptToSave.amountPaid || 0))
+          : Number(receiptToSave.amountPaid || 0);
+      const deltaPaid = roundCurrency(newNetPaid - prevNetPaid);
+      if (deltaPaid > 0) {
+        const docLabel = receiptToSave.documentType === 'invoice' ? 'Invoice' : 'Receipt';
+        const srcLabel = receiptToSave.documentType === 'invoice' ? 'Invoices' : 'Receipts & POS';
+        const baseReason = `${docLabel} ${receiptToSave.receiptNumber}${
+          receiptToSave.customerName ? ` · ${receiptToSave.customerName}` : ''
+        }`;
+        const splits = Array.isArray(receiptToSave.paymentSplits) ? receiptToSave.paymentSplits : [];
+        if (!existingReceipt && splits.length > 0) {
+          const splitsTotal = splits.reduce((sum, sp) => sum + Math.max(0, Number(sp.amount) || 0), 0);
+          const scale = splitsTotal > deltaPaid && splitsTotal > 0 ? deltaPaid / splitsTotal : 1;
+          splits.forEach((sp, sIdx) => {
+            const spAmt = roundCurrency(Math.max(0, Number(sp.amount) || 0) * scale);
+            if (spAmt > 0) {
+              this.recordAutoCashRegisterEntry({
+                type: 'cash_in',
+                amount: spAmt,
+                reason: baseReason,
+                source: srcLabel,
+                sourceRef: `receipt:${receiptToSave.id}:split:${sIdx}:${newNetPaid}`,
+                paymentMethod: sp.method || receiptToSave.paymentMethod || 'Cash',
+                partyName: receiptToSave.customerName,
+                branchId: receiptToSave.branchId,
+              });
+            }
+          });
+        } else {
+          this.recordAutoCashRegisterEntry({
+            type: 'cash_in',
+            amount: deltaPaid,
+            reason: baseReason,
+            source: srcLabel,
+            sourceRef: `receipt:${receiptToSave.id}:${newNetPaid}`,
+            paymentMethod: receiptToSave.paymentMethod || 'Cash',
+            partyName: receiptToSave.customerName,
+            branchId: receiptToSave.branchId,
+          });
+        }
+      }
       // Record any price limit overrides on receipt/invoice items
       const prevItemsByKey = new Map<string, ReceiptItem>();
       if (existingReceipt) {
@@ -3903,6 +3953,18 @@ export const StorageService = {
     });
     payments.unshift(created);
     writeToStorage(STORAGE_KEYS.SUPPLIER_PAYMENTS, payments);
+    if (created.amount > 0) {
+      this.recordAutoCashRegisterEntry({
+        type: 'cash_out',
+        amount: created.amount,
+        reason: `Supplier Payment · ${created.supplierName}${created.notes ? ` (${created.notes})` : ''}`,
+        source: 'Supplier Payments',
+        sourceRef: `spay:${created.id}`,
+        paymentMethod: created.paymentMethod || 'Cash',
+        partyName: created.supplierName,
+        branchId: created.branchId,
+      });
+    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
     }
@@ -4256,6 +4318,19 @@ export const StorageService = {
     });
 
     this.checkAndNotifyBatchExpiries([prod]);
+
+    if (!input.supplierId && totalCost > 0) {
+      this.recordAutoCashRegisterEntry({
+        type: 'cash_out',
+        amount: totalCost,
+        reason: `Stock Purchase: ${prod.name} (${qty} ${input.unitName})`,
+        source: 'Stock Purchases',
+        sourceRef: `purch:${purchase.id}`,
+        paymentMethod: 'Cash',
+        partyName: input.supplierName,
+        branchId: purchase.branchId,
+      });
+    }
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
@@ -5308,9 +5383,9 @@ export const StorageService = {
   },
 
   recordInventorySale(
-    saleData: Omit<InventorySale, 'id' | 'createdAt'> & { preferredBatchId?: string }
+    saleData: Omit<InventorySale, 'id' | 'createdAt'> & { preferredBatchId?: string; skipCashRegister?: boolean }
   ): InventorySale {
-    const { preferredBatchId, ...cleanInputSaleData } = saleData;
+    const { preferredBatchId, skipCashRegister, ...cleanInputSaleData } = saleData;
     const sales = readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []);
     const conv = cleanInputSaleData.conversionToBase && cleanInputSaleData.conversionToBase > 0 ? cleanInputSaleData.conversionToBase : 1;
     const baseUnitsDeducted = cleanInputSaleData.baseUnitsDeducted !== undefined && cleanInputSaleData.baseUnitsDeducted > 0
@@ -5476,6 +5551,44 @@ export const StorageService = {
 
     this.syncStaffSaleForInventorySale(newSale);
 
+    if (
+      !skipCashRegister &&
+      !newSale.receiptId &&
+      !newSale.sourceOrderId &&
+      !newSale.sourceFacilityUsageId &&
+      newSale.totalPrice > 0
+    ) {
+      const splits = Array.isArray(newSale.paymentSplits) ? newSale.paymentSplits : [];
+      if (splits.length > 0) {
+        splits.forEach((sp, sIdx) => {
+          const amt = roundCurrency(Math.max(0, Number(sp.amount) || 0));
+          if (amt > 0) {
+            this.recordAutoCashRegisterEntry({
+              type: 'cash_in',
+              amount: amt,
+              reason: `Sale: ${newSale.productName} (${newSale.quantity} ${newSale.unitName || 'unit'})`,
+              source: 'Quick Sale',
+              sourceRef: `sale:${newSale.id}:split:${sIdx}`,
+              paymentMethod: sp.method || newSale.paymentMethod || 'Cash',
+              partyName: newSale.customerName,
+              branchId: newSale.branchId,
+            });
+          }
+        });
+      } else {
+        this.recordAutoCashRegisterEntry({
+          type: 'cash_in',
+          amount: newSale.totalPrice,
+          reason: `Sale: ${newSale.productName} (${newSale.quantity} ${newSale.unitName || 'unit'})`,
+          source: 'Quick Sale',
+          sourceRef: `sale:${newSale.id}`,
+          paymentMethod: newSale.paymentMethod || 'Cash',
+          partyName: newSale.customerName,
+          branchId: newSale.branchId,
+        });
+      }
+    }
+
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       if ((newSale as { documentType?: string }).documentType !== 'quotation') {
@@ -5487,11 +5600,11 @@ export const StorageService = {
   },
 
   recordCompletedOrderSale(
-    saleData: Omit<InventorySale, 'id' | 'createdAt'> & { skipStockAdjustment?: boolean }
+    saleData: Omit<InventorySale, 'id' | 'createdAt'> & { skipStockAdjustment?: boolean; skipCashRegister?: boolean }
   ): InventorySale {
-    const { skipStockAdjustment, ...cleanSaleData } = saleData;
+    const { skipStockAdjustment, skipCashRegister, ...cleanSaleData } = saleData;
     if (!skipStockAdjustment) {
-      return this.recordInventorySale(cleanSaleData);
+      return this.recordInventorySale({ ...cleanSaleData, skipCashRegister });
     }
     const sales = readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []);
     // Deduplicate sales tied to the same facility usage record
@@ -5564,6 +5677,42 @@ export const StorageService = {
     sales.unshift(newSale);
     writeToStorage(STORAGE_KEYS.INVENTORY_SALES, sales);
     this.syncStaffSaleForInventorySale(newSale);
+    if (!skipCashRegister && newSale.totalPrice > 0) {
+      if (newSale.sourceFacilityUsageId) {
+        this.recordAutoCashRegisterEntry({
+          type: 'cash_in',
+          amount: newSale.totalPrice,
+          reason: `${newSale.sourceFacilityName || newSale.productName}${newSale.customerName ? ` · ${newSale.customerName}` : ''}`,
+          source: 'Facilities',
+          sourceRef: `facility-usage:${newSale.sourceFacilityUsageId}`,
+          paymentMethod: newSale.paymentMethod || 'Cash',
+          partyName: newSale.customerName,
+          branchId: newSale.branchId,
+        });
+      } else if (newSale.sourceOrderId) {
+        this.recordAutoCashRegisterEntry({
+          type: 'cash_in',
+          amount: newSale.totalPrice,
+          reason: `Order Sale: ${newSale.productName}${newSale.customerName ? ` · ${newSale.customerName}` : ''}`,
+          source: 'Orders',
+          sourceRef: `order:${newSale.sourceOrderId}`,
+          paymentMethod: newSale.paymentMethod || 'Cash',
+          partyName: newSale.customerName,
+          branchId: newSale.branchId,
+        });
+      } else if (!newSale.receiptId) {
+        this.recordAutoCashRegisterEntry({
+          type: 'cash_in',
+          amount: newSale.totalPrice,
+          reason: `Sale: ${newSale.productName}`,
+          source: 'Sales',
+          sourceRef: `sale:${newSale.id}`,
+          paymentMethod: newSale.paymentMethod || 'Cash',
+          partyName: newSale.customerName,
+          branchId: newSale.branchId,
+        });
+      }
+    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       if ((newSale as { documentType?: string }).documentType !== 'quotation') {
@@ -5890,15 +6039,27 @@ export const StorageService = {
     return this.filterByBranch(readFromStorage<InventoryExpense[]>(STORAGE_KEYS.INVENTORY_EXPENSES, []));
   },
 
-  recordInventoryExpense(expenseData: Omit<InventoryExpense, 'id' | 'createdAt'>): InventoryExpense {
+  recordInventoryExpense(expenseData: Omit<InventoryExpense, 'id' | 'createdAt'> & { skipCashRegister?: boolean }): InventoryExpense {
+    const { skipCashRegister, ...cleanExpenseData } = expenseData;
     const expenses = readFromStorage<InventoryExpense[]>(STORAGE_KEYS.INVENTORY_EXPENSES, []);
     const newExpense: InventoryExpense = this.stampActiveBranch({
-      ...expenseData,
+      ...cleanExpenseData,
       id: `exp-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       createdAt: new Date().toISOString(),
     });
     expenses.unshift(newExpense);
     writeToStorage(STORAGE_KEYS.INVENTORY_EXPENSES, expenses);
+    if (!skipCashRegister && newExpense.amount > 0) {
+      this.recordAutoCashRegisterEntry({
+        type: 'cash_out',
+        amount: newExpense.amount,
+        reason: `${newExpense.title}${newExpense.category ? ` (${newExpense.category})` : ''}`,
+        source: 'Expenses',
+        sourceRef: `exp:${newExpense.id}`,
+        paymentMethod: 'Cash',
+        branchId: newExpense.branchId,
+      });
+    }
     return newExpense;
   },
 
@@ -5926,22 +6087,24 @@ export const StorageService = {
     debtData: Omit<InventoryDebt, 'id' | 'createdAt' | 'status'> & {
       status?: 'unpaid' | 'paid' | 'partial';
       paidAmount?: number;
+      skipCashRegister?: boolean;
     }
   ): InventoryDebt {
+    const { skipCashRegister, ...cleanDebtData } = debtData;
     const debts = readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []);
     // Prevent duplicate debt records for the same facility usage record
-    if (debtData.sourceFacilityUsageId) {
+    if (cleanDebtData.sourceFacilityUsageId) {
       const existingIdx = debts.findIndex(
-        (d) => d.sourceFacilityUsageId === debtData.sourceFacilityUsageId
+        (d) => d.sourceFacilityUsageId === cleanDebtData.sourceFacilityUsageId
       );
       if (existingIdx >= 0) {
         const updatedDebt: InventoryDebt = {
           ...debts[existingIdx],
-          ...debtData,
+          ...cleanDebtData,
           id: debts[existingIdx].id,
           createdAt: debts[existingIdx].createdAt,
-          status: debtData.status || debts[existingIdx].status,
-          paidAmount: debtData.paidAmount !== undefined ? debtData.paidAmount : (debts[existingIdx].paidAmount || 0),
+          status: cleanDebtData.status || debts[existingIdx].status,
+          paidAmount: cleanDebtData.paidAmount !== undefined ? cleanDebtData.paidAmount : (debts[existingIdx].paidAmount || 0),
         };
         debts[existingIdx] = updatedDebt;
         writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, debts);
@@ -5949,14 +6112,27 @@ export const StorageService = {
       }
     }
     const newDebt: InventoryDebt = this.stampActiveBranch({
-      ...debtData,
+      ...cleanDebtData,
       id: `debt-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      status: debtData.status || 'unpaid',
-      paidAmount: debtData.paidAmount || 0,
+      status: cleanDebtData.status || 'unpaid',
+      paidAmount: cleanDebtData.paidAmount || 0,
       createdAt: new Date().toISOString(),
     });
     debts.unshift(newDebt);
     writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, debts);
+
+    if (!skipCashRegister && !newDebt.sourceFacilityUsageId && (newDebt.paidAmount || 0) > 0) {
+      this.recordAutoCashRegisterEntry({
+        type: 'cash_in',
+        amount: Number(newDebt.paidAmount || 0),
+        reason: `Debt Payment · ${newDebt.customerName} (${newDebt.productTaken})`,
+        source: 'Debt Payments',
+        sourceRef: `debt:${newDebt.id}:${newDebt.paidAmount}`,
+        paymentMethod: 'Cash',
+        partyName: newDebt.customerName,
+        branchId: newDebt.branchId,
+      });
+    }
 
     // Trigger Debt Reminder Notification
     if (newDebt.amount > (newDebt.paidAmount || 0)) {
@@ -6123,14 +6299,29 @@ export const StorageService = {
     }
   },
 
-  updateInventoryDebt(id: string, updates: Partial<InventoryDebt>, skipFacilitySync = false): boolean {
+  updateInventoryDebt(id: string, updates: Partial<InventoryDebt>, skipFacilitySync = false, skipCashRegister = false): boolean {
     const debts = readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []);
     const idx = debts.findIndex((d) => d.id === id);
     if (idx === -1) return false;
+    const prevPaid = Number(debts[idx].paidAmount || 0);
     debts[idx] = { ...debts[idx], ...updates };
+    const nextPaid = Number(debts[idx].paidAmount || 0);
+    const deltaPaid = roundCurrency(nextPaid - prevPaid);
     const ok = writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, debts);
     if (ok && !skipFacilitySync) {
       this.syncFacilityUsageFromDebt(debts[idx]);
+    }
+    if (ok && !skipCashRegister && !debts[idx].sourceFacilityUsageId && deltaPaid > 0) {
+      this.recordAutoCashRegisterEntry({
+        type: 'cash_in',
+        amount: deltaPaid,
+        reason: `Debt Payment · ${debts[idx].customerName} (${debts[idx].productTaken})`,
+        source: 'Debt Payments',
+        sourceRef: `debt:${debts[idx].id}:${nextPaid}`,
+        paymentMethod: 'Cash',
+        partyName: debts[idx].customerName,
+        branchId: debts[idx].branchId,
+      });
     }
     return ok;
   },
@@ -6145,10 +6336,11 @@ export const StorageService = {
     }
   },
 
-  markInventoryDebtPaid(id: string, paidAmount?: number, skipFacilitySync = false): void {
+  markInventoryDebtPaid(id: string, paidAmount?: number, skipFacilitySync = false, skipCashRegister = false): void {
     const debts = readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []);
     const debt = debts.find((d) => d.id === id);
     if (debt) {
+      const prevPaid = Number(debt.paidAmount || 0);
       if (paidAmount !== undefined && paidAmount < debt.amount) {
         debt.status = 'partial';
         debt.paidAmount = paidAmount;
@@ -6157,9 +6349,23 @@ export const StorageService = {
         debt.paidAmount = debt.amount;
         debt.settledAt = new Date().toISOString();
       }
+      const nextPaid = Number(debt.paidAmount || 0);
+      const deltaPaid = roundCurrency(nextPaid - prevPaid);
       writeToStorage(STORAGE_KEYS.INVENTORY_DEBTS, debts);
       if (!skipFacilitySync) {
         this.syncFacilityUsageFromDebt(debt);
+      }
+      if (!skipCashRegister && !debt.sourceFacilityUsageId && deltaPaid > 0) {
+        this.recordAutoCashRegisterEntry({
+          type: 'cash_in',
+          amount: deltaPaid,
+          reason: `Debt Payment · ${debt.customerName} (${debt.productTaken})`,
+          source: 'Debt Payments',
+          sourceRef: `debt:${debt.id}:${nextPaid}`,
+          paymentMethod: 'Cash',
+          partyName: debt.customerName,
+          branchId: debt.branchId,
+        });
       }
     }
   },
@@ -7110,6 +7316,18 @@ export const StorageService = {
     };
     records.unshift(newRecord);
     writeToStorage(STORAGE_KEYS.STAFF_SALARY_PAYMENTS, records);
+    if (newRecord.amount > 0) {
+      const workerName = this.getWorkers().find((w) => w.id === newRecord.workerId)?.name;
+      this.recordAutoCashRegisterEntry({
+        type: 'cash_out',
+        amount: newRecord.amount,
+        reason: `Staff ${newRecord.type === 'advance' ? 'Advance' : 'Salary'}${workerName ? ` · ${workerName}` : ''}${newRecord.notes ? ` (${newRecord.notes})` : ''}`,
+        source: 'Staff Payroll',
+        sourceRef: `spay-staff:${newRecord.id}`,
+        paymentMethod: 'Cash',
+        partyName: workerName,
+      });
+    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
     }
@@ -7853,11 +8071,86 @@ export const StorageService = {
   saveSectorRecord(record: SectorRecord): boolean {
     const all = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
     const idx = all.findIndex((r) => r.id === record.id);
+    const prev = idx >= 0 ? all[idx] : undefined;
     const next = idx >= 0
       ? all.map((r) => (r.id === record.id ? record : r))
       : [record, ...all];
     const ok = writeToStorage(STORAGE_KEYS.SECTOR_RECORDS, next);
     if (ok) {
+      const SCHOOL_MANAGED_SECTIONS = new Set([
+        'lib_books', 'lib_loans', 'tr_vehicles', 'tr_routes', 'tr_assign',
+        'bd_dorms', 'bd_rooms', 'bd_alloc', 'ml_plans', 'ml_menu', 'ml_supply',
+        'ml_served', 'ml_budget', 'uf_items', 'uf_dist', 'mk_terms', 'mk_scales',
+        'mk_entries', 'hl_profiles', 'hl_visits', 'hl_diagnoses', 'hl_medications',
+        'hl_emergencies', 'hl_referrals', 'hl_inventory', 'hl_staff', 'hl_settings',
+      ]);
+      if (!SCHOOL_MANAGED_SECTIONS.has(record.sectionKey)) {
+        if (record.sectionKey === 'bodaboda') {
+          const prevLogs = Array.isArray(prev?.bodaLogs) ? prev!.bodaLogs : [];
+          const prevMap = new Map(prevLogs.map((l) => [l.id, l]));
+          const nextLogs = Array.isArray(record.bodaLogs) ? record.bodaLogs : [];
+          for (const log of nextLogs) {
+            const old = prevMap.get(log.id);
+            if (!old) {
+              if (log.type === 'payment' && log.amount > 0) {
+                this.recordAutoCashRegisterEntry({
+                  type: 'cash_in',
+                  amount: log.amount,
+                  reason: `${record.title} · ${log.title}`,
+                  source: 'Boda Boda',
+                  sourceRef: `boda:${log.id}`,
+                  paymentMethod: record.paymentMethod || 'Cash',
+                  partyName: record.partyName || record.title,
+                });
+              } else if (log.type === 'repair' && log.amount > 0) {
+                this.recordAutoCashRegisterEntry({
+                  type: 'cash_out',
+                  amount: log.amount,
+                  reason: `${record.title} Repair · ${log.title}`,
+                  source: 'Boda Boda Repairs',
+                  sourceRef: `boda:${log.id}`,
+                  paymentMethod: 'Cash',
+                  partyName: record.partyName || record.title,
+                });
+              }
+            } else if (!old.settled && log.settled && log.amount > 0) {
+              this.recordAutoCashRegisterEntry({
+                type: 'cash_in',
+                amount: log.amount,
+                reason: `${record.title} Settled · ${log.title}`,
+                source: 'Boda Boda Settlement',
+                sourceRef: `boda-settle:${log.id}`,
+                paymentMethod: record.paymentMethod || 'Cash',
+                partyName: record.partyName || record.title,
+              });
+            }
+          }
+        } else {
+          const prevPaid = prev ? Number(prev.amountPaid || 0) : 0;
+          const nextPaid = Number(record.amountPaid || 0);
+          const deltaPaid = roundCurrency(nextPaid - prevPaid);
+          if (deltaPaid > 0) {
+            const sourceMap: Record<string, string> = {
+              students: 'School Fees',
+              bulk_orders: 'Bulk Orders',
+              preorders: 'Pre-Orders',
+              bookings: 'Services & Bookings',
+              trips: 'Trips & Fleet',
+              tasks: 'Operations',
+            };
+            const srcLabel = sourceMap[record.sectionKey] || 'Sector Payments';
+            this.recordAutoCashRegisterEntry({
+              type: 'cash_in',
+              amount: deltaPaid,
+              reason: `${record.sectionKey === 'students' ? 'Student Fee: ' : ''}${record.title}${record.subtitle ? ` (${record.subtitle})` : ''}`,
+              source: srcLabel,
+              sourceRef: `sector:${record.id}:${nextPaid}`,
+              paymentMethod: record.paymentMethod || 'Cash',
+              partyName: record.partyName || record.title,
+            });
+          }
+        }
+      }
       CloudflareService.syncAllToCloudflare().catch(() => {});
     }
     return ok;
@@ -9753,10 +10046,31 @@ export const StorageService = {
     const all = this._getRawOrders();
     const stamped = this.stampActiveBranch(order);
     const idx = all.findIndex((o) => o.id === stamped.id);
+    const prevOrder = idx >= 0 ? all[idx] : undefined;
     const next = idx >= 0
       ? all.map((o) => (o.id === stamped.id ? stamped : o))
       : [stamped, ...all];
     const ok = writeToStorage(STORAGE_KEYS.ORDERS, next);
+    if (ok && stamped.paymentStatus === 'paid') {
+      const prevPaid =
+        prevOrder && prevOrder.paymentStatus === 'paid'
+          ? Number(prevOrder.amountPaid || prevOrder.totalAmount || 0)
+          : 0;
+      const newPaid = Number(stamped.amountPaid || stamped.totalAmount || 0);
+      const delta = roundCurrency(newPaid - prevPaid);
+      if (delta > 0) {
+        this.recordAutoCashRegisterEntry({
+          type: 'cash_in',
+          amount: delta,
+          reason: `Order #${stamped.orderNumber || stamped.id.slice(-4)}${stamped.customerName ? ` · ${stamped.customerName}` : ''}`,
+          source: 'Orders',
+          sourceRef: `order:${stamped.id}`,
+          paymentMethod: stamped.paymentMethod || 'Cash',
+          partyName: stamped.customerName,
+          branchId: stamped.branchId,
+        });
+      }
+    }
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
@@ -9930,10 +10244,29 @@ export const StorageService = {
     const all = this._getRawFacilityUsages();
     const stamped = this.stampActiveBranch(usage);
     const idx = all.findIndex((u) => u.id === stamped.id);
+    const prev = idx >= 0 ? all[idx] : undefined;
     const next = idx >= 0
       ? all.map((u) => (u.id === stamped.id ? stamped : u))
       : [stamped, ...all];
-    return this.saveFacilityUsages(next);
+    const ok = this.saveFacilityUsages(next);
+    if (ok && !stamped.salesTransactionId) {
+      const prevPaid = prev ? Number(prev.amountPaid || 0) : 0;
+      const newPaid = Number(stamped.amountPaid || 0);
+      const delta = roundCurrency(newPaid - prevPaid);
+      if (delta > 0) {
+        this.recordAutoCashRegisterEntry({
+          type: 'cash_in',
+          amount: delta,
+          reason: `${stamped.facilityName} · ${stamped.customerName}`,
+          source: 'Facilities',
+          sourceRef: `facility-usage:${stamped.id}:${newPaid}`,
+          paymentMethod: 'Cash',
+          partyName: stamped.customerName,
+          branchId: stamped.branchId,
+        });
+      }
+    }
+    return ok;
   },
 
   deleteFacilityUsage(id: string): boolean {
@@ -12064,6 +12397,18 @@ export const StorageService = {
     const raw = readFromStorage<ReturnedItemRecord[]>(STORAGE_KEYS.RETURNED_ITEMS, []);
     const next = [record, ...(Array.isArray(raw) ? raw : [])];
     writeToStorage(STORAGE_KEYS.RETURNED_ITEMS, next);
+    if (record.refundAmount && record.refundAmount > 0) {
+      this.recordAutoCashRegisterEntry({
+        type: record.returnType === 'customer_return' ? 'cash_out' : 'cash_in',
+        amount: record.refundAmount,
+        reason: `${record.returnType === 'customer_return' ? 'Customer Refund' : 'Supplier Refund'}: ${record.productName}`,
+        source: 'Returns & Refunds',
+        sourceRef: `ret:${record.id}`,
+        paymentMethod: 'Cash',
+        partyName: record.partyName,
+        branchId: record.branchId,
+      });
+    }
     this.logActivity({
       module: 'Returned Items',
       action: 'added',
@@ -12092,7 +12437,11 @@ export const StorageService = {
     return this.filterByBranch(Array.isArray(raw) ? raw : []);
   },
 
-  computeCashSalesBetween(openedAtIso: string, closedAtIso?: string): number {
+  computeCashSalesBetween(
+    openedAtIso: string,
+    closedAtIso?: string,
+    capturedMovements: CashRegisterMovement[] = []
+  ): number {
     const openedMs = new Date(openedAtIso).getTime();
     const closedMs = closedAtIso ? new Date(closedAtIso).getTime() : Number.POSITIVE_INFINITY;
     const inWindow = (iso?: string) => {
@@ -12101,12 +12450,40 @@ export const StorageService = {
       return Number.isFinite(ms) && ms >= openedMs && ms <= closedMs;
     };
 
+    const capturedRefs = new Set<string>();
+    const capturedReceiptIds = new Set<string>();
+    const capturedSaleIds = new Set<string>();
+    const capturedOrderIds = new Set<string>();
+    for (const m of capturedMovements) {
+      if (!m?.isAuto || !m.sourceRef) continue;
+      capturedRefs.add(m.sourceRef);
+      if (m.sourceRef.startsWith('receipt:')) {
+        const parts = m.sourceRef.split(':');
+        if (parts[1]) capturedReceiptIds.add(parts[1]);
+      } else if (m.sourceRef.startsWith('sale:')) {
+        const parts = m.sourceRef.split(':');
+        if (parts[1]) capturedSaleIds.add(parts[1]);
+      } else if (m.sourceRef.startsWith('order:')) {
+        const parts = m.sourceRef.split(':');
+        if (parts[1]) capturedOrderIds.add(parts[1]);
+      }
+    }
+
     const sales = this.getInventorySales();
     const receipts = this.getReceipts();
     const orders = this.getOrders();
+    const existingReceiptIdSet = new Set(receipts.map((r) => r.id));
 
     const salesSum = sales
-      .filter((s) => inWindow(s.createdAt || s.date) && !s.sourceOrderId && (!s.paymentMethod || s.paymentMethod === 'Cash'))
+      .filter(
+        (s) =>
+          inWindow(s.createdAt || s.date) &&
+          !s.sourceOrderId &&
+          !s.sourceFacilityUsageId &&
+          !capturedSaleIds.has(s.id) &&
+          !(s.receiptId && (capturedReceiptIds.has(s.receiptId) || existingReceiptIdSet.has(s.receiptId))) &&
+          (!s.paymentMethod || s.paymentMethod === 'Cash')
+      )
       .reduce((sum, s) => sum + Number(s.totalPrice || 0), 0);
 
     const receiptCashSum = receipts
@@ -12115,20 +12492,224 @@ export const StorageService = {
           r.documentType !== 'quotation' &&
           r.paymentMethod === 'Cash' &&
           inWindow(r.createdAt) &&
+          !capturedReceiptIds.has(r.id) &&
           Number(r.amountPaid || 0) > 0
       )
-      .reduce((sum, r) => sum + Number(r.amountPaid || 0), 0);
+      .reduce((sum, r) => sum + (r.total > 0 ? Math.min(r.total, Number(r.amountPaid || 0)) : Number(r.amountPaid || 0)), 0);
 
     const orderCashSum = orders
       .filter(
         (o) =>
           o.paymentStatus === 'paid' &&
           (o.paymentMethod || 'Cash') === 'Cash' &&
+          !capturedOrderIds.has(o.id) &&
           inWindow(o.paymentVerifiedAt || o.completedAt || o.updatedAt || o.createdAt)
       )
       .reduce((sum, o) => sum + Number(o.amountPaid || o.totalAmount || 0), 0);
 
     return roundCurrency(salesSum + receiptCashSum + orderCashSum);
+  },
+
+  recordAutoCashRegisterEntry(input: {
+    type: 'cash_in' | 'cash_out';
+    amount: number;
+    reason: string;
+    source: string;
+    sourceRef?: string;
+    paymentMethod?: PaymentMethod;
+    partyName?: string;
+    actorName?: string;
+    branchId?: string;
+  }): boolean {
+    const amt = roundCurrency(Math.max(0, Number(input.amount) || 0));
+    if (amt <= 0) return false;
+    const raw = readFromStorage<CashRegisterSession[]>(STORAGE_KEYS.CASH_REGISTER_SESSIONS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const openSessions = list.filter((s) => s && s.status === 'open');
+    if (openSessions.length === 0) return false;
+
+    if (input.sourceRef) {
+      const alreadyCaptured = list.some(
+        (s) => Array.isArray(s.movements) && s.movements.some((m) => m.sourceRef === input.sourceRef)
+      );
+      if (alreadyCaptured) return false;
+    }
+
+    const activeBranchId = input.branchId || this.getActiveBranchId();
+    let candidates = openSessions;
+    if (activeBranchId && activeBranchId !== 'all') {
+      const exactBranch = openSessions.filter((s) => s.branchId === activeBranchId);
+      const branchless = openSessions.filter((s) => !s.branchId);
+      candidates = exactBranch.length > 0 ? exactBranch : branchless;
+      if (candidates.length === 0) return false;
+    }
+
+    const actor = this.getActiveActorContext();
+    const target =
+      candidates.find((s) => s.assignedWorkerId && actor.actorId && s.assignedWorkerId === actor.actorId) ||
+      candidates.find(
+        (s) =>
+          s.openedByName &&
+          actor.actorName &&
+          s.openedByName.trim().toLowerCase() === actor.actorName.trim().toLowerCase()
+      ) ||
+      candidates[0];
+
+    if (!target) return false;
+
+    const entry: CashRegisterMovement = {
+      id: `cmov-auto-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      type: input.type,
+      amount: amt,
+      reason: input.reason.trim() || input.source,
+      actorName: input.actorName || actor.actorName,
+      at: new Date().toISOString(),
+      isAuto: true,
+      source: input.source,
+      sourceRef: input.sourceRef,
+      paymentMethod: input.paymentMethod || 'Cash',
+      partyName: input.partyName?.trim() || undefined,
+    };
+
+    const next = list.map((s) =>
+      s.id === target.id ? { ...s, movements: [entry, ...(s.movements || [])] } : s
+    );
+    const ok = writeToStorage(STORAGE_KEYS.CASH_REGISTER_SESSIONS, next);
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+    return ok;
+  },
+
+  getCashRegisterSessionMetrics(session: CashRegisterSession): CashRegisterSessionMetrics {
+    const movements = Array.isArray(session.movements) ? session.movements : [];
+    const autoMovements = movements.filter((m) => Boolean(m.isAuto));
+    const manualMovements = movements.filter((m) => !m.isAuto);
+
+    const isCashMethod = (method?: PaymentMethod) => !method || method === 'Cash';
+
+    const autoCashIn = roundCurrency(
+      autoMovements
+        .filter((m) => m.type === 'cash_in' && isCashMethod(m.paymentMethod))
+        .reduce((sum, m) => sum + Number(m.amount || 0), 0)
+    );
+    const nonCashIn = roundCurrency(
+      autoMovements
+        .filter((m) => m.type === 'cash_in' && !isCashMethod(m.paymentMethod))
+        .reduce((sum, m) => sum + Number(m.amount || 0), 0)
+    );
+    const autoCashOut = roundCurrency(
+      autoMovements
+        .filter((m) => m.type === 'cash_out' && isCashMethod(m.paymentMethod))
+        .reduce((sum, m) => sum + Number(m.amount || 0), 0)
+    );
+    const nonCashOut = roundCurrency(
+      autoMovements
+        .filter((m) => m.type === 'cash_out' && !isCashMethod(m.paymentMethod))
+        .reduce((sum, m) => sum + Number(m.amount || 0), 0)
+    );
+
+    const manualCashIn = roundCurrency(
+      manualMovements
+        .filter((m) => m.type === 'cash_in')
+        .reduce((sum, m) => sum + Number(m.amount || 0), 0)
+    );
+    const manualCashOut = roundCurrency(
+      manualMovements
+        .filter((m) => m.type === 'cash_out')
+        .reduce((sum, m) => sum + Number(m.amount || 0), 0)
+    );
+    const cashDrops = roundCurrency(
+      movements
+        .filter((m) => m.type === 'cash_drop')
+        .reduce((sum, m) => sum + Number(m.amount || 0), 0)
+    );
+
+    const legacyCashSalesFallback =
+      session.status === 'closed' && session.totalCashSales !== undefined && autoMovements.length === 0
+        ? roundCurrency(Number(session.totalCashSales || 0))
+        : this.computeCashSalesBetween(
+            session.openedAt,
+            session.status === 'closed' ? session.closedAt : undefined,
+            movements
+          );
+
+    const cashSalesAndInflows = roundCurrency(autoCashIn + legacyCashSalesFallback);
+    const expectedDrawerCash =
+      session.status === 'closed' && session.expectedClosingCash !== undefined && autoMovements.length === 0
+        ? roundCurrency(Number(session.expectedClosingCash || 0))
+        : roundCurrency(
+            Number(session.openingFloat || 0) +
+              cashSalesAndInflows +
+              manualCashIn -
+              autoCashOut -
+              manualCashOut -
+              cashDrops
+          );
+
+    const totalMoneyInAllMethods = roundCurrency(cashSalesAndInflows + manualCashIn + nonCashIn);
+    const totalMoneyOutAllMethods = roundCurrency(autoCashOut + nonCashOut + manualCashOut);
+    const netFlowAllMethods = roundCurrency(totalMoneyInAllMethods - totalMoneyOutAllMethods);
+
+    const methodMap = new Map<string, CashRegisterBreakdownItem>();
+    const sourceMap = new Map<string, CashRegisterBreakdownItem>();
+
+    const addAgg = (
+      map: Map<string, CashRegisterBreakdownItem>,
+      label: string,
+      dir: 'in' | 'out',
+      amt: number
+    ) => {
+      const cur = map.get(label) || { label, inAmount: 0, outAmount: 0, count: 0 };
+      if (dir === 'in') cur.inAmount = roundCurrency(cur.inAmount + amt);
+      else cur.outAmount = roundCurrency(cur.outAmount + amt);
+      cur.count += 1;
+      map.set(label, cur);
+    };
+
+    if (legacyCashSalesFallback > 0) {
+      addAgg(methodMap, 'Cash', 'in', legacyCashSalesFallback);
+      addAgg(sourceMap, 'Sales & Receipts', 'in', legacyCashSalesFallback);
+    }
+
+    for (const m of movements) {
+      if (m.type === 'cash_drop') {
+        addAgg(sourceMap, 'Cash Drops', 'out', Number(m.amount || 0));
+        continue;
+      }
+      const dir: 'in' | 'out' = m.type === 'cash_in' ? 'in' : 'out';
+      const methodLabel = m.paymentMethod || 'Cash';
+      const sourceLabel = m.source || (m.isAuto ? 'App Entry' : 'Manual Till');
+      addAgg(methodMap, methodLabel, dir, Number(m.amount || 0));
+      addAgg(sourceMap, sourceLabel, dir, Number(m.amount || 0));
+    }
+
+    const byPaymentMethod = Array.from(methodMap.values()).sort(
+      (a, b) => b.inAmount + b.outAmount - (a.inAmount + a.outAmount)
+    );
+    const bySource = Array.from(sourceMap.values()).sort(
+      (a, b) => b.inAmount + b.outAmount - (a.inAmount + a.outAmount)
+    );
+
+    return {
+      openingFloat: roundCurrency(Number(session.openingFloat || 0)),
+      autoCashIn,
+      legacyCashSalesFallback,
+      cashSalesAndInflows,
+      manualCashIn,
+      autoCashOut,
+      manualCashOut,
+      cashDrops,
+      expectedDrawerCash,
+      nonCashIn,
+      nonCashOut,
+      totalMoneyInAllMethods,
+      totalMoneyOutAllMethods,
+      netFlowAllMethods,
+      autoCapturedCount: autoMovements.length,
+      byPaymentMethod,
+      bySource,
+    };
   },
 
   openCashRegister(input: {
@@ -12266,6 +12847,9 @@ export const StorageService = {
       totalCashIn?: number;
       totalCashOut?: number;
       totalCashDrops?: number;
+      totalAllMethodsIn?: number;
+      totalNonCashIn?: number;
+      totalAllMethodsOut?: number;
       autoClosed?: boolean;
       closedByName?: string;
       closedAt?: string;
@@ -12280,17 +12864,14 @@ export const StorageService = {
     const actual = roundCurrency(Math.max(0, Number(input.actualCountedCash) || 0));
     const variance = roundCurrency(actual - expected);
     const closedAt = input.closedAt || new Date().toISOString();
-    const movements = target.movements || [];
-    const cashIn =
-      input.totalCashIn ??
-      roundCurrency(movements.filter((m) => m.type === 'cash_in').reduce((sum, m) => sum + m.amount, 0));
-    const cashOut =
-      input.totalCashOut ??
-      roundCurrency(movements.filter((m) => m.type === 'cash_out').reduce((sum, m) => sum + m.amount, 0));
-    const cashDrops =
-      input.totalCashDrops ??
-      roundCurrency(movements.filter((m) => m.type === 'cash_drop').reduce((sum, m) => sum + m.amount, 0));
-    const cashSales = input.totalCashSales ?? this.computeCashSalesBetween(target.openedAt, closedAt);
+    const metrics = this.getCashRegisterSessionMetrics(target);
+    const cashIn = input.totalCashIn ?? metrics.manualCashIn;
+    const cashOut = input.totalCashOut ?? roundCurrency(metrics.autoCashOut + metrics.manualCashOut);
+    const cashDrops = input.totalCashDrops ?? metrics.cashDrops;
+    const cashSales = input.totalCashSales ?? metrics.cashSalesAndInflows;
+    const totalAllIn = input.totalAllMethodsIn ?? metrics.totalMoneyInAllMethods;
+    const totalNonCash = input.totalNonCashIn ?? metrics.nonCashIn;
+    const totalAllOut = input.totalAllMethodsOut ?? metrics.totalMoneyOutAllMethods;
 
     const next = list.map((s) =>
       s.id === sessionId
@@ -12304,6 +12885,9 @@ export const StorageService = {
             totalCashIn: roundCurrency(cashIn),
             totalCashOut: roundCurrency(cashOut),
             totalCashDrops: roundCurrency(cashDrops),
+            totalAllMethodsIn: roundCurrency(totalAllIn),
+            totalNonCashIn: roundCurrency(totalNonCash),
+            totalAllMethodsOut: roundCurrency(totalAllOut),
             expectedClosingCash: expected,
             actualCountedCash: actual,
             variance,
@@ -12316,7 +12900,7 @@ export const StorageService = {
       this.logActivity({
         module: 'Register Cash',
         action: 'edited',
-        summary: `${input.autoClosed ? 'Auto-closed' : 'Closed'} register "${target.registerName}" (Sales: ${cashSales}, Expected: ${expected}, Counted: ${actual}, Variance: ${variance})`,
+        summary: `${input.autoClosed ? 'Auto-closed' : 'Closed'} register "${target.registerName}" (Sales/Cash: ${cashSales}, All Methods: ${totalAllIn}, Expected: ${expected}, Counted: ${actual}, Variance: ${variance})`,
       });
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
     }
@@ -12337,19 +12921,17 @@ export const StorageService = {
       if (s.status !== 'open' || !s.scheduledEndAt) continue;
       const endMs = new Date(s.scheduledEndAt).getTime();
       if (Number.isFinite(endMs) && nowMs >= endMs) {
-        const cashSales = this.computeCashSalesBetween(s.openedAt, s.scheduledEndAt);
-        const movements = s.movements || [];
-        const cashIn = roundCurrency(movements.filter((m) => m.type === 'cash_in').reduce((sum, m) => sum + m.amount, 0));
-        const cashOut = roundCurrency(movements.filter((m) => m.type === 'cash_out').reduce((sum, m) => sum + m.amount, 0));
-        const cashDrops = roundCurrency(movements.filter((m) => m.type === 'cash_drop').reduce((sum, m) => sum + m.amount, 0));
-        const expected = roundCurrency(s.openingFloat + cashSales + cashIn - cashOut - cashDrops);
+        const metrics = this.getCashRegisterSessionMetrics(s);
         const ok = this.closeCashRegister(s.id, {
-          expectedClosingCash: expected,
-          actualCountedCash: expected,
-          totalCashSales: cashSales,
-          totalCashIn: cashIn,
-          totalCashOut: cashOut,
-          totalCashDrops: cashDrops,
+          expectedClosingCash: metrics.expectedDrawerCash,
+          actualCountedCash: metrics.expectedDrawerCash,
+          totalCashSales: metrics.cashSalesAndInflows,
+          totalCashIn: metrics.manualCashIn,
+          totalCashOut: roundCurrency(metrics.autoCashOut + metrics.manualCashOut),
+          totalCashDrops: metrics.cashDrops,
+          totalAllMethodsIn: metrics.totalMoneyInAllMethods,
+          totalNonCashIn: metrics.nonCashIn,
+          totalAllMethodsOut: metrics.totalMoneyOutAllMethods,
           autoClosed: true,
           closedByName: 'Auto-Close (Shift End)',
           closedAt: s.scheduledEndAt,
@@ -12502,27 +13084,29 @@ export const StorageService = {
     return this.filterByBranch(Array.isArray(raw) ? raw : []);
   },
 
-  saveMoneyTransaction(input: Omit<MoneyTransaction, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): MoneyTransaction {
+  saveMoneyTransaction(input: Omit<MoneyTransaction, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; skipCashRegister?: boolean }): MoneyTransaction {
+    const { skipCashRegister, ...cleanInput } = input;
     const now = new Date().toISOString();
     const raw = readFromStorage<MoneyTransaction[]>(STORAGE_KEYS.MONEY_TRANSACTIONS, []);
     const list = Array.isArray(raw) ? raw : [];
     let saved: MoneyTransaction;
-    if (input.id && list.some((t) => t.id === input.id)) {
+    const isEdit = Boolean(cleanInput.id && list.some((t) => t.id === cleanInput.id));
+    if (isEdit) {
       saved = {
-        ...list.find((t) => t.id === input.id)!,
-        ...input,
-        id: input.id,
-        amount: roundCurrency(Math.max(0, Number(input.amount) || 0)),
+        ...list.find((t) => t.id === cleanInput.id)!,
+        ...cleanInput,
+        id: cleanInput.id!,
+        amount: roundCurrency(Math.max(0, Number(cleanInput.amount) || 0)),
         updatedAt: now,
       };
       writeToStorage(STORAGE_KEYS.MONEY_TRANSACTIONS, list.map((t) => (t.id === saved.id ? saved : t)));
       this.logActivity({ module: 'Money Transactions', action: 'edited', summary: `Updated transaction "${saved.title}" (${saved.amount})` });
     } else {
       saved = this.stampActiveBranch({
-        ...input,
-        id: input.id || `mtx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        amount: roundCurrency(Math.max(0, Number(input.amount) || 0)),
-        createdByName: input.createdByName || this.getActiveActorContext().actorName,
+        ...cleanInput,
+        id: cleanInput.id || `mtx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        amount: roundCurrency(Math.max(0, Number(cleanInput.amount) || 0)),
+        createdByName: cleanInput.createdByName || this.getActiveActorContext().actorName,
         createdAt: now,
         updatedAt: now,
       });
@@ -12532,6 +13116,18 @@ export const StorageService = {
         action: 'added',
         summary: `${saved.type === 'money_in' ? 'Money In' : 'Money Out'}: ${saved.title} (${saved.amount})`,
       });
+      if (!skipCashRegister && saved.amount > 0) {
+        this.recordAutoCashRegisterEntry({
+          type: saved.type === 'money_in' ? 'cash_in' : 'cash_out',
+          amount: saved.amount,
+          reason: saved.title,
+          source: saved.category || (saved.type === 'money_in' ? 'Money In' : 'Money Out'),
+          sourceRef: `mtx:${saved.id}`,
+          paymentMethod: saved.paymentMethod || 'Cash',
+          partyName: saved.partyName,
+          branchId: saved.branchId,
+        });
+      }
     }
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
     return saved;
@@ -13038,12 +13634,17 @@ export const StorageService = {
           : nextPaid > 0
           ? 'partial'
           : 'unpaid';
-        this.updateInventoryDebt(targetDebt.id, {
-          paidAmount: isPaid ? totalDebt : nextPaid,
-          status: nextStatus,
-          payments: nextPayments,
-          settledAt: isPaid ? nowIso : undefined,
-        });
+        this.updateInventoryDebt(
+          targetDebt.id,
+          {
+            paidAmount: isPaid ? totalDebt : nextPaid,
+            status: nextStatus,
+            payments: nextPayments,
+            settledAt: isPaid ? nowIso : undefined,
+          },
+          false,
+          true
+        );
         updatedOrCreatedDebt = {
           ...targetDebt,
           paidAmount: isPaid ? totalDebt : nextPaid,
@@ -13065,6 +13666,7 @@ export const StorageService = {
         payments: amountPaidNum > 0 ? [{ amount: amountPaidNum, date: nowIso }] : [],
         description: input.notes?.trim() || `Balance recorded from client management for ${input.customerName}`,
         date: dateStr,
+        skipCashRegister: true,
       });
       linkedDebtId = createdDebt.id;
       updatedOrCreatedDebt = createdDebt;
@@ -13094,6 +13696,18 @@ export const StorageService = {
     const raw = readFromStorage<CustomerPaymentRecord[]>(STORAGE_KEYS.CUSTOMER_PAYMENTS, []);
     const nextList = [payment, ...(Array.isArray(raw) ? raw : [])];
     writeToStorage(STORAGE_KEYS.CUSTOMER_PAYMENTS, nextList);
+    if (amountPaidNum > 0) {
+      this.recordAutoCashRegisterEntry({
+        type: 'cash_in',
+        amount: amountPaidNum,
+        reason: `Client Payment · ${payment.customerName}${payment.productName ? ` (${payment.productName})` : ''}`,
+        source: 'Client Payments',
+        sourceRef: `cpay:${payment.id}`,
+        paymentMethod: payment.paymentMethod || 'Cash',
+        partyName: payment.customerName,
+        branchId: payment.branchId,
+      });
+    }
     this.logActivity({
       module: 'Clients',
       action: 'added',

@@ -16,7 +16,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
-import { AdditionalFeeItem, BusinessProfile, SectorRecord } from '../types';
+import { AdditionalFeeItem, BusinessProfile, PaymentMethod, SectorRecord } from '../types';
 import { StorageService } from '../services/storage';
 import { getBusinessTypeConfig, SectorTabSpec } from '../utils/businessTypeConfig';
 import { CategoryPhotoIcon } from './CategoryPhotoIcon';
@@ -131,6 +131,7 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
   const [formPartyPhone, setFormPartyPhone] = useState('');
   const [formAmount, setFormAmount] = useState('');
   const [formAmountPaid, setFormAmountPaid] = useState('');
+  const [formPaymentMethod, setFormPaymentMethod] = useState<PaymentMethod>('Cash');
   const [formAdditionalFees, setFormAdditionalFees] = useState<Array<{ id: string; label: string; amount: string }>>([]);
   const [formQuantity, setFormQuantity] = useState('');
   const [formUnit, setFormUnit] = useState('');
@@ -273,6 +274,7 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
     setFormPartyPhone('');
     setFormAmount('');
     setFormAmountPaid('');
+    setFormPaymentMethod('Cash');
     setFormAdditionalFees([]);
     setFormQuantity('');
     setFormUnit(activeSpec.unitPlaceholder || '');
@@ -306,6 +308,7 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
     setFormPartyPhone(rec.partyPhone || '');
     setFormAmount(baseAmount !== undefined ? String(baseAmount) : '');
     setFormAmountPaid(rec.amountPaid !== undefined ? String(rec.amountPaid) : '');
+    setFormPaymentMethod(rec.paymentMethod || 'Cash');
     setFormAdditionalFees(existingExtras);
     setFormQuantity(rec.quantity !== undefined ? String(rec.quantity) : '');
     setFormUnit(rec.unit || '');
@@ -351,6 +354,7 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
       partyPhone: formPartyPhone.trim() || undefined,
       amount: combinedAmount,
       amountPaid: formAmountPaid !== '' ? Math.max(0, Number(formAmountPaid) || 0) : undefined,
+      paymentMethod: formAmountPaid !== '' ? formPaymentMethod : undefined,
       additionalFees: validAdditionalFees.length > 0 ? validAdditionalFees : undefined,
       quantity: formQuantity !== '' ? Math.max(0, Number(formQuantity) || 0) : undefined,
       unit: formUnit.trim() || undefined,
@@ -1125,6 +1129,27 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
                           placeholder="0"
                           className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white tabular-nums focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
                         />
+                      </div>
+                    )}
+                    {activeSpec.amountPaidLabel && (
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Payment Method
+                        </label>
+                        <select
+                          value={formPaymentMethod}
+                          onChange={(e) => setFormPaymentMethod(e.target.value as PaymentMethod)}
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                        >
+                          <option value="Cash">Cash</option>
+                          <option value="Mobile Money">Mobile Money</option>
+                          <option value="Momo Pay">Momo Pay</option>
+                          <option value="Airtel Pay">Airtel Pay</option>
+                          <option value="Bank">Bank</option>
+                          <option value="Card">Card</option>
+                          <option value="Check">Check</option>
+                          <option value="Other">Other</option>
+                        </select>
                       </div>
                     )}
                   </div>

@@ -1,0 +1,332 @@
+import {
+  ActivityLogAction,
+  AdminCrudPermissions,
+  BusinessAdminMember,
+  BusinessWorker,
+  InventoryDebt,
+  InventoryExpense,
+  InventoryProduct,
+  InventorySale,
+  MoneyTransaction,
+  PaymentMethod,
+  SectorRecord,
+  Supplier,
+} from '../../types';
+import { StorageService } from '../../services/storage';
+
+export const SCHOOL_SECTION_KEYS = {
+  // Existing Briivu school section keys (reused directly — zero duplicates)
+  STUDENTS: 'students',
+  CLASSES: 'notices',
+
+  // 1. Library Management
+  LIB_CATEGORIES: 'school_lib_categories',
+  LIB_BORROW_CATEGORIES: 'school_lib_borrow_categories',
+  LIB_BOOKS: 'school_lib_books',
+  LIB_LOANS: 'school_lib_loans',
+
+  // 2. Transport Management
+  TR_VEHICLES: 'school_tr_vehicles',
+  TR_ROUTES: 'school_tr_routes',
+  TR_ASSIGNMENTS: 'school_tr_assignments',
+
+  // 3. Boarding Management
+  BD_DORMS: 'school_bd_dorms',
+  BD_ALLOCATIONS: 'school_bd_allocations',
+  BD_RECORDS: 'school_bd_records',
+
+  // 4. Meals Management
+  ML_PLANS: 'school_ml_plans',
+  ML_SUPPLIES: 'school_ml_supplies',
+  ML_SERVED: 'school_ml_served',
+  ML_BUDGETS: 'school_ml_budgets',
+
+  // 5. School Uniforms Management
+  UF_ITEMS: 'school_uf_items',
+  UF_SALES: 'school_uf_sales',
+
+  // 6. Marks & Grading
+  MK_SUBJECTS: 'school_mk_subjects',
+  MK_SCALES: 'school_mk_scales',
+  MK_ENTRIES: 'school_mk_entries',
+
+  // 7. Health Department
+  HL_PROFILES: 'school_hl_profiles',
+  HL_VISITS: 'school_hl_visits',
+  HL_DIAGNOSES: 'school_hl_diagnoses',
+  HL_MEDICATIONS: 'school_hl_medications',
+  HL_EMERGENCIES: 'school_hl_emergencies',
+  HL_REFERRALS: 'school_hl_referrals',
+  HL_INVENTORY: 'school_hl_inventory',
+  HL_STAFF: 'school_hl_staff',
+  HL_SETTINGS: 'school_hl_settings',
+} as const;
+
+export const SCHOOL_PAYMENT_METHODS: PaymentMethod[] = [
+  'Cash',
+  'Mobile Money',
+  'Momo Pay',
+  'Airtel Pay',
+  'Bank',
+  'Card',
+  'Check',
+  'Other',
+];
+
+export interface SchoolModuleProps {
+  currency: string;
+  adminPerms: AdminCrudPermissions;
+  onDataChanged: () => void;
+  showToast: (msg: string) => void;
+}
+
+export function todayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function makeSchoolRecordId(prefix: string): string {
+  return `sch-${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function getSchoolRecords(sectionKey: string): SectorRecord[] {
+  return StorageService.getSectorRecords('school', sectionKey);
+}
+
+/** Existing Students directory (no duplication) */
+export function getSchoolStudents(): SectorRecord[] {
+  return StorageService.getSectorRecords('school', SCHOOL_SECTION_KEYS.STUDENTS);
+}
+
+/** Existing Classes & Teachers directory (no duplication) */
+export function getSchoolClasses(): SectorRecord[] {
+  return StorageService.getSectorRecords('school', SCHOOL_SECTION_KEYS.CLASSES);
+}
+
+/** Existing Staff / Workers directory (no duplication) */
+export function getSchoolStaff(): BusinessWorker[] {
+  return StorageService.getWorkers().filter((w) => w && w.isActive !== false);
+}
+
+export function getSchoolAllWorkers(): BusinessWorker[] {
+  return StorageService.getWorkers().filter(Boolean);
+}
+
+export function getSchoolAdminMembers(): BusinessAdminMember[] {
+  return StorageService.getAdminMembers().filter(Boolean);
+}
+
+export function nowTimeHHMM(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
+/** Existing Inventory products (no duplication) */
+export function getSchoolProducts(): InventoryProduct[] {
+  return StorageService.getInventoryProducts();
+}
+
+/** Existing Suppliers directory (no duplication) */
+export function getSchoolSuppliers(): Supplier[] {
+  return StorageService.getSuppliers();
+}
+
+export function getSchoolDebts(): InventoryDebt[] {
+  return StorageService.getInventoryDebts();
+}
+
+export function getSchoolExpenses(): InventoryExpense[] {
+  return StorageService.getInventoryExpenses();
+}
+
+export function getSchoolSales(): InventorySale[] {
+  return StorageService.getInventorySales();
+}
+
+export function getSchoolMoneyTransactions(): MoneyTransaction[] {
+  return StorageService.getMoneyTransactions();
+}
+
+export function saveSchoolRecord(
+  record: Omit<SectorRecord, 'businessType' | 'createdAt' | 'updatedAt'> & {
+    createdAt?: string;
+    updatedAt?: string;
+  },
+  logMeta?: { module: string; action: ActivityLogAction; summary: string }
+): SectorRecord {
+  const now = new Date().toISOString();
+  const full: SectorRecord = {
+    ...record,
+    businessType: 'school',
+    createdAt: record.createdAt || now,
+    updatedAt: now,
+  };
+  StorageService.saveSectorRecord(full);
+  if (logMeta) {
+    StorageService.logActivity(logMeta);
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+  }
+  return full;
+}
+
+export function deleteSchoolRecord(
+  id: string,
+  logMeta?: { module: string; action: ActivityLogAction; summary: string }
+): boolean {
+  const ok = StorageService.deleteSectorRecord(id);
+  if (ok) {
+    if (logMeta) {
+      StorageService.logActivity(logMeta);
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    }
+  }
+  return ok;
+}
+
+/**
+ * Syncs a school fee balance (Transport, Boarding, Uniforms) into existing InventoryDebts
+ * using `sourceFacilityUsageId` to prevent duplicates.
+ * Also optionally records a new payment amount in MoneyTransactions (when paymentDelta > 0).
+ */
+export function syncSchoolFeeToFinance(opts: {
+  sourceRefId: string;
+  categoryLabel: string; // e.g. 'Transport Fee', 'Boarding Fee', 'Uniform Balance'
+  studentName: string;
+  parentPhone?: string;
+  itemLabel: string;
+  totalAmount: number;
+  totalPaid: number;
+  paymentDelta?: number;
+  paymentMethod?: PaymentMethod;
+  date?: string;
+  dueDate?: string;
+  notes?: string;
+  syncDebt?: boolean;
+  syncMoneyTx?: boolean;
+}): { debtId?: string; moneyTxId?: string } {
+  const dateStr = opts.date || todayIsoDate();
+  const total = Math.max(0, Number(opts.totalAmount) || 0);
+  const paid = Math.min(total, Math.max(0, Number(opts.totalPaid) || 0));
+  const delta = Math.max(0, Number(opts.paymentDelta) || 0);
+  let debtId: string | undefined;
+  let moneyTxId: string | undefined;
+
+  if (opts.syncDebt && total > 0) {
+    const status: 'paid' | 'partial' | 'unpaid' =
+      paid >= total ? 'paid' : paid > 0 ? 'partial' : 'unpaid';
+    const existingDebt = StorageService.getInventoryDebts().find(
+      (d) => d.sourceFacilityUsageId === opts.sourceRefId
+    );
+    const payments = existingDebt?.payments ? [...existingDebt.payments] : [];
+    if (delta > 0) {
+      payments.push({ amount: delta, date: new Date().toISOString() });
+    }
+    const debt = StorageService.recordInventoryDebt({
+      customerName: opts.studentName,
+      productTaken: `${opts.categoryLabel}: ${opts.itemLabel}`,
+      phone: opts.parentPhone || '',
+      amount: total,
+      paidAmount: paid,
+      status,
+      date: dateStr,
+      dueDate: opts.dueDate,
+      description: opts.notes || `${opts.categoryLabel} recorded via School Manager`,
+      sourceFacilityUsageId: opts.sourceRefId,
+      payments,
+    });
+    debtId = debt.id;
+  }
+
+  if (opts.syncMoneyTx && delta > 0) {
+    const tx = StorageService.saveMoneyTransaction({
+      type: 'money_in',
+      category: opts.categoryLabel,
+      title: `${opts.categoryLabel} · ${opts.studentName}`,
+      amount: delta,
+      paymentMethod: opts.paymentMethod || 'Cash',
+      partyName: opts.studentName,
+      referenceNumber: opts.sourceRefId,
+      date: dateStr,
+      notes: opts.notes || opts.itemLabel,
+    });
+    moneyTxId = tx.id;
+  }
+
+  return { debtId, moneyTxId };
+}
+
+/**
+ * Records a school expense into existing InventoryExpenses AND optionally MoneyTransactions
+ * so Cash Flow & Expenses stay automatically in sync without duplicating records.
+ */
+export function recordSchoolExpense(opts: {
+  title: string;
+  category: string;
+  amount: number;
+  date?: string;
+  paymentMethod?: PaymentMethod;
+  notes?: string;
+  partyName?: string;
+  referenceNumber?: string;
+  alsoLogMoneyTx?: boolean;
+}): { expenseId: string; moneyTxId?: string } {
+  const dateStr = opts.date || todayIsoDate();
+  const amount = Math.max(0, Number(opts.amount) || 0);
+  const exp = StorageService.recordInventoryExpense({
+    title: opts.title,
+    category: opts.category,
+    amount,
+    date: dateStr,
+    notes: opts.notes,
+  });
+  let moneyTxId: string | undefined;
+  if (opts.alsoLogMoneyTx !== false && amount > 0) {
+    const tx = StorageService.saveMoneyTransaction({
+      type: 'money_out',
+      category: opts.category,
+      title: opts.title,
+      amount,
+      paymentMethod: opts.paymentMethod || 'Cash',
+      partyName: opts.partyName,
+      referenceNumber: opts.referenceNumber || exp.id,
+      date: dateStr,
+      notes: opts.notes,
+      skipCashRegister: true,
+    });
+    moneyTxId = tx.id;
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+  }
+  return { expenseId: exp.id, moneyTxId };
+}
+
+export function isDatePast(dateStr?: string): boolean {
+  if (!dateStr) return false;
+  return dateStr.slice(0, 10) < todayIsoDate();
+}
+
+export function normalizeClassName(rec: SectorRecord): string {
+  const stream = rec.subtitle?.trim();
+  return stream ? `${rec.title} · ${stream}` : rec.title;
+}
+
+export function getStudentClassLabel(student: SectorRecord): string {
+  return (student.subtitle || '').trim() || 'Unassigned';
+}
+
+export function getStudentPhone(student: SectorRecord): string {
+  return (student.partyPhone || '').trim();
+}
+
+export function getStudentGuardian(student: SectorRecord): string {
+  return (student.partyName || '').trim();
+}

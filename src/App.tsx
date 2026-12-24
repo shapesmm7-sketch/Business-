@@ -2849,6 +2849,7 @@ export function App() {
             initialFeature={moreFeaturesInitialKey}
             onUpdateSettings={handleUpdateSettings}
             onUpdateBusiness={handleUpdateBusiness}
+            onOpenStudentRegistration={() => handleNavigateToSectorWorkspace('students')}
             onBack={() => handleNavigate('home')}
           />
         )}

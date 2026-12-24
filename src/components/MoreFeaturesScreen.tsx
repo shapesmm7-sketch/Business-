@@ -4,21 +4,28 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   BarChart3,
+  BedDouble,
+  BookOpen,
   Building2,
+  Bus,
   CalendarRange,
   ChevronRight,
   CreditCard,
+  GraduationCap,
+  HeartPulse,
   Layers,
   Lock,
   RotateCcw,
   Search,
   Settings2,
   ShieldCheck,
+  Shirt,
   ShoppingBag,
   Sliders,
   TrendingUp,
   Truck,
   Users,
+  UtensilsCrossed,
   Wallet,
   Warehouse,
 } from 'lucide-react';
@@ -28,6 +35,14 @@ import { CloudflareService } from '../services/cloudflareService';
 import { MoreFeaturesInventoryPanel } from './MoreFeaturesInventoryPanel';
 import { MoreFeaturesFinancePanel } from './MoreFeaturesFinancePanel';
 import { MoreFeaturesManagementPanel } from './MoreFeaturesManagementPanel';
+import { SchoolLibraryPanel } from './school/SchoolLibraryPanel';
+import { SchoolTransportPanel } from './school/SchoolTransportPanel';
+import { SchoolBoardingPanel } from './school/SchoolBoardingPanel';
+import { SchoolMealsPanel } from './school/SchoolMealsPanel';
+import { SchoolUniformsPanel } from './school/SchoolUniformsPanel';
+import { SchoolMarksPanel } from './school/SchoolMarksPanel';
+import { SchoolHealthPanel } from './school/health/SchoolHealthPanel';
+import { SCHOOL_SECTION_KEYS, getSchoolRecords } from './school/schoolShared';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 
 interface MoreFeaturesScreenProps {
@@ -36,6 +51,7 @@ interface MoreFeaturesScreenProps {
   initialFeature?: MoreFeatureKey | null;
   onUpdateSettings: (updated: AppSettings) => void;
   onUpdateBusiness: (updated: BusinessProfile) => void;
+  onOpenStudentRegistration?: () => void;
   onBack: () => void;
 }
 
@@ -48,144 +64,257 @@ interface FeatureCardItem {
   accentText: string;
 }
 
-const FEATURE_CARDS: FeatureCardItem[] = [
+interface FeatureCategorySection {
+  id: string;
+  title: string;
+  subtitle: string;
+  icon: React.ComponentType<{ className?: string }>;
+  accentBg: string;
+  accentText: string;
+  items: FeatureCardItem[];
+}
+
+const GENERAL_FEATURE_SECTIONS: FeatureCategorySection[] = [
   {
-    key: 'purchases',
-    title: 'Purchases',
-    subtitle: 'Stock buying & supplier invoices',
-    icon: ShoppingBag,
-    accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
-    accentText: 'text-[#0E6A33] dark:text-emerald-400',
-  },
-  {
-    key: 'stock_levels',
-    title: 'Stock levels',
-    subtitle: 'Thresholds, low stock & valuation',
-    icon: BarChart3,
+    id: 'inventory-stock',
+    title: 'Inventory & Stock',
+    subtitle: 'Stock levels, batches, transfers, adjustments & returns',
+    icon: Layers,
     accentBg: 'bg-teal-50 dark:bg-teal-950/60',
     accentText: 'text-teal-700 dark:text-teal-400',
+    items: [
+      {
+        key: 'stock_levels',
+        title: 'Stock levels',
+        subtitle: 'Thresholds, low stock & valuation',
+        icon: BarChart3,
+        accentBg: 'bg-teal-50 dark:bg-teal-950/60',
+        accentText: 'text-teal-700 dark:text-teal-400',
+      },
+      {
+        key: 'batches',
+        title: 'Batches',
+        subtitle: 'Lot tracking & expiry dates',
+        icon: Layers,
+        accentBg: 'bg-sky-50 dark:bg-sky-950/60',
+        accentText: 'text-sky-700 dark:text-sky-400',
+      },
+      {
+        key: 'stock_transfers',
+        title: 'Stock transfers',
+        subtitle: 'Move goods across stores',
+        icon: ArrowLeftRight,
+        accentBg: 'bg-cyan-50 dark:bg-cyan-950/60',
+        accentText: 'text-cyan-700 dark:text-cyan-400',
+      },
+      {
+        key: 'stock_adjustment',
+        title: 'Stock adjustment',
+        subtitle: 'Audit corrections, damage & loss',
+        icon: Sliders,
+        accentBg: 'bg-orange-50 dark:bg-orange-950/60',
+        accentText: 'text-orange-700 dark:text-orange-400',
+      },
+      {
+        key: 'stores',
+        title: 'Stores',
+        subtitle: 'Warehouses & storage rooms',
+        icon: Warehouse,
+        accentBg: 'bg-slate-100 dark:bg-slate-800',
+        accentText: 'text-slate-700 dark:text-slate-300',
+      },
+      {
+        key: 'returned_items',
+        title: 'Returned items',
+        subtitle: 'Customer & supplier returns',
+        icon: RotateCcw,
+        accentBg: 'bg-rose-50 dark:bg-rose-950/60',
+        accentText: 'text-rose-700 dark:text-rose-400',
+      },
+    ],
   },
   {
-    key: 'branches',
-    title: 'Branches',
-    subtitle: 'Outlets & branch locations',
-    icon: Building2,
+    id: 'purchasing-sales',
+    title: 'Purchasing & Sales',
+    subtitle: 'Purchases, suppliers & sales leads pipeline',
+    icon: ShoppingBag,
+    accentBg: 'bg-amber-50 dark:bg-amber-950/60',
+    accentText: 'text-amber-700 dark:text-amber-400',
+    items: [
+      {
+        key: 'purchases',
+        title: 'Purchases',
+        subtitle: 'Stock buying & supplier invoices',
+        icon: ShoppingBag,
+        accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
+        accentText: 'text-[#0E6A33] dark:text-emerald-400',
+      },
+      {
+        key: 'suppliers',
+        title: 'Suppliers',
+        subtitle: 'Vendors & supply contacts',
+        icon: Truck,
+        accentBg: 'bg-amber-50 dark:bg-amber-950/60',
+        accentText: 'text-amber-700 dark:text-amber-400',
+      },
+      {
+        key: 'sales_leads',
+        title: 'Sales leads',
+        subtitle: 'Prospects pipeline & conversion',
+        icon: Users,
+        accentBg: 'bg-violet-50 dark:bg-violet-950/60',
+        accentText: 'text-violet-700 dark:text-violet-400',
+      },
+    ],
+  },
+  {
+    id: 'finance-cash',
+    title: 'Finance & Cash',
+    subtitle: 'Cash register, cash flow, transfers & fiscal years',
+    icon: Wallet,
+    accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
+    accentText: 'text-[#0E6A33] dark:text-emerald-400',
+    items: [
+      {
+        key: 'register_cash',
+        title: 'Register Cash',
+        subtitle: 'Till float, pay-ins & closing',
+        icon: Wallet,
+        accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
+        accentText: 'text-[#0E6A33] dark:text-emerald-400',
+      },
+      {
+        key: 'cash_flow',
+        title: 'Cash Flow',
+        subtitle: 'Cash in vs out & net cash',
+        icon: TrendingUp,
+        accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
+        accentText: 'text-[#0E6A33] dark:text-emerald-400',
+      },
+      {
+        key: 'money_transactions',
+        title: 'Money Transactions',
+        subtitle: 'Cash, bank & mobile transfers',
+        icon: CreditCard,
+        accentBg: 'bg-blue-50 dark:bg-blue-950/60',
+        accentText: 'text-blue-700 dark:text-blue-400',
+      },
+      {
+        key: 'financial_year',
+        title: 'Financial year',
+        subtitle: 'Fiscal periods & annual net',
+        icon: CalendarRange,
+        accentBg: 'bg-indigo-50 dark:bg-indigo-950/60',
+        accentText: 'text-indigo-700 dark:text-indigo-400',
+      },
+    ],
+  },
+  {
+    id: 'business-admin',
+    title: 'Business & Administration',
+    subtitle: 'Branches, admin roles, configurations & activity logs',
+    icon: ShieldCheck,
+    accentBg: 'bg-indigo-50 dark:bg-indigo-950/60',
+    accentText: 'text-indigo-700 dark:text-indigo-400',
+    items: [
+      {
+        key: 'branches',
+        title: 'Branches',
+        subtitle: 'Outlets & branch locations',
+        icon: Building2,
+        accentBg: 'bg-indigo-50 dark:bg-indigo-950/60',
+        accentText: 'text-indigo-700 dark:text-indigo-400',
+      },
+      {
+        key: 'management',
+        title: 'Management',
+        subtitle: 'Admins & distinct Admin Roles',
+        icon: ShieldCheck,
+        accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
+        accentText: 'text-[#0E6A33] dark:text-emerald-400',
+      },
+      {
+        key: 'configurations',
+        title: 'Configurations',
+        subtitle: 'Currency, tax, numbering & stock',
+        icon: Settings2,
+        accentBg: 'bg-slate-100 dark:bg-slate-800',
+        accentText: 'text-slate-700 dark:text-slate-300',
+      },
+      {
+        key: 'activity_logs',
+        title: 'Activity logs',
+        subtitle: 'Audit trail of business actions',
+        icon: Activity,
+        accentBg: 'bg-amber-50 dark:bg-amber-950/60',
+        accentText: 'text-amber-700 dark:text-amber-400',
+      },
+    ],
+  },
+];
+
+const FEATURE_CARDS: FeatureCardItem[] = GENERAL_FEATURE_SECTIONS.flatMap((section) => section.items);
+
+const SCHOOL_FEATURE_CARDS: FeatureCardItem[] = [
+  {
+    key: 'school_library',
+    title: 'Library',
+    subtitle: 'Books, categories, borrowing & overdue tracking',
+    icon: BookOpen,
     accentBg: 'bg-indigo-50 dark:bg-indigo-950/60',
     accentText: 'text-indigo-700 dark:text-indigo-400',
   },
   {
-    key: 'batches',
-    title: 'Batches',
-    subtitle: 'Lot tracking & expiry dates',
-    icon: Layers,
-    accentBg: 'bg-sky-50 dark:bg-sky-950/60',
-    accentText: 'text-sky-700 dark:text-sky-400',
-  },
-  {
-    key: 'suppliers',
-    title: 'Suppliers',
-    subtitle: 'Vendors & supply contacts',
-    icon: Truck,
+    key: 'school_transport',
+    title: 'Transport',
+    subtitle: 'Buses, drivers, routes, stops & transport fees',
+    icon: Bus,
     accentBg: 'bg-amber-50 dark:bg-amber-950/60',
     accentText: 'text-amber-700 dark:text-amber-400',
   },
   {
-    key: 'register_cash',
-    title: 'Register Cash',
-    subtitle: 'Till float, pay-ins & closing',
-    icon: Wallet,
-    accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
-    accentText: 'text-[#0E6A33] dark:text-emerald-400',
-  },
-  {
-    key: 'sales_leads',
-    title: 'Sales leads',
-    subtitle: 'Prospects pipeline & conversion',
-    icon: Users,
-    accentBg: 'bg-violet-50 dark:bg-violet-950/60',
-    accentText: 'text-violet-700 dark:text-violet-400',
-  },
-  {
-    key: 'stock_transfers',
-    title: 'Stock transfers',
-    subtitle: 'Move goods across stores',
-    icon: ArrowLeftRight,
+    key: 'school_boarding',
+    title: 'Boarding',
+    subtitle: 'Dormitories, rooms, bed allocation & occupancy',
+    icon: BedDouble,
     accentBg: 'bg-cyan-50 dark:bg-cyan-950/60',
     accentText: 'text-cyan-700 dark:text-cyan-400',
   },
   {
-    key: 'stock_adjustment',
-    title: 'Stock adjustment',
-    subtitle: 'Audit corrections, damage & loss',
-    icon: Sliders,
-    accentBg: 'bg-orange-50 dark:bg-orange-950/60',
-    accentText: 'text-orange-700 dark:text-orange-400',
+    key: 'school_meals',
+    title: 'Meals',
+    subtitle: 'Meal plans, menus, food supplies & budgets',
+    icon: UtensilsCrossed,
+    accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
+    accentText: 'text-[#0E6A33] dark:text-emerald-400',
   },
   {
-    key: 'returned_items',
-    title: 'Returned items',
-    subtitle: 'Customer & supplier returns',
-    icon: RotateCcw,
+    key: 'school_uniforms',
+    title: 'Uniforms',
+    subtitle: 'Sizes, colors, stock, sales & balances',
+    icon: Shirt,
+    accentBg: 'bg-violet-50 dark:bg-violet-950/60',
+    accentText: 'text-violet-700 dark:text-violet-400',
+  },
+  {
+    key: 'school_marks',
+    title: 'Marks & Grading',
+    subtitle: 'Terms, marks entry, grades & report cards',
+    icon: GraduationCap,
     accentBg: 'bg-rose-50 dark:bg-rose-950/60',
     accentText: 'text-rose-700 dark:text-rose-400',
   },
   {
-    key: 'stores',
-    title: 'Stores',
-    subtitle: 'Warehouses & storage rooms',
-    icon: Warehouse,
-    accentBg: 'bg-slate-100 dark:bg-slate-800',
-    accentText: 'text-slate-700 dark:text-slate-300',
-  },
-  {
-    key: 'cash_flow',
-    title: 'Cash Flow',
-    subtitle: 'Cash in vs out & net cash',
-    icon: TrendingUp,
-    accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
-    accentText: 'text-[#0E6A33] dark:text-emerald-400',
-  },
-  {
-    key: 'money_transactions',
-    title: 'Money Transactions',
-    subtitle: 'Cash, bank & mobile transfers',
-    icon: CreditCard,
-    accentBg: 'bg-blue-50 dark:bg-blue-950/60',
-    accentText: 'text-blue-700 dark:text-blue-400',
-  },
-  {
-    key: 'configurations',
-    title: 'Configurations',
-    subtitle: 'Currency, tax, numbering & stock',
-    icon: Settings2,
-    accentBg: 'bg-slate-100 dark:bg-slate-800',
-    accentText: 'text-slate-700 dark:text-slate-300',
-  },
-  {
-    key: 'management',
-    title: 'Management',
-    subtitle: 'Admins & distinct Admin Roles',
-    icon: ShieldCheck,
-    accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
-    accentText: 'text-[#0E6A33] dark:text-emerald-400',
-  },
-  {
-    key: 'financial_year',
-    title: 'Financial year',
-    subtitle: 'Fiscal periods & annual net',
-    icon: CalendarRange,
-    accentBg: 'bg-indigo-50 dark:bg-indigo-950/60',
-    accentText: 'text-indigo-700 dark:text-indigo-400',
-  },
-  {
-    key: 'activity_logs',
-    title: 'Activity logs',
-    subtitle: 'Audit trail of business actions',
-    icon: Activity,
-    accentBg: 'bg-amber-50 dark:bg-amber-950/60',
-    accentText: 'text-amber-700 dark:text-amber-400',
+    key: 'school_health',
+    title: 'Health Department',
+    subtitle: 'Student medical profiles, clinic visits & records',
+    icon: HeartPulse,
+    accentBg: 'bg-teal-50 dark:bg-teal-950/60',
+    accentText: 'text-teal-700 dark:text-teal-400',
   },
 ];
+
+const SCHOOL_FEATURE_KEY_SET = new Set<MoreFeatureKey>(SCHOOL_FEATURE_CARDS.map((c) => c.key));
 
 export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
   business,
@@ -193,18 +322,49 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
   initialFeature = null,
   onUpdateSettings,
   onUpdateBusiness,
+  onOpenStudentRegistration,
   onBack,
 }) => {
-  const [activeFeature, setActiveFeature] = useState<MoreFeatureKey | null>(initialFeature || null);
+  const isSchoolMode = business?.businessType === 'school';
+  const [activeFeature, setActiveFeature] = useState<MoreFeatureKey | null>(() => {
+    if (!initialFeature) return null;
+    if (SCHOOL_FEATURE_KEY_SET.has(initialFeature) && business?.businessType !== 'school') {
+      return null;
+    }
+    return initialFeature;
+  });
+  const [activeCategoryId, setActiveCategoryId] = useState<string | null>(() => {
+    if (!initialFeature) return null;
+    if (SCHOOL_FEATURE_KEY_SET.has(initialFeature)) {
+      return business?.businessType === 'school' ? 'school-management' : null;
+    }
+    return (
+      GENERAL_FEATURE_SECTIONS.find((s) => s.items.some((i) => i.key === initialFeature))?.id ||
+      null
+    );
+  });
   const [search, setSearch] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialFeature) {
-      setActiveFeature(initialFeature);
+      if (SCHOOL_FEATURE_KEY_SET.has(initialFeature) && !isSchoolMode) {
+        setActiveFeature(null);
+        setActiveCategoryId(null);
+      } else {
+        setActiveFeature(initialFeature);
+        if (SCHOOL_FEATURE_KEY_SET.has(initialFeature)) {
+          setActiveCategoryId('school-management');
+        } else {
+          setActiveCategoryId(
+            GENERAL_FEATURE_SECTIONS.find((s) => s.items.some((i) => i.key === initialFeature))
+              ?.id || null
+          );
+        }
+      }
     }
-  }, [initialFeature]);
+  }, [initialFeature, isSchoolMode]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -268,6 +428,14 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
     const fyActive = StorageService.getFinancialYears().find((y) => y.status === 'Active');
     const logsCount = StorageService.getActivityLogs().length;
 
+    const libBooksCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.LIB_BOOKS).length : 0;
+    const trRoutesCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.TR_ROUTES).length : 0;
+    const bdDormsCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.BD_DORMS).length : 0;
+    const mlPlansCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.ML_PLANS).length : 0;
+    const ufItemsCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.UF_ITEMS).length : 0;
+    const mkEntriesCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.MK_ENTRIES).length : 0;
+    const hlVisitsCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.HL_VISITS).length : 0;
+
     return {
       purchases: `${purchasesCount} recorded`,
       stock_levels: `${products.length} products`,
@@ -286,10 +454,22 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
       management: `${adminsCount} admin${adminsCount === 1 ? '' : 's'}`,
       financial_year: fyActive ? fyActive.label : 'Fiscal years',
       activity_logs: `${logsCount} log${logsCount === 1 ? '' : 's'}`,
+      school_library: `${libBooksCount} book${libBooksCount === 1 ? '' : 's'}`,
+      school_transport: `${trRoutesCount} route${trRoutesCount === 1 ? '' : 's'}`,
+      school_boarding: `${bdDormsCount} dorm${bdDormsCount === 1 ? '' : 's'}`,
+      school_meals: `${mlPlansCount} plan${mlPlansCount === 1 ? '' : 's'}`,
+      school_uniforms: `${ufItemsCount} item${ufItemsCount === 1 ? '' : 's'}`,
+      school_marks: `${mkEntriesCount} mark${mkEntriesCount === 1 ? '' : 's'}`,
+      school_health: `${hlVisitsCount} visit${hlVisitsCount === 1 ? '' : 's'}`,
     };
-  }, [products, refreshTick, business.currency, settings.currency]);
+  }, [products, refreshTick, business.currency, settings.currency, isSchoolMode]);
 
-  const activeCard = FEATURE_CARDS.find((c) => c.key === activeFeature) || null;
+  const availableCards = useMemo(
+    () => (isSchoolMode ? [...FEATURE_CARDS, ...SCHOOL_FEATURE_CARDS] : FEATURE_CARDS),
+    [isSchoolMode]
+  );
+
+  const activeCard = availableCards.find((c) => c.key === activeFeature) || null;
   const currency = business.currency || settings.currency || 'UGX';
 
   const permissionSummaryLabel = useMemo(() => {
@@ -301,11 +481,63 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
     return `${adminAccess.adminRole?.name || 'Admin'} (${flags.join(' / ') || 'None'})`;
   }, [adminAccess, adminPerms]);
 
-  const filteredCards = FEATURE_CARDS.filter((item) => {
+  const allCategorySections = useMemo<FeatureCategorySection[]>(() => {
+    if (!isSchoolMode) return GENERAL_FEATURE_SECTIONS;
+    const schoolSection: FeatureCategorySection = {
+      id: 'school-management',
+      title: 'School Management',
+      subtitle: 'Library, transport, boarding, meals, uniforms, marks & health',
+      icon: GraduationCap,
+      accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
+      accentText: 'text-[#0E6A33] dark:text-emerald-400',
+      items: SCHOOL_FEATURE_CARDS,
+    };
+    const financeSection = GENERAL_FEATURE_SECTIONS.find((s) => s.id === 'finance-cash');
+    const otherSections = GENERAL_FEATURE_SECTIONS.filter((s) => s.id !== 'finance-cash');
+    return financeSection
+      ? [schoolSection, financeSection, ...otherSections]
+      : [schoolSection, ...otherSections];
+  }, [isSchoolMode]);
+
+  const activeCategory = useMemo(
+    () => allCategorySections.find((s) => s.id === activeCategoryId) || null,
+    [allCategorySections, activeCategoryId]
+  );
+
+  const visibleSections = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return item.title.toLowerCase().includes(q) || item.subtitle.toLowerCase().includes(q);
-  });
+    const baseSections = activeCategory ? [activeCategory] : allCategorySections;
+
+    return baseSections
+      .map((section) => {
+        if (!q) return section;
+        const sectionMatches =
+          section.title.toLowerCase().includes(q) ||
+          section.subtitle.toLowerCase().includes(q);
+        const items = sectionMatches
+          ? section.items
+          : section.items.filter(
+              (item) =>
+                item.title.toLowerCase().includes(q) ||
+                item.subtitle.toLowerCase().includes(q)
+            );
+        return { ...section, items };
+      })
+      .filter((section) => section.items.length > 0);
+  }, [allCategorySections, activeCategory, search]);
+
+  const handleHeaderBack = () => {
+    if (activeFeature) {
+      setActiveFeature(null);
+      return;
+    }
+    if (activeCategory) {
+      setActiveCategoryId(null);
+      setSearch('');
+      return;
+    }
+    onBack();
+  };
 
   if (!adminPerms.view) {
     return (
@@ -330,6 +562,8 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
     );
   }
 
+  const hasSearchQuery = search.trim().length > 0;
+
   return (
     <div className="max-w-4xl mx-auto pb-32 space-y-4 animate-fadeIn">
       {/* Top Bar */}
@@ -337,7 +571,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
-            onClick={() => (activeFeature ? setActiveFeature(null) : onBack())}
+            onClick={handleHeaderBack}
             className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
             aria-label="Back"
           >
@@ -345,10 +579,18 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
           </button>
           <div className="min-w-0">
             <h1 className="text-lg font-black text-slate-900 dark:text-white truncate">
-              {activeCard ? activeCard.title : 'More Features'}
+              {activeCard
+                ? activeCard.title
+                : activeCategory
+                ? activeCategory.title
+                : 'More Features'}
             </h1>
             <p className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-400 truncate">
-              {activeCard ? activeCard.subtitle : permissionSummaryLabel}
+              {activeCard
+                ? activeCard.subtitle
+                : activeCategory
+                ? `${activeCategory.items.length} module${activeCategory.items.length === 1 ? '' : 's'} · ${activeCategory.subtitle}`
+                : permissionSummaryLabel}
             </p>
           </div>
         </div>
@@ -363,19 +605,23 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
             compact
             onFeedback={showToast}
           />
-          {activeFeature && (
+          {(activeFeature || activeCategory) && (
             <button
               type="button"
-              onClick={() => setActiveFeature(null)}
+              onClick={() => {
+                setActiveFeature(null);
+                setActiveCategoryId(null);
+                setSearch('');
+              }}
               className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-extrabold text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
             >
-              All Features
+              All Categories
             </button>
           )}
         </div>
       </div>
 
-      {/* HUB VIEW (17 FEATURES) */}
+      {/* HUB VIEW: CATEGORIES LIST OR OPENED CATEGORY FEATURES */}
       {!activeFeature && (
         <div className="space-y-4">
           <div className="relative">
@@ -384,34 +630,126 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search features (Purchases, Branches, Management, Cash Flow...)"
+              placeholder={
+                activeCategory
+                  ? `Search inside ${activeCategory.title}...`
+                  : 'Search categories or features (Inventory, Cash Flow, School...)'
+              }
               className="w-full pl-10 pr-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white shadow-xs"
             />
           </div>
 
-          <div className="grid grid-cols-4 gap-3 sm:gap-4">
-            {filteredCards.map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.key}
-                  id={`btn-more-feature-${item.key}`}
-                  type="button"
-                  onClick={() => setActiveFeature(item.key)}
-                  className="group flex flex-col items-center text-center p-2 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800/50 active:scale-[0.98] transition cursor-pointer"
+          {!activeCategory && !hasSearchQuery ? (
+            /* CLEAN CATEGORIES-ONLY VIEW */
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between px-1">
+                <h2 className="text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Feature Categories
+                </h2>
+                <span className="text-[10.5px] font-bold text-slate-400">
+                  {allCategorySections.length} categories
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {allCategorySections.map((section) => {
+                  const CategoryIcon = section.icon;
+                  return (
+                    <button
+                      key={section.id}
+                      id={`btn-more-category-${section.id}`}
+                      type="button"
+                      onClick={() => {
+                        setActiveCategoryId(section.id);
+                        setSearch('');
+                      }}
+                      className="group w-full flex items-center justify-between gap-3 p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/70 active:scale-[0.99] transition text-left shadow-xs cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <div
+                          className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform ${section.accentBg} ${section.accentText}`}
+                        >
+                          <CategoryIcon className="w-6 h-6" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-black text-slate-900 dark:text-white leading-tight truncate">
+                            {section.title}
+                          </div>
+                          <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1">
+                            {section.subtitle}
+                          </p>
+                          <span className="inline-block text-[10.5px] font-bold text-[#0E6A33] dark:text-emerald-400 mt-1">
+                            {section.items.length} module{section.items.length === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-[#0E6A33] dark:group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : visibleSections.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-2">
+              <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                No matching features found
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="text-xs font-extrabold text-[#0E6A33] dark:text-emerald-400 hover:underline cursor-pointer"
+              >
+                Clear search
+              </button>
+            </div>
+          ) : (
+            /* OPENED CATEGORY VIEW OR SEARCH RESULTS VIEW */
+            <div className="space-y-4">
+              {visibleSections.map((section, idx) => (
+                <div
+                  key={section.id}
+                  className={`space-y-2.5 ${
+                    idx > 0 ? 'pt-3 border-t border-slate-200/70 dark:border-slate-800' : 'pt-1'
+                  }`}
                 >
-                  <div
-                    className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform ${item.accentBg} ${item.accentText}`}
-                  >
-                    <Icon className="w-6 h-6 sm:w-7 sm:h-7" />
+                  <div className="flex items-center justify-between px-1">
+                    <h2 className="text-[11px] font-black uppercase tracking-wider text-[#0E6A33] dark:text-emerald-400">
+                      {section.title}
+                    </h2>
+                    <span className="text-[10.5px] font-bold text-slate-400">
+                      {section.items.length} module{section.items.length === 1 ? '' : 's'}
+                    </span>
                   </div>
-                  <div className="text-[11px] sm:text-xs font-bold text-slate-900 dark:text-white mt-2 leading-tight break-words w-full">
-                    {item.title}
+                  <div className="grid grid-cols-4 gap-3 sm:gap-4">
+                    {section.items.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.key}
+                          id={`btn-more-feature-${item.key}`}
+                          type="button"
+                          onClick={() => {
+                            setActiveCategoryId(section.id);
+                            setActiveFeature(item.key);
+                          }}
+                          className="group flex flex-col items-center text-center p-1.5 sm:p-2 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800/50 active:scale-[0.98] transition cursor-pointer"
+                        >
+                          <div
+                            className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform ${item.accentBg} ${item.accentText}`}
+                          >
+                            <Icon className="w-6 h-6 sm:w-7 sm:h-7" />
+                          </div>
+                          <div className="text-[10.5px] sm:text-xs font-bold text-slate-900 dark:text-white mt-2 leading-tight break-normal w-full">
+                            {item.title}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
-                </button>
-              );
-            })}
-          </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -459,6 +797,71 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
       {activeFeature === 'management' && (
         <MoreFeaturesManagementPanel
           adminPerms={adminPerms}
+          onDataChanged={handleMoreFeatureDataChanged}
+          showToast={showToast}
+        />
+      )}
+
+      {isSchoolMode && activeFeature === 'school_library' && (
+        <SchoolLibraryPanel
+          currency={currency}
+          adminPerms={adminPerms}
+          onDataChanged={handleMoreFeatureDataChanged}
+          showToast={showToast}
+        />
+      )}
+
+      {isSchoolMode && activeFeature === 'school_transport' && (
+        <SchoolTransportPanel
+          currency={currency}
+          adminPerms={adminPerms}
+          onDataChanged={handleMoreFeatureDataChanged}
+          showToast={showToast}
+        />
+      )}
+
+      {isSchoolMode && activeFeature === 'school_boarding' && (
+        <SchoolBoardingPanel
+          currency={currency}
+          adminPerms={adminPerms}
+          onDataChanged={handleMoreFeatureDataChanged}
+          showToast={showToast}
+        />
+      )}
+
+      {isSchoolMode && activeFeature === 'school_meals' && (
+        <SchoolMealsPanel
+          currency={currency}
+          adminPerms={adminPerms}
+          onDataChanged={handleMoreFeatureDataChanged}
+          showToast={showToast}
+        />
+      )}
+
+      {isSchoolMode && activeFeature === 'school_uniforms' && (
+        <SchoolUniformsPanel
+          currency={currency}
+          adminPerms={adminPerms}
+          onDataChanged={handleMoreFeatureDataChanged}
+          showToast={showToast}
+        />
+      )}
+
+      {isSchoolMode && activeFeature === 'school_marks' && (
+        <SchoolMarksPanel
+          business={business}
+          currency={currency}
+          adminPerms={adminPerms}
+          onDataChanged={handleMoreFeatureDataChanged}
+          showToast={showToast}
+        />
+      )}
+
+      {isSchoolMode && activeFeature === 'school_health' && (
+        <SchoolHealthPanel
+          business={business}
+          adminPerms={adminPerms}
+          onOpenStudentRegistration={onOpenStudentRegistration}
           onDataChanged={handleMoreFeatureDataChanged}
           showToast={showToast}
         />

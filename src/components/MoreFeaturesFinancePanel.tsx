@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowDownLeft,
@@ -41,6 +41,7 @@ import { saveFile } from '../services/fileSaver';
 import { formatCurrency, SUPPORTED_CURRENCIES } from '../utils/currencies';
 import { roundCurrency } from '../utils/unitConversion';
 import { PhoneInputField } from './PhoneInputField';
+import { CashRegisterAnalyticsSection, CashRegisterLedgerSection } from './CashRegisterAnalyticsSection';
 
 interface MoreFeaturesFinancePanelProps {
   feature: Extract<
@@ -106,6 +107,24 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
     setActivityLogs(StorageService.getActivityLogs());
     onDataChanged();
   };
+
+  useEffect(() => {
+    const syncSessionsAndData = () => {
+      setSessions(StorageService.getCashRegisterSessions());
+      setTransactions(StorageService.getMoneyTransactions());
+      setActivityLogs(StorageService.getActivityLogs());
+    };
+    window.addEventListener('brivu_more_features_changed', syncSessionsAndData);
+    window.addEventListener('brivu_data_refreshed', syncSessionsAndData);
+    window.addEventListener('brivu_inventory_changed', syncSessionsAndData);
+    window.addEventListener('storage', syncSessionsAndData);
+    return () => {
+      window.removeEventListener('brivu_more_features_changed', syncSessionsAndData);
+      window.removeEventListener('brivu_data_refreshed', syncSessionsAndData);
+      window.removeEventListener('brivu_inventory_changed', syncSessionsAndData);
+      window.removeEventListener('storage', syncSessionsAndData);
+    };
+  }, []);
 
   // ==================== 1. REGISTER CASH STATE ====================
   const [showOpenRegForm, setShowOpenRegForm] = useState(false);
@@ -206,10 +225,6 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
   const [logSearch, setLogSearch] = useState('');
   const [logModuleFilter, setLogModuleFilter] = useState('ALL');
   const [logActionFilter, setLogActionFilter] = useState('ALL');
-
-  const computeCashSalesSince = (openedAtIso: string, closedAtIso?: string): number => {
-    return StorageService.computeCashSalesBetween(openedAtIso, closedAtIso);
-  };
 
   // ==================== CASH FLOW COMPUTATION ====================
   const activeFy = useMemo(
@@ -391,7 +406,7 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
               Register Cash ({openSessions.length} Open)
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Track staff shifts, opening float, cash sales, cash in/out, cash drops, and closing totals.
+              Automatically records every payment, sale, fee, expense &amp; payout when open, with full shift analytics.
             </p>
           </div>
           {adminPerms.add && (
@@ -573,12 +588,12 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
           </form>
         )}
 
+        <CashRegisterAnalyticsSection sessions={sessions} currency={currency} />
+
         {openSessions.map((s) => {
-          const cashSales = computeCashSalesSince(s.openedAt);
-          const cashIns = roundCurrency((s.movements || []).filter((m) => m.type === 'cash_in').reduce((sum, m) => sum + m.amount, 0));
-          const cashOuts = roundCurrency((s.movements || []).filter((m) => m.type === 'cash_out').reduce((sum, m) => sum + m.amount, 0));
-          const cashDrops = roundCurrency((s.movements || []).filter((m) => m.type === 'cash_drop').reduce((sum, m) => sum + m.amount, 0));
-          const expected = roundCurrency(s.openingFloat + cashSales + cashIns - cashOuts - cashDrops);
+          const metrics = StorageService.getCashRegisterSessionMetrics(s);
+          const expected = metrics.expectedDrawerCash;
+          const totalCashOut = roundCurrency(metrics.autoCashOut + metrics.manualCashOut);
 
           return (
             <div
@@ -632,10 +647,15 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="text-[11px] font-bold text-slate-500">Expected Total</div>
+                  <div className="text-[11px] font-bold text-slate-500">Expected Drawer Cash</div>
                   <div className="text-lg font-black text-[#0E6A33] dark:text-emerald-400">
                     {formatCurrency(expected, currency)}
                   </div>
+                  {metrics.nonCashIn > 0 && (
+                    <div className="text-[10px] font-extrabold text-indigo-600 dark:text-indigo-400">
+                      All Methods In: {formatCurrency(metrics.totalMoneyInAllMethods, currency)}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -678,26 +698,30 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                 </form>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
                 <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5">
                   <div className="text-slate-500">Opening Float</div>
-                  <div className="font-extrabold text-slate-900 dark:text-white">{formatCurrency(s.openingFloat, currency)}</div>
+                  <div className="font-extrabold text-slate-900 dark:text-white">{formatCurrency(metrics.openingFloat, currency)}</div>
                 </div>
                 <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5">
-                  <div className="text-slate-500">Cash Sales</div>
-                  <div className="font-extrabold text-[#0E6A33] dark:text-emerald-400">+{formatCurrency(cashSales, currency)}</div>
+                  <div className="text-slate-500">Auto Cash In</div>
+                  <div className="font-extrabold text-[#0E6A33] dark:text-emerald-400">+{formatCurrency(metrics.cashSalesAndInflows, currency)}</div>
                 </div>
                 <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5">
-                  <div className="text-slate-500">Cash In</div>
-                  <div className="font-extrabold text-emerald-700 dark:text-emerald-400">+{formatCurrency(cashIns, currency)}</div>
+                  <div className="text-slate-500">Manual Cash In</div>
+                  <div className="font-extrabold text-emerald-700 dark:text-emerald-400">+{formatCurrency(metrics.manualCashIn, currency)}</div>
+                </div>
+                <div className="bg-indigo-50/70 dark:bg-indigo-950/30 rounded-xl p-2.5">
+                  <div className="text-indigo-700 dark:text-indigo-300">Digital / Bank In</div>
+                  <div className="font-extrabold text-indigo-700 dark:text-indigo-300">+{formatCurrency(metrics.nonCashIn, currency)}</div>
                 </div>
                 <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5">
                   <div className="text-slate-500">Cash Out</div>
-                  <div className="font-extrabold text-orange-600 dark:text-orange-400">-{formatCurrency(cashOuts, currency)}</div>
+                  <div className="font-extrabold text-orange-600 dark:text-orange-400">-{formatCurrency(totalCashOut, currency)}</div>
                 </div>
-                <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5 col-span-2 sm:col-span-1">
-                  <div className="text-slate-500">Cash Drops</div>
-                  <div className="font-extrabold text-rose-600 dark:text-rose-400">-{formatCurrency(cashDrops, currency)}</div>
+                <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5">
+                  <div className="text-slate-500">Safe Drops</div>
+                  <div className="font-extrabold text-rose-600 dark:text-rose-400">-{formatCurrency(metrics.cashDrops, currency)}</div>
                 </div>
               </div>
 
@@ -792,10 +816,13 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                     StorageService.closeCashRegister(s.id, {
                       expectedClosingCash: expected,
                       actualCountedCash: Number(countedCash) || 0,
-                      totalCashSales: cashSales,
-                      totalCashIn: cashIns,
-                      totalCashOut: cashOuts,
-                      totalCashDrops: cashDrops,
+                      totalCashSales: metrics.cashSalesAndInflows,
+                      totalCashIn: metrics.manualCashIn,
+                      totalCashOut: totalCashOut,
+                      totalCashDrops: metrics.cashDrops,
+                      totalAllMethodsIn: metrics.totalMoneyInAllMethods,
+                      totalNonCashIn: metrics.nonCashIn,
+                      totalAllMethodsOut: metrics.totalMoneyOutAllMethods,
                       notes: closeNotes,
                     });
                     setCloseSessionId(null);
@@ -832,6 +859,12 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                   </div>
                 </form>
               )}
+
+              <CashRegisterLedgerSection
+                session={s}
+                currency={currency}
+                defaultExpanded={openSessions.length === 1}
+              />
             </div>
           );
         })}
@@ -848,19 +881,14 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
               Closed Shifts ({closedSessions.length})
             </h4>
             {closedSessions.map((s) => {
-              const mv = s.movements || [];
-              const sCashIn =
-                s.totalCashIn ??
-                roundCurrency(mv.filter((m) => m.type === 'cash_in').reduce((sum, m) => sum + m.amount, 0));
-              const sCashOut =
-                s.totalCashOut ??
-                roundCurrency(mv.filter((m) => m.type === 'cash_out').reduce((sum, m) => sum + m.amount, 0));
-              const sCashDrops =
-                s.totalCashDrops ??
-                roundCurrency(mv.filter((m) => m.type === 'cash_drop').reduce((sum, m) => sum + m.amount, 0));
-              const sCashSales =
-                s.totalCashSales ?? computeCashSalesSince(s.openedAt, s.closedAt);
-              const totalAmount = s.actualCountedCash ?? s.expectedClosingCash ?? 0;
+              const metrics = StorageService.getCashRegisterSessionMetrics(s);
+              const sCashIn = s.totalCashIn ?? metrics.manualCashIn;
+              const sCashOut = s.totalCashOut ?? roundCurrency(metrics.autoCashOut + metrics.manualCashOut);
+              const sCashDrops = s.totalCashDrops ?? metrics.cashDrops;
+              const sCashSales = s.totalCashSales ?? metrics.cashSalesAndInflows;
+              const sNonCashIn = s.totalNonCashIn ?? metrics.nonCashIn;
+              const sAllIn = s.totalAllMethodsIn ?? metrics.totalMoneyInAllMethods;
+              const totalAmount = s.actualCountedCash ?? s.expectedClosingCash ?? metrics.expectedDrawerCash;
 
               return (
                 <div
@@ -891,10 +919,15 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                     </div>
                     <div className="flex items-start gap-2 shrink-0">
                       <div className="text-right">
-                        <div className="text-[10px] font-bold uppercase text-slate-400">Total Amount</div>
+                        <div className="text-[10px] font-bold uppercase text-slate-400">Drawer Counted</div>
                         <div className="text-base font-black text-slate-900 dark:text-white">
                           {formatCurrency(totalAmount, currency)}
                         </div>
+                        {sNonCashIn > 0 && (
+                          <div className="text-[10px] font-extrabold text-indigo-600 dark:text-indigo-400">
+                            All Methods: {formatCurrency(sAllIn, currency)}
+                          </div>
+                        )}
                         <div
                           className={`text-[11px] font-extrabold ${
                             (s.variance || 0) === 0
@@ -925,27 +958,27 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
 
                   <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
                     <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
-                      <div className="text-[10px] text-slate-500">Total Amount</div>
-                      <div className="font-extrabold text-slate-900 dark:text-white">
-                        {formatCurrency(totalAmount, currency)}
-                      </div>
-                    </div>
-                    <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
                       <div className="text-[10px] text-slate-500">Opening Float</div>
                       <div className="font-extrabold text-slate-900 dark:text-white">
                         {formatCurrency(s.openingFloat, currency)}
                       </div>
                     </div>
                     <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
-                      <div className="text-[10px] text-slate-500">Cash Sales</div>
+                      <div className="text-[10px] text-slate-500">Auto Cash In</div>
                       <div className="font-extrabold text-[#0E6A33] dark:text-emerald-400">
                         +{formatCurrency(sCashSales, currency)}
                       </div>
                     </div>
                     <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
-                      <div className="text-[10px] text-slate-500">Cash In</div>
+                      <div className="text-[10px] text-slate-500">Manual Cash In</div>
                       <div className="font-extrabold text-emerald-700 dark:text-emerald-400">
                         +{formatCurrency(sCashIn, currency)}
+                      </div>
+                    </div>
+                    <div className="bg-indigo-50/70 dark:bg-indigo-950/30 rounded-xl p-2">
+                      <div className="text-[10px] text-indigo-700 dark:text-indigo-300">Digital / Bank</div>
+                      <div className="font-extrabold text-indigo-700 dark:text-indigo-300">
+                        +{formatCurrency(sNonCashIn, currency)}
                       </div>
                     </div>
                     <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
@@ -955,13 +988,14 @@ export const MoreFeaturesFinancePanel: React.FC<MoreFeaturesFinancePanelProps> =
                       </div>
                     </div>
                     <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2">
-                      <div className="text-[10px] text-slate-500">Cash Drops</div>
+                      <div className="text-[10px] text-slate-500">Safe Drops</div>
                       <div className="font-extrabold text-rose-600 dark:text-rose-400">
                         -{formatCurrency(sCashDrops, currency)}
                       </div>
                     </div>
                   </div>
                   {s.notes && <div className="text-[11px] text-slate-500 italic">{s.notes}</div>}
+                  <CashRegisterLedgerSection session={s} currency={currency} />
                 </div>
               );
             })}

@@ -173,6 +173,7 @@ export interface SectorRecord {
   partyPhone?: string;
   amount?: number;
   amountPaid?: number;
+  paymentMethod?: PaymentMethod;
   additionalFees?: AdditionalFeeItem[];
   bodaFrequency?: 'daily' | 'weekly';
   bodaLogs?: BodaBodaLogEntry[];
@@ -184,6 +185,7 @@ export interface SectorRecord {
   dueOrExpiryDate?: string; // YYYY-MM-DD (expiry date, due date, return date)
   status?: string; // e.g. 'Active', 'Paid', 'Pending', 'Completed', 'In Transit', 'Expiring Soon'
   notes?: string;
+  schoolMeta?: Record<string, any>;
   createdAt: string;
   updatedAt: string;
 }
@@ -2372,7 +2374,14 @@ export type MoreFeatureKey =
   | 'configurations'
   | 'management'
   | 'financial_year'
-  | 'activity_logs';
+  | 'activity_logs'
+  | 'school_library'
+  | 'school_transport'
+  | 'school_boarding'
+  | 'school_meals'
+  | 'school_uniforms'
+  | 'school_marks'
+  | 'school_health';
 
 export interface BusinessStore {
   id: string;
@@ -2445,6 +2454,38 @@ export interface CashRegisterMovement {
   reason: string;
   actorName?: string;
   at: string;
+  isAuto?: boolean;
+  source?: string;
+  sourceRef?: string;
+  paymentMethod?: PaymentMethod;
+  partyName?: string;
+}
+
+export interface CashRegisterBreakdownItem {
+  label: string;
+  inAmount: number;
+  outAmount: number;
+  count: number;
+}
+
+export interface CashRegisterSessionMetrics {
+  openingFloat: number;
+  autoCashIn: number;
+  legacyCashSalesFallback: number;
+  cashSalesAndInflows: number;
+  manualCashIn: number;
+  autoCashOut: number;
+  manualCashOut: number;
+  cashDrops: number;
+  expectedDrawerCash: number;
+  nonCashIn: number;
+  nonCashOut: number;
+  totalMoneyInAllMethods: number;
+  totalMoneyOutAllMethods: number;
+  netFlowAllMethods: number;
+  autoCapturedCount: number;
+  byPaymentMethod: CashRegisterBreakdownItem[];
+  bySource: CashRegisterBreakdownItem[];
 }
 
 export interface CashRegisterSession {
@@ -2468,6 +2509,9 @@ export interface CashRegisterSession {
   totalCashIn?: number;
   totalCashOut?: number;
   totalCashDrops?: number;
+  totalAllMethodsIn?: number;
+  totalNonCashIn?: number;
+  totalAllMethodsOut?: number;
   expectedClosingCash?: number;
   actualCountedCash?: number;
   variance?: number;
