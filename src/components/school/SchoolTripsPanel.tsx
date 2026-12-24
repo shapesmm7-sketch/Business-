@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { jsPDF } from 'jspdf';
 import {
   Bus,
   CalendarRange,
@@ -6,8 +7,11 @@ import {
   CheckCircle2,
   ClipboardList,
   Compass,
+  Download,
   Edit3,
   FileCheck2,
+  FileText,
+  Image as ImageIcon,
   MapPin,
   Plus,
   Printer,
@@ -21,6 +25,8 @@ import {
 } from 'lucide-react';
 import { PaymentMethod, SectorRecord } from '../../types';
 import { StorageService } from '../../services/storage';
+import { saveFile, saveJsPdf } from '../../services/fileSaver';
+import { PdfGenerator } from '../../services/pdfGenerator';
 import { formatCurrency } from '../../utils/currencies';
 import { ConfirmActionModal } from '../ConfirmActionModal';
 import { SchoolTermBar, useSchoolTerms } from '../SchoolTermBar';
@@ -54,8 +60,10 @@ import {
 } from './SchoolUi';
 
 type TripsTab = 'trips' | 'roster' | 'payments' | 'expenses';
-type ConsentStatus = 'Pending' | 'Signed' | 'Declined';
+type ConsentStatus = 'Pending' | 'Accepted' | 'Signed' | 'Declined';
 type TripAttendanceStatus = 'Registered' | 'Boarded' | 'Returned' | 'Absent';
+
+const isConsentApproved = (status?: string) => status === 'Signed' || status === 'Accepted';
 
 interface TripBudgetItem {
   id: string;
@@ -278,6 +286,23 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
   const [editBudgetQty, setEditBudgetQty] = useState('1');
   const [editBudgetPrice, setEditBudgetPrice] = useState('');
 
+  // Dedicated Add Budget Page Modal (Tab 4)
+  const [budgetOpen, setBudgetOpen] = useState(false);
+  const [budgetTripId, setBudgetTripId] = useState('');
+  const [budgetDraftRows, setBudgetDraftRows] = useState<
+    Array<{ id: string; title: string; qty: string; unitPrice: string }>
+  >([]);
+  const [budgetExporting, setBudgetExporting] = useState<'pdf' | 'image' | null>(null);
+
+  // Plan/Edit Trip "Add Budget" 2-Option Modal (Choose Existing vs Create New)
+  const [planBudgetOpen, setPlanBudgetOpen] = useState(false);
+  const [planBudgetMode, setPlanBudgetMode] = useState<'choose' | 'existing' | 'new'>('choose');
+  const [planBudgetSearch, setPlanBudgetSearch] = useState('');
+  const [planBudgetRows, setPlanBudgetRows] = useState<
+    Array<{ id: string; title: string; qty: string; unitPrice: string }>
+  >([]);
+  const [planBudgetSourceLabel, setPlanBudgetSourceLabel] = useState('');
+
   // Printable Attendance & Consent Manifest Modal
   const [manifestOpen, setManifestOpen] = useState(false);
 
@@ -285,10 +310,10 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
 
   const stats = useMemo(() => {
     const studentRegs = participants.filter((p) => p.schoolMeta?.role !== 'teacher');
-    const consentsSigned = studentRegs.filter(
-      (p) => p.schoolMeta?.consentStatus === 'Signed'
+    const consentsSigned = studentRegs.filter((p) =>
+      isConsentApproved(p.schoolMeta?.consentStatus)
     ).length;
-    const feesCollected = studentRegs.reduce((s, p) => s + (Number(p.amountPaid) || 0), 0);
+    const feesCollected = participants.reduce((s, p) => s + (Number(p.amountPaid) || 0), 0);
     const totalExpenses = tripExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
     return {
       trips: trips.length,
@@ -330,6 +355,10 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
     setTBudgetItemTitle('');
     setTBudgetItemQty('1');
     setTBudgetItemPrice('');
+    setPlanBudgetOpen(false);
+    setPlanBudgetMode('choose');
+    setPlanBudgetSearch('');
+    setPlanBudgetSourceLabel('');
     setTTeacherIds(
       Array.isArray(tr?.schoolMeta?.teacherIds) ? tr.schoolMeta.teacherIds : []
     );
@@ -737,7 +766,7 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
         consentStatus: consent,
         consentGuardian: finalParentName,
         consentPhone: finalParentPhone,
-        consentDate: consent === 'Signed' ? todayIsoDate() : '',
+        consentDate: isConsentApproved(consent) ? todayIsoDate() : '',
         attendanceStatus: 'Registered' as TripAttendanceStatus,
         termId: trip.schoolMeta?.termId || defaultTerm.id,
         termName: trip.schoolMeta?.termName || defaultTerm.name,
@@ -897,20 +926,22 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
     if (!payTarget) return;
     const total = Number(payTarget.amount) || 0;
     const prevPaid = Number(payTarget.amountPaid) || 0;
+    const rawAmt = Math.max(0, Number(payAmt) || 0);
     const rem = Math.max(0, total - prevPaid);
-    const delta = Math.min(rem, Math.max(0, Number(payAmt) || 0));
+    const delta = total > 0 ? Math.min(rem, rawAmt) : rawAmt;
     if (delta <= 0) {
       showToast('Enter a valid payment amount.');
       return;
     }
     const nextPaid = prevPaid + delta;
+    const nextTotal = total > 0 ? total : nextPaid;
     syncSchoolFeeToFinance({
       sourceRefId: payTarget.id,
       categoryLabel: 'Trip Fee',
       studentName: payTarget.title,
       parentPhone: payTarget.partyPhone,
       itemLabel: payTarget.category || 'School Trip',
-      totalAmount: total,
+      totalAmount: nextTotal,
       totalPaid: nextPaid,
       paymentDelta: delta,
       paymentMethod: payMethod,
@@ -921,13 +952,14 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
     saveSchoolRecord(
       {
         ...payTarget,
+        amount: nextTotal,
         amountPaid: nextPaid,
-        status: nextPaid >= total ? 'Paid' : 'Partial',
+        status: nextPaid >= nextTotal ? 'Paid' : 'Partial',
       },
       {
         module: 'Trips',
         action: 'edited',
-        summary: `Collected ${formatCurrency(delta, currency)} trip fee from ${payTarget.title}`,
+        summary: `Collected ${formatCurrency(delta, currency)} trip payment from ${payTarget.title}`,
       }
     );
     setPayOpen(false);
@@ -939,19 +971,14 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
 
   const openAddPaymentModal = () => {
     if (!activeTrip) return;
-    const feePerStu = Number(activeTrip.schoolMeta?.feePerStudent) || 0;
-    if (feePerStu <= 0 && activeTripFeeRoster.length === 0) {
-      showToast('Set a Fee per Student on this trip to collect trip payments.');
-      return;
-    }
-    if (activeTripFeeRoster.length === 0) {
-      showToast('Add students to this trip first before recording payments.');
+    if (activeTripPaymentParticipants.length === 0) {
+      showToast('Add students or staff to this trip first before recording payments.');
       return;
     }
     const firstUnpaid =
-      activeTripFeeRoster.find(
+      activeTripPaymentParticipants.find(
         (p) => Math.max(0, (Number(p.amount) || 0) - (Number(p.amountPaid) || 0)) > 0
-      ) || activeTripFeeRoster[0];
+      ) || activeTripPaymentParticipants[0];
     const rem = Math.max(0, (Number(firstUnpaid.amount) || 0) - (Number(firstUnpaid.amountPaid) || 0));
     setPayPickerSearch('');
     setPayTarget(firstUnpaid);
@@ -1108,6 +1135,445 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
     showToast(`Removed "${item.title}" from budget.`);
   };
 
+  const makeBlankBudgetRow = () => ({
+    id: makeSchoolRecordId('tbi'),
+    title: '',
+    qty: '1',
+    unitPrice: '',
+  });
+
+  const openBudgetBuilderModal = (targetTrip?: SectorRecord | null) => {
+    const chosen = targetTrip || activeTrip || trips[0] || null;
+    if (!chosen) {
+      showToast('Plan a trip first before creating a budget.');
+      return;
+    }
+    const existing = normalizeBudgetItems(chosen.schoolMeta?.budgetItems);
+    setBudgetTripId(chosen.id);
+    setBudgetDraftRows(
+      existing.length > 0
+        ? existing.map((it) => ({
+            id: it.id,
+            title: it.title,
+            qty: String(it.qty),
+            unitPrice: String(it.unitPrice),
+          }))
+        : [makeBlankBudgetRow(), makeBlankBudgetRow(), makeBlankBudgetRow()]
+    );
+    setBudgetOpen(true);
+  };
+
+  const draftRowsToBudgetItems = (
+    rows: Array<{ id: string; title: string; qty: string; unitPrice: string }>
+  ): TripBudgetItem[] =>
+    rows
+      .map((r) => {
+        const title = r.title.trim();
+        const qty = Math.max(1, Number(r.qty) || 1);
+        const unitPrice = Math.max(0, Number(r.unitPrice) || 0);
+        if (!title) return null;
+        return {
+          id: r.id || makeSchoolRecordId('tbi'),
+          title,
+          qty,
+          unitPrice,
+          total: qty * unitPrice,
+        };
+      })
+      .filter((it): it is TripBudgetItem => Boolean(it));
+
+  const handleSaveBudgetBuilder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetTrip = trips.find((t) => t.id === (budgetTripId || activeTrip?.id)) || activeTrip;
+    if (!targetTrip) {
+      showToast('Select a trip first.');
+      return;
+    }
+    const validItems = draftRowsToBudgetItems(budgetDraftRows);
+    if (validItems.length === 0) {
+      showToast('Enter at least one budget item with a name and price.');
+      return;
+    }
+    const hasInvalidPrice = validItems.some((it) => it.unitPrice <= 0);
+    if (hasInvalidPrice) {
+      showToast('Each budget item must have a price greater than 0.');
+      return;
+    }
+    const nextTotal = calcBudgetItemsTotal(validItems);
+    persistActiveTripBudgetItems(
+      targetTrip,
+      validItems,
+      `Saved ${validItems.length} trip budget items (${formatCurrency(nextTotal, currency)}) for "${targetTrip.title}"`
+    );
+    setSelectedTripId(targetTrip.id);
+    setBudgetOpen(false);
+    showToast(`Trip budget saved (${formatCurrency(nextTotal, currency)}).`);
+  };
+
+  const buildTripBudgetPdf = (tripRec: SectorRecord, items: TripBudgetItem[]): jsPDF => {
+    const business = StorageService.getProfile();
+    const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    let y = 16;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(16);
+    doc.setTextColor(14, 106, 51);
+    doc.text(business.name || 'Briivu School Manager', pageW / 2, y, { align: 'center' });
+    y += 5.5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(90, 90, 90);
+    const contactLine = [business.address, business.phone].filter(Boolean).join(' · ');
+    if (contactLine) {
+      doc.text(contactLine, pageW / 2, y, { align: 'center' });
+      y += 5.5;
+    }
+
+    doc.setDrawColor(14, 106, 51);
+    doc.setLineWidth(0.6);
+    doc.line(14, y, pageW - 14, y);
+    y += 7;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(20, 20, 20);
+    doc.text('SCHOOL TRIP BUDGET BREAKDOWN', pageW / 2, y, { align: 'center' });
+    y += 8;
+
+    // Trip details summary box
+    doc.setFillColor(246, 249, 247);
+    doc.setDrawColor(215, 226, 220);
+    doc.roundedRect(14, y - 4, pageW - 28, 22, 2, 2, 'FD');
+    doc.setFontSize(9.5);
+    doc.setTextColor(30, 30, 30);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`Trip: ${tripRec.title}`, 18, y + 1);
+    doc.setFont('helvetica', 'normal');
+    doc.text(`Category: ${tripRec.category || 'Excursion'}`, pageW - 18, y + 1, { align: 'right' });
+    y += 6;
+    doc.text(`Destination: ${tripRec.subtitle || '—'}`, 18, y + 1);
+    doc.text(
+      `Date: ${tripRec.date}${
+        tripRec.dueOrExpiryDate && tripRec.dueOrExpiryDate !== tripRec.date
+          ? ` -> ${tripRec.dueOrExpiryDate}`
+          : ''
+      }`,
+      pageW - 18,
+      y + 1,
+      { align: 'right' }
+    );
+    y += 6;
+    doc.text(
+      `Term: ${tripRec.schoolMeta?.termName || defaultTerm.name} (${
+        tripRec.schoolMeta?.academicYear || defaultTerm.academicYear
+      })`,
+      18,
+      y + 1
+    );
+    doc.text(`Transport: ${tripRec.schoolMeta?.transportDetails || '—'}`, pageW - 18, y + 1, {
+      align: 'right',
+    });
+    y += 12;
+
+    const drawTableHeader = () => {
+      doc.setFillColor(14, 106, 51);
+      doc.rect(14, y - 5, pageW - 28, 8, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(255, 255, 255);
+      doc.text('#', 17, y);
+      doc.text('Budget Item / Description', 26, y);
+      doc.text('Qty', 124, y, { align: 'right' });
+      doc.text(`Unit Price`, 156, y, { align: 'right' });
+      doc.text(`Total`, pageW - 17, y, { align: 'right' });
+      y += 6;
+    };
+
+    drawTableHeader();
+
+    const itemsTotal = calcBudgetItemsTotal(items);
+    const totalBudget = items.length > 0 ? itemsTotal : Number(tripRec.amount) || 0;
+    const collectedAmt = participants
+      .filter((p) => p.schoolMeta?.tripId === tripRec.id)
+      .reduce((s, p) => s + (Number(p.amountPaid) || 0), 0);
+    const spentAmt = tripExpenses
+      .filter((e) => e.schoolMeta?.tripId === tripRec.id)
+      .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+    if (items.length === 0) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.5);
+      doc.setTextColor(80, 80, 80);
+      doc.text('Lump-sum budget estimate (no itemized rows added).', 18, y + 2);
+      y += 9;
+    } else {
+      items.forEach((it, idx) => {
+        if (y > pageH - 42) {
+          doc.addPage();
+          y = 18;
+          drawTableHeader();
+        }
+        if (idx % 2 === 0) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(14, y - 4.5, pageW - 28, 7, 'F');
+        }
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(25, 25, 25);
+        const titleWrapped = doc.splitTextToSize(it.title, 88);
+        doc.text(String(idx + 1), 17, y);
+        doc.text(titleWrapped[0] || it.title, 26, y);
+        doc.text(String(it.qty), 124, y, { align: 'right' });
+        doc.text(formatCurrency(it.unitPrice, currency), 156, y, { align: 'right' });
+        doc.setFont('helvetica', 'bold');
+        doc.text(formatCurrency(it.total, currency), pageW - 17, y, { align: 'right' });
+        y += 7;
+      });
+    }
+
+    y += 2;
+    doc.setFillColor(234, 246, 236);
+    doc.setDrawColor(14, 106, 51);
+    doc.roundedRect(14, y - 4, pageW - 28, 10, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(14, 106, 51);
+    doc.text(`TOTAL TRIP BUDGET (${items.length} items)`, 18, y + 2.5);
+    doc.text(formatCurrency(totalBudget, currency), pageW - 18, y + 2.5, { align: 'right' });
+    y += 14;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(65, 65, 65);
+    doc.text(
+      `Fees Collected: ${formatCurrency(collectedAmt, currency)}   |   Actual Spent: ${formatCurrency(
+        spentAmt,
+        currency
+      )}   |   Budget Remaining: ${formatCurrency(totalBudget - spentAmt, currency)}`,
+      14,
+      y
+    );
+    y += 14;
+
+    doc.setDrawColor(180, 180, 180);
+    doc.line(14, y, 76, y);
+    doc.line(pageW - 76, y, pageW - 14, y);
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 100, 100);
+    doc.text('Prepared By (Signature & Date)', 14, y + 4.5);
+    doc.text('Approved By (Headteacher / Bursar)', pageW - 76, y + 4.5);
+
+    doc.setFontSize(8);
+    doc.setTextColor(140, 140, 140);
+    doc.text(`Generated on ${todayIsoDate()}`, 14, pageH - 10);
+    return doc;
+  };
+
+  const renderBudgetFallbackCanvas = (
+    tripRec: SectorRecord,
+    items: TripBudgetItem[]
+  ): HTMLCanvasElement | null => {
+    const business = StorageService.getProfile();
+    const width = 1200;
+    const rowH = 54;
+    const height = Math.max(820, 460 + Math.max(1, items.length) * rowH);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.fillStyle = '#0E6A33';
+    ctx.font = 'bold 34px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(business.name || 'Briivu School Manager', width / 2, 68);
+
+    ctx.fillStyle = '#475569';
+    ctx.font = '20px sans-serif';
+    ctx.fillText('SCHOOL TRIP BUDGET BREAKDOWN', width / 2, 108);
+
+    ctx.strokeStyle = '#0E6A33';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(60, 130);
+    ctx.lineTo(width - 60, 130);
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 22px sans-serif';
+    ctx.fillText(`Trip: ${tripRec.title}`, 64, 174);
+    ctx.font = '19px sans-serif';
+    ctx.fillStyle = '#334155';
+    ctx.fillText(`Destination: ${tripRec.subtitle || '—'}   ·   Date: ${tripRec.date}`, 64, 208);
+
+    let cy = 248;
+    ctx.fillStyle = '#0E6A33';
+    ctx.fillRect(60, cy, width - 120, 48);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 19px sans-serif';
+    ctx.fillText('#', 78, cy + 31);
+    ctx.fillText('Item Needed', 130, cy + 31);
+    ctx.textAlign = 'right';
+    ctx.fillText('Qty', 760, cy + 31);
+    ctx.fillText('Unit Price', 940, cy + 31);
+    ctx.fillText('Total', width - 78, cy + 31);
+    cy += 48;
+
+    items.forEach((it, idx) => {
+      ctx.fillStyle = idx % 2 === 0 ? '#f8fafc' : '#ffffff';
+      ctx.fillRect(60, cy, width - 120, rowH);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '19px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(String(idx + 1), 78, cy + 34);
+      ctx.fillText(it.title.slice(0, 48), 130, cy + 34);
+      ctx.textAlign = 'right';
+      ctx.fillText(String(it.qty), 760, cy + 34);
+      ctx.fillText(formatCurrency(it.unitPrice, currency), 940, cy + 34);
+      ctx.font = 'bold 19px sans-serif';
+      ctx.fillText(formatCurrency(it.total, currency), width - 78, cy + 34);
+      cy += rowH;
+    });
+
+    const total = items.length > 0 ? calcBudgetItemsTotal(items) : Number(tripRec.amount) || 0;
+    cy += 16;
+    ctx.fillStyle = '#eaf6ec';
+    ctx.fillRect(60, cy, width - 120, 58);
+    ctx.fillStyle = '#0E6A33';
+    ctx.font = 'bold 24px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`TOTAL BUDGET (${items.length} items)`, 80, cy + 38);
+    ctx.textAlign = 'right';
+    ctx.fillText(formatCurrency(total, currency), width - 80, cy + 38);
+
+    return canvas;
+  };
+
+  const handleDownloadBudgetPdf = async (tripRec: SectorRecord, items: TripBudgetItem[]) => {
+    try {
+      setBudgetExporting('pdf');
+      const doc = buildTripBudgetPdf(tripRec, items);
+      const safeName = tripRec.title.replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const res = await saveJsPdf(doc, `Trip_Budget_${safeName}.pdf`, `${tripRec.title} Budget`);
+      showToast(res.message || 'Trip budget PDF downloaded.');
+    } catch (err) {
+      console.error('Budget PDF export error:', err);
+      showToast('Could not generate trip budget PDF.');
+    } finally {
+      setBudgetExporting(null);
+    }
+  };
+
+  const handleDownloadBudgetImage = async (tripRec: SectorRecord, items: TripBudgetItem[]) => {
+    try {
+      setBudgetExporting('image');
+      const doc = buildTripBudgetPdf(tripRec, items);
+      let canvas = await PdfGenerator.convertPdfDocToCanvas(doc, 3.0);
+      if (!canvas) {
+        canvas = renderBudgetFallbackCanvas(tripRec, items);
+      }
+      if (!canvas) {
+        showToast('Could not generate trip budget image.');
+        return;
+      }
+      const dataUrl = canvas.toDataURL('image/png', 1.0);
+      const safeName = tripRec.title.replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const res = await saveFile({
+        data: dataUrl,
+        filename: `Trip_Budget_${safeName}.png`,
+        mimeType: 'image/png',
+        title: `${tripRec.title} Budget`,
+        destination: 'photos',
+      });
+      showToast(res.message || 'Trip budget image downloaded.');
+    } catch (err) {
+      console.error('Budget image export error:', err);
+      showToast('Could not generate trip budget image.');
+    } finally {
+      setBudgetExporting(null);
+    }
+  };
+
+  const existingBudgetSources = useMemo(() => {
+    return allTrips
+      .filter((tr) => tr.id !== editTrip?.id)
+      .map((tr) => {
+        const items = normalizeBudgetItems(tr.schoolMeta?.budgetItems);
+        const total = items.length > 0 ? calcBudgetItemsTotal(items) : Number(tr.amount) || 0;
+        return { trip: tr, items, total };
+      })
+      .filter((entry) => entry.items.length > 0 || entry.total > 0)
+      .sort((a, b) => (b.trip.date || '').localeCompare(a.trip.date || ''));
+  }, [allTrips, editTrip?.id]);
+
+  const openPlanTripBudgetModal = () => {
+    setPlanBudgetMode('choose');
+    setPlanBudgetSearch('');
+    setPlanBudgetRows(
+      tBudgetItems.length > 0
+        ? tBudgetItems.map((it) => ({
+            id: it.id,
+            title: it.title,
+            qty: String(it.qty),
+            unitPrice: String(it.unitPrice),
+          }))
+        : [makeBlankBudgetRow(), makeBlankBudgetRow(), makeBlankBudgetRow()]
+    );
+    setPlanBudgetOpen(true);
+  };
+
+  const handleApplyExistingBudgetToPlan = (source: {
+    trip: SectorRecord;
+    items: TripBudgetItem[];
+    total: number;
+  }) => {
+    const clonedItems: TripBudgetItem[] =
+      source.items.length > 0
+        ? source.items.map((it) => ({
+            ...it,
+            id: makeSchoolRecordId('tbi'),
+          }))
+        : [
+            {
+              id: makeSchoolRecordId('tbi'),
+              title: `${source.trip.title} Budget`,
+              qty: 1,
+              unitPrice: source.total,
+              total: source.total,
+            },
+          ];
+    const nextTotal = calcBudgetItemsTotal(clonedItems);
+    setTBudgetItems(clonedItems);
+    setTBudget(String(nextTotal));
+    setPlanBudgetSourceLabel(`Copied from "${source.trip.title}"`);
+    setPlanBudgetOpen(false);
+    showToast(`Applied budget from "${source.trip.title}" (${formatCurrency(nextTotal, currency)}).`);
+  };
+
+  const handleApplyNewPlanBudget = () => {
+    const validItems = draftRowsToBudgetItems(planBudgetRows);
+    if (validItems.length === 0) {
+      showToast('Enter at least one budget item with a name and price.');
+      return;
+    }
+    if (validItems.some((it) => it.unitPrice <= 0)) {
+      showToast('Each budget item must have a price greater than 0.');
+      return;
+    }
+    const nextTotal = calcBudgetItemsTotal(validItems);
+    setTBudgetItems(validItems);
+    setTBudget(String(nextTotal));
+    setPlanBudgetSourceLabel('Custom trip budget');
+    setPlanBudgetOpen(false);
+    showToast(`Applied ${validItems.length} budget items (${formatCurrency(nextTotal, currency)}).`);
+  };
+
   // =========================================================================
   // FILTERED VIEWS
   // =========================================================================
@@ -1168,10 +1634,26 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
   const activeTripFeeRoster = useMemo(
     () =>
       activeTripRoster.filter(
-        (p) => p.schoolMeta?.role !== 'teacher' && (Number(p.amount) || 0) > 0
+        (p) => (Number(p.amount) || 0) > 0 || (Number(p.amountPaid) || 0) > 0
       ),
     [activeTripRoster]
   );
+
+  const activeTripPaymentParticipants = useMemo(() => {
+    const base = activeTrip
+      ? participants.filter((p) => p.schoolMeta?.tripId === activeTrip.id)
+      : participants;
+    return [...base].sort((a, b) => {
+      const aBal = Math.max(0, (Number(a.amount) || 0) - (Number(a.amountPaid) || 0));
+      const bBal = Math.max(0, (Number(b.amount) || 0) - (Number(b.amountPaid) || 0));
+      if (aBal > 0 && bBal <= 0) return -1;
+      if (bBal > 0 && aBal <= 0) return 1;
+      const aTeacher = a.schoolMeta?.role === 'teacher' ? 1 : 0;
+      const bTeacher = b.schoolMeta?.role === 'teacher' ? 1 : 0;
+      if (aTeacher !== bTeacher) return aTeacher - bTeacher;
+      return a.title.localeCompare(b.title);
+    });
+  }, [participants, activeTrip]);
 
   const activeTripExpenses = useMemo(() => {
     const base = activeTrip
@@ -1186,6 +1668,15 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
   return (
     <div className="space-y-4">
       <SchoolTermBar terms={terms} activeTerm={activeTerm} onSelectTerm={setActiveTerm} compact />
+
+      {adminPerms.add && (
+        <div className="flex items-center justify-end">
+          <button type="button" onClick={() => openTripModal()} className={schoolPrimaryBtnCls}>
+            <Plus className="w-3.5 h-3.5" />
+            <span>Plan New Trip</span>
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         <SchoolStatCard label="Trips" value={stats.trips} sub="In selected term" tone="emerald" />
@@ -1222,12 +1713,6 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
         />
 
         <div className="flex flex-wrap gap-1.5">
-          {tab === 'trips' && adminPerms.add && (
-            <button type="button" onClick={() => openTripModal()} className={schoolPrimaryBtnCls}>
-              <Plus className="w-3.5 h-3.5" />
-              <span>Plan New Trip</span>
-            </button>
-          )}
           {tab === 'roster' && activeTrip && adminPerms.add && (
             <>
               <button
@@ -1268,21 +1753,33 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
               </button>
             </>
           )}
-          {tab === 'expenses' && activeTrip && adminPerms.add && (
-            <button
-              type="button"
-              onClick={() => {
-                setExpTripId(activeTrip.id);
-                setExpTitle('');
-                setExpAmount('');
-                setExpNotes('');
-                setExpOpen(true);
-              }}
-              className={schoolPrimaryBtnCls}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Log Trip Expense</span>
-            </button>
+          {tab === 'expenses' && activeTrip && (adminPerms.add || adminPerms.edit) && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {adminPerms.add && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpTripId(activeTrip.id);
+                    setExpTitle('');
+                    setExpAmount('');
+                    setExpNotes('');
+                    setExpOpen(true);
+                  }}
+                  className={schoolSecondaryBtnCls}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Expense</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openBudgetBuilderModal(activeTrip)}
+                className={schoolPrimaryBtnCls}
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                <span>Add Budget</span>
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -1334,15 +1831,15 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
             filteredTrips.map((tr) => {
               const tripParts = participants.filter((p) => p.schoolMeta?.tripId === tr.id);
               const stuParts = tripParts.filter((p) => p.schoolMeta?.role !== 'teacher');
-              const signedCount = stuParts.filter(
-                (p) => p.schoolMeta?.consentStatus === 'Signed'
+              const signedCount = stuParts.filter((p) =>
+                isConsentApproved(p.schoolMeta?.consentStatus)
               ).length;
               const boardedCount = tripParts.filter(
                 (p) =>
                   p.schoolMeta?.attendanceStatus === 'Boarded' ||
                   p.schoolMeta?.attendanceStatus === 'Returned'
               ).length;
-              const collectedAmt = stuParts.reduce((s, p) => s + (Number(p.amountPaid) || 0), 0);
+              const collectedAmt = tripParts.reduce((s, p) => s + (Number(p.amountPaid) || 0), 0);
               const spentAmt = tripExpenses
                 .filter((e) => e.schoolMeta?.tripId === tr.id)
                 .reduce((s, e) => s + (Number(e.amount) || 0), 0);
@@ -1521,7 +2018,7 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                         <SchoolBadge
                           label={`Consent: ${consent}`}
                           tone={
-                            consent === 'Signed'
+                            isConsentApproved(consent)
                               ? 'emerald'
                               : consent === 'Declined'
                               ? 'rose'
@@ -1750,13 +2247,45 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                         List the items needed and their prices — Total Budget updates automatically.
                       </p>
                     </div>
-                    <div className="text-right">
-                      <span className="block text-[10px] font-bold uppercase text-slate-400">
-                        Calculated Total
-                      </span>
-                      <strong className="text-base font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums">
-                        {formatCurrency(budget, currency)}
-                      </strong>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={budgetExporting !== null}
+                        onClick={() => handleDownloadBudgetPdf(activeTrip, activeBudgetItems)}
+                        className={schoolSecondaryBtnCls}
+                        title="Download Budget PDF"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-rose-600" />
+                        <span>PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={budgetExporting !== null}
+                        onClick={() => handleDownloadBudgetImage(activeTrip, activeBudgetItems)}
+                        className={schoolSecondaryBtnCls}
+                        title="Download Budget Image"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Image</span>
+                      </button>
+                      {canEditBudget && (
+                        <button
+                          type="button"
+                          onClick={() => openBudgetBuilderModal(activeTrip)}
+                          className={schoolSecondaryBtnCls}
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-[#0E6A33]" />
+                          <span>Budget Sheet</span>
+                        </button>
+                      )}
+                      <div className="text-right pl-1">
+                        <span className="block text-[10px] font-bold uppercase text-slate-400">
+                          Calculated Total
+                        </span>
+                        <strong className="text-base font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                          {formatCurrency(budget, currency)}
+                        </strong>
+                      </div>
                     </div>
                   </div>
 
@@ -2293,23 +2822,38 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
 
           {/* Itemized Trip Budget Breakdown */}
           <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <span className="text-xs font-black text-slate-800 dark:text-slate-100">
-                  Trip Budget Breakdown ({tBudgetItems.length} items)
-                </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-black text-slate-800 dark:text-slate-100">
+                    Trip Budget Breakdown ({tBudgetItems.length} items)
+                  </span>
+                  {planBudgetSourceLabel && (
+                    <SchoolBadge label={planBudgetSourceLabel} tone="emerald" />
+                  )}
+                </div>
                 <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                  Add items needed and their prices to automatically compute total budget.
+                  Add items directly or click Add Budget to choose an existing budget or create a new one.
                 </p>
               </div>
-              <span className="text-xs font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums shrink-0">
-                {formatCurrency(
-                  tBudgetItems.length > 0
-                    ? calcBudgetItemsTotal(tBudgetItems)
-                    : Math.max(0, Number(tBudget) || 0),
-                  currency
-                )}
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={openPlanTripBudgetModal}
+                  className={schoolPrimaryBtnCls}
+                >
+                  <Wallet className="w-3.5 h-3.5" />
+                  <span>Add Budget</span>
+                </button>
+                <span className="text-xs font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                  {formatCurrency(
+                    tBudgetItems.length > 0
+                      ? calcBudgetItemsTotal(tBudgetItems)
+                      : Math.max(0, Number(tBudget) || 0),
+                    currency
+                  )}
+                </span>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
@@ -2679,6 +3223,7 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                     className={schoolInputCls}
                   >
                     <option value="Pending">Pending</option>
+                    <option value="Accepted">Accepted</option>
                     <option value="Signed">Signed</option>
                     <option value="Declined">Declined</option>
                   </select>
@@ -3005,6 +3550,7 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                 onChange={(e) => setConsentState(e.target.value as ConsentStatus)}
                 className={schoolInputCls}
               >
+                <option value="Accepted">Accepted / Approved</option>
                 <option value="Signed">Signed / Approved</option>
                 <option value="Pending">Pending</option>
                 <option value="Declined">Declined</option>
@@ -3080,44 +3626,80 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
           const totalFee = Number(payTarget.amount) || 0;
           const paidSoFar = Number(payTarget.amountPaid) || 0;
           const remBal = Math.max(0, totalFee - paidSoFar);
+          const isTeacher = payTarget.schoolMeta?.role === 'teacher';
+          const isPaidInFull = totalFee > 0 && remBal <= 0;
           const pq = payPickerSearch.trim().toLowerCase();
           const filteredPayRoster = pq
-            ? activeTripFeeRoster.filter((p) =>
-                `${p.title} ${p.subtitle || ''} ${p.partyName || ''}`.toLowerCase().includes(pq)
-              )
-            : activeTripFeeRoster;
+            ? activeTripPaymentParticipants.filter((p) => {
+                const roleLabel = p.schoolMeta?.role === 'teacher' ? 'teacher staff' : 'student';
+                return `${p.title} ${p.subtitle || ''} ${p.partyName || ''} ${p.partyPhone || ''} ${roleLabel}`
+                  .toLowerCase()
+                  .includes(pq);
+              })
+            : activeTripPaymentParticipants;
 
           return (
             <form onSubmit={handleRecordTripPayment} className="space-y-3">
-              {activeTripFeeRoster.length > 0 && (
+              {activeTripPaymentParticipants.length > 0 && (
                 <div className="space-y-1.5">
-                  <label className={schoolLabelCls}>Select Student</label>
-                  {activeTripFeeRoster.length > 4 && (
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={payPickerSearch}
-                        onChange={(e) => setPayPickerSearch(e.target.value)}
-                        placeholder="Search student name or class..."
-                        className={`${schoolInputCls} pl-8 pr-8`}
-                      />
-                      {payPickerSearch && (
-                        <button
-                          type="button"
-                          onClick={() => setPayPickerSearch('')}
-                          className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
-                          aria-label="Clear student search"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                      Student or Staff *
+                    </label>
+                    <span className="text-[10px] font-semibold text-slate-400 tabular-nums">
+                      {filteredPayRoster.length} of {activeTripPaymentParticipants.length}
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={payPickerSearch}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPayPickerSearch(val);
+                        const q = val.trim().toLowerCase();
+                        const matches = q
+                          ? activeTripPaymentParticipants.filter((p) => {
+                              const roleLabel =
+                                p.schoolMeta?.role === 'teacher' ? 'teacher staff' : 'student';
+                              return `${p.title} ${p.subtitle || ''} ${p.partyName || ''} ${
+                                p.partyPhone || ''
+                              } ${roleLabel}`
+                                .toLowerCase()
+                                .includes(q);
+                            })
+                          : activeTripPaymentParticipants;
+                        if (matches.length > 0 && !matches.some((p) => p.id === payTarget.id)) {
+                          const first = matches[0];
+                          const nextRem = Math.max(
+                            0,
+                            (Number(first.amount) || 0) - (Number(first.amountPaid) || 0)
+                          );
+                          setPayTarget(first);
+                          setPayAmt(nextRem > 0 ? String(nextRem) : '');
+                        }
+                      }}
+                      placeholder="Search student or staff name, class..."
+                      className={`${schoolInputCls} pl-8 pr-8`}
+                    />
+                    {payPickerSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setPayPickerSearch('')}
+                        className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                        aria-label="Clear participant search"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                   <select
-                    value={payTarget.id}
+                    value={filteredPayRoster.some((p) => p.id === payTarget.id) ? payTarget.id : ''}
                     onChange={(e) => {
-                      const next = activeTripFeeRoster.find((p) => p.id === e.target.value);
+                      const next = activeTripPaymentParticipants.find(
+                        (p) => p.id === e.target.value
+                      );
                       if (next) {
                         const nextRem = Math.max(
                           0,
@@ -3129,22 +3711,44 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                     }}
                     className={schoolInputCls}
                   >
-                    {filteredPayRoster.map((p) => {
-                      const pBal = Math.max(0, (Number(p.amount) || 0) - (Number(p.amountPaid) || 0));
-                      return (
-                        <option key={p.id} value={p.id}>
-                          {p.title} ({p.subtitle || 'Student'}) —{' '}
-                          {pBal > 0 ? `Bal: ${formatCurrency(pBal, currency)}` : 'Paid Full'}
-                        </option>
-                      );
-                    })}
+                    {filteredPayRoster.length === 0 ? (
+                      <option value="">-- No matching student or staff --</option>
+                    ) : (
+                      filteredPayRoster.map((p) => {
+                        const pTotal = Number(p.amount) || 0;
+                        const pPaid = Number(p.amountPaid) || 0;
+                        const pBal = Math.max(0, pTotal - pPaid);
+                        const pTeacher = p.schoolMeta?.role === 'teacher';
+                        const statusText =
+                          pTotal <= 0
+                            ? pTeacher
+                              ? 'Staff · No fee set'
+                              : 'Sponsored · No fee'
+                            : pBal > 0
+                            ? `Bal: ${formatCurrency(pBal, currency)}`
+                            : 'Paid Full';
+                        return (
+                          <option key={p.id} value={p.id}>
+                            {p.title} ({pTeacher ? 'Teacher / Staff' : p.subtitle || 'Student'}) —{' '}
+                            {statusText}
+                          </option>
+                        );
+                      })
+                    )}
                   </select>
                 </div>
               )}
 
               <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
                 <span>
-                  Fee: <strong>{formatCurrency(totalFee, currency)}</strong>
+                  {totalFee > 0 ? 'Fee:' : isTeacher ? 'Role:' : 'Fee:'}{' '}
+                  <strong>
+                    {totalFee > 0
+                      ? formatCurrency(totalFee, currency)
+                      : isTeacher
+                      ? 'Staff'
+                      : 'Sponsored'}
+                  </strong>
                 </span>
                 <span>
                   Paid:{' '}
@@ -3154,27 +3758,38 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                 </span>
                 <span>
                   Balance:{' '}
-                  <strong className={remBal > 0 ? 'text-rose-600' : 'text-emerald-700 dark:text-emerald-400'}>
+                  <strong
+                    className={
+                      remBal > 0 ? 'text-rose-600' : 'text-emerald-700 dark:text-emerald-400'
+                    }
+                  >
                     {formatCurrency(remBal, currency)}
                   </strong>
                 </span>
               </div>
 
-              {remBal <= 0 ? (
+              {isPaidInFull ? (
                 <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-[#0E6A33] dark:text-emerald-300">
                   {payTarget.title} has already paid the full trip fee.
                 </div>
               ) : (
                 <>
+                  {totalFee <= 0 && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      No fixed fee is assigned to this {isTeacher ? 'staff member' : 'student'}. Enter
+                      an amount below to record a trip contribution or payment.
+                    </p>
+                  )}
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
                       <label className={schoolLabelCls}>Amount ({currency}) *</label>
                       <input
                         type="number"
                         min={1}
-                        max={remBal}
+                        max={totalFee > 0 ? remBal : undefined}
                         value={payAmt}
                         onChange={(e) => setPayAmt(e.target.value)}
+                        placeholder="0"
                         className={schoolInputCls}
                         required
                       />
@@ -3215,9 +3830,9 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                   }}
                   className={`${schoolSecondaryBtnCls} flex-1`}
                 >
-                  {remBal <= 0 ? 'Close' : 'Cancel'}
+                  {isPaidInFull ? 'Close' : 'Cancel'}
                 </button>
-                {remBal > 0 && (
+                {!isPaidInFull && (
                   <button type="submit" className={`${schoolPrimaryBtnCls} flex-1`}>
                     Save Payment
                   </button>
@@ -3419,6 +4034,738 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
             </div>
           </div>
         )}
+      </SchoolModal>
+
+      {/* Dedicated Multi-Item Trip Budget Page Modal */}
+      <SchoolModal
+        open={budgetOpen}
+        title="Trip Budget Sheet"
+        subtitle="Add all budget items needed and their prices on one page, save, or export for printing"
+        maxWidthClass="max-w-2xl"
+        allowPrint
+        onClose={() => setBudgetOpen(false)}
+      >
+        {(() => {
+          const targetTrip =
+            trips.find((t) => t.id === (budgetTripId || activeTrip?.id)) || activeTrip;
+          const draftValidItems = draftRowsToBudgetItems(budgetDraftRows);
+          const draftTotal = calcBudgetItemsTotal(draftValidItems);
+          const exportItems =
+            draftValidItems.length > 0
+              ? draftValidItems
+              : normalizeBudgetItems(targetTrip?.schoolMeta?.budgetItems);
+
+          return (
+            <form onSubmit={handleSaveBudgetBuilder} className="space-y-3">
+              {targetTrip && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end print:hidden">
+                  <div>
+                    <label className={schoolLabelCls}>Select Trip *</label>
+                    <select
+                      value={targetTrip.id}
+                      onChange={(e) => {
+                        const nextTrip = trips.find((t) => t.id === e.target.value);
+                        if (nextTrip) {
+                          setBudgetTripId(nextTrip.id);
+                          const existing = normalizeBudgetItems(nextTrip.schoolMeta?.budgetItems);
+                          setBudgetDraftRows(
+                            existing.length > 0
+                              ? existing.map((it) => ({
+                                  id: it.id,
+                                  title: it.title,
+                                  qty: String(it.qty),
+                                  unitPrice: String(it.unitPrice),
+                                }))
+                              : [makeBlankBudgetRow(), makeBlankBudgetRow(), makeBlankBudgetRow()]
+                          );
+                        }
+                      }}
+                      className={schoolInputCls}
+                    >
+                      {trips.map((tr) => (
+                        <option key={tr.id} value={tr.id}>
+                          {tr.title} — {tr.subtitle}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                      Total Budget ({draftValidItems.length}{' '}
+                      {draftValidItems.length === 1 ? 'item' : 'items'})
+                    </span>
+                    <strong className="text-sm font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                      {formatCurrency(draftTotal, currency)}
+                    </strong>
+                  </div>
+                </div>
+              )}
+
+              {/* Interactive multi-row budget sheet (screen) */}
+              <div className="space-y-2 print:hidden">
+                <div className="hidden sm:grid sm:grid-cols-12 gap-2 px-1 text-[10px] font-bold uppercase text-slate-400">
+                  <span className="sm:col-span-5">Item Needed *</span>
+                  <span className="sm:col-span-2">Qty</span>
+                  <span className="sm:col-span-3">Price ({currency}) *</span>
+                  <span className="sm:col-span-2 text-right">Line Total</span>
+                </div>
+
+                <div className="space-y-2 max-h-[45vh] overflow-y-auto pr-0.5">
+                  {budgetDraftRows.map((row, idx) => {
+                    const rowQty = Math.max(1, Number(row.qty) || 1);
+                    const rowPrice = Math.max(0, Number(row.unitPrice) || 0);
+                    const rowTotal = rowQty * rowPrice;
+                    return (
+                      <div
+                        key={row.id}
+                        className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+                      >
+                        <div className="sm:col-span-5 flex items-center gap-1.5">
+                          <span className="text-[11px] font-bold text-slate-400 w-5 shrink-0 tabular-nums">
+                            {idx + 1}.
+                          </span>
+                          <input
+                            type="text"
+                            value={row.title}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setBudgetDraftRows((prev) =>
+                                prev.map((r) => (r.id === row.id ? { ...r, title: val } : r))
+                              );
+                            }}
+                            placeholder="e.g. Bus Fuel, Park Entry, Lunch"
+                            className={schoolInputCls}
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 sm:contents gap-2">
+                          <div className="sm:col-span-2">
+                            <input
+                              type="number"
+                              min={1}
+                              value={row.qty}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setBudgetDraftRows((prev) =>
+                                  prev.map((r) => (r.id === row.id ? { ...r, qty: val } : r))
+                                );
+                              }}
+                              aria-label="Quantity"
+                              className={schoolInputCls}
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <input
+                              type="number"
+                              min={0}
+                              value={row.unitPrice}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setBudgetDraftRows((prev) =>
+                                  prev.map((r) => (r.id === row.id ? { ...r, unitPrice: val } : r))
+                                );
+                              }}
+                              placeholder="0"
+                              aria-label="Unit Price"
+                              className={schoolInputCls}
+                            />
+                          </div>
+                        </div>
+                        <div className="sm:col-span-2 flex items-center justify-between sm:justify-end gap-1.5">
+                          <span className="text-xs font-black text-slate-800 dark:text-slate-100 tabular-nums">
+                            {formatCurrency(rowTotal, currency)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBudgetDraftRows((prev) =>
+                                prev.length > 1
+                                  ? prev.filter((r) => r.id !== row.id)
+                                  : [makeBlankBudgetRow()]
+                              )
+                            }
+                            className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 cursor-pointer shrink-0"
+                            aria-label="Remove budget row"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setBudgetDraftRows((prev) => [...prev, makeBlankBudgetRow()])}
+                    className={schoolSecondaryBtnCls}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Item Row</span>
+                  </button>
+                  <div className="text-xs font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                    Total Budget: {formatCurrency(draftTotal, currency)}
+                  </div>
+                </div>
+              </div>
+
+              {/* Clean formatted view when printing */}
+              {targetTrip && (
+                <div className="hidden print:block space-y-3">
+                  <div className="border-b border-slate-300 pb-2">
+                    <div className="text-base font-black">{targetTrip.title} — Trip Budget</div>
+                    <div className="text-xs text-slate-600">
+                      Destination: {targetTrip.subtitle} · Date: {targetTrip.date} · Term:{' '}
+                      {targetTrip.schoolMeta?.termName || defaultTerm.name}
+                    </div>
+                  </div>
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100">
+                        <th className="border border-slate-300 px-2 py-1.5 text-left">#</th>
+                        <th className="border border-slate-300 px-2 py-1.5 text-left">
+                          Item Needed
+                        </th>
+                        <th className="border border-slate-300 px-2 py-1.5 text-right">Qty</th>
+                        <th className="border border-slate-300 px-2 py-1.5 text-right">
+                          Unit Price
+                        </th>
+                        <th className="border border-slate-300 px-2 py-1.5 text-right">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {exportItems.map((it, idx) => (
+                        <tr key={it.id}>
+                          <td className="border border-slate-300 px-2 py-1.5">{idx + 1}</td>
+                          <td className="border border-slate-300 px-2 py-1.5 font-bold">
+                            {it.title}
+                          </td>
+                          <td className="border border-slate-300 px-2 py-1.5 text-right">
+                            {it.qty}
+                          </td>
+                          <td className="border border-slate-300 px-2 py-1.5 text-right">
+                            {formatCurrency(it.unitPrice, currency)}
+                          </td>
+                          <td className="border border-slate-300 px-2 py-1.5 text-right font-bold">
+                            {formatCurrency(it.total, currency)}
+                          </td>
+                        </tr>
+                      ))}
+                      <tr className="bg-emerald-50 font-black">
+                        <td
+                          colSpan={4}
+                          className="border border-slate-300 px-2 py-2 text-right uppercase"
+                        >
+                          Total Trip Budget
+                        </td>
+                        <td className="border border-slate-300 px-2 py-2 text-right">
+                          {formatCurrency(calcBudgetItemsTotal(exportItems), currency)}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Export + Save Buttons */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 print:hidden">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!targetTrip || budgetExporting !== null}
+                    onClick={() => targetTrip && handleDownloadBudgetPdf(targetTrip, exportItems)}
+                    className={schoolSecondaryBtnCls}
+                  >
+                    <Download className="w-3.5 h-3.5 text-rose-600" />
+                    <span>{budgetExporting === 'pdf' ? 'Saving PDF...' : 'Download PDF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!targetTrip || budgetExporting !== null}
+                    onClick={() => targetTrip && handleDownloadBudgetImage(targetTrip, exportItems)}
+                    className={schoolSecondaryBtnCls}
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                    <span>{budgetExporting === 'image' ? 'Saving Image...' : 'Download Image'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className={schoolSecondaryBtnCls}
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Print</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => setBudgetOpen(false)}
+                    className={schoolSecondaryBtnCls}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className={schoolPrimaryBtnCls}>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Save Budget</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          );
+        })()}
+      </SchoolModal>
+
+      {/* Plan/Edit Trip: 2-Option Add Budget Modal (Choose Existing or Create New) */}
+      <SchoolModal
+        open={planBudgetOpen}
+        title="Add Trip Budget"
+        subtitle={
+          planBudgetMode === 'choose'
+            ? 'Choose from an existing trip budget or create a new budget breakdown'
+            : planBudgetMode === 'existing'
+            ? 'Select a saved trip budget to copy into this trip'
+            : 'Create a new itemized trip budget on one page'
+        }
+        maxWidthClass="max-w-2xl"
+        allowPrint={planBudgetMode === 'new'}
+        onClose={() => setPlanBudgetOpen(false)}
+      >
+        {(() => {
+          const nowIso = new Date().toISOString();
+          const draftTripSnapshot: SectorRecord = {
+            id: editTrip?.id || 'draft_trip',
+            businessType: 'school',
+            sectionKey: SCHOOL_SECTION_KEYS.TP_TRIPS,
+            title: tTitle.trim() || 'New School Trip',
+            subtitle: tDestination.trim() || '—',
+            category: tCategory,
+            date: tDepDate || todayIsoDate(),
+            dueOrExpiryDate: tRetDate || tDepDate || todayIsoDate(),
+            amount: 0,
+            createdAt: editTrip?.createdAt || nowIso,
+            updatedAt: nowIso,
+            schoolMeta: {
+              termName:
+                terms.find((t) => t.id === tTermId)?.name || defaultTerm.name,
+              academicYear:
+                terms.find((t) => t.id === tTermId)?.academicYear || defaultTerm.academicYear,
+              transportDetails: tTransportDetails.trim() || '—',
+            },
+          };
+          const newPlanValidItems = draftRowsToBudgetItems(planBudgetRows);
+          const newPlanTotal = calcBudgetItemsTotal(newPlanValidItems);
+          const pq = planBudgetSearch.trim().toLowerCase();
+          const filteredExistingBudgets = pq
+            ? existingBudgetSources.filter(({ trip: sTrip, items }) =>
+                `${sTrip.title} ${sTrip.subtitle || ''} ${sTrip.category || ''} ${items
+                  .map((i) => i.title)
+                  .join(' ')}`
+                  .toLowerCase()
+                  .includes(pq)
+              )
+            : existingBudgetSources;
+
+          return (
+            <div className="space-y-3">
+              {/* Two Option Chooser Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 print:hidden">
+                <button
+                  type="button"
+                  onClick={() => setPlanBudgetMode('existing')}
+                  className={`p-3.5 rounded-2xl border text-left transition cursor-pointer flex items-start gap-3 ${
+                    planBudgetMode === 'existing'
+                      ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-[#0E6A33] ring-2 ring-emerald-500/25'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                  }`}
+                >
+                  <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 text-[#0E6A33] dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <ClipboardList className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <span>Choose Existing Budget</span>
+                      <SchoolBadge label={`${existingBudgetSources.length}`} tone="emerald" />
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                      Reuse items and prices from a previous trip budget.
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPlanBudgetMode('new')}
+                  className={`p-3.5 rounded-2xl border text-left transition cursor-pointer flex items-start gap-3 ${
+                    planBudgetMode === 'new'
+                      ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-[#0E6A33] ring-2 ring-emerald-500/25'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                  }`}
+                >
+                  <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 text-[#0E6A33] dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <Plus className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-black text-slate-900 dark:text-white">
+                      Create New Budget
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                      Enter all budget items and prices on one page.
+                    </p>
+                  </div>
+                </button>
+              </div>
+
+              {planBudgetMode === 'choose' && (
+                <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Select one of the two options above to either reuse an existing trip budget or
+                  create a new budget breakdown.
+                </div>
+              )}
+
+              {/* Option 1: Choose from Existing Budget */}
+              {planBudgetMode === 'existing' && (
+                <div className="space-y-2.5 print:hidden">
+                  {existingBudgetSources.length > 0 && (
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={planBudgetSearch}
+                        onChange={(e) => setPlanBudgetSearch(e.target.value)}
+                        placeholder="Search saved trip budget by trip or item..."
+                        className={`${schoolInputCls} pl-8 pr-8`}
+                      />
+                      {planBudgetSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setPlanBudgetSearch('')}
+                          className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                          aria-label="Clear search"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {filteredExistingBudgets.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 p-5 text-center space-y-2">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {existingBudgetSources.length === 0
+                          ? 'No existing trip budgets saved yet.'
+                          : 'No existing budgets match your search.'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setPlanBudgetMode('new')}
+                        className={schoolPrimaryBtnCls}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Create New Budget Instead</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-[45vh] overflow-y-auto pr-0.5">
+                      {filteredExistingBudgets.map((src) => (
+                        <div
+                          key={src.trip.id}
+                          className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-black text-slate-900 dark:text-white truncate">
+                                  {src.trip.title}
+                                </span>
+                                <SchoolBadge
+                                  label={
+                                    src.items.length > 0
+                                      ? `${src.items.length} items`
+                                      : 'Lump Sum'
+                                  }
+                                  tone="emerald"
+                                />
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {src.trip.subtitle || '—'} · {src.trip.date}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <strong className="text-xs font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                                {formatCurrency(src.total, currency)}
+                              </strong>
+                              <button
+                                type="button"
+                                onClick={() => handleApplyExistingBudgetToPlan(src)}
+                                className={schoolPrimaryBtnCls}
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Use Budget</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {src.items.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {src.items.map((it) => (
+                                <span
+                                  key={it.id}
+                                  className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums"
+                                >
+                                  {it.title} ({it.qty} × {formatCurrency(it.unitPrice, currency)})
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Option 2: Create a New Budget */}
+              {planBudgetMode === 'new' && (
+                <>
+                  <div className="space-y-2 print:hidden">
+                    <div className="hidden sm:grid sm:grid-cols-12 gap-2 px-1 text-[10px] font-bold uppercase text-slate-400">
+                      <span className="sm:col-span-5">Item Needed *</span>
+                      <span className="sm:col-span-2">Qty</span>
+                      <span className="sm:col-span-3">Price ({currency}) *</span>
+                      <span className="sm:col-span-2 text-right">Line Total</span>
+                    </div>
+
+                    <div className="space-y-2 max-h-[40vh] overflow-y-auto pr-0.5">
+                      {planBudgetRows.map((row, idx) => {
+                        const rowQty = Math.max(1, Number(row.qty) || 1);
+                        const rowPrice = Math.max(0, Number(row.unitPrice) || 0);
+                        const rowTotal = rowQty * rowPrice;
+                        return (
+                          <div
+                            key={row.id}
+                            className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+                          >
+                            <div className="sm:col-span-5 flex items-center gap-1.5">
+                              <span className="text-[11px] font-bold text-slate-400 w-5 shrink-0 tabular-nums">
+                                {idx + 1}.
+                              </span>
+                              <input
+                                type="text"
+                                value={row.title}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setPlanBudgetRows((prev) =>
+                                    prev.map((r) => (r.id === row.id ? { ...r, title: val } : r))
+                                  );
+                                }}
+                                placeholder="e.g. Bus Fuel, Park Entry, Lunch"
+                                className={schoolInputCls}
+                              />
+                            </div>
+                            <div className="grid grid-cols-2 sm:contents gap-2">
+                              <div className="sm:col-span-2">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={row.qty}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setPlanBudgetRows((prev) =>
+                                      prev.map((r) => (r.id === row.id ? { ...r, qty: val } : r))
+                                    );
+                                  }}
+                                  aria-label="Quantity"
+                                  className={schoolInputCls}
+                                />
+                              </div>
+                              <div className="sm:col-span-3">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={row.unitPrice}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setPlanBudgetRows((prev) =>
+                                      prev.map((r) =>
+                                        r.id === row.id ? { ...r, unitPrice: val } : r
+                                      )
+                                    );
+                                  }}
+                                  placeholder="0"
+                                  aria-label="Unit Price"
+                                  className={schoolInputCls}
+                                />
+                              </div>
+                            </div>
+                            <div className="sm:col-span-2 flex items-center justify-between sm:justify-end gap-1.5">
+                              <span className="text-xs font-black text-slate-800 dark:text-slate-100 tabular-nums">
+                                {formatCurrency(rowTotal, currency)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPlanBudgetRows((prev) =>
+                                    prev.length > 1
+                                      ? prev.filter((r) => r.id !== row.id)
+                                      : [makeBlankBudgetRow()]
+                                  )
+                                }
+                                className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 cursor-pointer shrink-0"
+                                aria-label="Remove budget row"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setPlanBudgetRows((prev) => [...prev, makeBlankBudgetRow()])}
+                        className={schoolSecondaryBtnCls}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add Item Row</span>
+                      </button>
+                      <div className="text-xs font-black text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                        Total Budget: {formatCurrency(newPlanTotal, currency)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Clean print view */}
+                  <div className="hidden print:block space-y-3">
+                    <div className="border-b border-slate-300 pb-2">
+                      <div className="text-base font-black">
+                        {draftTripSnapshot.title} — Trip Budget
+                      </div>
+                      <div className="text-xs text-slate-600">
+                        Destination: {draftTripSnapshot.subtitle} · Date: {draftTripSnapshot.date}
+                      </div>
+                    </div>
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-100">
+                          <th className="border border-slate-300 px-2 py-1.5 text-left">#</th>
+                          <th className="border border-slate-300 px-2 py-1.5 text-left">
+                            Item Needed
+                          </th>
+                          <th className="border border-slate-300 px-2 py-1.5 text-right">Qty</th>
+                          <th className="border border-slate-300 px-2 py-1.5 text-right">
+                            Unit Price
+                          </th>
+                          <th className="border border-slate-300 px-2 py-1.5 text-right">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {newPlanValidItems.map((it, idx) => (
+                          <tr key={it.id}>
+                            <td className="border border-slate-300 px-2 py-1.5">{idx + 1}</td>
+                            <td className="border border-slate-300 px-2 py-1.5 font-bold">
+                              {it.title}
+                            </td>
+                            <td className="border border-slate-300 px-2 py-1.5 text-right">
+                              {it.qty}
+                            </td>
+                            <td className="border border-slate-300 px-2 py-1.5 text-right">
+                              {formatCurrency(it.unitPrice, currency)}
+                            </td>
+                            <td className="border border-slate-300 px-2 py-1.5 text-right font-bold">
+                              {formatCurrency(it.total, currency)}
+                            </td>
+                          </tr>
+                        ))}
+                        <tr className="bg-emerald-50 font-black">
+                          <td
+                            colSpan={4}
+                            className="border border-slate-300 px-2 py-2 text-right uppercase"
+                          >
+                            Total Trip Budget
+                          </td>
+                          <td className="border border-slate-300 px-2 py-2 text-right">
+                            {formatCurrency(newPlanTotal, currency)}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 print:hidden">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={newPlanValidItems.length === 0 || budgetExporting !== null}
+                        onClick={() =>
+                          handleDownloadBudgetPdf(draftTripSnapshot, newPlanValidItems)
+                        }
+                        className={schoolSecondaryBtnCls}
+                      >
+                        <Download className="w-3.5 h-3.5 text-rose-600" />
+                        <span>{budgetExporting === 'pdf' ? 'Saving PDF...' : 'Download PDF'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={newPlanValidItems.length === 0 || budgetExporting !== null}
+                        onClick={() =>
+                          handleDownloadBudgetImage(draftTripSnapshot, newPlanValidItems)
+                        }
+                        className={schoolSecondaryBtnCls}
+                      >
+                        <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                        <span>
+                          {budgetExporting === 'image' ? 'Saving Image...' : 'Download Image'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={newPlanValidItems.length === 0}
+                        onClick={() => window.print()}
+                        className={schoolSecondaryBtnCls}
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Print</span>
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2 ml-auto">
+                      <button
+                        type="button"
+                        onClick={() => setPlanBudgetOpen(false)}
+                        className={schoolSecondaryBtnCls}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleApplyNewPlanBudget}
+                        className={schoolPrimaryBtnCls}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Save Budget</span>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {planBudgetMode !== 'new' && (
+                <div className="flex justify-end pt-1 print:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setPlanBudgetOpen(false)}
+                    className={schoolSecondaryBtnCls}
+                  >
+                    Close
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </SchoolModal>
 
       <ConfirmActionModal
