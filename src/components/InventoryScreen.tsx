@@ -234,6 +234,8 @@ interface InventoryScreenProps {
   initialCategory?: 'products' | 'money' | 'people' | null;
   initialShowAddInline?: boolean;
   initialIsPosMode?: boolean;
+  initialPreselectSaleProductId?: string | null;
+  onConsumedPreselectSaleProduct?: () => void;
   entryOrigin?: 'home' | 'inventory';
   resetTick?: number;
   onNavigateHome: () => void;
@@ -282,6 +284,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   initialCategory,
   initialShowAddInline = false,
   initialIsPosMode = false,
+  initialPreselectSaleProductId = null,
+  onConsumedPreselectSaleProduct,
   entryOrigin = 'inventory',
   resetTick = 0,
   onNavigateHome,
@@ -3527,6 +3531,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     setSaleSoldPrice(String(roundCurrency(unitPrice)));
     setShowSaleForm(true);
   };
+
+  useEffect(() => {
+    if (!initialPreselectSaleProductId) return;
+    const latestProducts = StorageService.getInventoryProducts();
+    const targetProd = latestProducts.find((p) => p.id === initialPreselectSaleProductId);
+    if (targetProd) {
+      refreshData();
+      setCurrentCategory('products');
+      setActiveTab('sales');
+      setIsPosModeOpen(false);
+      handleSelectProductForSale(targetProd);
+    }
+    onConsumedPreselectSaleProduct?.();
+  }, [initialPreselectSaleProductId, resetTick]);
 
   const recomputeSaleUnitConfigs = (
     nextUnits: ProductUnitConfig[],

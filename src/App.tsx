@@ -324,6 +324,7 @@ export function App() {
         startupDefaultPage?.inventoryTab === 'sales'
     )
   );
+  const [inventoryPreselectSaleProductId, setInventoryPreselectSaleProductId] = useState<string | null>(null);
   const [moreFeaturesInitialKey, setMoreFeaturesInitialKey] = useState<MoreFeatureKey | null>(() =>
     startupDefaultPage?.screen === 'more-features'
       ? (startupDefaultPage.moreFeatureKey ?? null)
@@ -2575,6 +2576,8 @@ export function App() {
             business={business}
             initialTab={inventoryInitialTab}
             initialIsPosMode={inventoryInitialIsPosMode}
+            initialPreselectSaleProductId={inventoryPreselectSaleProductId}
+            onConsumedPreselectSaleProduct={() => setInventoryPreselectSaleProductId(null)}
             initialCategory={inventoryInitialCategory}
             initialShowAddInline={inventoryShowAddInline}
             entryOrigin={inventoryEntryOrigin}
@@ -2850,6 +2853,11 @@ export function App() {
             onUpdateSettings={handleUpdateSettings}
             onUpdateBusiness={handleUpdateBusiness}
             onOpenStudentRegistration={() => handleNavigateToSectorWorkspace('students')}
+            onSellInventoryProduct={(productId) => {
+              refreshData();
+              setInventoryPreselectSaleProductId(productId);
+              handleNavigateToInventory('sales', false, 'products');
+            }}
             onBack={() => handleNavigate('home')}
           />
         )}

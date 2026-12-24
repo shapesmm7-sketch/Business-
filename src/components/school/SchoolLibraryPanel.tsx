@@ -12,13 +12,17 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShoppingBag,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
-import { SectorRecord } from '../../types';
+import { InventoryProduct, SectorRecord } from '../../types';
+import { StorageService } from '../../services/storage';
+import { formatCurrency } from '../../utils/currencies';
 import { compressImageFile } from '../../utils/imageCompressor';
 import { ConfirmActionModal } from '../ConfirmActionModal';
+import { PhoneInputField } from '../PhoneInputField';
 import {
   SCHOOL_SECTION_KEYS,
   SchoolModuleProps,
@@ -67,10 +71,16 @@ interface BorrowCartItem {
   maxAvailable: number;
 }
 
-export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
+interface SchoolLibraryPanelProps extends SchoolModuleProps {
+  onSellBook?: (productId: string) => void;
+}
+
+export const SchoolLibraryPanel: React.FC<SchoolLibraryPanelProps> = ({
+  currency,
   adminPerms,
   onDataChanged,
   showToast,
+  onSellBook,
 }) => {
   const [activeTab, setActiveTab] = useState<LibraryTab>('books');
   const [tick, setTick] = useState(0);
@@ -82,9 +92,12 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
 
   // Checkout / Borrow basket details
-  const [borrowerType, setBorrowerType] = useState<'student' | 'staff'>('student');
+  const [borrowerType, setBorrowerType] = useState<'student' | 'staff' | 'other'>('student');
   const [borrowerSearch, setBorrowerSearch] = useState('');
   const [borrowerId, setBorrowerId] = useState('');
+  const [otherBorrowerName, setOtherBorrowerName] = useState('');
+  const [otherBorrowerPhone, setOtherBorrowerPhone] = useState('');
+  const [otherBorrowerAddress, setOtherBorrowerAddress] = useState('');
   const [borrowCategory, setBorrowCategory] = useState('');
   const [borrowDate, setBorrowDate] = useState(todayIsoDate());
   const [dueDate, setDueDate] = useState(() => {
@@ -103,6 +116,9 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
   const [bookCopies, setBookCopies] = useState('1');
   const [bookShelf, setBookShelf] = useState('');
   const [bookLinkedProductId, setBookLinkedProductId] = useState('');
+  const [bookForSale, setBookForSale] = useState(false);
+  const [bookSellingPrice, setBookSellingPrice] = useState('');
+  const [bookCostPrice, setBookCostPrice] = useState('');
   const [bookPhoto, setBookPhoto] = useState('');
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const bookPhotoInputRef = useRef<HTMLInputElement | null>(null);
@@ -123,7 +139,8 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
   // Edit Loan Modal (in History)
   const [editingLoan, setEditingLoan] = useState<SectorRecord | null>(null);
   const [editLoanQty, setEditLoanQty] = useState('1');
-  const [editLoanStatus, setEditLoanStatus] = useState<LoanStatusValue>('Borrowed');
+  const [editLoanStatus, setEditLoanStatus] = useState<'Borrowed' | 'Returned' | 'Lost'>('Borrowed');
+  const [editLoanDamaged, setEditLoanDamaged] = useState(false);
   const [editLoanCategory, setEditLoanCategory] = useState('');
   const [editLoanDueDate, setEditLoanDueDate] = useState('');
   const [editLoanNotes, setEditLoanNotes] = useState('');
@@ -137,6 +154,36 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
   const reload = () => {
     setTick((t) => t + 1);
     onDataChanged();
+  };
+
+  const getLoanFlags = (loan: SectorRecord) => {
+    const rawStatus = String(loan.status || 'Borrowed');
+    const isLost =
+      typeof loan.schoolMeta?.isLost === 'boolean'
+        ? loan.schoolMeta.isLost
+        : rawStatus === 'Lost';
+    const isDamaged =
+      typeof loan.schoolMeta?.isDamaged === 'boolean'
+        ? loan.schoolMeta.isDamaged
+        : rawStatus === 'Damaged' || rawStatus === 'Broken';
+    const isReturned =
+      !isLost &&
+      (typeof loan.schoolMeta?.isReturned === 'boolean'
+        ? loan.schoolMeta.isReturned
+        : rawStatus === 'Returned' || Boolean(loan.schoolMeta?.returnedAt));
+    const isOverdue = !isReturned && !isLost && isDatePast(loan.dueOrExpiryDate);
+    return { isReturned, isLost, isDamaged, isOverdue };
+  };
+
+  const getBorrowerKey = (l: SectorRecord): string => {
+    const bType =
+      l.schoolMeta?.borrowerType === 'staff'
+        ? 'staff'
+        : l.schoolMeta?.borrowerType === 'other'
+        ? 'other'
+        : 'student';
+    const bId = String(l.schoolMeta?.borrowerId || '').trim();
+    return `${bType}:${bId || (l.partyName || l.id).trim().toLowerCase()}`;
   };
 
   const bookCategories = useMemo(
@@ -153,11 +200,11 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
   const staff = useMemo(() => getSchoolStaff(), [tick]);
   const inventoryProducts = useMemo(() => getSchoolProducts(), [tick]);
 
-  // Live active borrowed counts per book
+  // Live active borrowed counts per book (returned books are back in library even if damaged)
   const activeBorrowedByBook = useMemo(() => {
     const map = new Map<string, number>();
     for (const loan of loans) {
-      if (loan.status === 'Returned') continue;
+      if (getLoanFlags(loan).isReturned) continue;
       const bId = String(loan.schoolMeta?.bookId || '');
       if (!bId) continue;
       map.set(bId, (map.get(bId) || 0) + (Number(loan.quantity) || 1));
@@ -174,10 +221,115 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
     return map;
   }, [books]);
 
+  const getEffectiveBookTotal = (b: SectorRecord): number => {
+    const rawTotal = Math.max(0, Number(b.quantity) || 0);
+    if (b.schoolMeta?.forSale && b.schoolMeta?.autoStockProduct && b.schoolMeta?.inventoryProductId) {
+      const linkedProd = inventoryProducts.find((p) => p.id === b.schoolMeta?.inventoryProductId);
+      const syncedStock = Number(b.schoolMeta?.syncedStockQty);
+      if (linkedProd && Number.isFinite(syncedStock) && Number(linkedProd.quantity) !== syncedStock) {
+        const out = activeBorrowedByBook.get(b.id) || 0;
+        return Math.max(0, Math.round(Number(linkedProd.quantity) || 0) + out);
+      }
+    }
+    return rawTotal;
+  };
+
   const getBookAvailable = (b: SectorRecord): number => {
-    const total = Math.max(0, Number(b.quantity) || 0);
+    const total = getEffectiveBookTotal(b);
     const out = activeBorrowedByBook.get(b.id) || 0;
     return Math.max(0, total - out);
+  };
+
+  const syncOrCreateForSaleProduct = (opts: {
+    bookId: string;
+    title: string;
+    author?: string;
+    isbn?: string;
+    category?: string;
+    shelf?: string;
+    photoUrl?: string;
+    availableCopies: number;
+    sellingPrice: number;
+    costPrice: number;
+    existingLinkedProductId?: string;
+    autoStockProduct?: boolean;
+  }): { productId: string; isAutoOwned: boolean } => {
+    const allProds = StorageService.getInventoryProducts();
+    const preferredId = opts.existingLinkedProductId || `prod-lib-${opts.bookId}`;
+    const existingProd =
+      allProds.find((p) => p.id === preferredId) ||
+      allProds.find((p) => p.id === `prod-lib-${opts.bookId}`);
+
+    const isAutoOwned =
+      !existingProd ||
+      existingProd.id.startsWith('prod-lib-') ||
+      Boolean(opts.autoStockProduct);
+
+    const resolveUniqueItemId = (): string => {
+      if (existingProd?.itemId) return existingProd.itemId;
+      const baseCandidate =
+        (opts.isbn || '').trim() || `BK-${opts.bookId.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`;
+      const conflict = allProds.some(
+        (p) => p.itemId.trim().toLowerCase() === baseCandidate.toLowerCase()
+      );
+      if (!conflict) return baseCandidate;
+      return `BK-${Date.now().toString().slice(-6)}`;
+    };
+
+    const nowIso = new Date().toISOString();
+    const productId = existingProd?.id || `prod-lib-${opts.bookId}`;
+    const descParts = [
+      opts.author ? `Author: ${opts.author}` : '',
+      opts.shelf ? `Shelf ${opts.shelf}` : '',
+    ].filter(Boolean);
+
+    const productPayload: InventoryProduct = {
+      ...(existingProd || {}),
+      id: productId,
+      itemId: resolveUniqueItemId(),
+      barcode: (opts.isbn || '').trim() || existingProd?.barcode || undefined,
+      name: opts.title.trim(),
+      description: existingProd?.description || descParts.join(' · ') || undefined,
+      image: opts.photoUrl || existingProd?.image || undefined,
+      quantity: isAutoOwned ? opts.availableCopies : existingProd.quantity,
+      unit: existingProd?.unit || 'pcs',
+      baseUnit: existingProd?.baseUnit || 'pcs',
+      purchaseUnit: existingProd?.purchaseUnit || 'pcs',
+      purchaseConversion: existingProd?.purchaseConversion || 1,
+      purchaseUnitCost: opts.costPrice,
+      costPrice: opts.costPrice,
+      sellingPrice: opts.sellingPrice,
+      taxPercent: existingProd?.taxPercent ?? 0,
+      categoryId: existingProd?.categoryId,
+      category: opts.category?.trim() || existingProd?.category || 'Books',
+      createdAt: existingProd?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    StorageService.saveInventoryProduct(productPayload);
+    return { productId, isAutoOwned };
+  };
+
+  const syncBookStockAfterLoanChange = (bookId: string, borrowedDelta: number) => {
+    const book = books.find((b) => b.id === bookId);
+    if (!book || !book.schoolMeta?.forSale || !book.schoolMeta?.autoStockProduct || !book.schoolMeta?.inventoryProductId) {
+      return;
+    }
+    const prodId = String(book.schoolMeta.inventoryProductId);
+    const liveTotal = getEffectiveBookTotal(book);
+    const currentOut = activeBorrowedByBook.get(book.id) || 0;
+    const nextOut = Math.max(0, currentOut + borrowedDelta);
+    const nextAvail = Math.max(0, liveTotal - nextOut);
+    StorageService.updateInventoryProductStock(prodId, nextAvail);
+    saveSchoolRecord({
+      ...book,
+      quantity: liveTotal,
+      status: nextAvail > 0 ? 'In Stock' : 'Out of Stock',
+      schoolMeta: {
+        ...book.schoolMeta,
+        syncedStockQty: nextAvail,
+      },
+    });
   };
 
   // Only available books for the POS Books tab
@@ -237,6 +389,7 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
 
   const filteredBorrowers = useMemo(() => {
     const q = borrowerSearch.trim().toLowerCase();
+    if (borrowerType === 'other') return [];
     if (borrowerType === 'student') {
       return students.filter((s) => {
         if (!q) return true;
@@ -258,7 +411,7 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
     [borrowCart]
   );
 
-  // History stats & lists
+  // History stats & lists (orthogonal flags connect Returned, Not Returned, Borrowed, Overdue, Lost, Damaged)
   const historyStats = useMemo(() => {
     let borrowedActive = 0;
     let returned = 0;
@@ -269,17 +422,17 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
     const borrowerKeys = new Set<string>();
 
     for (const l of loans) {
-      const key = `${l.schoolMeta?.borrowerType || 'student'}:${l.schoolMeta?.borrowerId || l.partyName || l.id}`;
-      borrowerKeys.add(key);
-      if (l.status === 'Returned') {
+      borrowerKeys.add(getBorrowerKey(l));
+      const { isReturned, isLost, isDamaged, isOverdue } = getLoanFlags(l);
+      if (isDamaged) damaged += 1;
+      if (isLost) lost += 1;
+      if (isReturned) {
         returned += 1;
       } else {
         notReturned += 1;
-        if (l.status === 'Lost') lost += 1;
-        else if (l.status === 'Damaged' || l.status === 'Broken') damaged += 1;
-        else {
+        if (!isLost) {
           borrowedActive += 1;
-          if (isDatePast(l.dueOrExpiryDate)) overdue += 1;
+          if (isOverdue) overdue += 1;
         }
       }
     }
@@ -298,18 +451,15 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
   const filteredLoans = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
     const list = loans.filter((l) => {
-      const st = l.status === 'Broken' ? 'Damaged' : l.status || 'Borrowed';
-      const returned = st === 'Returned';
-      const isConditionIssue = st === 'Lost' || st === 'Damaged';
-      const overdue = !returned && !isConditionIssue && isDatePast(l.dueOrExpiryDate);
+      const { isReturned, isLost, isDamaged, isOverdue } = getLoanFlags(l);
       const customCat = String(l.schoolMeta?.borrowCategory || '').trim();
 
-      if (historyFilter === '__borrowed__' && (returned || isConditionIssue)) return false;
-      else if (historyFilter === '__not_returned__' && returned) return false;
-      else if (historyFilter === '__returned__' && !returned) return false;
-      else if (historyFilter === '__overdue__' && !overdue) return false;
-      else if (historyFilter === '__lost__' && st !== 'Lost') return false;
-      else if (historyFilter === '__damaged__' && st !== 'Damaged') return false;
+      if (historyFilter === '__borrowed__' && (isReturned || isLost)) return false;
+      else if (historyFilter === '__not_returned__' && isReturned) return false;
+      else if (historyFilter === '__returned__' && !isReturned) return false;
+      else if (historyFilter === '__overdue__' && !isOverdue) return false;
+      else if (historyFilter === '__lost__' && !isLost) return false;
+      else if (historyFilter === '__damaged__' && !isDamaged) return false;
       else if (
         historyFilter !== '__all__' &&
         historyFilter !== '__borrowed__' &&
@@ -324,12 +474,23 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
       }
 
       if (!q) return true;
+      const statusText = [
+        isReturned ? 'returned' : 'not returned borrowed',
+        isLost ? 'lost' : '',
+        isDamaged ? 'damaged' : '',
+        isOverdue ? 'overdue' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
       return (
         l.title.toLowerCase().includes(q) ||
         (l.partyName || '').toLowerCase().includes(q) ||
+        (l.partyPhone || '').toLowerCase().includes(q) ||
         (l.subtitle || '').toLowerCase().includes(q) ||
         (l.codeOrRef || '').toLowerCase().includes(q) ||
-        st.toLowerCase().includes(q) ||
+        (l.notes || '').toLowerCase().includes(q) ||
+        String(l.schoolMeta?.borrowerAddress || '').toLowerCase().includes(q) ||
+        statusText.includes(q) ||
         customCat.toLowerCase().includes(q)
       );
     });
@@ -354,7 +515,9 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
         name: string;
         roleLabel: string;
         phone?: string;
+        address?: string;
         totalLoans: number;
+        allLoans: SectorRecord[];
         activeLoans: SectorRecord[];
         returnedLoans: SectorRecord[];
         overdueCount: number;
@@ -362,25 +525,39 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
     >();
 
     for (const l of loans) {
-      const bType = l.schoolMeta?.borrowerType === 'staff' ? 'staff' : 'student';
-      const bId = String(l.schoolMeta?.borrowerId || '');
-      const key = `${bType}:${bId || (l.partyName || l.id).toLowerCase()}`;
+      const bType =
+        l.schoolMeta?.borrowerType === 'staff'
+          ? 'staff'
+          : l.schoolMeta?.borrowerType === 'other'
+          ? 'other'
+          : 'student';
+      const key = getBorrowerKey(l);
       const cur = map.get(key) || {
         key,
         name: l.partyName || 'Unknown Borrower',
-        roleLabel: l.subtitle || (bType === 'staff' ? 'Staff' : 'Student'),
+        roleLabel:
+          l.subtitle ||
+          (bType === 'staff' ? 'Staff' : bType === 'other' ? 'Other Borrower' : 'Student'),
         phone: l.partyPhone,
+        address: l.schoolMeta?.borrowerAddress ? String(l.schoolMeta.borrowerAddress) : undefined,
         totalLoans: 0,
+        allLoans: [],
         activeLoans: [],
         returnedLoans: [],
         overdueCount: 0,
       };
+      if (!cur.phone && l.partyPhone) cur.phone = l.partyPhone;
+      if (!cur.address && l.schoolMeta?.borrowerAddress) {
+        cur.address = String(l.schoolMeta.borrowerAddress);
+      }
       cur.totalLoans += 1;
-      if (l.status === 'Returned') {
+      cur.allLoans.push(l);
+      const { isReturned, isOverdue } = getLoanFlags(l);
+      if (isReturned) {
         cur.returnedLoans.push(l);
       } else {
         cur.activeLoans.push(l);
-        if (isDatePast(l.dueOrExpiryDate)) cur.overdueCount += 1;
+        if (isOverdue) cur.overdueCount += 1;
       }
       map.set(key, cur);
     }
@@ -391,8 +568,9 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
         return (
           b.name.toLowerCase().includes(q) ||
           b.roleLabel.toLowerCase().includes(q) ||
-          b.activeLoans.some((l) => l.title.toLowerCase().includes(q)) ||
-          b.returnedLoans.some((l) => l.title.toLowerCase().includes(q))
+          (b.phone || '').toLowerCase().includes(q) ||
+          (b.address || '').toLowerCase().includes(q) ||
+          b.allLoans.some((l) => l.title.toLowerCase().includes(q))
         );
       })
       .sort((a, b) => b.activeLoans.length - a.activeLoans.length || a.name.localeCompare(b.name));
@@ -471,8 +649,12 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
     }
 
     const activeBorrowerId =
-      borrowerId ||
-      (borrowerType === 'student' ? students[0]?.id || '' : staff[0]?.id || '');
+      borrowerType === 'other'
+        ? ''
+        : borrowerId ||
+          (borrowerType === 'student'
+            ? filteredBorrowers[0]?.id || students[0]?.id || ''
+            : filteredBorrowers[0]?.id || staff[0]?.id || '');
 
     let borrowerName = '';
     let borrowerPhone = '';
@@ -486,7 +668,7 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
       borrowerName = stu.title;
       borrowerPhone = stu.partyPhone || '';
       borrowerMetaLabel = `Student · ${stu.subtitle || 'Class N/A'}`;
-    } else {
+    } else if (borrowerType === 'staff') {
       const st = staff.find((w) => w.id === activeBorrowerId);
       if (!st) {
         showToast('Select a staff borrower.');
@@ -495,6 +677,16 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
       borrowerName = st.name;
       borrowerPhone = st.phone || '';
       borrowerMetaLabel = `Staff · ${st.role || 'Staff'}`;
+    } else {
+      if (!otherBorrowerName.trim()) {
+        showToast('Enter the borrower name.');
+        return;
+      }
+      borrowerName = otherBorrowerName.trim();
+      borrowerPhone = otherBorrowerPhone.trim();
+      borrowerMetaLabel = otherBorrowerAddress.trim()
+        ? `Other · ${otherBorrowerAddress.trim()}`
+        : 'Other Borrower';
     }
 
     // Validate live availability before committing
@@ -527,7 +719,9 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
           schoolMeta: {
             bookId: item.bookId,
             borrowerType,
-            borrowerId: activeBorrowerId,
+            borrowerId: borrowerType === 'other' ? undefined : activeBorrowerId,
+            borrowerAddress:
+              borrowerType === 'other' ? otherBorrowerAddress.trim() || undefined : undefined,
             borrowCategory: borrowCategory.trim() || undefined,
           },
         },
@@ -539,9 +733,16 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
       );
     }
 
+    for (const item of borrowCart) {
+      syncBookStockAfterLoanChange(item.bookId, item.quantity);
+    }
+
     const totalIssued = borrowCart.reduce((s, x) => s + x.quantity, 0);
     setBorrowCart([]);
     setBorrowNotes('');
+    setOtherBorrowerName('');
+    setOtherBorrowerPhone('');
+    setOtherBorrowerAddress('');
     setMobileCartOpen(false);
     showToast(`Marked ${totalIssued} book${totalIssued === 1 ? '' : 's'} as borrowed by ${borrowerName}.`);
     reload();
@@ -580,6 +781,9 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
     setBookCopies('1');
     setBookShelf('');
     setBookLinkedProductId('');
+    setBookForSale(false);
+    setBookSellingPrice('');
+    setBookCostPrice('');
     setBookPhoto('');
     setBookNotes('');
   };
@@ -590,9 +794,20 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
     setBookAuthor(b.subtitle || '');
     setBookIsbn(b.codeOrRef || '');
     setBookCategory(b.category || '');
-    setBookCopies(String(b.quantity ?? 1));
+    setBookCopies(String(getEffectiveBookTotal(b)));
     setBookShelf(String(b.schoolMeta?.shelf || ''));
     setBookLinkedProductId(String(b.schoolMeta?.inventoryProductId || ''));
+    setBookForSale(Boolean(b.schoolMeta?.forSale));
+    setBookSellingPrice(
+      b.schoolMeta?.sellingPrice !== undefined && Number(b.schoolMeta.sellingPrice) > 0
+        ? String(b.schoolMeta.sellingPrice)
+        : ''
+    );
+    setBookCostPrice(
+      b.schoolMeta?.costPrice !== undefined && Number(b.schoolMeta.costPrice) > 0
+        ? String(b.schoolMeta.costPrice)
+        : ''
+    );
     setBookPhoto(String(b.schoolMeta?.photoUrl || ''));
     setBookNotes(b.notes || '');
     setActiveTab('add_book');
@@ -604,10 +819,43 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
       showToast('Enter a book title.');
       return;
     }
+    const sellingVal = Math.max(0, Number(bookSellingPrice) || 0);
+    const costVal = Math.max(0, Number(bookCostPrice) || 0);
+    if (bookForSale && sellingVal <= 0) {
+      showToast('Enter a selling price for books marked For Sale.');
+      return;
+    }
+
     const copies = Math.max(0, Math.floor(Number(bookCopies) || 0));
+    const bookId = editingBook?.id || makeSchoolRecordId('book');
+    const borrowedOut = editingBook ? activeBorrowedByBook.get(editingBook.id) || 0 : 0;
+    const availableCopies = Math.max(0, copies - borrowedOut);
+
+    let linkedProdId = bookLinkedProductId || undefined;
+    let isAutoStockProduct = Boolean(editingBook?.schoolMeta?.autoStockProduct);
+
+    if (bookForSale) {
+      const synced = syncOrCreateForSaleProduct({
+        bookId,
+        title: bookTitle,
+        author: bookAuthor,
+        isbn: bookIsbn,
+        category: bookCategory,
+        shelf: bookShelf,
+        photoUrl: bookPhoto,
+        availableCopies,
+        sellingPrice: sellingVal,
+        costPrice: costVal,
+        existingLinkedProductId: linkedProdId,
+        autoStockProduct: editingBook?.schoolMeta?.autoStockProduct as boolean | undefined,
+      });
+      linkedProdId = synced.productId;
+      isAutoStockProduct = synced.isAutoOwned;
+    }
+
     saveSchoolRecord(
       {
-        id: editingBook?.id || makeSchoolRecordId('book'),
+        id: bookId,
         sectionKey: SCHOOL_SECTION_KEYS.LIB_BOOKS,
         title: bookTitle.trim(),
         subtitle: bookAuthor.trim() || undefined,
@@ -620,7 +868,12 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
         schoolMeta: {
           ...(editingBook?.schoolMeta || {}),
           shelf: bookShelf.trim() || undefined,
-          inventoryProductId: bookLinkedProductId || undefined,
+          inventoryProductId: linkedProdId,
+          forSale: bookForSale,
+          sellingPrice: bookForSale ? sellingVal : undefined,
+          costPrice: bookForSale ? costVal : undefined,
+          autoStockProduct: bookForSale ? isAutoStockProduct : false,
+          syncedStockQty: bookForSale && isAutoStockProduct ? availableCopies : undefined,
           photoUrl: bookPhoto || undefined,
         },
         createdAt: editingBook?.createdAt,
@@ -628,12 +881,56 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
       {
         module: 'Library Management',
         action: editingBook ? 'edited' : 'added',
-        summary: `${editingBook ? 'Updated' : 'Added'} book "${bookTitle.trim()}" (${copies} copies)`,
+        summary: `${editingBook ? 'Updated' : 'Added'} book "${bookTitle.trim()}" (${copies} copies${bookForSale ? `, For Sale @ ${formatCurrency(sellingVal, currency)}` : ''})`,
       }
     );
     showToast(editingBook ? 'Book updated.' : 'Book added to library.');
     resetBookForm();
     reload();
+  };
+
+  const handleSellBook = (b: SectorRecord) => {
+    const sellingVal = Math.max(0, Number(b.schoolMeta?.sellingPrice) || 0);
+    const costVal = Math.max(0, Number(b.schoolMeta?.costPrice) || 0);
+    const avail = getBookAvailable(b);
+    const synced = syncOrCreateForSaleProduct({
+      bookId: b.id,
+      title: b.title,
+      author: b.subtitle,
+      isbn: b.codeOrRef,
+      category: b.category,
+      shelf: b.schoolMeta?.shelf ? String(b.schoolMeta.shelf) : undefined,
+      photoUrl: b.schoolMeta?.photoUrl ? String(b.schoolMeta.photoUrl) : undefined,
+      availableCopies: avail,
+      sellingPrice: sellingVal,
+      costPrice: costVal,
+      existingLinkedProductId: b.schoolMeta?.inventoryProductId
+        ? String(b.schoolMeta.inventoryProductId)
+        : undefined,
+      autoStockProduct: Boolean(b.schoolMeta?.autoStockProduct),
+    });
+
+    if (
+      b.schoolMeta?.inventoryProductId !== synced.productId ||
+      b.schoolMeta?.autoStockProduct !== synced.isAutoOwned
+    ) {
+      saveSchoolRecord({
+        ...b,
+        schoolMeta: {
+          ...(b.schoolMeta || {}),
+          inventoryProductId: synced.productId,
+          autoStockProduct: synced.isAutoOwned,
+          syncedStockQty: synced.isAutoOwned ? avail : b.schoolMeta?.syncedStockQty,
+        },
+      });
+    }
+
+    onDataChanged();
+    if (onSellBook) {
+      onSellBook(synced.productId);
+    } else {
+      showToast(`"${b.title}" synced to Sales & Stock.`);
+    }
   };
 
   // Category Modal Handlers
@@ -692,38 +989,87 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
 
   // Loan Status & Edit Handlers
   const handleUpdateLoanStatus = (loan: SectorRecord, nextStatus: LoanStatusValue) => {
+    const current = getLoanFlags(loan);
+    let nextReturned = current.isReturned;
+    let nextLost = current.isLost;
+    let nextDamaged = current.isDamaged;
+
+    if (nextStatus === 'Returned') {
+      nextReturned = true;
+      nextLost = false;
+    } else if (nextStatus === 'Damaged') {
+      // Preserve whether it was already returned so a returned book stays in Returned AND appears in Damaged
+      nextDamaged = true;
+      nextLost = false;
+    } else if (nextStatus === 'Lost') {
+      nextLost = true;
+      nextReturned = false;
+    } else {
+      nextReturned = false;
+      nextLost = false;
+    }
+
+    const persistedStatus: LoanStatusValue = nextLost
+      ? 'Lost'
+      : nextReturned
+      ? 'Returned'
+      : nextDamaged
+      ? 'Damaged'
+      : 'Borrowed';
+
+    const returnedAt = nextReturned ? loan.schoolMeta?.returnedAt || todayIsoDate() : undefined;
+    const conditionUpdatedAt =
+      nextStatus === 'Lost' || nextStatus === 'Damaged'
+        ? todayIsoDate()
+        : loan.schoolMeta?.conditionUpdatedAt;
+
+    const statusLabel = nextLost
+      ? 'Lost'
+      : nextReturned && nextDamaged
+      ? 'Returned & Damaged'
+      : nextReturned
+      ? 'Returned'
+      : nextDamaged
+      ? 'Damaged'
+      : 'Borrowed';
+
     saveSchoolRecord(
       {
         ...loan,
-        status: nextStatus,
+        status: persistedStatus,
         schoolMeta: {
           ...(loan.schoolMeta || {}),
-          returnedAt: nextStatus === 'Returned' ? todayIsoDate() : undefined,
-          conditionUpdatedAt:
-            nextStatus === 'Lost' || nextStatus === 'Damaged'
-              ? todayIsoDate()
-              : loan.schoolMeta?.conditionUpdatedAt,
+          isReturned: nextReturned,
+          isLost: nextLost,
+          isDamaged: nextDamaged,
+          returnedAt,
+          conditionUpdatedAt,
         },
       },
       {
         module: 'Library Management',
         action: 'edited',
-        summary: `Marked "${loan.title}" as ${nextStatus} (${loan.partyName || 'borrower'})`,
+        summary: `Marked "${loan.title}" as ${statusLabel} (${loan.partyName || 'borrower'})`,
       }
     );
-    showToast(`"${loan.title}" marked as ${nextStatus}.`);
+    const wasOut = !current.isReturned;
+    const nowOut = !nextReturned;
+    const loanQty = Number(loan.quantity) || 1;
+    const bookId = String(loan.schoolMeta?.bookId || '');
+    if (bookId && wasOut !== nowOut) {
+      syncBookStockAfterLoanChange(bookId, nowOut ? loanQty : -loanQty);
+    }
+
+    showToast(`"${loan.title}" marked as ${statusLabel}.`);
     reload();
   };
 
   const openEditLoan = (loan: SectorRecord) => {
+    const flags = getLoanFlags(loan);
     setEditingLoan(loan);
     setEditLoanQty(String(loan.quantity || 1));
-    const rawStatus = loan.status === 'Broken' ? 'Damaged' : loan.status || 'Borrowed';
-    setEditLoanStatus(
-      ['Borrowed', 'Returned', 'Lost', 'Damaged'].includes(rawStatus)
-        ? (rawStatus as LoanStatusValue)
-        : 'Borrowed'
-    );
+    setEditLoanStatus(flags.isLost ? 'Lost' : flags.isReturned ? 'Returned' : 'Borrowed');
+    setEditLoanDamaged(flags.isDamaged);
     setEditLoanCategory(String(loan.schoolMeta?.borrowCategory || ''));
     setEditLoanDueDate(loan.dueOrExpiryDate || todayIsoDate());
     setEditLoanNotes(loan.notes || '');
@@ -733,27 +1079,48 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
     e.preventDefault();
     if (!editingLoan) return;
     const qty = Math.max(1, Math.floor(Number(editLoanQty) || 1));
+    const nextReturned = editLoanStatus === 'Returned';
+    const nextLost = editLoanStatus === 'Lost';
+    const nextDamaged = nextLost ? false : editLoanDamaged;
+    const persistedStatus: LoanStatusValue = nextLost
+      ? 'Lost'
+      : nextReturned
+      ? 'Returned'
+      : nextDamaged
+      ? 'Damaged'
+      : 'Borrowed';
+    const statusLabel = nextLost
+      ? 'Lost'
+      : nextReturned && nextDamaged
+      ? 'Returned & Damaged'
+      : nextReturned
+      ? 'Returned'
+      : nextDamaged
+      ? 'Damaged'
+      : 'Borrowed';
+
     saveSchoolRecord(
       {
         ...editingLoan,
-        status: editLoanStatus,
+        status: persistedStatus,
         quantity: qty,
         dueOrExpiryDate: editLoanDueDate,
         notes: editLoanNotes.trim() || undefined,
         schoolMeta: {
           ...(editingLoan.schoolMeta || {}),
           borrowCategory: editLoanCategory.trim() || undefined,
-          returnedAt: editLoanStatus === 'Returned' ? editingLoan.schoolMeta?.returnedAt || todayIsoDate() : undefined,
+          isReturned: nextReturned,
+          isLost: nextLost,
+          isDamaged: nextDamaged,
+          returnedAt: nextReturned ? editingLoan.schoolMeta?.returnedAt || todayIsoDate() : undefined,
           conditionUpdatedAt:
-            editLoanStatus === 'Lost' || editLoanStatus === 'Damaged'
-              ? todayIsoDate()
-              : editingLoan.schoolMeta?.conditionUpdatedAt,
+            nextLost || nextDamaged ? todayIsoDate() : undefined,
         },
       },
       {
         module: 'Library Management',
         action: 'edited',
-        summary: `Updated borrow record for "${editingLoan.title}" (${editLoanStatus})`,
+        summary: `Updated borrow record for "${editingLoan.title}" (${statusLabel})`,
       }
     );
     setEditingLoan(null);
@@ -775,8 +1142,12 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
   };
 
   const resolvedBorrowerId =
-    borrowerId ||
-    (borrowerType === 'student' ? filteredBorrowers[0]?.id || students[0]?.id || '' : filteredBorrowers[0]?.id || staff[0]?.id || '');
+    borrowerType === 'other'
+      ? ''
+      : borrowerId ||
+        (borrowerType === 'student'
+          ? filteredBorrowers[0]?.id || students[0]?.id || ''
+          : filteredBorrowers[0]?.id || staff[0]?.id || '');
 
   // Shared POS Borrow Checkout Panel (used on Desktop right sidebar + Mobile drawer)
   const renderBorrowCheckoutPanel = (isMobileDrawer = false) => (
@@ -866,8 +1237,8 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
 
       {/* Borrower Selection */}
       <div className="space-y-2 pt-1">
-        <div className="grid grid-cols-2 gap-1.5">
-          {(['student', 'staff'] as const).map((type) => (
+        <div className="grid grid-cols-3 gap-1.5">
+          {(['student', 'staff', 'other'] as const).map((type) => (
             <button
               key={type}
               type="button"
@@ -882,50 +1253,89 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                   : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
               }`}
             >
-              {type === 'student' ? `Student (${students.length})` : `Staff (${staff.length})`}
+              {type === 'student'
+                ? `Student (${students.length})`
+                : type === 'staff'
+                ? `Staff (${staff.length})`
+                : 'Other'}
             </button>
           ))}
         </div>
 
-        <div className="space-y-1.5">
-          <input
-            type="text"
-            value={borrowerSearch}
-            onChange={(e) => {
-              setBorrowerSearch(e.target.value);
-              setBorrowerId('');
-            }}
-            placeholder={`Search ${borrowerType === 'student' ? 'student name or class' : 'staff name'}...`}
-            className={schoolInputCls}
-          />
-          <select
-            value={resolvedBorrowerId}
-            onChange={(e) => setBorrowerId(e.target.value)}
-            className={schoolInputCls}
-            required
-          >
-            <option value="">
+        {borrowerType === 'other' ? (
+          <div className="space-y-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70">
+            <div>
+              <label className={schoolLabelCls}>Borrower Name *</label>
+              <input
+                type="text"
+                value={otherBorrowerName}
+                onChange={(e) => setOtherBorrowerName(e.target.value)}
+                placeholder="Full name of borrower"
+                className={schoolInputCls}
+                required
+              />
+            </div>
+            <div>
+              <label className={schoolLabelCls}>Phone Number</label>
+              <PhoneInputField
+                value={otherBorrowerPhone}
+                onChange={setOtherBorrowerPhone}
+                placeholder="Phone number"
+                compact
+              />
+            </div>
+            <div>
+              <label className={schoolLabelCls}>Address</label>
+              <input
+                type="text"
+                value={otherBorrowerAddress}
+                onChange={(e) => setOtherBorrowerAddress(e.target.value)}
+                placeholder="Home / workplace address (optional)"
+                className={schoolInputCls}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <input
+              type="text"
+              value={borrowerSearch}
+              onChange={(e) => {
+                setBorrowerSearch(e.target.value);
+                setBorrowerId('');
+              }}
+              placeholder={`Search ${borrowerType === 'student' ? 'student name or class' : 'staff name'}...`}
+              className={schoolInputCls}
+            />
+            <select
+              value={resolvedBorrowerId}
+              onChange={(e) => setBorrowerId(e.target.value)}
+              className={schoolInputCls}
+              required
+            >
+              <option value="">
+                {borrowerType === 'student'
+                  ? students.length === 0
+                    ? 'No students registered'
+                    : 'Select student...'
+                  : staff.length === 0
+                  ? 'No staff registered'
+                  : 'Select staff member...'}
+              </option>
               {borrowerType === 'student'
-                ? students.length === 0
-                  ? 'No students registered'
-                  : 'Select student...'
-                : staff.length === 0
-                ? 'No staff registered'
-                : 'Select staff member...'}
-            </option>
-            {borrowerType === 'student'
-              ? (filteredBorrowers as SectorRecord[]).map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.title} {s.subtitle ? `· ${s.subtitle}` : ''}
-                  </option>
-                ))
-              : (filteredBorrowers as ReturnType<typeof getSchoolStaff>).map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name} {w.role ? `· ${w.role}` : ''}
-                  </option>
-                ))}
-          </select>
-        </div>
+                ? (filteredBorrowers as SectorRecord[]).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title} {s.subtitle ? `· ${s.subtitle}` : ''}
+                    </option>
+                  ))
+                : (filteredBorrowers as ReturnType<typeof getSchoolStaff>).map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name} {w.role ? `· ${w.role}` : ''}
+                    </option>
+                  ))}
+            </select>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2">
           <div>
@@ -1101,6 +1511,8 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                     const remainingAfterCart = Math.max(0, avail - inCartQty);
                     const shelf = b.schoolMeta?.shelf ? `Shelf ${b.schoolMeta.shelf}` : '';
                     const photoUrl = String(b.schoolMeta?.photoUrl || '').trim();
+                    const isForSale = Boolean(b.schoolMeta?.forSale);
+                    const sellingPrice = Math.max(0, Number(b.schoolMeta?.sellingPrice) || 0);
 
                     return (
                       <div
@@ -1141,11 +1553,59 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                             <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-1">
                               {[b.subtitle, shelf, b.codeOrRef].filter(Boolean).join(' · ') || `${avail} copies available`}
                             </p>
+                            {isForSale && sellingPrice > 0 && (
+                              <p className="text-[11px] font-black text-[#0E6A33] dark:text-emerald-400 pt-0.5">
+                                {formatCurrency(sellingPrice, currency)}
+                              </p>
+                            )}
                           </div>
                         </button>
 
                         <div className="px-2.5 pb-2.5">
-                          {inCartQty > 0 ? (
+                          {isForSale ? (
+                            <div className="space-y-1.5">
+                              {inCartQty > 0 ? (
+                                <div className="flex items-center justify-between gap-1 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => updateCartQty(b.id, -1)}
+                                    className="w-7 h-7 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer"
+                                  >
+                                    <Minus className="w-3.5 h-3.5" />
+                                  </button>
+                                  <span className="text-xs font-black text-[#0E6A33] dark:text-emerald-300">
+                                    {inCartQty}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => addBookToCart(b)}
+                                    className="w-7 h-7 rounded-lg bg-[#0E6A33] text-white flex items-center justify-center hover:bg-[#0B592B] cursor-pointer"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSellBook(b)}
+                                    className="py-1.5 px-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-[11px] font-extrabold flex items-center justify-center gap-1 transition cursor-pointer"
+                                  >
+                                    <ShoppingBag className="w-3 h-3 shrink-0" />
+                                    <span>Sale</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => addBookToCart(b)}
+                                    className="py-1.5 px-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 transition cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3 shrink-0" />
+                                    <span>Borrow</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          ) : inCartQty > 0 ? (
                             <div className="flex items-center justify-between gap-1 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-1">
                               <button
                                 type="button"
@@ -1325,6 +1785,85 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
               </div>
             </div>
 
+            {/* For Sale / Not for Sale Toggle + Selling & Cost Prices */}
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 space-y-3">
+              <div className="space-y-1.5">
+                <label className={schoolLabelCls}>Book Availability</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBookForSale(false)}
+                    className={`py-2 px-3 rounded-xl border text-xs font-extrabold transition cursor-pointer ${
+                      !bookForSale
+                        ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    Not for Sale (Borrow Only)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBookForSale(true)}
+                    className={`py-2 px-3 rounded-xl border text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      bookForSale
+                        ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <ShoppingBag className="w-3.5 h-3.5" />
+                    <span>For Sale (Borrow &amp; Sell)</span>
+                  </button>
+                </div>
+              </div>
+
+              {bookForSale && (
+                <div className="space-y-2.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className={schoolLabelCls}>Selling Price ({currency}) *</label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={bookSellingPrice}
+                        onChange={(e) => setBookSellingPrice(e.target.value)}
+                        placeholder="0.00"
+                        className={schoolInputCls}
+                        required={bookForSale}
+                      />
+                    </div>
+                    <div>
+                      <label className={schoolLabelCls}>Cost Price ({currency})</label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={bookCostPrice}
+                        onChange={(e) => setBookCostPrice(e.target.value)}
+                        placeholder="0.00"
+                        className={schoolInputCls}
+                      />
+                    </div>
+                  </div>
+                  {(Number(bookSellingPrice) > 0 || Number(bookCostPrice) > 0) && (
+                    <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 font-bold">
+                      <span>Synced to Stock Products &amp; Sales</span>
+                      {Number(bookSellingPrice) > 0 && Number(bookCostPrice) > 0 && (
+                        <span>
+                          Profit:{' '}
+                          {formatCurrency(
+                            Number(bookSellingPrice) - Number(bookCostPrice),
+                            currency
+                          )}
+                          /copy
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {inventoryProducts.length > 0 && (
               <div>
                 <label className={schoolLabelCls}>Link Existing Stock Item (optional)</label>
@@ -1337,6 +1876,12 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                     if (prod) {
                       if (!bookTitle.trim()) setBookTitle(prod.name);
                       if (!bookPhoto && prod.image) setBookPhoto(prod.image);
+                      if (prod.sellingPrice > 0 && !bookSellingPrice) {
+                        setBookSellingPrice(String(prod.sellingPrice));
+                      }
+                      if (prod.costPrice > 0 && !bookCostPrice) {
+                        setBookCostPrice(String(prod.costPrice));
+                      }
                     }
                   }}
                   className={schoolInputCls}
@@ -1475,9 +2020,11 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
             </div>
 
             {filteredCatalogBooks.map((b) => {
-              const total = Math.max(0, Number(b.quantity) || 0);
+              const total = getEffectiveBookTotal(b);
               const avail = getBookAvailable(b);
               const photoUrl = String(b.schoolMeta?.photoUrl || '').trim();
+              const isForSale = Boolean(b.schoolMeta?.forSale);
+              const sellingPrice = Math.max(0, Number(b.schoolMeta?.sellingPrice) || 0);
               return (
                 <div key={b.id} className={`${schoolCardCls} flex items-center justify-between gap-3`}>
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -1502,6 +2049,14 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                           label={`${avail}/${total} available`}
                           tone={avail > 0 ? 'emerald' : 'rose'}
                         />
+                        {isForSale ? (
+                          <SchoolBadge
+                            label={`For Sale · ${formatCurrency(sellingPrice, currency)}`}
+                            tone="blue"
+                          />
+                        ) : (
+                          <SchoolBadge label="Not for Sale" tone="slate" />
+                        )}
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                         {[b.subtitle, b.codeOrRef ? `ISBN: ${b.codeOrRef}` : '', b.schoolMeta?.shelf ? `Shelf ${b.schoolMeta.shelf}` : '']
@@ -1657,7 +2212,7 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                 <SchoolEmptyState
                   icon={Users}
                   title="No Borrowers Yet"
-                  description="Students and staff who borrow books will appear here with their active and returned history."
+                  description="Students, staff, and other borrowers will appear here along with the books they borrowed."
                   actionLabel="Go to Books"
                   onAction={() => setActiveTab('books')}
                 />
@@ -1680,51 +2235,71 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                           )}
                         </div>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          Total borrowed: {b.totalLoans} · Returned: {b.returnedLoans.length}
+                          Books borrowed: {b.totalLoans} · Returned: {b.returnedLoans.length}
                           {b.phone ? ` · ${b.phone}` : ''}
                         </p>
                       </div>
                     </div>
 
-                    {b.activeLoans.length > 0 && (
+                    {b.allLoans.length > 0 && (
                       <div className="space-y-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800">
-                        {b.activeLoans.map((loan) => {
-                          const st = loan.status === 'Broken' ? 'Damaged' : loan.status || 'Borrowed';
-                          const isIssue = st === 'Lost' || st === 'Damaged';
-                          const overdue = !isIssue && isDatePast(loan.dueOrExpiryDate);
+                        {b.allLoans.map((loan) => {
+                          const { isReturned, isLost, isDamaged, isOverdue } = getLoanFlags(loan);
+                          const bookImg = bookPhotoById.get(String(loan.schoolMeta?.bookId || ''));
+                          const customBorrowCat = String(loan.schoolMeta?.borrowCategory || '').trim();
                           return (
                             <div
                               key={loan.id}
                               className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-xs"
                             >
-                              <div className="min-w-0">
-                                <span className="font-bold text-slate-800 dark:text-slate-100">
-                                  {loan.title} (×{loan.quantity || 1})
-                                </span>
-                                {isIssue && (
-                                  <span className="ml-2">
-                                    <SchoolBadge label={st} tone={st === 'Lost' ? 'rose' : 'amber'} />
-                                  </span>
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                {bookImg && (
+                                  <img
+                                    src={bookImg}
+                                    alt={loan.title}
+                                    className="w-7 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                  />
                                 )}
-                                <span
-                                  className={`ml-2 text-[10.5px] font-bold ${
-                                    overdue ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500'
-                                  }`}
-                                >
-                                  Due: {loan.dueOrExpiryDate || '—'}
-                                  {overdue ? ' (Overdue)' : ''}
-                                </span>
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                                      {loan.title} (×{loan.quantity || 1})
+                                    </span>
+                                    {isReturned ? (
+                                      <SchoolBadge label="Returned" tone="emerald" />
+                                    ) : isLost ? (
+                                      <SchoolBadge label="Lost" tone="rose" />
+                                    ) : isOverdue ? (
+                                      <SchoolBadge label="Overdue" tone="rose" />
+                                    ) : (
+                                      <SchoolBadge label="Borrowed" tone="blue" />
+                                    )}
+                                    {isDamaged && <SchoolBadge label="Damaged" tone="amber" />}
+                                    {customBorrowCat && <SchoolBadge label={customBorrowCat} tone="indigo" />}
+                                  </div>
+                                  <div className="text-[10.5px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
+                                    <span>Borrowed: {loan.date || '—'}</span>
+                                    <span className={isOverdue ? 'text-rose-600 dark:text-rose-400 font-bold' : ''}>
+                                      Due: {loan.dueOrExpiryDate || '—'}
+                                    </span>
+                                    {isReturned && loan.schoolMeta?.returnedAt && (
+                                      <span>Returned: {loan.schoolMeta.returnedAt}</span>
+                                    )}
+                                  </div>
+                                </div>
                               </div>
                               {adminPerms.edit && (
                                 <div className="flex flex-wrap items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleUpdateLoanStatus(loan, 'Returned')}
-                                    className="px-2 py-1 rounded-lg bg-[#0E6A33] text-white text-[10px] font-extrabold cursor-pointer"
-                                  >
-                                    Returned
-                                  </button>
-                                  {st !== 'Lost' && (
+                                  {!isReturned && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateLoanStatus(loan, 'Returned')}
+                                      className="px-2 py-1 rounded-lg bg-[#0E6A33] text-white text-[10px] font-extrabold cursor-pointer"
+                                    >
+                                      Returned
+                                    </button>
+                                  )}
+                                  {!isLost && !isReturned && (
                                     <button
                                       type="button"
                                       onClick={() => handleUpdateLoanStatus(loan, 'Lost')}
@@ -1733,7 +2308,7 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                                       Lost
                                     </button>
                                   )}
-                                  {st !== 'Damaged' && (
+                                  {!isDamaged && !isLost && (
                                     <button
                                       type="button"
                                       onClick={() => handleUpdateLoanStatus(loan, 'Damaged')}
@@ -1766,18 +2341,14 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                 />
               ) : (
                 filteredLoans.map((l) => {
-                  const st: LoanStatusValue =
-                    l.status === 'Broken' ? 'Damaged' : ((l.status as LoanStatusValue) || 'Borrowed');
-                  const returned = st === 'Returned';
-                  const isConditionIssue = st === 'Lost' || st === 'Damaged';
-                  const overdue = !returned && !isConditionIssue && isDatePast(l.dueOrExpiryDate);
+                  const { isReturned, isLost, isDamaged, isOverdue } = getLoanFlags(l);
                   const customBorrowCat = String(l.schoolMeta?.borrowCategory || '').trim();
                   const bookImg = bookPhotoById.get(String(l.schoolMeta?.bookId || ''));
                   return (
                     <div
                       key={l.id}
                       className={`${schoolCardCls} space-y-2.5 ${
-                        overdue || st === 'Lost' ? 'border-rose-300 dark:border-rose-800' : ''
+                        isOverdue || isLost ? 'border-rose-300 dark:border-rose-800' : ''
                       }`}
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -1794,22 +2365,29 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                               <h4 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
                                 {l.title} (×{l.quantity || 1})
                               </h4>
-                              {returned ? (
+                              {isReturned ? (
                                 <SchoolBadge label="Returned" tone="emerald" />
-                              ) : st === 'Lost' ? (
+                              ) : isLost ? (
                                 <SchoolBadge label="Lost" tone="rose" />
-                              ) : st === 'Damaged' ? (
-                                <SchoolBadge label="Damaged" tone="amber" />
-                              ) : overdue ? (
+                              ) : isOverdue ? (
                                 <SchoolBadge label="Not Returned · Overdue" tone="rose" />
                               ) : (
                                 <SchoolBadge label="Borrowed" tone="blue" />
                               )}
+                              {isDamaged && <SchoolBadge label="Damaged" tone="amber" />}
                               {customBorrowCat && <SchoolBadge label={customBorrowCat} tone="indigo" />}
                             </div>
                             <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
                               {l.partyName} · <span className="font-semibold text-slate-500">{l.subtitle}</span>
+                              {l.partyPhone ? (
+                                <span className="font-semibold text-slate-500"> · {l.partyPhone}</span>
+                              ) : null}
                             </p>
+                            {l.notes && (
+                              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 italic">
+                                Note: {l.notes}
+                              </p>
+                            )}
                             <p className="text-[10.5px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
                               <span className="inline-flex items-center gap-1">
                                 <Clock className="w-3 h-3" />
@@ -1817,19 +2395,21 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                               </span>
                               <span
                                 className={
-                                  overdue
+                                  isOverdue
                                     ? 'text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-0.5'
                                     : ''
                                 }
                               >
-                                {overdue && <AlertTriangle className="w-3 h-3" />}
+                                {isOverdue && <AlertTriangle className="w-3 h-3" />}
                                 Due: {l.dueOrExpiryDate || '—'}
                               </span>
-                              {returned && l.schoolMeta?.returnedAt && (
+                              {isReturned && l.schoolMeta?.returnedAt && (
                                 <span>Returned: {l.schoolMeta.returnedAt}</span>
                               )}
-                              {isConditionIssue && l.schoolMeta?.conditionUpdatedAt && (
-                                <span>Updated: {l.schoolMeta.conditionUpdatedAt}</span>
+                              {(isDamaged || isLost) && l.schoolMeta?.conditionUpdatedAt && (
+                                <span>
+                                  {isDamaged ? 'Damaged' : 'Updated'}: {l.schoolMeta.conditionUpdatedAt}
+                                </span>
                               )}
                             </p>
                           </div>
@@ -1865,10 +2445,10 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                         </div>
                       </div>
 
-                      {adminPerms.edit && (
+                      {adminPerms.edit && (!isReturned || (!isDamaged && !isLost)) && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
                           <span className="text-[10.5px] font-bold text-slate-400 mr-0.5">Mark as:</span>
-                          {st !== 'Returned' && (
+                          {!isReturned && (
                             <button
                               type="button"
                               onClick={() => handleUpdateLoanStatus(l, 'Returned')}
@@ -1878,7 +2458,7 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                               <span>Returned</span>
                             </button>
                           )}
-                          {st !== 'Lost' && (
+                          {!isLost && !isReturned && (
                             <button
                               type="button"
                               onClick={() => handleUpdateLoanStatus(l, 'Lost')}
@@ -1887,7 +2467,7 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
                               Lost
                             </button>
                           )}
-                          {st !== 'Damaged' && (
+                          {!isDamaged && !isLost && (
                             <button
                               type="button"
                               onClick={() => handleUpdateLoanStatus(l, 'Damaged')}
@@ -1962,17 +2542,28 @@ export const SchoolLibraryPanel: React.FC<SchoolModuleProps> = ({
         onClose={() => setEditingLoan(null)}
       >
         <form onSubmit={handleSaveEditedLoan} className="space-y-3">
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className={schoolLabelCls}>Status</label>
+              <label className={schoolLabelCls}>Return Status</label>
               <select
                 value={editLoanStatus}
-                onChange={(e) => setEditLoanStatus(e.target.value as LoanStatusValue)}
+                onChange={(e) => setEditLoanStatus(e.target.value as 'Borrowed' | 'Returned' | 'Lost')}
                 className={schoolInputCls}
               >
-                <option value="Borrowed">Borrowed</option>
+                <option value="Borrowed">Borrowed (Not Returned)</option>
                 <option value="Returned">Returned</option>
                 <option value="Lost">Lost</option>
+              </select>
+            </div>
+            <div>
+              <label className={schoolLabelCls}>Book Condition</label>
+              <select
+                value={editLoanStatus === 'Lost' ? 'Good' : editLoanDamaged ? 'Damaged' : 'Good'}
+                disabled={editLoanStatus === 'Lost'}
+                onChange={(e) => setEditLoanDamaged(e.target.value === 'Damaged')}
+                className={schoolInputCls}
+              >
+                <option value="Good">Good Condition</option>
                 <option value="Damaged">Damaged</option>
               </select>
             </div>

@@ -214,13 +214,30 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
   const tabRecords = useMemo(() => {
     return allTabRecords.filter((r) => {
       if (isSchoolSector && activeSchoolTerm !== 'all') {
-        const classTermMatch = isDateInSchoolTerm(r.date || r.createdAt?.slice(0, 10), activeSchoolTerm, schoolTerms);
-        const logTermMatch =
-          isSchoolClassesSection &&
-          Array.isArray(r.teacherLessonLogs) &&
-          r.teacherLessonLogs.some((l) => isDateInSchoolTerm(l.date || l.createdAt?.slice(0, 10), activeSchoolTerm, schoolTerms));
-        if (!classTermMatch && !logTermMatch) {
-          return false;
+        if (isSchoolClassesSection) {
+          return true;
+        }
+        if (isSchoolStudentSection) {
+          const enrolledIds = Array.isArray(r.schoolMeta?.enrolledTermIds)
+            ? (r.schoolMeta?.enrolledTermIds as string[])
+            : [];
+          const enrollmentStatus = String(r.schoolMeta?.enrollmentStatus || 'Active');
+          if (enrolledIds.length > 0) {
+            if (!enrolledIds.includes(activeSchoolTerm) && r.schoolMeta?.currentTermId !== activeSchoolTerm) {
+              return false;
+            }
+          } else {
+            if (enrollmentStatus === 'Graduated' || enrollmentStatus === 'Inactive' || enrollmentStatus === 'Withdrawn') {
+              return false;
+            }
+            const dateMatch = isDateInSchoolTerm(r.date || r.createdAt?.slice(0, 10), activeSchoolTerm, schoolTerms);
+            if (!dateMatch) return false;
+          }
+        } else {
+          const classTermMatch = isDateInSchoolTerm(r.date || r.createdAt?.slice(0, 10), activeSchoolTerm, schoolTerms);
+          if (!classTermMatch) {
+            return false;
+          }
         }
       }
       if (yearFilter !== 'all') {
@@ -237,7 +254,7 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
       }
       return true;
     });
-  }, [allTabRecords, isSchoolSector, isBodaBodaSection, isSchoolClassesSection, activeSchoolTerm, schoolTerms, yearFilter]);
+  }, [allTabRecords, isSchoolSector, isSchoolStudentSection, isBodaBodaSection, isSchoolClassesSection, activeSchoolTerm, schoolTerms, yearFilter]);
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

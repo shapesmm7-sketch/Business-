@@ -31,6 +31,7 @@ import {
   StaffSalaryPaymentRecord,
   SchoolTermConfig,
   SchoolTermFilterId,
+  SchoolTermArchive,
   QRCodeHostedPage,
   WebsiteAppQrItem,
   SocialQrItem,
@@ -185,6 +186,7 @@ const STORAGE_KEYS = {
   STAFF_DUTIES: 'brivu_staff_duties_v1',
   STAFF_SALARY_PAYMENTS: 'brivu_staff_salary_payments_v1',
   SCHOOL_TERMS: 'brivu_school_terms_v1',
+  SCHOOL_TERM_ARCHIVES: 'brivu_school_term_archives_v1',
   ACTIVE_SCHOOL_TERM: 'brivu_active_school_term_v1',
   QR_HOSTED_PAGES: 'quickreceipt_qr_hosted_pages_v1',
   WEBSITES_QR: 'quickreceipt_websites_apps_qr_v1',
@@ -425,6 +427,7 @@ const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.STAFF_DUTIES,
   STORAGE_KEYS.STAFF_SALARY_PAYMENTS,
   STORAGE_KEYS.SCHOOL_TERMS,
+  STORAGE_KEYS.SCHOOL_TERM_ARCHIVES,
   STORAGE_KEYS.SECTOR_RECORDS,
   STORAGE_KEYS.GUEST_VISITS,
   STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS,
@@ -1886,6 +1889,7 @@ export const StorageService = {
       staffDuties: this.getStaffDuties(),
       staffSalaryPayments: this.getStaffSalaryPayments(),
       schoolTerms: this.getSchoolTerms(),
+      schoolTermArchives: this.getSchoolTermArchives(),
       qrHostedPages: this.getAllHostedPagesForSync(),
       websitesQrItems: this.getWebsitesQrItems(),
       socialsQrItems: this.getSocialsQrItems(),
@@ -2582,6 +2586,16 @@ export const StorageService = {
       }
       if (Array.isArray(backupData.schoolTerms) && backupData.schoolTerms.length > 0) {
         this.saveSchoolTerms(backupData.schoolTerms);
+      }
+      if (Array.isArray(backupData.schoolTermArchives) && backupData.schoolTermArchives.length > 0) {
+        writeToStorage(
+          STORAGE_KEYS.SCHOOL_TERM_ARCHIVES,
+          mergeByIdPreservingLocalNonMatching(
+            this.getSchoolTermArchives(),
+            backupData.schoolTermArchives,
+            replaceExisting
+          )
+        );
       }
 
       // 14. QR Hosted Pages & Items (preserve all Business QR info, menus, socials, photos, websites, socials, events)
@@ -7344,19 +7358,23 @@ export const StorageService = {
     return ok;
   },
 
-  // --- SCHOOL TERMS CONFIGURATION & ACTIVE FILTER ---
+  // --- SCHOOL TERMS CONFIGURATION, ARCHIVES & ACTIVE FILTER ---
   getSchoolTerms(): SchoolTermConfig[] {
     const defaults: SchoolTermConfig[] = [
-      { id: 'term1', name: 'Term 1', startDate: '', endDate: '' },
-      { id: 'term2', name: 'Term 2', startDate: '', endDate: '' },
-      { id: 'term3', name: 'Term 3', startDate: '', endDate: '' },
+      { id: 'term1', name: 'Term 1', startDate: '', endDate: '', status: 'planned' },
+      { id: 'term2', name: 'Term 2', startDate: '', endDate: '', status: 'planned' },
+      { id: 'term3', name: 'Term 3', startDate: '', endDate: '', status: 'planned' },
     ];
-    const saved = readFromStorage<SchoolTermConfig[]>(STORAGE_KEYS.SCHOOL_TERMS, defaults);
+    const saved = readFromStorage<SchoolTermConfig[]>(STORAGE_KEYS.SCHOOL_TERMS, []);
     if (!Array.isArray(saved) || saved.length === 0) return defaults;
-    return defaults.map((def) => {
-      const match = saved.find((s) => s && s.id === def.id);
-      return match ? { ...def, ...match } : def;
-    });
+    const validSaved = saved.filter((s) => s && typeof s.id === 'string' && s.id.trim().length > 0);
+    if (validSaved.length === 0) return defaults;
+    return validSaved.map((s) => ({
+      startDate: '',
+      endDate: '',
+      status: s.status || 'planned',
+      ...s,
+    }));
   },
 
   saveSchoolTerms(terms: SchoolTermConfig[]): boolean {
@@ -7364,6 +7382,7 @@ export const StorageService = {
     if (ok) {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('brivu_school_terms_changed'));
+        window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
       }
       CloudflareService.syncAllToCloudflare().catch(() => {});
     }
@@ -7372,7 +7391,9 @@ export const StorageService = {
 
   getActiveSchoolTerm(): SchoolTermFilterId {
     const raw = readFromStorage<string>(STORAGE_KEYS.ACTIVE_SCHOOL_TERM, 'all');
-    if (raw === 'term1' || raw === 'term2' || raw === 'term3') return raw;
+    if (!raw || raw === 'all') return 'all';
+    const terms = this.getSchoolTerms();
+    if (terms.some((t) => t.id === raw)) return raw;
     return 'all';
   },
 
@@ -7381,6 +7402,37 @@ export const StorageService = {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_school_terms_changed'));
     }
+  },
+
+  getSchoolTermArchives(): SchoolTermArchive[] {
+    const list = readFromStorage<SchoolTermArchive[]>(STORAGE_KEYS.SCHOOL_TERM_ARCHIVES, []);
+    return Array.isArray(list) ? list : [];
+  },
+
+  saveSchoolTermArchive(archive: SchoolTermArchive): boolean {
+    const existing = this.getSchoolTermArchives();
+    const idx = existing.findIndex((a) => a.id === archive.id || a.termId === archive.termId);
+    const next = idx >= 0
+      ? existing.map((a, i) => (i === idx ? archive : a))
+      : [archive, ...existing];
+    return this.saveSchoolTermArchives(next);
+  },
+
+  saveSchoolTermArchives(archives: SchoolTermArchive[]): boolean {
+    const ok = writeToStorage(STORAGE_KEYS.SCHOOL_TERM_ARCHIVES, archives);
+    if (ok) {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('brivu_school_terms_changed'));
+        window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+      }
+      CloudflareService.syncAllToCloudflare().catch(() => {});
+    }
+    return ok;
+  },
+
+  deleteSchoolTermArchive(archiveId: string): boolean {
+    const next = this.getSchoolTermArchives().filter((a) => a.id !== archiveId);
+    return this.saveSchoolTermArchives(next);
   },
 
   // ==================== QR CODE HOSTED PAGES (DIGITAL MENUS & BUSINESS SHOWCASES) ====================
@@ -8768,6 +8820,10 @@ export const StorageService = {
       writeRawToStorage(STORAGE_KEYS.SCHOOL_TERMS, pagesData.schoolTerms);
       updated = true;
     }
+    if (Array.isArray(pagesData.schoolTermArchives)) {
+      writeRawToStorage(STORAGE_KEYS.SCHOOL_TERM_ARCHIVES, pagesData.schoolTermArchives);
+      updated = true;
+    }
     if (Array.isArray(pagesData.workers)) {
       this.saveWorkers(pagesData.workers);
       updated = true;
@@ -8955,6 +9011,7 @@ export const StorageService = {
     if (allowedPages.debts || allowedPages.report) {
       payload.inventoryDebts = readFromStorage(STORAGE_KEYS.INVENTORY_DEBTS, []);
       payload.schoolTerms = readFromStorage(STORAGE_KEYS.SCHOOL_TERMS, []);
+      payload.schoolTermArchives = readFromStorage(STORAGE_KEYS.SCHOOL_TERM_ARCHIVES, []);
     }
     if (allowedPages.shoppingList) {
       payload.shoppingListItems = readFromStorage(STORAGE_KEYS.SHOPPING_LIST, []);
@@ -11045,6 +11102,7 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.FACILITY_USAGES, []);
     writeToStorage(STORAGE_KEYS.DELETED_FACILITY_USAGES, []);
     writeToStorage(STORAGE_KEYS.SCHOOL_TERMS, []);
+    writeToStorage(STORAGE_KEYS.SCHOOL_TERM_ARCHIVES, []);
     writeToStorage(STORAGE_KEYS.SECTOR_RECORDS, []);
     writeToStorage(STORAGE_KEYS.BUSINESS_STORES, []);
     writeToStorage(STORAGE_KEYS.STOCK_TRANSFERS, []);

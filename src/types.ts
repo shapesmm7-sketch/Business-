@@ -1636,14 +1636,141 @@ export interface StaffSalaryPaymentRecord {
   createdAt: string;
 }
 
-export type SchoolTermId = 'term1' | 'term2' | 'term3';
+export type SchoolTermId = string;
 export type SchoolTermFilterId = 'all' | SchoolTermId;
+export type SchoolTermStatus = 'planned' | 'active' | 'closed';
 
 export interface SchoolTermConfig {
   id: SchoolTermId;
   name: string;
+  academicYear?: string;
   startDate: string; // YYYY-MM-DD or ''
   endDate: string; // YYYY-MM-DD or ''
+  status?: SchoolTermStatus;
+  startedAt?: string;
+  closedAt?: string;
+  notes?: string;
+  createdAt?: string;
+}
+
+export interface SchoolTermArchiveReportCard {
+  studentId: string;
+  studentName: string;
+  admissionNo?: string;
+  className: string;
+  subjectsCount: number;
+  totalScore: number;
+  averageScore: number;
+  grade?: string;
+  remark?: string;
+  position?: number;
+  subjectBreakdown: Array<{
+    subject: string;
+    score: number;
+    grade: string;
+    examType: string;
+  }>;
+}
+
+export interface SchoolTermArchiveFeeItem {
+  id: string;
+  source: 'tuition' | 'debt_ledger' | 'transport' | 'uniform' | 'sports' | 'trip';
+  studentName: string;
+  className?: string;
+  phone?: string;
+  label: string;
+  totalAmount: number;
+  amountPaid: number;
+  balance: number;
+  status: string;
+  date?: string;
+  dueDate?: string;
+}
+
+export interface SchoolTermArchive {
+  id: string;
+  termId: string;
+  termName: string;
+  academicYear?: string;
+  startDate: string;
+  endDate: string;
+  closedAt: string;
+  closedBy?: string;
+  notes?: string;
+  summary: {
+    totalStudents: number;
+    activeStaff: number;
+    totalClasses: number;
+    staffAttendanceCount: number;
+    teacherLessonsAttended: number;
+    teacherLessonsMissed: number;
+    examEntriesCount: number;
+    reportCardsCount: number;
+    totalFeesBilled: number;
+    totalFeesCollected: number;
+    totalFeesOutstanding: number;
+    totalPaymentsCount: number;
+    totalPaymentsAmount: number;
+    totalReceiptsCount: number;
+    totalReceiptsAmount: number;
+    totalExpensesCount: number;
+    totalExpensesAmount: number;
+    totalActivitiesCount: number;
+  };
+  studentsSnapshot: Array<{
+    id: string;
+    name: string;
+    className: string;
+    admissionNo?: string;
+    category?: string;
+    parentName?: string;
+    parentPhone?: string;
+    tuitionAmount: number;
+    tuitionPaid: number;
+    feeStatus?: string;
+    enrollmentStatus?: string;
+  }>;
+  staffSnapshot: Array<{
+    id: string;
+    name: string;
+    role: string;
+    phone?: string;
+    salary?: number;
+    isActive: boolean;
+  }>;
+  attendance: {
+    staffAttendance: StaffAttendanceRecord[];
+    teacherLessonLogs: SchoolTeacherLessonLog[];
+    boardingLogs: SectorRecord[];
+  };
+  exams: {
+    markEntries: SectorRecord[];
+    reportCards: SchoolTermArchiveReportCard[];
+  };
+  fees: {
+    items: SchoolTermArchiveFeeItem[];
+    debts: InventoryDebt[];
+  };
+  payments: {
+    moneyTransactions: MoneyTransaction[];
+    receipts: Receipt[];
+    sales: InventorySale[];
+    expenses: InventoryExpense[];
+    salaryPayments: StaffSalaryPaymentRecord[];
+  };
+  activities: {
+    activityLogs: ActivityLogEntry[];
+    libraryLoans: SectorRecord[];
+    mealsServed: SectorRecord[];
+    boardingAllocations: SectorRecord[];
+    transportAssignments: SectorRecord[];
+    uniformSales: SectorRecord[];
+    healthVisits: SectorRecord[];
+    healthEmergencies: SectorRecord[];
+    healthReferrals: SectorRecord[];
+    sportsActivities?: SectorRecord[];
+    trips?: SectorRecord[];
+  };
 }
 
 export type InventoryTab = 'add' | 'sales' | 'orders' | 'services' | 'stock' | 'expense' | 'debts' | 'shoppingList' | 'report' | 'customers' | 'agents' | 'workers' | 'classes';
@@ -1791,6 +1918,7 @@ export interface AppBackupData {
   staffDuties?: StaffDutyRecord[];
   staffSalaryPayments?: StaffSalaryPaymentRecord[];
   schoolTerms?: SchoolTermConfig[];
+  schoolTermArchives?: SchoolTermArchive[];
   qrHostedPages?: QRCodeHostedPage[];
   websitesQrItems?: WebsiteAppQrItem[];
   socialsQrItems?: SocialQrItem[];
@@ -2381,7 +2509,11 @@ export type MoreFeatureKey =
   | 'school_meals'
   | 'school_uniforms'
   | 'school_marks'
-  | 'school_health';
+  | 'school_health'
+  | 'school_terms'
+  | 'school_exams'
+  | 'school_sports'
+  | 'school_trips';
 
 export interface BusinessStore {
   id: string;

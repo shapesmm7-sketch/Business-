@@ -8,9 +8,12 @@ import {
   BookOpen,
   Building2,
   Bus,
+  CalendarCheck2,
   CalendarRange,
   ChevronRight,
+  Compass,
   CreditCard,
+  FileText,
   GraduationCap,
   HeartPulse,
   Layers,
@@ -23,6 +26,7 @@ import {
   ShoppingBag,
   Sliders,
   TrendingUp,
+  Trophy,
   Truck,
   Users,
   UtensilsCrossed,
@@ -42,6 +46,10 @@ import { SchoolMealsPanel } from './school/SchoolMealsPanel';
 import { SchoolUniformsPanel } from './school/SchoolUniformsPanel';
 import { SchoolMarksPanel } from './school/SchoolMarksPanel';
 import { SchoolHealthPanel } from './school/health/SchoolHealthPanel';
+import { SchoolTermManagementPanel } from './school/SchoolTermManagementPanel';
+import { SchoolExamsPanel } from './school/SchoolExamsPanel';
+import { SchoolSportsPanel } from './school/SchoolSportsPanel';
+import { SchoolTripsPanel } from './school/SchoolTripsPanel';
 import { SCHOOL_SECTION_KEYS, getSchoolRecords } from './school/schoolShared';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 
@@ -52,6 +60,7 @@ interface MoreFeaturesScreenProps {
   onUpdateSettings: (updated: AppSettings) => void;
   onUpdateBusiness: (updated: BusinessProfile) => void;
   onOpenStudentRegistration?: () => void;
+  onSellInventoryProduct?: (productId: string) => void;
   onBack: () => void;
 }
 
@@ -305,12 +314,44 @@ const SCHOOL_FEATURE_CARDS: FeatureCardItem[] = [
     accentText: 'text-rose-700 dark:text-rose-400',
   },
   {
+    key: 'school_exams',
+    title: 'Tests & Exams',
+    subtitle: 'Create exam papers, question bank, PDF export & printing',
+    icon: FileText,
+    accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
+    accentText: 'text-[#0E6A33] dark:text-emerald-400',
+  },
+  {
+    key: 'school_sports',
+    title: 'Sports',
+    subtitle: 'Teams, players, matches, scores, inter-school & standings',
+    icon: Trophy,
+    accentBg: 'bg-amber-50 dark:bg-amber-950/60',
+    accentText: 'text-amber-700 dark:text-amber-400',
+  },
+  {
+    key: 'school_trips',
+    title: 'Trips',
+    subtitle: 'Excursions, transport, parent consent, attendance & budgets',
+    icon: Compass,
+    accentBg: 'bg-cyan-50 dark:bg-cyan-950/60',
+    accentText: 'text-cyan-700 dark:text-cyan-400',
+  },
+  {
     key: 'school_health',
     title: 'Health Department',
     subtitle: 'Student medical profiles, clinic visits & records',
     icon: HeartPulse,
     accentBg: 'bg-teal-50 dark:bg-teal-950/60',
     accentText: 'text-teal-700 dark:text-teal-400',
+  },
+  {
+    key: 'school_terms',
+    title: 'Term Management',
+    subtitle: 'Create, start & close terms, student promotion & academic history',
+    icon: CalendarCheck2,
+    accentBg: 'bg-sky-50 dark:bg-sky-950/60',
+    accentText: 'text-sky-700 dark:text-sky-400',
   },
 ];
 
@@ -323,6 +364,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
   onUpdateSettings,
   onUpdateBusiness,
   onOpenStudentRegistration,
+  onSellInventoryProduct,
   onBack,
 }) => {
   const isSchoolMode = business?.businessType === 'school';
@@ -435,6 +477,11 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
     const ufItemsCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.UF_ITEMS).length : 0;
     const mkEntriesCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.MK_ENTRIES).length : 0;
     const hlVisitsCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.HL_VISITS).length : 0;
+    const exPapersCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.EX_PAPERS).length : 0;
+    const spTeamsCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.SP_TEAMS).length : 0;
+    const tpTripsCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.TP_TRIPS).length : 0;
+    const schoolTermsList = isSchoolMode ? StorageService.getSchoolTerms() : [];
+    const activeSchoolTermObj = schoolTermsList.find((t) => t.status === 'active');
 
     return {
       purchases: `${purchasesCount} recorded`,
@@ -460,7 +507,11 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
       school_meals: `${mlPlansCount} plan${mlPlansCount === 1 ? '' : 's'}`,
       school_uniforms: `${ufItemsCount} item${ufItemsCount === 1 ? '' : 's'}`,
       school_marks: `${mkEntriesCount} mark${mkEntriesCount === 1 ? '' : 's'}`,
+      school_exams: `${exPapersCount} paper${exPapersCount === 1 ? '' : 's'}`,
+      school_sports: `${spTeamsCount} team${spTeamsCount === 1 ? '' : 's'}`,
+      school_trips: `${tpTripsCount} trip${tpTripsCount === 1 ? '' : 's'}`,
       school_health: `${hlVisitsCount} visit${hlVisitsCount === 1 ? '' : 's'}`,
+      school_terms: activeSchoolTermObj ? activeSchoolTermObj.name : `${schoolTermsList.length} terms`,
     };
   }, [products, refreshTick, business.currency, settings.currency, isSchoolMode]);
 
@@ -486,7 +537,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
     const schoolSection: FeatureCategorySection = {
       id: 'school-management',
       title: 'School Management',
-      subtitle: 'Library, transport, boarding, meals, uniforms, marks & health',
+      subtitle: 'Library, transport, boarding, meals, uniforms, marks, exams, sports, trips & terms',
       icon: GraduationCap,
       accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
       accentText: 'text-[#0E6A33] dark:text-emerald-400',
@@ -808,6 +859,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
           adminPerms={adminPerms}
           onDataChanged={handleMoreFeatureDataChanged}
           showToast={showToast}
+          onSellBook={onSellInventoryProduct}
         />
       )}
 
@@ -857,9 +909,48 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
         />
       )}
 
+      {isSchoolMode && activeFeature === 'school_exams' && (
+        <SchoolExamsPanel
+          business={business}
+          currency={currency}
+          adminPerms={adminPerms}
+          onDataChanged={handleMoreFeatureDataChanged}
+          showToast={showToast}
+        />
+      )}
+
+      {isSchoolMode && activeFeature === 'school_sports' && (
+        <SchoolSportsPanel
+          currency={currency}
+          adminPerms={adminPerms}
+          onDataChanged={handleMoreFeatureDataChanged}
+          showToast={showToast}
+        />
+      )}
+
+      {isSchoolMode && activeFeature === 'school_trips' && (
+        <SchoolTripsPanel
+          currency={currency}
+          adminPerms={adminPerms}
+          onDataChanged={handleMoreFeatureDataChanged}
+          showToast={showToast}
+        />
+      )}
+
       {isSchoolMode && activeFeature === 'school_health' && (
         <SchoolHealthPanel
           business={business}
+          adminPerms={adminPerms}
+          onOpenStudentRegistration={onOpenStudentRegistration}
+          onDataChanged={handleMoreFeatureDataChanged}
+          showToast={showToast}
+        />
+      )}
+
+      {isSchoolMode && activeFeature === 'school_terms' && (
+        <SchoolTermManagementPanel
+          business={business}
+          currency={currency}
           adminPerms={adminPerms}
           onOpenStudentRegistration={onOpenStudentRegistration}
           onDataChanged={handleMoreFeatureDataChanged}

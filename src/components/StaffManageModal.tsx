@@ -526,8 +526,8 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   type AttendanceCategoryType = 'all' | 'present' | 'late' | 'absent' | 'leave' | 'left_early';
   const [attendanceCategory, setAttendanceCategory] = useState<AttendanceCategoryType>('all');
 
-  // --- TIMEFRAME FILTER ('today' | 'week' | 'month' | 'year' | 'custom-year' | 'all' | 'custom' | 'term1' | 'term2' | 'term3') ---
-  type StaffTimeframeFilter = 'today' | 'week' | 'month' | 'year' | 'custom-year' | 'all' | 'custom' | 'term1' | 'term2' | 'term3';
+  // --- TIMEFRAME FILTER ('today' | 'week' | 'month' | 'year' | 'custom-year' | 'all' | 'custom' | schoolTermId) ---
+  type StaffTimeframeFilter = 'today' | 'week' | 'month' | 'year' | 'custom-year' | 'all' | 'custom' | string;
   const [timeframeFilter, setTimeframeFilter] = useState<StaffTimeframeFilter>('all');
   const [selectedYear, setSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
   const [customFilterDate, setCustomFilterDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
@@ -548,14 +548,12 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
   );
 
   const getTimeframeLabel = (tf: StaffTimeframeFilter): string => {
-    if (tf === 'term1' || tf === 'term2' || tf === 'term3') {
-      const term = schoolTerms.find((t) => t.id === tf);
-      if (term) {
-        const range = term.startDate || term.endDate
-          ? ` (${formatShortTermDate(term.startDate) || '?'}–${formatShortTermDate(term.endDate) || '?'})`
-          : '';
-        return `${term.name}${range}`;
-      }
+    const matchedTerm = schoolTerms.find((t) => t.id === tf);
+    if (matchedTerm) {
+      const range = matchedTerm.startDate || matchedTerm.endDate
+        ? ` (${formatShortTermDate(matchedTerm.startDate) || '?'}–${formatShortTermDate(matchedTerm.endDate) || '?'})`
+        : '';
+      return `${matchedTerm.name}${range}`;
     }
     switch (tf) {
       case 'today': return 'Today';
@@ -624,10 +622,12 @@ export const StaffManageModal: React.FC<StaffManageModalProps> = ({
     } else if (timeframeFilter === 'custom-year') {
       start = `${selectedYear}-01-01`;
       end = `${selectedYear}-12-31`;
-    } else if (timeframeFilter === 'term1' || timeframeFilter === 'term2' || timeframeFilter === 'term3') {
+    } else {
       const term = schoolTerms.find((t) => t.id === timeframeFilter);
-      start = term?.startDate || '';
-      end = term?.endDate || '';
+      if (term) {
+        start = term.startDate || '';
+        end = term.endDate || '';
+      }
     }
 
     return { start, end, todayStr, mondayStr, sundayStr, thisMonthStr: `${curYear}-${curMonth}`, thisYearStr: `${curYear}` };

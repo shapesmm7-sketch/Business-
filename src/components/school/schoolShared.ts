@@ -60,6 +60,22 @@ export const SCHOOL_SECTION_KEYS = {
   HL_INVENTORY: 'school_hl_inventory',
   HL_STAFF: 'school_hl_staff',
   HL_SETTINGS: 'school_hl_settings',
+
+  // 8. Tests & Exams
+  EX_PAPERS: 'school_ex_papers',
+  EX_QUESTIONS: 'school_ex_questions',
+
+  // 9. Sports Management
+  SP_CATEGORIES: 'school_sp_categories',
+  SP_TEAMS: 'school_sp_teams',
+  SP_PLAYERS: 'school_sp_players',
+  SP_COMPETITIONS: 'school_sp_competitions',
+  SP_MATCHES: 'school_sp_matches',
+
+  // 10. Trips & Excursions
+  TP_TRIPS: 'school_tp_trips',
+  TP_PARTICIPANTS: 'school_tp_participants',
+  TP_EXPENSES: 'school_tp_expenses',
 } as const;
 
 export const SCHOOL_PAYMENT_METHODS: PaymentMethod[] = [

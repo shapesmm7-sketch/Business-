@@ -12,3 +12,60 @@
 .animate-fadeIn {
   animation: fadeIn 0.18s ease-out;
 }
+
+@media print {
+  body.printing-exam-paper {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.printing-exam-paper #root {
+    display: none !important;
+  }
+
+  body.printing-exam-paper .exam-print-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+
+  body.printing-exam-paper .exam-print-shell {
+    max-width: none !important;
+    max-height: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+
+  body.printing-exam-paper .exam-print-body {
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  body.printing-exam-paper .exam-paper-sheet {
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    margin: 0 auto !important;
+    width: 100% !important;
+    max-width: none !important;
+  }
+
+  body.printing-exam-paper .exam-question-block {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  body.printing-exam-paper .exam-page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+}

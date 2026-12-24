@@ -153,6 +153,12 @@ export const SchoolTermBar: React.FC<SchoolTermBarProps> = ({
             const rangeText = hasRange
               ? `${formatShortTermDate(term.startDate) || '?'}–${formatShortTermDate(term.endDate) || '?'}`
               : '';
+            const statusSuffix =
+              term.status === 'active'
+                ? 'Active'
+                : term.status === 'closed'
+                ? 'Closed'
+                : '';
             return (
               <button
                 key={term.id}
@@ -165,13 +171,13 @@ export const SchoolTermBar: React.FC<SchoolTermBarProps> = ({
                 }`}
               >
                 <span>{term.name}</span>
-                {rangeText && (
+                {(statusSuffix || rangeText) && (
                   <span
                     className={`text-[9px] font-semibold ${
                       isActive ? 'text-emerald-100' : 'text-slate-400 dark:text-slate-500'
                     }`}
                   >
-                    ({rangeText})
+                    ({[statusSuffix, rangeText].filter(Boolean).join(' · ')})
                   </span>
                 )}
               </button>
