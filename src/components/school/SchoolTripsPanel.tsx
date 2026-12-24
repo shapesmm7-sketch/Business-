@@ -2248,26 +2248,30 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={budgetExporting !== null}
-                        onClick={() => handleDownloadBudgetPdf(activeTrip, activeBudgetItems)}
-                        className={schoolSecondaryBtnCls}
-                        title="Download Budget PDF"
-                      >
-                        <FileText className="w-3.5 h-3.5 text-rose-600" />
-                        <span>PDF</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={budgetExporting !== null}
-                        onClick={() => handleDownloadBudgetImage(activeTrip, activeBudgetItems)}
-                        className={schoolSecondaryBtnCls}
-                        title="Download Budget Image"
-                      >
-                        <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
-                        <span>Image</span>
-                      </button>
+                      {activeBudgetItems.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={budgetExporting !== null}
+                            onClick={() => handleDownloadBudgetPdf(activeTrip, activeBudgetItems)}
+                            className={schoolSecondaryBtnCls}
+                            title="Download Budget PDF"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-rose-600" />
+                            <span>PDF</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={budgetExporting !== null}
+                            onClick={() => handleDownloadBudgetImage(activeTrip, activeBudgetItems)}
+                            className={schoolSecondaryBtnCls}
+                            title="Download Budget Image"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                            <span>Image</span>
+                          </button>
+                        </>
+                      )}
                       {canEditBudget && (
                         <button
                           type="button"
@@ -2379,27 +2383,43 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                             className="p-2.5 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                           >
                             {isEditing ? (
-                              <div className="flex-1 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-                                <input
-                                  type="text"
-                                  value={editBudgetTitle}
-                                  onChange={(e) => setEditBudgetTitle(e.target.value)}
-                                  className={`${schoolInputCls} sm:col-span-5`}
-                                />
-                                <input
-                                  type="number"
-                                  min={1}
-                                  value={editBudgetQty}
-                                  onChange={(e) => setEditBudgetQty(e.target.value)}
-                                  className={`${schoolInputCls} sm:col-span-2`}
-                                />
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={editBudgetPrice}
-                                  onChange={(e) => setEditBudgetPrice(e.target.value)}
-                                  className={`${schoolInputCls} sm:col-span-3`}
-                                />
+                              <div className="flex-1 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                                <div className="sm:col-span-5">
+                                  <label className={`${schoolLabelCls} sm:hidden`}>Item Needed *</label>
+                                  <input
+                                    type="text"
+                                    value={editBudgetTitle}
+                                    onChange={(e) => setEditBudgetTitle(e.target.value)}
+                                    placeholder="e.g. Bus Fuel, Lunch"
+                                    className={schoolInputCls}
+                                  />
+                                </div>
+                                <div className="grid grid-cols-2 sm:contents gap-2">
+                                  <div className="sm:col-span-2">
+                                    <label className={`${schoolLabelCls} sm:hidden`}>Quantity</label>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      value={editBudgetQty}
+                                      onChange={(e) => setEditBudgetQty(e.target.value)}
+                                      placeholder="1"
+                                      className={schoolInputCls}
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-3">
+                                    <label className={`${schoolLabelCls} sm:hidden`}>
+                                      Unit Price ({currency}) *
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={editBudgetPrice}
+                                      onChange={(e) => setEditBudgetPrice(e.target.value)}
+                                      placeholder="0"
+                                      className={schoolInputCls}
+                                    />
+                                  </div>
+                                </div>
                                 <div className="sm:col-span-2 flex gap-1.5">
                                   <button
                                     type="button"
@@ -2925,38 +2945,54 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                     key={item.id}
                     className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                   >
-                    <input
-                      type="text"
-                      value={item.title}
-                      onChange={(e) =>
-                        handleUpdateModalBudgetItem(item.id, { title: e.target.value })
-                      }
-                      className={`${schoolInputCls} sm:col-span-5 text-xs py-1.5`}
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      value={item.qty}
-                      onChange={(e) =>
-                        handleUpdateModalBudgetItem(item.id, {
-                          qty: Number(e.target.value) || 1,
-                        })
-                      }
-                      className={`${schoolInputCls} sm:col-span-2 text-xs py-1.5`}
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      value={item.unitPrice}
-                      onChange={(e) =>
-                        handleUpdateModalBudgetItem(item.id, {
-                          unitPrice: Number(e.target.value) || 0,
-                        })
-                      }
-                      className={`${schoolInputCls} sm:col-span-3 text-xs py-1.5`}
-                    />
+                    <div className="sm:col-span-5">
+                      <label className={`${schoolLabelCls} sm:hidden`}>Item Needed</label>
+                      <input
+                        type="text"
+                        value={item.title}
+                        onChange={(e) =>
+                          handleUpdateModalBudgetItem(item.id, { title: e.target.value })
+                        }
+                        className={`${schoolInputCls} text-xs py-1.5`}
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 sm:contents gap-1.5">
+                      <div className="sm:col-span-2">
+                        <label className={`${schoolLabelCls} sm:hidden`}>Quantity</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={item.qty}
+                          onChange={(e) =>
+                            handleUpdateModalBudgetItem(item.id, {
+                              qty: Number(e.target.value) || 1,
+                            })
+                          }
+                          className={`${schoolInputCls} text-xs py-1.5`}
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className={`${schoolLabelCls} sm:hidden`}>
+                          Unit Price ({currency})
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={item.unitPrice}
+                          onChange={(e) =>
+                            handleUpdateModalBudgetItem(item.id, {
+                              unitPrice: Number(e.target.value) || 0,
+                            })
+                          }
+                          className={`${schoolInputCls} text-xs py-1.5`}
+                        />
+                      </div>
+                    </div>
                     <div className="sm:col-span-2 flex items-center justify-between sm:justify-end gap-1.5">
                       <span className="text-[11px] font-black text-slate-700 dark:text-slate-200 tabular-nums">
+                        <span className="text-[10px] font-semibold text-slate-400 sm:hidden mr-1">
+                          Total:
+                        </span>
                         {formatCurrency(item.total, currency)}
                       </span>
                       <button
@@ -4037,25 +4073,27 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
       </SchoolModal>
 
       {/* Dedicated Multi-Item Trip Budget Page Modal */}
-      <SchoolModal
-        open={budgetOpen}
-        title="Trip Budget Sheet"
-        subtitle="Add all budget items needed and their prices on one page, save, or export for printing"
-        maxWidthClass="max-w-2xl"
-        allowPrint
-        onClose={() => setBudgetOpen(false)}
-      >
-        {(() => {
-          const targetTrip =
-            trips.find((t) => t.id === (budgetTripId || activeTrip?.id)) || activeTrip;
-          const draftValidItems = draftRowsToBudgetItems(budgetDraftRows);
-          const draftTotal = calcBudgetItemsTotal(draftValidItems);
-          const exportItems =
-            draftValidItems.length > 0
-              ? draftValidItems
-              : normalizeBudgetItems(targetTrip?.schoolMeta?.budgetItems);
+      {(() => {
+        const targetTrip =
+          trips.find((t) => t.id === (budgetTripId || activeTrip?.id)) || activeTrip;
+        const draftValidItems = draftRowsToBudgetItems(budgetDraftRows);
+        const draftTotal = calcBudgetItemsTotal(draftValidItems);
+        const savedBudgetItems = normalizeBudgetItems(targetTrip?.schoolMeta?.budgetItems);
+        const hasSavedBudget = savedBudgetItems.length > 0;
+        const isDraftModified =
+          JSON.stringify(draftValidItems.map((i) => [i.title, i.qty, i.unitPrice])) !==
+          JSON.stringify(savedBudgetItems.map((i) => [i.title, i.qty, i.unitPrice]));
+        const canExportBudget = hasSavedBudget && !isDraftModified;
 
-          return (
+        return (
+          <SchoolModal
+            open={budgetOpen}
+            title="Trip Budget Sheet"
+            subtitle="Add all budget items needed with quantity and unit price, then save your budget"
+            maxWidthClass="max-w-2xl"
+            allowPrint={canExportBudget}
+            onClose={() => setBudgetOpen(false)}
+          >
             <form onSubmit={handleSaveBudgetBuilder} className="space-y-3">
               {targetTrip && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end print:hidden">
@@ -4105,8 +4143,8 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
               <div className="space-y-2 print:hidden">
                 <div className="hidden sm:grid sm:grid-cols-12 gap-2 px-1 text-[10px] font-bold uppercase text-slate-400">
                   <span className="sm:col-span-5">Item Needed *</span>
-                  <span className="sm:col-span-2">Qty</span>
-                  <span className="sm:col-span-3">Price ({currency}) *</span>
+                  <span className="sm:col-span-2">Quantity</span>
+                  <span className="sm:col-span-3">Unit Price ({currency}) *</span>
                   <span className="sm:col-span-2 text-right">Line Total</span>
                 </div>
 
@@ -4118,27 +4156,33 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                     return (
                       <div
                         key={row.id}
-                        className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+                        className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
                       >
-                        <div className="sm:col-span-5 flex items-center gap-1.5">
-                          <span className="text-[11px] font-bold text-slate-400 w-5 shrink-0 tabular-nums">
-                            {idx + 1}.
-                          </span>
-                          <input
-                            type="text"
-                            value={row.title}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setBudgetDraftRows((prev) =>
-                                prev.map((r) => (r.id === row.id ? { ...r, title: val } : r))
-                              );
-                            }}
-                            placeholder="e.g. Bus Fuel, Park Entry, Lunch"
-                            className={schoolInputCls}
-                          />
+                        <div className="sm:col-span-5">
+                          <label className={`${schoolLabelCls} sm:hidden`}>
+                            Item #{idx + 1} Needed *
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <span className="hidden sm:inline text-[11px] font-bold text-slate-400 w-5 shrink-0 tabular-nums">
+                              {idx + 1}.
+                            </span>
+                            <input
+                              type="text"
+                              value={row.title}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setBudgetDraftRows((prev) =>
+                                  prev.map((r) => (r.id === row.id ? { ...r, title: val } : r))
+                                );
+                              }}
+                              placeholder="e.g. Bus Fuel, Park Entry, Lunch"
+                              className={schoolInputCls}
+                            />
+                          </div>
                         </div>
                         <div className="grid grid-cols-2 sm:contents gap-2">
                           <div className="sm:col-span-2">
+                            <label className={`${schoolLabelCls} sm:hidden`}>Quantity</label>
                             <input
                               type="number"
                               min={1}
@@ -4149,11 +4193,15 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                                   prev.map((r) => (r.id === row.id ? { ...r, qty: val } : r))
                                 );
                               }}
+                              placeholder="1"
                               aria-label="Quantity"
                               className={schoolInputCls}
                             />
                           </div>
                           <div className="sm:col-span-3">
+                            <label className={`${schoolLabelCls} sm:hidden`}>
+                              Unit Price ({currency}) *
+                            </label>
                             <input
                               type="number"
                               min={0}
@@ -4172,6 +4220,9 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                         </div>
                         <div className="sm:col-span-2 flex items-center justify-between sm:justify-end gap-1.5">
                           <span className="text-xs font-black text-slate-800 dark:text-slate-100 tabular-nums">
+                            <span className="text-[10.5px] font-semibold text-slate-400 sm:hidden mr-1">
+                              Total:
+                            </span>
                             {formatCurrency(rowTotal, currency)}
                           </span>
                           <button
@@ -4209,8 +4260,8 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                 </div>
               </div>
 
-              {/* Clean formatted view when printing */}
-              {targetTrip && (
+              {/* Clean formatted view when printing (only when saved) */}
+              {targetTrip && canExportBudget && (
                 <div className="hidden print:block space-y-3">
                   <div className="border-b border-slate-300 pb-2">
                     <div className="text-base font-black">{targetTrip.title} — Trip Budget</div>
@@ -4234,7 +4285,7 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                       </tr>
                     </thead>
                     <tbody>
-                      {exportItems.map((it, idx) => (
+                      {savedBudgetItems.map((it, idx) => (
                         <tr key={it.id}>
                           <td className="border border-slate-300 px-2 py-1.5">{idx + 1}</td>
                           <td className="border border-slate-300 px-2 py-1.5 font-bold">
@@ -4259,7 +4310,7 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                           Total Trip Budget
                         </td>
                         <td className="border border-slate-300 px-2 py-2 text-right">
-                          {formatCurrency(calcBudgetItemsTotal(exportItems), currency)}
+                          {formatCurrency(calcBudgetItemsTotal(savedBudgetItems), currency)}
                         </td>
                       </tr>
                     </tbody>
@@ -4267,36 +4318,44 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                 </div>
               )}
 
-              {/* Export + Save Buttons */}
+              {/* Export (saved only) + Save Buttons */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 print:hidden">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={!targetTrip || budgetExporting !== null}
-                    onClick={() => targetTrip && handleDownloadBudgetPdf(targetTrip, exportItems)}
-                    className={schoolSecondaryBtnCls}
-                  >
-                    <Download className="w-3.5 h-3.5 text-rose-600" />
-                    <span>{budgetExporting === 'pdf' ? 'Saving PDF...' : 'Download PDF'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!targetTrip || budgetExporting !== null}
-                    onClick={() => targetTrip && handleDownloadBudgetImage(targetTrip, exportItems)}
-                    className={schoolSecondaryBtnCls}
-                  >
-                    <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
-                    <span>{budgetExporting === 'image' ? 'Saving Image...' : 'Download Image'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className={schoolSecondaryBtnCls}
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>Print</span>
-                  </button>
-                </div>
+                {canExportBudget && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!targetTrip || budgetExporting !== null}
+                      onClick={() =>
+                        targetTrip && handleDownloadBudgetPdf(targetTrip, savedBudgetItems)
+                      }
+                      className={schoolSecondaryBtnCls}
+                    >
+                      <Download className="w-3.5 h-3.5 text-rose-600" />
+                      <span>{budgetExporting === 'pdf' ? 'Saving PDF...' : 'Download PDF'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!targetTrip || budgetExporting !== null}
+                      onClick={() =>
+                        targetTrip && handleDownloadBudgetImage(targetTrip, savedBudgetItems)
+                      }
+                      className={schoolSecondaryBtnCls}
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                      <span>
+                        {budgetExporting === 'image' ? 'Saving Image...' : 'Download Image'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className={schoolSecondaryBtnCls}
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Print</span>
+                    </button>
+                  </div>
+                )}
 
                 <div className="flex items-center gap-2 ml-auto">
                   <button
@@ -4313,9 +4372,9 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                 </div>
               </div>
             </form>
-          );
-        })()}
-      </SchoolModal>
+          </SchoolModal>
+        );
+      })()}
 
       {/* Plan/Edit Trip: 2-Option Add Budget Modal (Choose Existing or Create New) */}
       <SchoolModal
@@ -4329,31 +4388,9 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
             : 'Create a new itemized trip budget on one page'
         }
         maxWidthClass="max-w-2xl"
-        allowPrint={planBudgetMode === 'new'}
         onClose={() => setPlanBudgetOpen(false)}
       >
         {(() => {
-          const nowIso = new Date().toISOString();
-          const draftTripSnapshot: SectorRecord = {
-            id: editTrip?.id || 'draft_trip',
-            businessType: 'school',
-            sectionKey: SCHOOL_SECTION_KEYS.TP_TRIPS,
-            title: tTitle.trim() || 'New School Trip',
-            subtitle: tDestination.trim() || '—',
-            category: tCategory,
-            date: tDepDate || todayIsoDate(),
-            dueOrExpiryDate: tRetDate || tDepDate || todayIsoDate(),
-            amount: 0,
-            createdAt: editTrip?.createdAt || nowIso,
-            updatedAt: nowIso,
-            schoolMeta: {
-              termName:
-                terms.find((t) => t.id === tTermId)?.name || defaultTerm.name,
-              academicYear:
-                terms.find((t) => t.id === tTermId)?.academicYear || defaultTerm.academicYear,
-              transportDetails: tTransportDetails.trim() || '—',
-            },
-          };
           const newPlanValidItems = draftRowsToBudgetItems(planBudgetRows);
           const newPlanTotal = calcBudgetItemsTotal(newPlanValidItems);
           const pq = planBudgetSearch.trim().toLowerCase();
@@ -4529,11 +4566,11 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
               {/* Option 2: Create a New Budget */}
               {planBudgetMode === 'new' && (
                 <>
-                  <div className="space-y-2 print:hidden">
+                  <div className="space-y-2">
                     <div className="hidden sm:grid sm:grid-cols-12 gap-2 px-1 text-[10px] font-bold uppercase text-slate-400">
                       <span className="sm:col-span-5">Item Needed *</span>
-                      <span className="sm:col-span-2">Qty</span>
-                      <span className="sm:col-span-3">Price ({currency}) *</span>
+                      <span className="sm:col-span-2">Quantity</span>
+                      <span className="sm:col-span-3">Unit Price ({currency}) *</span>
                       <span className="sm:col-span-2 text-right">Line Total</span>
                     </div>
 
@@ -4545,27 +4582,33 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                         return (
                           <div
                             key={row.id}
-                            className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+                            className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
                           >
-                            <div className="sm:col-span-5 flex items-center gap-1.5">
-                              <span className="text-[11px] font-bold text-slate-400 w-5 shrink-0 tabular-nums">
-                                {idx + 1}.
-                              </span>
-                              <input
-                                type="text"
-                                value={row.title}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setPlanBudgetRows((prev) =>
-                                    prev.map((r) => (r.id === row.id ? { ...r, title: val } : r))
-                                  );
-                                }}
-                                placeholder="e.g. Bus Fuel, Park Entry, Lunch"
-                                className={schoolInputCls}
-                              />
+                            <div className="sm:col-span-5">
+                              <label className={`${schoolLabelCls} sm:hidden`}>
+                                Item #{idx + 1} Needed *
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <span className="hidden sm:inline text-[11px] font-bold text-slate-400 w-5 shrink-0 tabular-nums">
+                                  {idx + 1}.
+                                </span>
+                                <input
+                                  type="text"
+                                  value={row.title}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setPlanBudgetRows((prev) =>
+                                      prev.map((r) => (r.id === row.id ? { ...r, title: val } : r))
+                                    );
+                                  }}
+                                  placeholder="e.g. Bus Fuel, Park Entry, Lunch"
+                                  className={schoolInputCls}
+                                />
+                              </div>
                             </div>
                             <div className="grid grid-cols-2 sm:contents gap-2">
                               <div className="sm:col-span-2">
+                                <label className={`${schoolLabelCls} sm:hidden`}>Quantity</label>
                                 <input
                                   type="number"
                                   min={1}
@@ -4576,11 +4619,15 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                                       prev.map((r) => (r.id === row.id ? { ...r, qty: val } : r))
                                     );
                                   }}
+                                  placeholder="1"
                                   aria-label="Quantity"
                                   className={schoolInputCls}
                                 />
                               </div>
                               <div className="sm:col-span-3">
+                                <label className={`${schoolLabelCls} sm:hidden`}>
+                                  Unit Price ({currency}) *
+                                </label>
                                 <input
                                   type="number"
                                   min={0}
@@ -4601,6 +4648,9 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                             </div>
                             <div className="sm:col-span-2 flex items-center justify-between sm:justify-end gap-1.5">
                               <span className="text-xs font-black text-slate-800 dark:text-slate-100 tabular-nums">
+                                <span className="text-[10.5px] font-semibold text-slate-400 sm:hidden mr-1">
+                                  Total:
+                                </span>
                                 {formatCurrency(rowTotal, currency)}
                               </span>
                               <button
@@ -4638,116 +4688,22 @@ export const SchoolTripsPanel: React.FC<SchoolModuleProps> = ({
                     </div>
                   </div>
 
-                  {/* Clean print view */}
-                  <div className="hidden print:block space-y-3">
-                    <div className="border-b border-slate-300 pb-2">
-                      <div className="text-base font-black">
-                        {draftTripSnapshot.title} — Trip Budget
-                      </div>
-                      <div className="text-xs text-slate-600">
-                        Destination: {draftTripSnapshot.subtitle} · Date: {draftTripSnapshot.date}
-                      </div>
-                    </div>
-                    <table className="w-full text-xs border-collapse">
-                      <thead>
-                        <tr className="bg-slate-100">
-                          <th className="border border-slate-300 px-2 py-1.5 text-left">#</th>
-                          <th className="border border-slate-300 px-2 py-1.5 text-left">
-                            Item Needed
-                          </th>
-                          <th className="border border-slate-300 px-2 py-1.5 text-right">Qty</th>
-                          <th className="border border-slate-300 px-2 py-1.5 text-right">
-                            Unit Price
-                          </th>
-                          <th className="border border-slate-300 px-2 py-1.5 text-right">Total</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {newPlanValidItems.map((it, idx) => (
-                          <tr key={it.id}>
-                            <td className="border border-slate-300 px-2 py-1.5">{idx + 1}</td>
-                            <td className="border border-slate-300 px-2 py-1.5 font-bold">
-                              {it.title}
-                            </td>
-                            <td className="border border-slate-300 px-2 py-1.5 text-right">
-                              {it.qty}
-                            </td>
-                            <td className="border border-slate-300 px-2 py-1.5 text-right">
-                              {formatCurrency(it.unitPrice, currency)}
-                            </td>
-                            <td className="border border-slate-300 px-2 py-1.5 text-right font-bold">
-                              {formatCurrency(it.total, currency)}
-                            </td>
-                          </tr>
-                        ))}
-                        <tr className="bg-emerald-50 font-black">
-                          <td
-                            colSpan={4}
-                            className="border border-slate-300 px-2 py-2 text-right uppercase"
-                          >
-                            Total Trip Budget
-                          </td>
-                          <td className="border border-slate-300 px-2 py-2 text-right">
-                            {formatCurrency(newPlanTotal, currency)}
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 print:hidden">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={newPlanValidItems.length === 0 || budgetExporting !== null}
-                        onClick={() =>
-                          handleDownloadBudgetPdf(draftTripSnapshot, newPlanValidItems)
-                        }
-                        className={schoolSecondaryBtnCls}
-                      >
-                        <Download className="w-3.5 h-3.5 text-rose-600" />
-                        <span>{budgetExporting === 'pdf' ? 'Saving PDF...' : 'Download PDF'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={newPlanValidItems.length === 0 || budgetExporting !== null}
-                        onClick={() =>
-                          handleDownloadBudgetImage(draftTripSnapshot, newPlanValidItems)
-                        }
-                        className={schoolSecondaryBtnCls}
-                      >
-                        <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
-                        <span>
-                          {budgetExporting === 'image' ? 'Saving Image...' : 'Download Image'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={newPlanValidItems.length === 0}
-                        onClick={() => window.print()}
-                        className={schoolSecondaryBtnCls}
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>Print</span>
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-2 ml-auto">
-                      <button
-                        type="button"
-                        onClick={() => setPlanBudgetOpen(false)}
-                        className={schoolSecondaryBtnCls}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleApplyNewPlanBudget}
-                        className={schoolPrimaryBtnCls}
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Save Budget</span>
-                      </button>
-                    </div>
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setPlanBudgetOpen(false)}
+                      className={schoolSecondaryBtnCls}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleApplyNewPlanBudget}
+                      className={schoolPrimaryBtnCls}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Save Budget</span>
+                    </button>
                   </div>
                 </>
               )}
