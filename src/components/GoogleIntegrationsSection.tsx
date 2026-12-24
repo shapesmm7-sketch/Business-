@@ -171,6 +171,11 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
   const [actionError, setActionError] = useState('');
   const [showConnectedOptions, setShowConnectedOptions] = useState(false);
   const [pendingDisconnect, setPendingDisconnect] = useState<GoogleServiceMeta | null>(null);
+  const [pendingSendEmail, setPendingSendEmail] = useState<{
+    to: string;
+    subject: string;
+    body: string;
+  } | null>(null);
 
   const [formState, setFormState] = useState({
     propertyId: '',
@@ -184,7 +189,8 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
     defaultAddress: '',
     mapsApiKey: '',
     testEmailTo: '',
-    testEmailSubject: 'Briivu Gmail Integration Test',
+    testEmailSubject: 'Receipt / Update from ' + (business.name || 'Briivu'),
+    testEmailBody: `Hello,\n\nThank you for doing business with ${business.name || 'Briivu'}.`,
     sheetTitle: `${business.name || 'Briivu'} Export`,
   });
 
@@ -212,7 +218,8 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
       defaultAddress: conn?.config?.defaultAddress || business.address || '',
       mapsApiKey: '',
       testEmailTo: conn?.accountEmail || business.email || '',
-      testEmailSubject: 'Briivu Gmail Integration Test',
+      testEmailSubject: `Receipt / Update from ${business.name || 'Briivu'}`,
+      testEmailBody: `Hello,\n\nThank you for doing business with ${business.name || 'Briivu'}.`,
       sheetTitle: `${business.name || 'Briivu'} Business Export`,
     });
   };
@@ -647,27 +654,44 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
               )}
 
               {activeService.id === 'gmail-api' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Test Recipient Email
-                    </label>
-                    <input
-                      type="email"
-                      value={formState.testEmailTo}
-                      onChange={(e) => setFormState((p) => ({ ...p, testEmailTo: e.target.value }))}
-                      placeholder="you@example.com"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                    />
+                <div className="space-y-2.5">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Send-only access: Briivu can send emails on your behalf and never reads your inbox or email analytics.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Recipient Email
+                      </label>
+                      <input
+                        type="email"
+                        value={formState.testEmailTo}
+                        onChange={(e) => setFormState((p) => ({ ...p, testEmailTo: e.target.value }))}
+                        placeholder="customer@example.com"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Subject
+                      </label>
+                      <input
+                        type="text"
+                        value={formState.testEmailSubject}
+                        onChange={(e) => setFormState((p) => ({ ...p, testEmailSubject: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Subject
+                      Message
                     </label>
-                    <input
-                      type="text"
-                      value={formState.testEmailSubject}
-                      onChange={(e) => setFormState((p) => ({ ...p, testEmailSubject: e.target.value }))}
+                    <textarea
+                      rows={3}
+                      value={formState.testEmailBody}
+                      onChange={(e) => setFormState((p) => ({ ...p, testEmailBody: e.target.value }))}
+                      placeholder="Write your receipt, invoice note, or customer update..."
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
                     />
                   </div>
@@ -814,29 +838,20 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
               )}
 
               {activeService.id === 'gmail-api' && (
-                <>
-                  <button
-                    type="button"
-                    disabled={isRunningAction}
-                    onClick={() => handleRunAction('fetch')}
-                    className="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
-                  >
-                    Check Mailbox Profile
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isRunningAction}
-                    onClick={() =>
-                      handleRunAction('send_test', {
-                        to: formState.testEmailTo,
-                        subject: formState.testEmailSubject,
-                      })
-                    }
-                    className="px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold"
-                  >
-                    Send Test Email
-                  </button>
-                </>
+                <button
+                  type="button"
+                  disabled={isRunningAction}
+                  onClick={() =>
+                    setPendingSendEmail({
+                      to: formState.testEmailTo.trim(),
+                      subject: formState.testEmailSubject.trim(),
+                      body: formState.testEmailBody.trim(),
+                    })
+                  }
+                  className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+                >
+                  Send Email via Gmail
+                </button>
               )}
             </div>
 
@@ -892,6 +907,19 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
           const targetId = pendingDisconnect.id;
           setPendingDisconnect(null);
           void handleDisconnect(targetId);
+        }}
+      />
+      <ConfirmActionModal
+        open={Boolean(pendingSendEmail)}
+        title="Send email via Gmail?"
+        message={`Send "${pendingSendEmail?.subject || 'Message from Briivu'}" to ${pendingSendEmail?.to || 'recipient'} from your connected Gmail account?`}
+        confirmLabel="Send Email"
+        onCancel={() => setPendingSendEmail(null)}
+        onConfirm={() => {
+          if (!pendingSendEmail) return;
+          const emailPayload = pendingSendEmail;
+          setPendingSendEmail(null);
+          void handleRunAction('send', emailPayload);
         }}
       />
     </div>

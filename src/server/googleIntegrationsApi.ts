@@ -81,7 +81,6 @@ const GOOGLE_SERVICE_SCOPES: Record<GoogleIntegrationId, string[]> = {
     'openid',
     'email',
     'profile',
-    'https://www.googleapis.com/auth/gmail.readonly',
     'https://www.googleapis.com/auth/gmail.send',
   ],
   'google-ads': [
@@ -1025,12 +1024,14 @@ export async function handleGoogleIntegrationsRoutes(params: {
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
       }
 
-      // --- GMAIL API ---
+      // --- GMAIL API (Send-only: no inbox reading or mailbox analytics) ---
       if (serviceId === 'gmail-api') {
-        if (action === 'send_test') {
+        if (action === 'send_test' || action === 'send') {
           const to = String(payload.to || row?.account_handle || userEmail).trim();
-          const subject = String(payload.subject || 'Briivu Gmail Integration Test').trim();
-          const textBody = String(payload.body || 'Your Gmail account in Briivu is connected and sending messages successfully.').trim();
+          const subject = String(payload.subject || 'Message from Briivu').trim();
+          const textBody = String(
+            payload.body || 'Sent from Briivu using your connected Gmail account.'
+          ).trim();
           if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
             return sanitizeJsonResponse({ ok: false, error: 'Enter a valid recipient email address.' }, 400, corsHeaders);
           }
@@ -1055,18 +1056,14 @@ export async function handleGoogleIntegrationsRoutes(params: {
           return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
         }
 
-        const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', { headers: authHeaders });
-        const data: any = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Gmail profile lookup failed (HTTP ${res.status}).`) }, 400, corsHeaders);
-        }
-        const summary = {
-          emailAddress: String(data.emailAddress || ''),
-          messagesTotal: Number(data.messagesTotal || 0),
-          threadsTotal: Number(data.threadsTotal || 0),
-        };
-        await persistSummary(summary);
-        return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
+        return sanitizeJsonResponse(
+          {
+            ok: false,
+            error: 'Gmail is configured for sending emails only. Reading emails and mailbox analytics are disabled.',
+          },
+          400,
+          corsHeaders
+        );
       }
 
       return sanitizeJsonResponse({ ok: false, error: 'Unsupported Google integration action.' }, 400, corsHeaders);

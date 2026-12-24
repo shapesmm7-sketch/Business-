@@ -6540,7 +6540,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('client_id', clientId);
       u.searchParams.set('redirect_uri', redirectUri);
       u.searchParams.set('state', state);
-      u.searchParams.set('scope', 'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/yt-analytics.readonly');
+      u.searchParams.set('scope', 'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload');
       u.searchParams.set('response_type', 'code');
       u.searchParams.set('access_type', 'offline');
       u.searchParams.set('prompt', 'consent');
@@ -7357,37 +7357,6 @@ export async function handleIntegrationsRoutes(params: {
       }
     }
 
-    const fetchYouTubeRangeMetrics = async (
-      accessToken: string,
-      startDate: string,
-      endDate: string
-    ): Promise<{ views: number; likes: number; watchHours: number } | null> => {
-      try {
-        const ytUrl = new URL('https://youtubeanalytics.googleapis.com/v2/reports');
-        ytUrl.searchParams.set('ids', 'channel==MINE');
-        ytUrl.searchParams.set('startDate', startDate);
-        ytUrl.searchParams.set('endDate', endDate);
-        ytUrl.searchParams.set('metrics', 'views,likes,estimatedMinutesWatched');
-        const res = await fetch(ytUrl.toString(), {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        });
-        if (!res.ok) return null;
-        const data: any = await res.json().catch(() => null);
-        const row = Array.isArray(data?.rows) && data.rows.length > 0 ? data.rows[0] : null;
-        if (!row) return { views: 0, likes: 0, watchHours: 0 };
-        const views = Number(row[0] || 0) || 0;
-        const likes = Number(row[1] || 0) || 0;
-        const minutes = Number(row[2] || 0) || 0;
-        return {
-          views,
-          likes,
-          watchHours: Math.round((minutes / 60) * 10) / 10,
-        };
-      } catch {
-        return null;
-      }
-    };
-
     const fetchMetaRangeMetrics = async (
       platform: 'facebook' | 'instagram',
       accountId: string,
@@ -7474,11 +7443,6 @@ export async function handleIntegrationsRoutes(params: {
 
     const updatedConnections: any[] = [];
     const nowIso = new Date().toISOString();
-    const defaultStartDate = (() => {
-      const d = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000);
-      return formatYmd(d);
-    })();
-    const defaultEndDate = formatYmd(new Date());
 
     for (const row of connRows?.results || []) {
       const platform = row.provider as SocialPlatformId;
@@ -7561,15 +7525,6 @@ export async function handleIntegrationsRoutes(params: {
           })
         : null;
 
-      let ytRange: { views: number; likes: number; watchHours: number } | null = null;
-      if (platform === 'youtube' && sec.accessToken) {
-        ytRange = await fetchYouTubeRangeMetrics(
-          sec.accessToken,
-          rangeApplied ? rangeApplied.startDate : defaultStartDate,
-          rangeApplied ? rangeApplied.endDate : defaultEndDate
-        );
-      }
-
       let metaRange: { views?: number; likes?: number } | null = null;
       if ((platform === 'facebook' || platform === 'instagram') && sec.accessToken && rangeApplied) {
         metaRange = await fetchMetaRangeMetrics(
@@ -7587,14 +7542,11 @@ export async function handleIntegrationsRoutes(params: {
       const baseLikes = live?.ok && live.analytics && live.analytics.likes !== undefined
         ? live.analytics.likes
         : prevAnalytics.likes;
-      const baseWatchHours = live?.ok && live.analytics && live.analytics.watchHours !== undefined
-        ? live.analytics.watchHours
-        : prevAnalytics.watchHours;
 
       const mergedAnalytics: SocialAccountAnalytics = {
         followers: live?.ok && live.analytics ? live.analytics.followers : prevAnalytics.followers || 0,
-        reach: ytRange ? ytRange.views : metaRange?.views !== undefined ? metaRange.views : baseReach,
-        impressions: ytRange ? ytRange.views : metaRange?.views !== undefined ? metaRange.views : baseImpressions,
+        reach: metaRange?.views !== undefined ? metaRange.views : baseReach,
+        impressions: metaRange?.views !== undefined ? metaRange.views : baseImpressions,
         engagements: live?.ok && live.analytics ? live.analytics.engagements : prevAnalytics.engagements || 0,
         clicks: prevAnalytics.clicks || 0,
         postsPublished: rangeApplied
@@ -7603,8 +7555,7 @@ export async function handleIntegrationsRoutes(params: {
               live?.ok && live.analytics ? live.analytics.postsPublished : prevAnalytics.postsPublished || 0,
               postCountsByPlatform[platform] || 0
             ),
-        likes: ytRange ? ytRange.likes : metaRange?.likes !== undefined ? metaRange.likes : baseLikes,
-        watchHours: ytRange ? ytRange.watchHours : baseWatchHours,
+        likes: metaRange?.likes !== undefined ? metaRange.likes : baseLikes,
       };
 
       if (!rangeApplied) {
