@@ -1788,6 +1788,15 @@ export function App() {
     let backListenerHandle: any = null;
     try {
       CapApp.addListener('backButton', () => {
+        const smsBackEvt = new CustomEvent('briivu-sms-back', { cancelable: true });
+        window.dispatchEvent(smsBackEvt);
+        if (smsBackEvt.defaultPrevented) {
+          return;
+        }
+        if (smsLaunchCtx?.isStandaloneSmsLauncher) {
+          CapApp.exitApp();
+          return;
+        }
         const curBackUser = BrivuAuthService.getCurrentUser();
         if (curBackUser?.isWorkerSession && !curBackUser?.isAssignedAdmin) {
           const ctx = StorageService.getActiveActorContext();
@@ -1845,7 +1854,7 @@ export function App() {
         backListenerHandle.remove();
       }
     };
-  }, [activeScreen, previousScreen, qrReturnToHotelMenu]);
+  }, [activeScreen, previousScreen, qrReturnToHotelMenu, smsLaunchCtx]);
 
   // Handler to navigate
   const handleNavigate = (screen: ActiveScreen) => {

@@ -159,14 +159,23 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
     log: SchoolTeacherLessonLog;
   } | null>(null);
 
+  const classRecords = useMemo(
+    () => records.filter((r) => !r.sectionKey || r.sectionKey === 'notices'),
+    [records]
+  );
+  const allClassRecords = useMemo(
+    () => allTabRecords.filter((r) => !r.sectionKey || r.sectionKey === 'notices'),
+    [allTabRecords]
+  );
+
   const managingClass = useMemo(
     () =>
       managingClassId
-        ? records.find((r) => r.id === managingClassId) ||
-          allTabRecords.find((r) => r.id === managingClassId) ||
+        ? classRecords.find((r) => r.id === managingClassId) ||
+          allClassRecords.find((r) => r.id === managingClassId) ||
           null
         : null,
-    [managingClassId, records, allTabRecords]
+    [managingClassId, classRecords, allClassRecords]
   );
 
   const filterLogsByPeriod = (rawLogs: SchoolTeacherLessonLog[]) => {
@@ -201,13 +210,13 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
   };
 
   const schoolSummary = useMemo(() => {
-    let totalClasses = records.length;
+    let totalClasses = classRecords.length;
     let totalStudents = 0;
     let totalTeacherSlots = 0;
     let totalAttended = 0;
     let totalMissed = 0;
 
-    for (const rec of records) {
+    for (const rec of classRecords) {
       const st = getClassStats(rec);
       totalStudents += st.studentsCount;
       totalTeacherSlots += st.teachers.length;
@@ -222,12 +231,12 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
       totalAttended,
       totalMissed,
     };
-  }, [records, yearFilter, activeSchoolTerm, schoolTerms]);
+  }, [classRecords, yearFilter, activeSchoolTerm, schoolTerms]);
 
   const filteredClasses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return records;
-    return records.filter((rec) => {
+    if (!q) return classRecords;
+    return classRecords.filter((rec) => {
       const teachers = Array.isArray(rec.classTeachers) ? rec.classTeachers : [];
       const matchClass =
         rec.title.toLowerCase().includes(q) ||
@@ -241,12 +250,12 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
       );
       return matchClass || matchTeacher;
     });
-  }, [records, searchQuery]);
+  }, [classRecords, searchQuery]);
 
   // Flatten all lesson logs across all classes for the Director Attendance Report
   const allDirectorLogs = useMemo(() => {
     const combined: Array<{ classRec: SectorRecord; log: SchoolTeacherLessonLog }> = [];
-    for (const rec of allTabRecords) {
+    for (const rec of allClassRecords) {
       const rawLogs = Array.isArray(rec.teacherLessonLogs) ? rec.teacherLessonLogs : [];
       const filteredPeriod = filterLogsByPeriod(rawLogs);
       for (const log of filteredPeriod) {
@@ -258,11 +267,11 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
       if (dateCmp !== 0) return dateCmp;
       return (b.log.createdAt || '').localeCompare(a.log.createdAt || '');
     });
-  }, [allTabRecords, yearFilter, activeSchoolTerm, schoolTerms]);
+  }, [allClassRecords, yearFilter, activeSchoolTerm, schoolTerms]);
 
   const distinctDirectorTeachers = useMemo(() => {
     const names = new Set<string>();
-    for (const rec of allTabRecords) {
+    for (const rec of allClassRecords) {
       (rec.classTeachers || []).forEach((t) => {
         if (t.teacherName.trim()) names.add(t.teacherName.trim());
       });
@@ -271,7 +280,7 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
       });
     }
     return Array.from(names).sort((a, b) => a.localeCompare(b));
-  }, [allTabRecords]);
+  }, [allClassRecords]);
 
   const filteredDirectorLogs = useMemo(() => {
     const q = directorSearch.trim().toLowerCase();
@@ -1048,7 +1057,7 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
-              Classes ({records.length})
+              Classes ({classRecords.length})
             </button>
             <button
               type="button"
@@ -1065,7 +1074,7 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
 
           {mainSubView === 'classes' ? (
             <>
-              {records.length > 0 && (
+              {classRecords.length > 0 && (
                 <div className="relative">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
@@ -1085,21 +1094,21 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
                   </div>
                   <div className="space-y-1">
                     <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                      {allTabRecords.length === 0
+                      {allClassRecords.length === 0
                         ? 'No Classes Added Yet'
-                        : records.length === 0 && yearFilter !== 'all'
+                        : classRecords.length === 0 && yearFilter !== 'all'
                         ? `No Classes in ${yearFilter}`
                         : 'No Matching Classes'}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
-                      {allTabRecords.length === 0
+                      {allClassRecords.length === 0
                         ? 'Add classes, number of students, teachers and their subjects, class entry & exit times, and mark attended or missed lessons.'
-                        : records.length === 0 && yearFilter !== 'all'
+                        : classRecords.length === 0 && yearFilter !== 'all'
                         ? `No classes or lesson attendance recorded for ${yearFilter}.`
                         : 'Try clearing your search filter.'}
                     </p>
                   </div>
-                  {allTabRecords.length === 0 ? (
+                  {allClassRecords.length === 0 ? (
                     <button
                       type="button"
                       onClick={openCreateClassModal}
@@ -1108,7 +1117,7 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
                       <Plus className="w-4 h-4" />
                       <span>Add First Class</span>
                     </button>
-                  ) : records.length === 0 && yearFilter !== 'all' ? (
+                  ) : classRecords.length === 0 && yearFilter !== 'all' ? (
                     <button
                       type="button"
                       onClick={onResetYearFilter}
@@ -1245,7 +1254,7 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-white"
                   >
                     <option value="ALL">All Classes</option>
-                    {allTabRecords.map((c) => (
+                    {allClassRecords.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.title}
                       </option>

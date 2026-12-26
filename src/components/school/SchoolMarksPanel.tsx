@@ -22,6 +22,7 @@ import {
   getSchoolClasses,
   getSchoolRecords,
   getSchoolStudents,
+  getSchoolSubjects,
   makeSchoolRecordId,
   normalizeClassName,
   saveSchoolRecord,
@@ -135,27 +136,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
 
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; label: string } | null>(null);
 
-  // Merge subjects from custom list + existing Class Teacher assignments (zero duplication)
-  const allSubjects = useMemo(() => {
-    const map = new Map<string, { name: string; code?: string; classLabel: string; customId?: string }>();
-    for (const c of classes) {
-      for (const ct of c.classTeachers || []) {
-        const nm = (ct.subject || '').trim();
-        if (nm && !map.has(nm.toLowerCase())) {
-          map.set(nm.toLowerCase(), { name: nm, classLabel: normalizeClassName(c) });
-        }
-      }
-    }
-    for (const s of customSubjects) {
-      map.set(s.title.toLowerCase(), {
-        name: s.title,
-        code: s.codeOrRef,
-        classLabel: s.category || 'All Classes',
-        customId: s.id,
-      });
-    }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [classes, customSubjects]);
+  // Unified subjects from Classes & Teachers + custom subjects (zero duplication)
+  const allSubjects = useMemo(() => getSchoolSubjects(), [tick, classes, customSubjects]);
 
   const activeSubjectName = selectedSubject || allSubjects[0]?.name || '';
 
@@ -703,10 +685,13 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             allSubjects.map((s) => (
               <div key={s.name} className={`${schoolCardCls} flex items-center justify-between gap-3`}>
                 <div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">{s.name}</h4>
                     {s.code && <SchoolBadge label={s.code} tone="slate" />}
                     <SchoolBadge label={s.classLabel} tone="indigo" />
+                    {s.teachers.length > 0 && (
+                      <SchoolBadge label={s.teachers.join(', ')} tone="emerald" />
+                    )}
                   </div>
                 </div>
                 {s.customId && adminPerms.delete && (

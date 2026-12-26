@@ -199,6 +199,106 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
   const searchTimerRef = useRef<number | null>(null);
   const composeInputRef = useRef<HTMLInputElement | null>(null);
   const composeBodyRef = useRef<HTMLTextAreaElement | null>(null);
+  const pushedSmsHistoryRef = useRef<boolean>(false);
+  const backStateRef = useRef({
+    view,
+    searchOpen,
+    deleteConfirmThread,
+    deleteConfirmMessage,
+    standalone,
+    onBackToBulkSms,
+  });
+  backStateRef.current = {
+    view,
+    searchOpen,
+    deleteConfirmThread,
+    deleteConfirmMessage,
+    standalone,
+    onBackToBulkSms,
+  };
+
+  const handleBackToList = useCallback(() => {
+    setView('list');
+    setActiveThread(null);
+    setReplyText('');
+    if (pushedSmsHistoryRef.current && typeof window !== 'undefined') {
+      pushedSmsHistoryRef.current = false;
+      window.history.back();
+    }
+  }, []);
+
+  // Push a lightweight history entry whenever leaving the all-messages list
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (view !== 'list' && !pushedSmsHistoryRef.current) {
+      window.history.pushState({ briivuSmsSubView: view }, '');
+      pushedSmsHistoryRef.current = true;
+    }
+  }, [view]);
+
+  // Intercept Android hardware back button (from App.tsx) and browser/gesture popstate
+  useEffect(() => {
+    const handleHardwareBack = (evt: Event) => {
+      const s = backStateRef.current;
+      if (s.deleteConfirmMessage) {
+        evt.preventDefault();
+        setDeleteConfirmMessage(null);
+        return;
+      }
+      if (s.deleteConfirmThread) {
+        evt.preventDefault();
+        setDeleteConfirmThread(null);
+        return;
+      }
+      if (s.view !== 'list') {
+        evt.preventDefault();
+        handleBackToList();
+        return;
+      }
+      if (s.searchOpen) {
+        evt.preventDefault();
+        setSearchOpen(false);
+        setSearchQuery('');
+        return;
+      }
+      if (!s.standalone && s.onBackToBulkSms) {
+        evt.preventDefault();
+        s.onBackToBulkSms();
+      }
+    };
+
+    const handlePopState = () => {
+      const s = backStateRef.current;
+      if (pushedSmsHistoryRef.current) {
+        pushedSmsHistoryRef.current = false;
+      }
+      if (s.deleteConfirmMessage) {
+        setDeleteConfirmMessage(null);
+        return;
+      }
+      if (s.deleteConfirmThread) {
+        setDeleteConfirmThread(null);
+        return;
+      }
+      if (s.view !== 'list') {
+        setView('list');
+        setActiveThread(null);
+        setReplyText('');
+        return;
+      }
+      if (s.searchOpen) {
+        setSearchOpen(false);
+        setSearchQuery('');
+      }
+    };
+
+    window.addEventListener('briivu-sms-back', handleHardwareBack);
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('briivu-sms-back', handleHardwareBack);
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [handleBackToList]);
 
   const showBanner = useCallback((type: 'error' | 'info' | 'success', text: string) => {
     setBanner({ type, text });
@@ -689,10 +789,7 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
           {view !== 'list' ? (
             <button
               type="button"
-              onClick={() => {
-                setView('list');
-                setActiveThread(null);
-              }}
+              onClick={handleBackToList}
               aria-label="Back to messages"
               className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >

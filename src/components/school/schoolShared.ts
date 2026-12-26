@@ -123,9 +123,149 @@ export function getSchoolClasses(): SectorRecord[] {
   return StorageService.getSectorRecords('school', SCHOOL_SECTION_KEYS.CLASSES);
 }
 
-/** Existing Staff / Workers directory (no duplication) */
+/** Existing Staff / Workers directory merged with teachers added in Classes & Teachers (no duplication) */
 export function getSchoolStaff(): BusinessWorker[] {
-  return StorageService.getWorkers().filter((w) => w && w.isActive !== false);
+  const workers = StorageService.getWorkers().filter((w) => w && w.isActive !== false);
+  const result: BusinessWorker[] = [...workers];
+  const seenIds = new Set<string>(workers.map((w) => w.id));
+  const seenNames = new Set<string>(
+    workers.map((w) => (w.name || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const teacherSubjects = new Map<string, Set<string>>();
+  const teacherClasses = new Map<string, Set<string>>();
+  const teacherNames = new Map<string, string>();
+
+  for (const cls of getSchoolClasses()) {
+    const classTitle = (cls.title || '').trim();
+    for (const ct of cls.classTeachers || []) {
+      const name = (ct.teacherName || '').trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      // Skip if already linked to a worker record or matches an active worker name
+      if (ct.workerId && seenIds.has(ct.workerId)) continue;
+      if (seenNames.has(key)) continue;
+      if (!teacherNames.has(key)) teacherNames.set(key, name);
+      if (ct.subject?.trim()) {
+        if (!teacherSubjects.has(key)) teacherSubjects.set(key, new Set());
+        teacherSubjects.get(key)!.add(ct.subject.trim());
+      }
+      if (classTitle) {
+        if (!teacherClasses.has(key)) teacherClasses.set(key, new Set());
+        teacherClasses.get(key)!.add(classTitle);
+      }
+    }
+  }
+
+  for (const [key, displayName] of teacherNames.entries()) {
+    const slug = key.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'teacher';
+    const id = `class-teacher-${slug}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    const subjList = Array.from(teacherSubjects.get(key) || []);
+    const clsList = Array.from(teacherClasses.get(key) || []);
+    const roleParts: string[] = ['Teacher'];
+    if (subjList.length > 0) roleParts.push(subjList.join(', '));
+    result.push({
+      id,
+      name: displayName,
+      phone: '',
+      salary: 0,
+      role: roleParts.join(' · '),
+      notes: clsList.length > 0 ? `Classes: ${clsList.join(', ')}` : 'Added in Classes & Teachers',
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  return result;
+}
+
+export interface SchoolSubjectInfo {
+  name: string;
+  code?: string;
+  classLabel: string;
+  classes: string[];
+  teachers: string[];
+  customId?: string;
+  fromClasses: boolean;
+}
+
+/** Unified subjects directory pulled from Classes & Teachers + Marks custom subjects (no duplication) */
+export function getSchoolSubjects(): SchoolSubjectInfo[] {
+  const map = new Map<
+    string,
+    {
+      name: string;
+      code?: string;
+      classes: Set<string>;
+      teachers: Set<string>;
+      customId?: string;
+      customClassLabel?: string;
+      fromClasses: boolean;
+    }
+  >();
+
+  for (const c of getSchoolClasses()) {
+    const classTitle = (c.title || '').trim();
+    for (const ct of c.classTeachers || []) {
+      const nm = (ct.subject || '').trim();
+      if (!nm) continue;
+      const key = nm.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          name: nm,
+          classes: new Set(),
+          teachers: new Set(),
+          fromClasses: true,
+        });
+      }
+      const entry = map.get(key)!;
+      entry.fromClasses = true;
+      if (classTitle) entry.classes.add(classTitle);
+      if (ct.teacherName?.trim()) entry.teachers.add(ct.teacherName.trim());
+    }
+  }
+
+  for (const s of getSchoolRecords(SCHOOL_SECTION_KEYS.MK_SUBJECTS)) {
+    const nm = (s.title || '').trim();
+    if (!nm) continue;
+    const key = nm.toLowerCase();
+    const existing = map.get(key);
+    if (existing) {
+      existing.code = s.codeOrRef || existing.code;
+      existing.customId = s.id;
+      if (s.category && s.category !== 'All Classes') {
+        existing.classes.add(s.category);
+      } else if (!existing.classes.size) {
+        existing.customClassLabel = s.category || 'All Classes';
+      }
+    } else {
+      map.set(key, {
+        name: nm,
+        code: s.codeOrRef,
+        classes: new Set(s.category && s.category !== 'All Classes' ? [s.category] : []),
+        teachers: new Set(),
+        customId: s.id,
+        customClassLabel: s.category || 'All Classes',
+        fromClasses: false,
+      });
+    }
+  }
+
+  return Array.from(map.values())
+    .map((entry) => {
+      const classList = Array.from(entry.classes);
+      return {
+        name: entry.name,
+        code: entry.code,
+        classes: classList,
+        teachers: Array.from(entry.teachers),
+        classLabel: classList.length > 0 ? classList.join(', ') : entry.customClassLabel || 'All Classes',
+        customId: entry.customId,
+        fromClasses: entry.fromClasses,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function getSchoolAllWorkers(): BusinessWorker[] {

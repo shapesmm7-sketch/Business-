@@ -35,6 +35,7 @@ import {
   getSchoolClasses,
   getSchoolRecords,
   getSchoolStaff,
+  getSchoolSubjects,
   getSchoolStudents,
   makeSchoolRecordId,
   normalizeClassName,
@@ -238,14 +239,10 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
 
   const subjectOptions = useMemo(() => {
     const map = new Map<string, string>();
-    for (const c of classes) {
-      for (const ct of c.classTeachers || []) {
-        const s = (ct.subject || '').trim();
-        if (s && !map.has(s.toLowerCase())) map.set(s.toLowerCase(), s);
+    for (const s of getSchoolSubjects()) {
+      if (s.name?.trim() && !map.has(s.name.toLowerCase())) {
+        map.set(s.name.toLowerCase(), s.name.trim());
       }
-    }
-    for (const s of customSubjects) {
-      if (s.title?.trim()) map.set(s.title.toLowerCase(), s.title.trim());
     }
     for (const b of bankQuestions) {
       if (b.subject?.trim() && !map.has(b.subject.toLowerCase())) {

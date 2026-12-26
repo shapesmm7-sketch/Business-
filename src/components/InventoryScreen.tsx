@@ -21666,8 +21666,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         {currentCategory === 'people' && activeTab === 'classes' && isSchoolMode && !isWorkerMode && (
           <div className="space-y-3 animate-fadeIn pb-8">
             <SchoolClassesSection
-              records={StorageService.getSectorRecords('school')}
-              allTabRecords={StorageService.getSectorRecords('school')}
+              records={StorageService.getSectorRecords('school', 'notices')}
+              allTabRecords={StorageService.getSectorRecords('school', 'notices')}
               yearFilter="all"
               onResetYearFilter={() => {}}
               activeSchoolTerm={'all'}
