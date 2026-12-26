@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  ArrowRight,
   CalendarClock,
   Check,
   CheckCircle2,
@@ -986,49 +985,38 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="flex flex-wrap items-center gap-2">
-                {isConnected ? (
-                  <>
-                    <button
-                      type="button"
-                      disabled={isConnecting}
-                      onClick={handleConnect}
-                      className={secondaryBtnCls}
-                    >
-                      {isConnecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />}
-                      <span>Reconnect Gmail</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPendingDisconnect(true)}
-                      className="px-3 py-2 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
-                    >
-                      <Unlink className="w-3.5 h-3.5" />
-                      <span>Disconnect Gmail</span>
-                    </button>
-                  </>
-                ) : (
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              {isConnected ? (
+                <>
                   <button
                     type="button"
                     disabled={isConnecting}
                     onClick={handleConnect}
-                    className={primaryBtnCls}
+                    className={secondaryBtnCls}
                   >
                     {isConnecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />}
-                    <span>Connect Gmail Account</span>
+                    <span>Reconnect Gmail</span>
                   </button>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setSection('email')}
-                className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90 transition"
-              >
-                <span>Open Email Studio</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingDisconnect(true)}
+                    className="px-3 py-2 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Unlink className="w-3.5 h-3.5" />
+                    <span>Disconnect Gmail</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isConnecting}
+                  onClick={handleConnect}
+                  className={primaryBtnCls}
+                >
+                  {isConnecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />}
+                  <span>Connect Gmail Account</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
