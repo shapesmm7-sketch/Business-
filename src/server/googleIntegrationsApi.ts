@@ -113,11 +113,120 @@ function maskSecret(val?: string | null): string | undefined {
   return `••••${clean.slice(-4)}`;
 }
 
-function encodeBase64UrlStr(str: string): string {
-  const bytes = new TextEncoder().encode(str);
+function encodeBase64UrlBytes(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
   let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    bin += String.fromCharCode(...slice);
+  }
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function encodeBase64Standard(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    bin += String.fromCharCode(...slice);
+  }
+  return btoa(bin);
+}
+
+function encodeBase64UrlStr(str: string): string {
+  return encodeBase64UrlBytes(new TextEncoder().encode(str));
+}
+
+function encodeMimeHeaderUtf8(value: string): string {
+  const clean = String(value || '').replace(/[\r\n]+/g, ' ').trim();
+  if (!clean) return '';
+  if (/^[\x20-\x7E]*$/.test(clean)) return clean;
+  const b64 = encodeBase64Standard(new TextEncoder().encode(clean));
+  return `=?UTF-8?B?${b64}?=`;
+}
+
+function foldBase64(b64: string): string {
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += 76) {
+    lines.push(b64.slice(i, i + 76));
+  }
+  return lines.join('\r\n');
+}
+
+function buildMimeMessage(params: {
+  to: string;
+  subject: string;
+  textBody: string;
+  htmlBody?: string;
+  replyTo?: string;
+  attachments?: Array<{ filename: string; mimeType: string; contentBase64: string }>;
+}): string {
+  const safeTo = params.to.replace(/[\r\n]+/g, '').trim();
+  const headers: string[] = [
+    `To: ${safeTo}`,
+    `Subject: ${encodeMimeHeaderUtf8(params.subject)}`,
+    'MIME-Version: 1.0',
+  ];
+  if (params.replyTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(params.replyTo.trim())) {
+    headers.push(`Reply-To: ${params.replyTo.trim()}`);
+  }
+
+  const hasHtml = Boolean(params.htmlBody && params.htmlBody.trim());
+  const validAttachments = Array.isArray(params.attachments)
+    ? params.attachments
+        .filter((a) => a && a.filename && a.contentBase64)
+        .slice(0, 5)
+    : [];
+
+  const textPart = [
+    'Content-Type: text/plain; charset="utf-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    foldBase64(encodeBase64Standard(new TextEncoder().encode(params.textBody || ''))),
+  ].join('\r\n');
+
+  const altBoundary = `briivu_alt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const bodyPart = hasHtml
+    ? [
+        `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+        '',
+        `--${altBoundary}`,
+        textPart,
+        `--${altBoundary}`,
+        'Content-Type: text/html; charset="utf-8"',
+        'Content-Transfer-Encoding: base64',
+        '',
+        foldBase64(encodeBase64Standard(new TextEncoder().encode(params.htmlBody!))),
+        `--${altBoundary}--`,
+      ].join('\r\n')
+    : textPart;
+
+  if (validAttachments.length === 0) {
+    return [...headers, bodyPart].join('\r\n');
+  }
+
+  const mixBoundary = `briivu_mix_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const parts: string[] = [
+    `Content-Type: multipart/mixed; boundary="${mixBoundary}"`,
+    '',
+    `--${mixBoundary}`,
+    bodyPart,
+  ];
+  for (const att of validAttachments) {
+    const safeName = String(att.filename).replace(/["\r\n]+/g, '_').slice(0, 120);
+    const safeMime = String(att.mimeType || 'application/octet-stream').replace(/[\r\n]+/g, '');
+    const cleanB64 = String(att.contentBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+    parts.push(
+      `--${mixBoundary}`,
+      `Content-Type: ${safeMime}; name="${safeName}"`,
+      'Content-Transfer-Encoding: base64',
+      `Content-Disposition: attachment; filename="${safeName}"`,
+      '',
+      foldBase64(cleanB64)
+    );
+  }
+  parts.push(`--${mixBoundary}--`);
+  return [...headers, parts.join('\r\n')].join('\r\n');
 }
 
 export function getGoogleClientId(env: GoogleIntegrationsEnv): string {
@@ -1026,22 +1135,116 @@ export async function handleGoogleIntegrationsRoutes(params: {
 
       // --- GMAIL API (Send-only: no inbox reading or mailbox analytics) ---
       if (serviceId === 'gmail-api') {
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        const rawAttachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+
+        if (action === 'send_bulk') {
+          const rawRecipients: Array<any> = Array.isArray(payload.recipients) ? payload.recipients : [];
+          const seen = new Set<string>();
+          const recipients: Array<{ email: string; name?: string }> = [];
+          for (const r of rawRecipients) {
+            const email = String(typeof r === 'string' ? r : r?.email || '').trim().toLowerCase();
+            if (!emailRegex.test(email) || seen.has(email)) continue;
+            seen.add(email);
+            const name = typeof r === 'object' && r?.name ? String(r.name).trim() : undefined;
+            recipients.push({ email, name });
+          }
+          if (recipients.length === 0) {
+            return sanitizeJsonResponse({ ok: false, error: 'Add at least one valid recipient email address.' }, 400, corsHeaders);
+          }
+          const batch = recipients.slice(0, 50);
+          const subjectTpl = String(payload.subject || 'Update from Briivu').trim();
+          const textTpl = String(
+            payload.body || 'Sent from Briivu using your connected Gmail account.'
+          ).trim();
+          const htmlTpl = payload.htmlBody ? String(payload.htmlBody) : undefined;
+          const replyTo = payload.replyTo ? String(payload.replyTo).trim() : undefined;
+
+          const sentEmails: string[] = [];
+          const failed: Array<{ email: string; error: string }> = [];
+          const applyTokens = (tpl: string, name?: string) =>
+            tpl.replace(/\{name\}/gi, name || 'Valued Customer');
+
+          for (const rec of batch) {
+            const mime = buildMimeMessage({
+              to: rec.email,
+              subject: applyTokens(subjectTpl, rec.name),
+              textBody: applyTokens(textTpl, rec.name),
+              htmlBody: htmlTpl ? applyTokens(htmlTpl, rec.name) : undefined,
+              replyTo,
+              attachments: rawAttachments,
+            });
+            try {
+              const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+                method: 'POST',
+                headers: authHeaders,
+                body: JSON.stringify({ raw: encodeBase64UrlStr(mime) }),
+              });
+              const data: any = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                failed.push({
+                  email: rec.email,
+                  error: parseApiError(data, `HTTP ${res.status}`),
+                });
+              } else {
+                sentEmails.push(rec.email);
+              }
+            } catch (err: any) {
+              failed.push({
+                email: rec.email,
+                error: String(err?.message || 'Network error'),
+              });
+            }
+          }
+
+          const summary = {
+            sentCount: sentEmails.length,
+            failedCount: failed.length,
+            sentEmails,
+            failed,
+            lastSentTo: sentEmails[sentEmails.length - 1] || '',
+            sentAt: nowIso,
+          };
+          if (sentEmails.length > 0) {
+            await persistSummary({
+              lastSentTo: summary.lastSentTo,
+              lastBulkCount: sentEmails.length,
+              sentAt: nowIso,
+            });
+          }
+          return sanitizeJsonResponse(
+            {
+              ok: sentEmails.length > 0 || failed.length === 0,
+              result: summary,
+              error:
+                sentEmails.length === 0 && failed.length > 0
+                  ? `All ${failed.length} email(s) failed: ${failed[0].error}`
+                  : undefined,
+            },
+            sentEmails.length > 0 ? 200 : 400,
+            corsHeaders
+          );
+        }
+
         if (action === 'send_test' || action === 'send') {
           const to = String(payload.to || row?.account_handle || userEmail).trim();
           const subject = String(payload.subject || 'Message from Briivu').trim();
           const textBody = String(
             payload.body || 'Sent from Briivu using your connected Gmail account.'
           ).trim();
-          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+          const htmlBody = payload.htmlBody ? String(payload.htmlBody) : undefined;
+          const replyTo = payload.replyTo ? String(payload.replyTo).trim() : undefined;
+          if (!emailRegex.test(to)) {
             return sanitizeJsonResponse({ ok: false, error: 'Enter a valid recipient email address.' }, 400, corsHeaders);
           }
-          const rawMime = [
-            `To: ${to}`,
-            `Subject: ${subject}`,
-            'Content-Type: text/plain; charset=utf-8',
-            '',
+          const rawMime = buildMimeMessage({
+            to,
+            subject,
             textBody,
-          ].join('\r\n');
+            htmlBody,
+            replyTo,
+            attachments: rawAttachments,
+          });
           const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
             method: 'POST',
             headers: authHeaders,

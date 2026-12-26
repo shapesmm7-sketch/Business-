@@ -14,6 +14,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  Mail,
   MessageSquare,
   Plug,
   Plus,
@@ -56,6 +57,11 @@ import {
 } from '../services/integrationsService';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { GoogleIntegrationsSection } from './GoogleIntegrationsSection';
+import {
+  GmailMarketingService,
+  buildSocialPostEmailContent,
+  parseBulkEmails,
+} from '../services/gmailMarketingService';
 import { SocialPlatformIcon } from './SocialPlatformIcon';
 import { EfrisWorkspace } from './EfrisWorkspace';
 import { ConfirmActionModal } from './ConfirmActionModal';
@@ -420,6 +426,44 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [publishProgressText, setPublishProgressText] = useState<string>('');
   const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
   const [whatsappRecipient, setWhatsappRecipient] = useState<string | null>(null);
+  const [sendPostToGmail, setSendPostToGmail] = useState<boolean>(false);
+  const [gmailPostMode, setGmailPostMode] = useState<'all' | 'group' | 'custom'>('all');
+  const [gmailPostGroup, setGmailPostGroup] = useState<string>('General');
+  const [gmailPostCustomEmails, setGmailPostCustomEmails] = useState<string>('');
+  const [gmailPostSubject, setGmailPostSubject] = useState<string>('');
+
+  const gmailConn = useMemo(
+    () => googleConnections.find((c) => c.serviceId === 'gmail-api' && c.connected),
+    [googleConnections]
+  );
+  const gmailContacts = useMemo(
+    () => (sendPostToGmail ? GmailMarketingService.loadContacts() : []),
+    [sendPostToGmail, activeSection, socialTab]
+  );
+  const gmailGroups = useMemo(() => {
+    const set = new Set<string>(['General']);
+    for (const c of gmailContacts) {
+      if (c.group?.trim()) set.add(c.group.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [gmailContacts]);
+  const resolvedPostEmailRecipients = useMemo(() => {
+    if (!sendPostToGmail) return [];
+    const map = new Map<string, { email: string; name?: string }>();
+    const add = (email: string, name?: string) => {
+      const clean = email.trim().toLowerCase();
+      if (clean && !map.has(clean)) map.set(clean, { email: clean, name });
+    };
+    if (gmailPostMode === 'all') {
+      gmailContacts.forEach((c) => add(c.email, c.name));
+    } else if (gmailPostMode === 'group') {
+      gmailContacts
+        .filter((c) => (c.group || 'General') === gmailPostGroup)
+        .forEach((c) => add(c.email, c.name));
+    }
+    parseBulkEmails(gmailPostCustomEmails).valid.forEach((p) => add(p.email, p.name));
+    return Array.from(map.values());
+  }, [sendPostToGmail, gmailPostMode, gmailContacts, gmailPostGroup, gmailPostCustomEmails]);
 
   const inventoryProducts = useMemo(() => StorageService.getInventoryProducts(), [activeSection]);
 
@@ -813,12 +857,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     }
   };
 
-  const handleSubmitSocialPost = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (selectedPlatforms.length === 0) {
-      showBanner('error', 'Select at least one social media channel to post to.');
-      return;
-    }
+  const executePublishSocialPost = async (alsoSendGmail: boolean) => {
     const prod = inventoryProducts.find((p) => p.id === selectedProductId);
     setIsPublishingPost(true);
     try {
@@ -838,54 +877,96 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         resolvedMimeType = uploadRes.mimeType || fileToUpload.type;
       }
 
-      setPublishProgressText(
-        postMode === 'schedule'
-          ? 'Scheduling post...'
-          : postMode === 'draft'
-          ? 'Saving draft...'
-          : 'Publishing to selected channels...'
-      );
+      let socialOk = true;
+      let socialErr = '';
 
-      const res = await IntegrationsService.publishOrScheduleSocialPost({
-        platforms: selectedPlatforms,
-        content: postContent,
-        mediaUrl: resolvedMediaUrl,
-        mediaMimeType: resolvedMimeType,
-        mediaAlt: postMediaAlt.trim() ? postMediaAlt.trim() : undefined,
-        whatsappRecipient:
-          selectedPlatforms.includes('whatsapp')
-            ? (whatsappRecipient ?? connectionByPlatform.get('whatsapp')?.defaultRecipient ?? '').trim() || undefined
-            : undefined,
-        linkedProductId: prod?.id,
-        linkedProductName: prod?.name,
-        mode: postMode,
-        scheduledFor:
-          postMode === 'schedule' && scheduledDateTime
-            ? new Date(scheduledDateTime).toISOString()
-            : undefined,
-      });
-      reloadLocalIntegrations();
+      if (selectedPlatforms.length > 0) {
+        setPublishProgressText(
+          postMode === 'schedule'
+            ? 'Scheduling post...'
+            : postMode === 'draft'
+            ? 'Saving draft...'
+            : 'Publishing to selected channels...'
+        );
 
-      if (res.ok) {
+        const res = await IntegrationsService.publishOrScheduleSocialPost({
+          platforms: selectedPlatforms,
+          content: postContent,
+          mediaUrl: resolvedMediaUrl,
+          mediaMimeType: resolvedMimeType,
+          mediaAlt: postMediaAlt.trim() ? postMediaAlt.trim() : undefined,
+          whatsappRecipient:
+            selectedPlatforms.includes('whatsapp')
+              ? (whatsappRecipient ?? connectionByPlatform.get('whatsapp')?.defaultRecipient ?? '').trim() || undefined
+              : undefined,
+          linkedProductId: prod?.id,
+          linkedProductName: prod?.name,
+          mode: postMode,
+          scheduledFor:
+            postMode === 'schedule' && scheduledDateTime
+              ? new Date(scheduledDateTime).toISOString()
+              : undefined,
+        });
+        socialOk = res.ok;
+        socialErr = res.error || '';
+        reloadLocalIntegrations();
+      }
+
+      let gmailSummary = '';
+      if (alsoSendGmail && postMode === 'publish' && resolvedPostEmailRecipients.length > 0) {
+        setPublishProgressText(`Sending post via Gmail (0/${resolvedPostEmailRecipients.length})...`);
+        const built = buildSocialPostEmailContent({
+          business,
+          subject: gmailPostSubject || undefined,
+          caption: postContent,
+          mediaUrl: resolvedMediaUrl,
+          mediaMimeType: resolvedMimeType,
+          productName: prod?.name,
+        });
+        const gRes = await GmailMarketingService.sendBulkWithProgress({
+          type: 'post',
+          recipients: resolvedPostEmailRecipients,
+          subject: built.subject,
+          body: built.text,
+          htmlBody: built.html,
+          replyTo: business.email || gmailConn?.accountEmail,
+          onProgress: (sent, total) =>
+            setPublishProgressText(`Sending post via Gmail (${sent}/${total})...`),
+        });
+        gmailSummary = gRes.ok
+          ? ` Sent email to ${gRes.sentCount}/${resolvedPostEmailRecipients.length} recipient${resolvedPostEmailRecipients.length === 1 ? '' : 's'}.`
+          : ` Gmail failed: ${gRes.error || 'unknown error'}.`;
+        if (selectedPlatforms.length === 0 && !gRes.ok) {
+          showBanner('error', gRes.error || 'Could not email post via Gmail.');
+          return;
+        }
+      }
+
+      if (socialOk) {
         setPostContent('');
         setPostMediaUrl('');
         setShowMediaUrlInput(false);
         handleClearPostMediaFile();
         setSelectedProductId('');
+        setGmailPostSubject('');
         showBanner(
           'success',
-          postMode === 'schedule'
-            ? 'Post scheduled! Briivu will auto-publish at the selected time.'
-            : postMode === 'draft'
-            ? 'Post saved to drafts.'
-            : 'Post published to selected channels.'
+          (selectedPlatforms.length > 0
+            ? postMode === 'schedule'
+              ? 'Post scheduled! Briivu will auto-publish at the selected time.'
+              : postMode === 'draft'
+              ? 'Post saved to drafts.'
+              : 'Post published to selected channels.'
+            : 'Post sent via Gmail!') + gmailSummary
         );
-        setSocialTab('queue');
+        if (selectedPlatforms.length > 0) {
+          setSocialTab('queue');
+        }
         if (postMode === 'publish' && selectedPlatforms.includes('bluesky')) {
           void handleLoadBlueskyPosts();
         }
       } else {
-        showBanner('error', res.error || 'Could not publish or schedule post.');
+        showBanner('error', (socialErr || 'Could not publish or schedule post.') + gmailSummary);
       }
     } catch (err: any) {
       showBanner('error', String(err?.message || 'Unexpected error while publishing post.'));
@@ -893,6 +974,35 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
       setIsPublishingPost(false);
       setPublishProgressText('');
     }
+  };
+
+  const handleSubmitSocialPost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedPlatforms.length === 0 && !sendPostToGmail) {
+      showBanner('error', 'Select at least one social media channel or Gmail to post to.');
+      return;
+    }
+    if (sendPostToGmail && postMode === 'publish') {
+      if (!gmailConn) {
+        showBanner('error', 'Connect Gmail under Google Services before emailing posts.');
+        return;
+      }
+      if (resolvedPostEmailRecipients.length === 0) {
+        showBanner('error', 'Add or select at least one email recipient for Gmail.');
+        return;
+      }
+      setPendingConfirm({
+        title: `Email post to ${resolvedPostEmailRecipients.length} recipient${resolvedPostEmailRecipients.length === 1 ? '' : 's'}?`,
+        message:
+          selectedPlatforms.length > 0
+            ? `This will publish to ${selectedPlatforms.join(', ')} AND send this post to ${resolvedPostEmailRecipients.length} email address(es) via Gmail (${gmailConn.accountEmail || 'Gmail'}).`
+            : `This will send this post to ${resolvedPostEmailRecipients.length} email address(es) via Gmail (${gmailConn.accountEmail || 'Gmail'}).`,
+        confirmLabel: 'Confirm & Publish',
+        onConfirm: () => executePublishSocialPost(true),
+      });
+      return;
+    }
+    await executePublishSocialPost(false);
   };
 
   const handlePublishQueuedNow = async (post: SocialScheduledPost) => {
@@ -1690,6 +1800,26 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!gmailConn) {
+                        setActiveSection('google');
+                        showBanner('info', 'Connect Gmail under Google Services to email posts.');
+                        return;
+                      }
+                      setSendPostToGmail((prev) => !prev);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      sendPostToGmail
+                        ? 'bg-rose-600 border-rose-600 text-white'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {sendPostToGmail ? <Check className="w-3.5 h-3.5" /> : <Mail className="w-3.5 h-3.5 text-rose-600" />}
+                    <span>Gmail (Email)</span>
+                    {!gmailConn && <span className="text-[10px] opacity-75">(not linked)</span>}
+                  </button>
                 </div>
               </div>
 
@@ -1827,6 +1957,73 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     onChange={(e) => setWhatsappRecipient(e.target.value)}
                     placeholder="e.g. +256700000000"
                     className="w-full px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+              )}
+
+              {sendPostToGmail && (
+                <div className="p-3 rounded-xl bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-900 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-rose-900 dark:text-rose-200 flex items-center gap-1.5">
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>Send Post to Email Subscribers (Gmail)</span>
+                    </span>
+                    <span className="text-[10.5px] font-black text-rose-700 dark:text-rose-300 tabular-nums">
+                      {resolvedPostEmailRecipients.length} recipient{resolvedPostEmailRecipients.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: `All Saved (${gmailContacts.length})` },
+                        { id: 'group', label: 'By Group' },
+                        { id: 'custom', label: 'Paste Emails' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setGmailPostMode(m.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                          gmailPostMode === m.id
+                            ? 'bg-rose-600 border-rose-600 text-white'
+                            : 'bg-white dark:bg-slate-900 border-rose-200 dark:border-rose-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  {gmailPostMode === 'group' && (
+                    <select
+                      value={gmailPostGroup}
+                      onChange={(e) => setGmailPostGroup(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                    >
+                      {gmailGroups.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <input
+                    type="text"
+                    value={gmailPostSubject}
+                    onChange={(e) => setGmailPostSubject(e.target.value)}
+                    placeholder={`Email subject (default: New Update from ${business.name || 'Briivu'})`}
+                    className="w-full px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                  />
+                  <textarea
+                    rows={2}
+                    value={gmailPostCustomEmails}
+                    onChange={(e) => setGmailPostCustomEmails(e.target.value)}
+                    placeholder={
+                      gmailPostMode === 'custom'
+                        ? 'Paste recipient emails (comma, space, or one per line)...'
+                        : 'Optional extra email addresses...'
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                   />
                 </div>
               )}

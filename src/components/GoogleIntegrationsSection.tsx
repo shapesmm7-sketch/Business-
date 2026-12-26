@@ -29,6 +29,7 @@ import {
 } from '../types';
 import { IntegrationsService, saveOAuthReturnContext } from '../services/integrationsService';
 import { ConfirmActionModal } from './ConfirmActionModal';
+import { GmailHubPanel } from './GmailHubPanel';
 
 interface GoogleServiceMeta {
   id: GoogleIntegrationId;
@@ -125,9 +126,9 @@ const GOOGLE_SERVICES: GoogleServiceMeta[] = [
   {
     id: 'gmail-api',
     name: 'Gmail',
-    category: 'Business Email',
+    category: 'Bulk Email & Docs',
     group: 'cloud',
-    description: 'Send receipts, invoices, and customer updates directly from your own Gmail address.',
+    description: 'Manage email lists (paste or CSV), send bulk emails, products, receipts, invoices, quotations & posts from your Gmail.',
     icon: Mail,
     accentBg: 'bg-rose-600 text-white',
     supportsOAuth: true,
@@ -164,6 +165,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
   onBanner,
 }) => {
   const [activeService, setActiveService] = useState<GoogleServiceMeta | null>(null);
+  const [showGmailHub, setShowGmailHub] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isRunningAction, setIsRunningAction] = useState(false);
@@ -201,6 +203,11 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
   }, [googleConnections]);
 
   const openServiceModal = (meta: GoogleServiceMeta) => {
+    if (meta.id === 'gmail-api') {
+      setActiveService(null);
+      setShowGmailHub(true);
+      return;
+    }
     const conn = connByService.get(meta.id);
     setActiveService(meta);
     setActionError('');
@@ -346,6 +353,18 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
       </button>
     );
   };
+
+  if (showGmailHub) {
+    return (
+      <GmailHubPanel
+        business={business}
+        connection={connByService.get('gmail-api')}
+        onBack={() => setShowGmailHub(false)}
+        onRefreshStatus={onRefreshStatus}
+        onBanner={onBanner}
+      />
+    );
+  }
 
   return (
     <div className="space-y-5">
