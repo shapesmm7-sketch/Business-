@@ -1,4 +1,10 @@
-import { BusinessProfile, Customer, InventoryProduct, Receipt } from '../types';
+import {
+  BusinessProfile,
+  Customer,
+  InventoryProduct,
+  Receipt,
+  SocialAccountConnection,
+} from '../types';
 import { IntegrationsService } from './integrationsService';
 
 export interface GmailContact {
@@ -47,6 +53,10 @@ export type GmailSocialPlatform =
   | 'linkedin'
   | 'telegram'
   | 'threads'
+  | 'pinterest'
+  | 'tumblr'
+  | 'bluesky'
+  | 'mastodon'
   | 'website';
 
 export interface GmailSocialLink {
@@ -55,6 +65,7 @@ export interface GmailSocialLink {
   label: string;
   url: string;
   enabled: boolean;
+  source?: 'connected' | 'custom';
 }
 
 export const GMAIL_SOCIAL_PLATFORMS: Array<{
@@ -72,6 +83,10 @@ export const GMAIL_SOCIAL_PLATFORMS: Array<{
   { id: 'linkedin', label: 'LinkedIn', color: '#0A66C2', placeholder: 'https://linkedin.com/company/yourbiz' },
   { id: 'telegram', label: 'Telegram', color: '#0088CC', placeholder: 'https://t.me/yourchannel' },
   { id: 'threads', label: 'Threads', color: '#111827', placeholder: 'https://threads.net/@yourhandle' },
+  { id: 'pinterest', label: 'Pinterest', color: '#E60023', placeholder: 'https://pinterest.com/yourprofile' },
+  { id: 'tumblr', label: 'Tumblr', color: '#35465C', placeholder: 'https://yourblog.tumblr.com' },
+  { id: 'bluesky', label: 'Bluesky', color: '#0285FF', placeholder: 'https://bsky.app/profile/you.bsky.social' },
+  { id: 'mastodon', label: 'Mastodon', color: '#6364FF', placeholder: 'https://mastodon.social/@you' },
   { id: 'website', label: 'Website', color: '#0E6A33', placeholder: 'https://yourbusiness.com' },
 ];
 
@@ -153,11 +168,81 @@ export function normalizeSocialUrl(platform: GmailSocialPlatform, raw: string): 
         return `https://t.me/${handle}`;
       case 'threads':
         return `https://threads.net/@${handle}`;
+      case 'pinterest':
+        return `https://pinterest.com/${handle}`;
+      case 'tumblr':
+        return `https://${handle}.tumblr.com`;
+      case 'bluesky':
+        return `https://bsky.app/profile/${handle.includes('.') ? handle : `${handle}.bsky.social`}`;
+      case 'mastodon':
+        return `https://mastodon.social/@${handle}`;
       default:
         return safeHref(clean);
     }
   }
+  if (platform === 'bluesky' && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(handle)) {
+    return `https://bsky.app/profile/${handle}`;
+  }
   return safeHref(clean);
+}
+
+export function buildSocialLinkFromConnection(conn: SocialAccountConnection): {
+  platform: GmailSocialPlatform;
+  label: string;
+  url: string | null;
+  displayHandle: string;
+} {
+  const platform = conn.platform as GmailSocialPlatform;
+  const meta = GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === platform);
+  const label = meta?.label || conn.platform;
+  const rawHandle = String(conn.handle || '').trim();
+  const cleanHandle = rawHandle.replace(/^@/, '').trim();
+  const rawAccount = String(conn.accountName || '').trim();
+  const rawId = String(conn.pageOrChannelId || conn.externalAccountId || '').trim();
+  const rawRecipient = String(conn.defaultRecipient || '').trim();
+  const displayHandle = rawHandle || rawAccount || rawRecipient || rawId || label;
+
+  let url: string | null = null;
+
+  if (platform === 'whatsapp') {
+    const digits = (rawRecipient || rawHandle || rawId).replace(/[^\d]/g, '');
+    if (digits.length >= 7) url = `https://wa.me/${digits}`;
+  } else if (platform === 'bluesky') {
+    if (cleanHandle) url = normalizeSocialUrl('bluesky', cleanHandle);
+    else if (rawAccount.includes('.')) url = `https://bsky.app/profile/${rawAccount}`;
+  } else if (platform === 'mastodon') {
+    const base = safeHref(conn.instanceUrl);
+    if (base && cleanHandle) {
+      url = `${base.replace(/\/+$/, '')}/@${cleanHandle.split('@')[0]}`;
+    } else if (rawHandle.includes('@') && rawHandle.includes('.')) {
+      const parts = rawHandle.replace(/^@/, '').split('@');
+      if (parts.length === 2 && parts[0] && parts[1]) {
+        url = `https://${parts[1]}/@${parts[0]}`;
+      }
+    }
+  } else if (platform === 'youtube') {
+    if (cleanHandle) url = normalizeSocialUrl('youtube', cleanHandle);
+    else if (/^UC[\w-]{10,}$/.test(rawId)) url = `https://youtube.com/channel/${rawId}`;
+  } else if (platform === 'facebook') {
+    if (cleanHandle && !/^\d+$/.test(cleanHandle)) {
+      url = normalizeSocialUrl('facebook', cleanHandle);
+    } else if (/^\d{5,}$/.test(rawId)) {
+      url = `https://facebook.com/profile.php?id=${rawId}`;
+    } else if (rawHandle) {
+      url = normalizeSocialUrl('facebook', rawHandle);
+    }
+  } else if (platform === 'telegram') {
+    // Only use non-numeric public usernames
+    if (cleanHandle && !/^-?\d+$/.test(cleanHandle)) {
+      url = normalizeSocialUrl('telegram', cleanHandle);
+    }
+  } else if (cleanHandle && !/^\d+$/.test(cleanHandle)) {
+    url = normalizeSocialUrl(platform, cleanHandle);
+  } else if (rawHandle && /^https?:\/\//i.test(rawHandle)) {
+    url = rawHandle;
+  }
+
+  return { platform, label, url, displayHandle };
 }
 
 export async function compressImageFileForEmail(

@@ -42,6 +42,7 @@ import {
   buildCustomEmailContent,
   buildDocumentEmailContent,
   buildProductEmailContent,
+  buildSocialLinkFromConnection,
   compressImageFileForEmail,
   downloadTextFile,
   exportContactsCsv,
@@ -96,6 +97,8 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const [socialLinks, setSocialLinks] = useState<GmailSocialLink[]>(() =>
     GmailMarketingService.loadSocialLinks()
   );
+  const [socialAddMode, setSocialAddMode] = useState<'connected' | 'custom'>('connected');
+  const [connectedSocialDrafts, setConnectedSocialDrafts] = useState<Record<string, string>>({});
   const [newSocialPlatform, setNewSocialPlatform] = useState<GmailSocialPlatform>('facebook');
   const [newSocialUrl, setNewSocialUrl] = useState('');
   const [newSocialLabel, setNewSocialLabel] = useState('');
@@ -103,6 +106,10 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   // Real Briivu business data
   const products = useMemo(() => StorageService.getInventoryProducts(), []);
   const customers = useMemo(() => StorageService.getCustomers(), []);
+  const connectedSocialAccounts = useMemo(
+    () => StorageService.getSocialConnections().filter((c) => c.connected),
+    [section]
+  );
   const receipts = useMemo(
     () =>
       [...StorageService.getReceipts()].sort((a, b) =>
@@ -412,6 +419,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         label: newSocialLabel.trim() || meta?.label || newSocialPlatform,
         url: normalized,
         enabled: true,
+        source: 'custom',
       },
     ];
     setSocialLinks(next);
@@ -419,6 +427,96 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     setNewSocialUrl('');
     setNewSocialLabel('');
     onBanner('success', `${meta?.label || 'Social'} link added to all email footers.`);
+  };
+
+  const handleAddConnectedAccount = (connPlatform: string) => {
+    const conn = connectedSocialAccounts.find((c) => c.platform === connPlatform);
+    if (!conn) return;
+    const derived = buildSocialLinkFromConnection(conn);
+    const draft = (connectedSocialDrafts[conn.platform] || '').trim();
+    const finalUrl = derived.url || normalizeSocialUrl(derived.platform, draft);
+    if (!finalUrl) {
+      onBanner(
+        'error',
+        `Enter your public ${derived.label} link or handle before adding it.`
+      );
+      return;
+    }
+    const alreadyExists = socialLinks.some(
+      (l) => l.platform === derived.platform && l.url.toLowerCase() === finalUrl.toLowerCase()
+    );
+    if (alreadyExists) {
+      onBanner('info', `${derived.label} is already added to your email footer.`);
+      return;
+    }
+    const next: GmailSocialLink[] = [
+      ...socialLinks,
+      {
+        id: `gsl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        platform: derived.platform,
+        label: derived.label,
+        url: finalUrl,
+        enabled: true,
+        source: 'connected',
+      },
+    ];
+    setSocialLinks(next);
+    GmailMarketingService.saveSocialLinks(next);
+    setConnectedSocialDrafts((prev) => {
+      const copy = { ...prev };
+      delete copy[conn.platform];
+      return copy;
+    });
+    onBanner('success', `${derived.label} added from your connected accounts.`);
+  };
+
+  const handleAddAllConnectedAccounts = () => {
+    const additions: GmailSocialLink[] = [];
+    const existingKeys = new Set(
+      socialLinks.map((l) => `${l.platform}:${l.url.toLowerCase()}`)
+    );
+    let skipped = 0;
+
+    for (const conn of connectedSocialAccounts) {
+      const derived = buildSocialLinkFromConnection(conn);
+      const draft = (connectedSocialDrafts[conn.platform] || '').trim();
+      const finalUrl = derived.url || normalizeSocialUrl(derived.platform, draft);
+      if (!finalUrl) {
+        skipped += 1;
+        continue;
+      }
+      const key = `${derived.platform}:${finalUrl.toLowerCase()}`;
+      if (existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      additions.push({
+        id: `gsl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${additions.length}`,
+        platform: derived.platform,
+        label: derived.label,
+        url: finalUrl,
+        enabled: true,
+        source: 'connected',
+      });
+    }
+
+    if (additions.length === 0) {
+      onBanner(
+        'info',
+        skipped > 0
+          ? 'No new links could be auto-detected. Enter the missing profile links below and tap Add.'
+          : 'All connected social accounts are already added to your email footer.'
+      );
+      return;
+    }
+
+    const next = [...socialLinks, ...additions];
+    setSocialLinks(next);
+    GmailMarketingService.saveSocialLinks(next);
+    onBanner(
+      'success',
+      `Added ${additions.length} connected social account${additions.length === 1 ? '' : 's'} to your email footer${
+        skipped > 0 ? ` (${skipped} need a public link)` : ''
+      }.`
+    );
   };
 
   const handleToggleSocialLink = (id: string) => {
@@ -1021,55 +1119,197 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               </div>
             </div>
 
-            <form onSubmit={handleAddSocialLink} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-              <div className="sm:col-span-3">
-                <label className={labelCls}>Platform</label>
-                <select
-                  value={newSocialPlatform}
-                  onChange={(e) => setNewSocialPlatform(e.target.value as GmailSocialPlatform)}
-                  className={inputCls}
-                >
-                  {GMAIL_SOCIAL_PLATFORMS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
+            {/* Two-option switcher: Choose from Connected Accounts vs Add Other Link */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+              <button
+                type="button"
+                id="btn-gmail-social-connected"
+                onClick={() => setSocialAddMode('connected')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                  socialAddMode === 'connected'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Share2 className="w-3.5 h-3.5 text-sky-600" />
+                <span>Connected Accounts ({connectedSocialAccounts.length})</span>
+              </button>
+              <button
+                type="button"
+                id="btn-gmail-social-custom"
+                onClick={() => setSocialAddMode('custom')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                  socialAddMode === 'custom'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5 text-rose-600" />
+                <span>Add Other Link</span>
+              </button>
+            </div>
+
+            {socialAddMode === 'connected' ? (
+              <div className="space-y-2.5">
+                {connectedSocialAccounts.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
+                    <p className="text-xs text-slate-500">
+                      No social media accounts are connected in Briivu yet. Connect them under Integrations &rarr; Social Media, or add a link manually.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSocialAddMode('custom')}
+                      className={secondaryBtnCls}
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>Add Other Link Instead</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Pick from your connected Briivu social accounts to add them automatically to all outgoing emails.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleAddAllConnectedAccounts}
+                        className={primaryBtnCls}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add All Connected</span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-2">
+                      {connectedSocialAccounts.map((conn) => {
+                        const derived = buildSocialLinkFromConnection(conn);
+                        const meta = GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === derived.platform);
+                        const draftVal = connectedSocialDrafts[conn.platform] || '';
+                        const effectiveUrl =
+                          derived.url || normalizeSocialUrl(derived.platform, draftVal);
+                        const isAlreadyAdded = socialLinks.some(
+                          (l) =>
+                            l.platform === derived.platform &&
+                            (effectiveUrl
+                              ? l.url.toLowerCase() === effectiveUrl.toLowerCase()
+                              : l.source === 'connected')
+                        );
+                        return (
+                          <div
+                            key={conn.platform}
+                            className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <span
+                                className="w-3 h-3 rounded-full shrink-0"
+                                style={{ backgroundColor: meta?.color || '#334155' }}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                                    {derived.label}
+                                  </span>
+                                  <span className="text-[10px] text-slate-500 truncate">
+                                    {derived.displayHandle}
+                                  </span>
+                                </div>
+                                {derived.url ? (
+                                  <div className="text-[11px] text-slate-500 truncate">
+                                    {derived.url}
+                                  </div>
+                                ) : (
+                                  <input
+                                    type="text"
+                                    value={draftVal}
+                                    onChange={(e) =>
+                                      setConnectedSocialDrafts((prev) => ({
+                                        ...prev,
+                                        [conn.platform]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder={
+                                      meta?.placeholder || `Enter ${derived.label} link or handle`
+                                    }
+                                    className={`${inputCls} mt-1 py-1.5 text-[11px]`}
+                                  />
+                                )}
+                              </div>
+                            </div>
+
+                            {isAlreadyAdded ? (
+                              <span className="px-2.5 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0">
+                                <Check className="w-3 h-3" />
+                                <span>Added</span>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleAddConnectedAccount(conn.platform)}
+                                className={`${secondaryBtnCls} shrink-0`}
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Add</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
               </div>
-              <div className="sm:col-span-5">
-                <label className={labelCls}>Link, Handle, or WhatsApp Number *</label>
-                <input
-                  type="text"
-                  value={newSocialUrl}
-                  onChange={(e) => setNewSocialUrl(e.target.value)}
-                  placeholder={
-                    GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === newSocialPlatform)?.placeholder ||
-                    'https://...'
-                  }
-                  className={inputCls}
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className={labelCls}>Label (Optional)</label>
-                <input
-                  type="text"
-                  value={newSocialLabel}
-                  onChange={(e) => setNewSocialLabel(e.target.value)}
-                  placeholder="Default"
-                  className={inputCls}
-                />
-              </div>
-              <div className="sm:col-span-2 flex items-end">
-                <button type="submit" className={`${primaryBtnCls} w-full`}>
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add</span>
-                </button>
-              </div>
-            </form>
+            ) : (
+              <form onSubmit={handleAddSocialLink} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-3">
+                  <label className={labelCls}>Platform</label>
+                  <select
+                    value={newSocialPlatform}
+                    onChange={(e) => setNewSocialPlatform(e.target.value as GmailSocialPlatform)}
+                    className={inputCls}
+                  >
+                    {GMAIL_SOCIAL_PLATFORMS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-5">
+                  <label className={labelCls}>Link, Handle, or WhatsApp Number *</label>
+                  <input
+                    type="text"
+                    value={newSocialUrl}
+                    onChange={(e) => setNewSocialUrl(e.target.value)}
+                    placeholder={
+                      GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === newSocialPlatform)?.placeholder ||
+                      'https://...'
+                    }
+                    className={inputCls}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className={labelCls}>Label (Optional)</label>
+                  <input
+                    type="text"
+                    value={newSocialLabel}
+                    onChange={(e) => setNewSocialLabel(e.target.value)}
+                    placeholder="Default"
+                    className={inputCls}
+                  />
+                </div>
+                <div className="sm:col-span-2 flex items-end">
+                  <button type="submit" className={`${primaryBtnCls} w-full`}>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                </div>
+              </form>
+            )}
 
             {socialLinks.length === 0 ? (
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-500">
-                No social media accounts added yet. Add Facebook, Instagram, WhatsApp, YouTube, TikTok, or your Website above.
+                No social media accounts added yet. Choose from your connected accounts or add other links above.
               </div>
             ) : (
               <div className="space-y-2">
@@ -1086,8 +1326,15 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                           style={{ backgroundColor: meta?.color || '#334155' }}
                         />
                         <div className="min-w-0">
-                          <div className="text-xs font-extrabold text-slate-900 dark:text-white">
-                            {link.label}
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                              {link.label}
+                            </span>
+                            {link.source === 'connected' && (
+                              <span className="text-[9.5px] font-bold uppercase px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300">
+                                Connected
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500 truncate max-w-[260px] sm:max-w-[380px]">
                             {link.url}
