@@ -159,7 +159,7 @@ function buildMimeMessage(params: {
   textBody: string;
   htmlBody?: string;
   replyTo?: string;
-  attachments?: Array<{ filename: string; mimeType: string; contentBase64: string }>;
+  attachments?: Array<{ filename: string; mimeType: string; contentBase64: string; contentId?: string }>;
 }): string {
   const safeTo = params.to.replace(/[\r\n]+/g, '').trim();
   const headers: string[] = [
@@ -178,6 +178,9 @@ function buildMimeMessage(params: {
         .slice(0, 5)
     : [];
 
+  const inlineAttachments = validAttachments.filter((a) => Boolean(a.contentId && a.contentId.trim()));
+  const fileAttachments = validAttachments.filter((a) => !a.contentId || !a.contentId.trim());
+
   const textPart = [
     'Content-Type: text/plain; charset="utf-8"',
     'Content-Transfer-Encoding: base64',
@@ -186,7 +189,7 @@ function buildMimeMessage(params: {
   ].join('\r\n');
 
   const altBoundary = `briivu_alt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const bodyPart = hasHtml
+  const altOrTextPart = hasHtml
     ? [
         `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
         '',
@@ -201,7 +204,35 @@ function buildMimeMessage(params: {
       ].join('\r\n')
     : textPart;
 
-  if (validAttachments.length === 0) {
+  let bodyPart = altOrTextPart;
+  if (inlineAttachments.length > 0 && hasHtml) {
+    const relBoundary = `briivu_rel_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const relParts: string[] = [
+      `Content-Type: multipart/related; boundary="${relBoundary}"`,
+      '',
+      `--${relBoundary}`,
+      altOrTextPart,
+    ];
+    for (const att of inlineAttachments) {
+      const safeName = String(att.filename).replace(/["\r\n]+/g, '_').slice(0, 120);
+      const safeMime = String(att.mimeType || 'image/jpeg').replace(/[\r\n]+/g, '');
+      const safeCid = String(att.contentId || '').replace(/[^a-zA-Z0-9._@-]/g, '').slice(0, 80);
+      const cleanB64 = String(att.contentBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+      relParts.push(
+        `--${relBoundary}`,
+        `Content-Type: ${safeMime}; name="${safeName}"`,
+        'Content-Transfer-Encoding: base64',
+        `Content-ID: <${safeCid}>`,
+        `Content-Disposition: inline; filename="${safeName}"`,
+        '',
+        foldBase64(cleanB64)
+      );
+    }
+    relParts.push(`--${relBoundary}--`);
+    bodyPart = relParts.join('\r\n');
+  }
+
+  if (fileAttachments.length === 0) {
     return [...headers, bodyPart].join('\r\n');
   }
 
@@ -212,7 +243,7 @@ function buildMimeMessage(params: {
     `--${mixBoundary}`,
     bodyPart,
   ];
-  for (const att of validAttachments) {
+  for (const att of fileAttachments) {
     const safeName = String(att.filename).replace(/["\r\n]+/g, '_').slice(0, 120);
     const safeMime = String(att.mimeType || 'application/octet-stream').replace(/[\r\n]+/g, '');
     const cleanB64 = String(att.contentBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');

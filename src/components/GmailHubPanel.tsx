@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   Check,
   CheckCircle2,
   ClipboardPaste,
@@ -9,6 +10,8 @@ import {
   Eye,
   FileText,
   History,
+  ImagePlus,
+  Link2,
   Loader2,
   Mail,
   Package,
@@ -16,6 +19,9 @@ import {
   Plus,
   Search,
   Send,
+  Settings2,
+  Share2,
+  ShieldCheck,
   Trash2,
   Unlink,
   Upload,
@@ -26,20 +32,27 @@ import { BusinessProfile, GoogleIntegrationConnection, Receipt } from '../types'
 import { StorageService } from '../services/storage';
 import { IntegrationsService } from '../services/integrationsService';
 import {
+  GMAIL_SOCIAL_PLATFORMS,
+  GmailAttachmentPayload,
   GmailCampaignLog,
   GmailContact,
   GmailMarketingService,
+  GmailSocialLink,
+  GmailSocialPlatform,
   buildCustomEmailContent,
   buildDocumentEmailContent,
   buildProductEmailContent,
+  compressImageFileForEmail,
   downloadTextFile,
   exportContactsCsv,
   isValidEmail,
+  normalizeSocialUrl,
   parseBulkEmails,
   parseContactsCsv,
 } from '../services/gmailMarketingService';
 import { ConfirmActionModal } from './ConfirmActionModal';
 
+type GmailSection = 'account' | 'email';
 type GmailTab = 'compose' | 'contacts' | 'products' | 'documents' | 'history';
 
 interface GmailHubPanelProps {
@@ -68,17 +81,24 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const currency = business.currency || 'UGX';
   const isConnected = Boolean(connection?.connected);
 
+  const [section, setSection] = useState<GmailSection>('account');
   const [tab, setTab] = useState<GmailTab>('compose');
   const [isConnecting, setIsConnecting] = useState(false);
   const [pendingDisconnect, setPendingDisconnect] = useState(false);
 
-  // Saved contacts & outbound history
+  // Saved contacts, outbound history & footer social links
   const [contacts, setContacts] = useState<GmailContact[]>(() =>
     GmailMarketingService.loadContacts()
   );
   const [sentLog, setSentLog] = useState<GmailCampaignLog[]>(() =>
     GmailMarketingService.loadSentLog()
   );
+  const [socialLinks, setSocialLinks] = useState<GmailSocialLink[]>(() =>
+    GmailMarketingService.loadSocialLinks()
+  );
+  const [newSocialPlatform, setNewSocialPlatform] = useState<GmailSocialPlatform>('facebook');
+  const [newSocialUrl, setNewSocialUrl] = useState('');
+  const [newSocialLabel, setNewSocialLabel] = useState('');
 
   // Real Briivu business data
   const products = useMemo(() => StorageService.getInventoryProducts(), []);
@@ -121,9 +141,18 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const [extraEmailsRaw, setExtraEmailsRaw] = useState('');
 
   // Bulk Email composer state
+  const bulkImageInputRef = useRef<HTMLInputElement | null>(null);
   const [bulkSubject, setBulkSubject] = useState('');
   const [bulkBody, setBulkBody] = useState('');
+  const [bulkImageMode, setBulkImageMode] = useState<'upload' | 'url'>('upload');
   const [bulkImageUrl, setBulkImageUrl] = useState('');
+  const [bulkUploadedImage, setBulkUploadedImage] = useState<{
+    filename: string;
+    mimeType: string;
+    contentBase64: string;
+    dataUrl: string;
+  } | null>(null);
+  const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [bulkCtaLabel, setBulkCtaLabel] = useState('');
   const [bulkCtaUrl, setBulkCtaUrl] = useState('');
   const [showBulkPreview, setShowBulkPreview] = useState(false);
@@ -366,12 +395,69 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     return true;
   };
 
+  // Email footer social links handlers
+  const handleAddSocialLink = (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizeSocialUrl(newSocialPlatform, newSocialUrl);
+    if (!normalized) {
+      onBanner('error', 'Enter a valid social media profile link or handle.');
+      return;
+    }
+    const meta = GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === newSocialPlatform);
+    const next: GmailSocialLink[] = [
+      ...socialLinks,
+      {
+        id: `gsl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        platform: newSocialPlatform,
+        label: newSocialLabel.trim() || meta?.label || newSocialPlatform,
+        url: normalized,
+        enabled: true,
+      },
+    ];
+    setSocialLinks(next);
+    GmailMarketingService.saveSocialLinks(next);
+    setNewSocialUrl('');
+    setNewSocialLabel('');
+    onBanner('success', `${meta?.label || 'Social'} link added to all email footers.`);
+  };
+
+  const handleToggleSocialLink = (id: string) => {
+    const next = socialLinks.map((l) => (l.id === id ? { ...l, enabled: !l.enabled } : l));
+    setSocialLinks(next);
+    GmailMarketingService.saveSocialLinks(next);
+  };
+
+  const handleDeleteSocialLink = (id: string) => {
+    const next = socialLinks.filter((l) => l.id !== id);
+    setSocialLinks(next);
+    GmailMarketingService.saveSocialLinks(next);
+    onBanner('info', 'Social link removed from email footer.');
+  };
+
+  const handleBulkImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsProcessingImage(true);
+    try {
+      const processed = await compressImageFileForEmail(file);
+      setBulkUploadedImage(processed);
+      setBulkImageMode('upload');
+      onBanner('success', `Image "${processed.filename}" ready to embed in your email.`);
+    } catch (err: any) {
+      onBanner('error', String(err?.message || 'Could not load image from device.'));
+    } finally {
+      setIsProcessingImage(false);
+    }
+  };
+
   const executeBulkSend = async (params: {
     type: 'bulk' | 'product';
     recipients: Array<{ email: string; name?: string }>;
     subject: string;
     text: string;
     html: string;
+    attachments?: GmailAttachmentPayload[];
     onSuccess?: () => void;
   }) => {
     setIsSending(true);
@@ -384,6 +470,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         subject: params.subject,
         body: params.text,
         htmlBody: params.html,
+        attachments: params.attachments,
         replyTo: business.email || connection?.accountEmail,
         onProgress: (sent, total) => setSendProgress({ sent, total }),
       });
@@ -421,13 +508,33 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       onBanner('error', 'Write your email message.');
       return;
     }
+    const hasUploadedImage = bulkImageMode === 'upload' && Boolean(bulkUploadedImage);
+    const inlineCid = hasUploadedImage ? `briivu-header-${Date.now()}@briivu.com` : undefined;
+    const effectiveImageUrl = hasUploadedImage
+      ? `cid:${inlineCid}`
+      : bulkImageMode === 'url'
+      ? bulkImageUrl || undefined
+      : undefined;
+    const attachments: GmailAttachmentPayload[] | undefined =
+      hasUploadedImage && bulkUploadedImage && inlineCid
+        ? [
+            {
+              filename: bulkUploadedImage.filename,
+              mimeType: bulkUploadedImage.mimeType,
+              contentBase64: bulkUploadedImage.contentBase64,
+              contentId: inlineCid,
+            },
+          ]
+        : undefined;
+
     const built = buildCustomEmailContent({
       business,
       subject: bulkSubject,
       body: bulkBody,
-      imageUrl: bulkImageUrl || undefined,
+      imageUrl: effectiveImageUrl,
       ctaUrl: bulkCtaUrl || undefined,
       ctaLabel: bulkCtaLabel || undefined,
+      socialLinks,
     });
     setConfirmSend({
       title: `Send to ${resolvedRecipients.length} email${resolvedRecipients.length === 1 ? '' : 's'}?`,
@@ -439,10 +546,12 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           subject: built.subject,
           text: built.text,
           html: built.html,
+          attachments,
           onSuccess: () => {
             setBulkSubject('');
             setBulkBody('');
             setBulkImageUrl('');
+            setBulkUploadedImage(null);
             setBulkCtaUrl('');
             setBulkCtaLabel('');
           },
@@ -607,17 +716,25 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     </div>
   );
 
+  const previewImageSrc =
+    bulkImageMode === 'upload' && bulkUploadedImage
+      ? bulkUploadedImage.dataUrl
+      : bulkImageMode === 'url'
+      ? bulkImageUrl || undefined
+      : undefined;
+
   const bulkPreviewBuilt = useMemo(
     () =>
       buildCustomEmailContent({
         business,
         subject: bulkSubject || 'Your Email Subject',
         body: bulkBody || 'Your message preview appears here...',
-        imageUrl: bulkImageUrl || undefined,
+        imageUrl: previewImageSrc,
         ctaUrl: bulkCtaUrl || undefined,
         ctaLabel: bulkCtaLabel || undefined,
+        socialLinks,
       }),
-    [business, bulkSubject, bulkBody, bulkImageUrl, bulkCtaUrl, bulkCtaLabel]
+    [business, bulkSubject, bulkBody, previewImageSrc, bulkCtaUrl, bulkCtaLabel, socialLinks]
   );
 
   const productPreviewBuilt = useMemo(
@@ -630,7 +747,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         customNote: productNote,
         storeUrl: productStoreUrl || undefined,
       }),
-    [business, currency, selectedProducts, productUpdateType, productNote, productStoreUrl]
+    [business, currency, selectedProducts, productUpdateType, productNote, productStoreUrl, socialLinks]
   );
 
   const totalSentCount = useMemo(
@@ -674,40 +791,6 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                   : 'Connect Gmail to send bulk emails, products, receipts, invoices, quotations & posts'}
               </p>
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {isConnected ? (
-              <>
-                <button
-                  type="button"
-                  disabled={isConnecting}
-                  onClick={handleConnect}
-                  className={secondaryBtnCls}
-                >
-                  {isConnecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />}
-                  <span>Reconnect</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPendingDisconnect(true)}
-                  className="px-3 py-2 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Unlink className="w-3.5 h-3.5" />
-                  <span>Disconnect</span>
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                disabled={isConnecting}
-                onClick={handleConnect}
-                className={primaryBtnCls}
-              >
-                {isConnecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />}
-                <span>Connect Gmail</span>
-              </button>
-            )}
           </div>
         </div>
 
@@ -771,6 +854,312 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         </div>
       )}
 
+      {/* Prominent Two-Option Switcher: Account vs Email */}
+      <div className="grid grid-cols-2 gap-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2">
+        <button
+          type="button"
+          id="btn-gmail-section-account"
+          onClick={() => setSection('account')}
+          className={`flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-xs sm:text-sm font-black transition cursor-pointer ${
+            section === 'account'
+              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+              : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Settings2 className="w-4 h-4 shrink-0" />
+          <div className="text-left leading-tight">
+            <div>Account</div>
+            <div
+              className={`text-[10px] font-semibold hidden sm:block ${
+                section === 'account' ? 'opacity-80' : 'text-slate-400'
+              }`}
+            >
+              Connect, Reconnect, Disconnect &amp; Social Footer
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          id="btn-gmail-section-email"
+          onClick={() => setSection('email')}
+          className={`flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-xs sm:text-sm font-black transition cursor-pointer ${
+            section === 'email'
+              ? 'bg-rose-600 text-white shadow-sm'
+              : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Mail className="w-4 h-4 shrink-0" />
+          <div className="text-left leading-tight">
+            <div>Email</div>
+            <div
+              className={`text-[10px] font-semibold hidden sm:block ${
+                section === 'email' ? 'opacity-85' : 'text-slate-400'
+              }`}
+            >
+              Compose, Bulk Send, Groups, CSV &amp; Docs
+            </div>
+          </div>
+        </button>
+      </div>
+
+      {/* SECTION 1: ACCOUNT (Connect / Disconnect / Reconnect + Footer Social Media Accounts) */}
+      {section === 'account' && (
+        <div className="space-y-4">
+          {/* Sender Account Card */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-xl bg-white border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-center shrink-0">
+                  <svg viewBox="0 0 48 48" className="w-6 h-6" aria-hidden="true">
+                    <path
+                      fill="#EA4335"
+                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                    />
+                    <path
+                      fill="#4285F4"
+                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                    />
+                  </svg>
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white">Gmail Sender Account</h3>
+                    <span
+                      className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                        isConnected
+                          ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      {isConnected ? 'Connected' : 'Not Connected'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                    {isConnected
+                      ? `Currently sending emails from ${connection?.accountEmail || 'your connected Google account'}.`
+                      : 'Connect the Gmail account your business will use to send bulk emails, products, receipts, invoices, and quotations.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 flex items-start gap-2.5 text-xs text-emerald-900 dark:text-emerald-200">
+              <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+              <div>
+                <span className="font-bold">Send-only permission:</span> Briivu only requests permission to send emails on your behalf (<code className="font-semibold">gmail.send</code>). It never reads your inbox, messages, or email analytics.
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
+                {isConnected ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isConnecting}
+                      onClick={handleConnect}
+                      className={secondaryBtnCls}
+                    >
+                      {isConnecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />}
+                      <span>Reconnect Gmail</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingDisconnect(true)}
+                      className="px-3 py-2 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <Unlink className="w-3.5 h-3.5" />
+                      <span>Disconnect Gmail</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isConnecting}
+                    onClick={handleConnect}
+                    className={primaryBtnCls}
+                  >
+                    {isConnecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />}
+                    <span>Connect Gmail Account</span>
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSection('email')}
+                className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90 transition"
+              >
+                <span>Open Email Studio</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Social Media Accounts in Email Footer */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-sky-100 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                <Share2 className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                  Social Media Accounts on Email Footer
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Add your business social media links below. Every email you send (bulk emails, products, receipts, invoices, quotations, and social posts) automatically includes them at the bottom.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleAddSocialLink} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <div className="sm:col-span-3">
+                <label className={labelCls}>Platform</label>
+                <select
+                  value={newSocialPlatform}
+                  onChange={(e) => setNewSocialPlatform(e.target.value as GmailSocialPlatform)}
+                  className={inputCls}
+                >
+                  {GMAIL_SOCIAL_PLATFORMS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-5">
+                <label className={labelCls}>Link, Handle, or WhatsApp Number *</label>
+                <input
+                  type="text"
+                  value={newSocialUrl}
+                  onChange={(e) => setNewSocialUrl(e.target.value)}
+                  placeholder={
+                    GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === newSocialPlatform)?.placeholder ||
+                    'https://...'
+                  }
+                  className={inputCls}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className={labelCls}>Label (Optional)</label>
+                <input
+                  type="text"
+                  value={newSocialLabel}
+                  onChange={(e) => setNewSocialLabel(e.target.value)}
+                  placeholder="Default"
+                  className={inputCls}
+                />
+              </div>
+              <div className="sm:col-span-2 flex items-end">
+                <button type="submit" className={`${primaryBtnCls} w-full`}>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                </button>
+              </div>
+            </form>
+
+            {socialLinks.length === 0 ? (
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-500">
+                No social media accounts added yet. Add Facebook, Instagram, WhatsApp, YouTube, TikTok, or your Website above.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {socialLinks.map((link) => {
+                  const meta = GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === link.platform);
+                  return (
+                    <div
+                      key={link.id}
+                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: meta?.color || '#334155' }}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                            {link.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate max-w-[260px] sm:max-w-[380px]">
+                            {link.url}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSocialLink(link.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer border transition ${
+                            link.enabled
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500'
+                          }`}
+                        >
+                          {link.enabled ? 'Shown in Footer' : 'Hidden'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSocialLink(link.id)}
+                          className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                          aria-label={`Remove ${link.label}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Live Email Footer Preview */}
+                {socialLinks.some((l) => l.enabled) && (
+                  <div className="mt-3 p-4 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-center">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+                      Live Email Footer Preview
+                    </div>
+                    <div className="bg-white rounded-xl border border-slate-200 p-3 max-w-md mx-auto">
+                      <div className="text-xs font-bold text-slate-700">{business.name || 'Your Business'}</div>
+                      <div className="mt-2 pt-2 border-t border-slate-200">
+                        <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400 mb-1.5">
+                          Connect with us
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
+                          {socialLinks
+                            .filter((l) => l.enabled)
+                            .map((l) => {
+                              const meta = GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === l.platform);
+                              return (
+                                <span
+                                  key={l.id}
+                                  className="inline-block px-2.5 py-1 rounded-full text-[10.5px] font-bold text-white"
+                                  style={{ backgroundColor: meta?.color || '#334155' }}
+                                >
+                                  {l.label}
+                                </span>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 2: EMAIL STUDIO */}
+      {section === 'email' && (
+        <div className="space-y-4">
       {/* Navigation Tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
         {(
@@ -801,6 +1190,19 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           );
         })}
       </div>
+
+      {!isConnected && (
+        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+          <span>You can prepare emails, lists, and groups now. Connect Gmail under <strong>Account</strong> before sending.</span>
+          <button
+            type="button"
+            onClick={() => setSection('account')}
+            className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
+          >
+            Go to Account
+          </button>
+        </div>
+      )}
 
       {/* TAB 1: BULK EMAIL COMPOSER */}
       {tab === 'compose' && (
@@ -847,17 +1249,112 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label className={labelCls}>Header Image URL (Optional)</label>
+            {/* Header Image: Upload from Device OR Image URL */}
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  Header Image (Optional)
+                </label>
+                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setBulkImageMode('upload')}
+                    className={`px-2.5 py-1 rounded-md text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer transition ${
+                      bulkImageMode === 'upload'
+                        ? 'bg-rose-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <ImagePlus className="w-3 h-3" />
+                    <span>Upload from Device</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkImageMode('url')}
+                    className={`px-2.5 py-1 rounded-md text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer transition ${
+                      bulkImageMode === 'url'
+                        ? 'bg-rose-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>Image URL</span>
+                  </button>
+                </div>
+              </div>
+
+              {bulkImageMode === 'upload' ? (
+                <div className="space-y-2">
+                  <input
+                    ref={bulkImageInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleBulkImageFileChange}
+                    className="hidden"
+                  />
+                  {bulkUploadedImage ? (
+                    <div className="flex flex-wrap items-center gap-3 p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                      <img
+                        src={bulkUploadedImage.dataUrl}
+                        alt="Uploaded email header"
+                        className="w-20 h-14 object-cover rounded-md border border-slate-200 dark:border-slate-700 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {bulkUploadedImage.filename}
+                        </div>
+                        <div className="text-[10.5px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                          Ready — embedded directly inside the email
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => bulkImageInputRef.current?.click()}
+                          className={secondaryBtnCls}
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBulkUploadedImage(null)}
+                          className="p-2 rounded-lg border border-red-200 dark:border-red-900 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                          aria-label="Remove uploaded image"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isProcessingImage}
+                      onClick={() => bulkImageInputRef.current?.click()}
+                      className="w-full py-3.5 px-4 rounded-lg border border-dashed border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:border-rose-400 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-2 cursor-pointer transition"
+                    >
+                      {isProcessingImage ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-rose-600" />
+                      ) : (
+                        <ImagePlus className="w-4 h-4 text-rose-600" />
+                      )}
+                      <span>
+                        {isProcessingImage ? 'Preparing image...' : 'Choose image from phone or computer'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              ) : (
                 <input
                   type="url"
                   value={bulkImageUrl}
                   onChange={(e) => setBulkImageUrl(e.target.value)}
-                  placeholder="https://..."
+                  placeholder="https://example.com/banner.jpg"
                   className={inputCls}
                 />
-              </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className={labelCls}>Button Text (Optional)</label>
                 <input
@@ -878,6 +1375,25 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                   className={inputCls}
                 />
               </div>
+            </div>
+
+            {/* Footer social status strip */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 text-[11px]">
+              <span className="text-slate-600 dark:text-slate-300">
+                <strong className="text-slate-800 dark:text-white">Email footer socials:</strong>{' '}
+                {socialLinks.filter((l) => l.enabled).length > 0
+                  ? `${socialLinks.filter((l) => l.enabled).length} account${
+                      socialLinks.filter((l) => l.enabled).length === 1 ? '' : 's'
+                    } attached automatically`
+                  : 'None added yet'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSection('account')}
+                className="text-rose-600 dark:text-rose-400 font-bold hover:underline cursor-pointer"
+              >
+                {socialLinks.filter((l) => l.enabled).length > 0 ? 'Manage socials' : 'Add social links'}
+              </button>
             </div>
           </div>
 
@@ -1633,6 +2149,8 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               ))}
             </div>
           )}
+        </div>
+      )}
         </div>
       )}
 

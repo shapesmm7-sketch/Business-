@@ -37,10 +37,49 @@ export interface ParsedEmailBatch {
   duplicates: number;
 }
 
+export type GmailSocialPlatform =
+  | 'facebook'
+  | 'instagram'
+  | 'whatsapp'
+  | 'tiktok'
+  | 'youtube'
+  | 'x'
+  | 'linkedin'
+  | 'telegram'
+  | 'threads'
+  | 'website';
+
+export interface GmailSocialLink {
+  id: string;
+  platform: GmailSocialPlatform;
+  label: string;
+  url: string;
+  enabled: boolean;
+}
+
+export const GMAIL_SOCIAL_PLATFORMS: Array<{
+  id: GmailSocialPlatform;
+  label: string;
+  color: string;
+  placeholder: string;
+}> = [
+  { id: 'facebook', label: 'Facebook', color: '#1877F2', placeholder: 'https://facebook.com/yourpage' },
+  { id: 'instagram', label: 'Instagram', color: '#E1306C', placeholder: 'https://instagram.com/yourhandle' },
+  { id: 'whatsapp', label: 'WhatsApp', color: '#16A34A', placeholder: 'https://wa.me/256700000000 or phone' },
+  { id: 'tiktok', label: 'TikTok', color: '#111827', placeholder: 'https://tiktok.com/@yourhandle' },
+  { id: 'youtube', label: 'YouTube', color: '#DC2626', placeholder: 'https://youtube.com/@yourchannel' },
+  { id: 'x', label: 'X (Twitter)', color: '#0F172A', placeholder: 'https://x.com/yourhandle' },
+  { id: 'linkedin', label: 'LinkedIn', color: '#0A66C2', placeholder: 'https://linkedin.com/company/yourbiz' },
+  { id: 'telegram', label: 'Telegram', color: '#0088CC', placeholder: 'https://t.me/yourchannel' },
+  { id: 'threads', label: 'Threads', color: '#111827', placeholder: 'https://threads.net/@yourhandle' },
+  { id: 'website', label: 'Website', color: '#0E6A33', placeholder: 'https://yourbusiness.com' },
+];
+
 export interface GmailAttachmentPayload {
   filename: string;
   mimeType: string;
   contentBase64: string;
+  contentId?: string;
 }
 
 export interface GmailBulkSendResult {
@@ -54,6 +93,7 @@ export interface GmailBulkSendResult {
 
 const CONTACTS_STORAGE_KEY = 'briivu_gmail_contacts_v1';
 const SENT_LOG_STORAGE_KEY = 'briivu_gmail_sent_log_v1';
+const SOCIAL_LINKS_STORAGE_KEY = 'briivu_gmail_social_links_v1';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function makeId(prefix: string): string {
@@ -75,6 +115,114 @@ function safeHref(url?: string): string | null {
   if (/^https?:\/\//i.test(clean)) return clean;
   if (/^[a-z0-9.-]+\.[a-z]{2,}/i.test(clean)) return `https://${clean}`;
   return null;
+}
+
+function safeImageSrc(src?: string): string | null {
+  const clean = String(src || '').trim();
+  if (!clean) return null;
+  if (/^cid:[a-zA-Z0-9._@-]+$/i.test(clean)) return clean;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/i.test(clean)) return clean;
+  return safeHref(clean);
+}
+
+export function normalizeSocialUrl(platform: GmailSocialPlatform, raw: string): string | null {
+  const clean = String(raw || '').trim();
+  if (!clean) return null;
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (platform === 'whatsapp') {
+    const digits = clean.replace(/[^\d]/g, '');
+    if (digits.length >= 7) return `https://wa.me/${digits}`;
+  }
+  const handle = clean.replace(/^@/, '').trim();
+  if (!handle) return null;
+  if (!clean.includes('.') && /^[a-zA-Z0-9._-]+$/.test(handle)) {
+    switch (platform) {
+      case 'facebook':
+        return `https://facebook.com/${handle}`;
+      case 'instagram':
+        return `https://instagram.com/${handle}`;
+      case 'tiktok':
+        return `https://tiktok.com/@${handle}`;
+      case 'youtube':
+        return `https://youtube.com/@${handle}`;
+      case 'x':
+        return `https://x.com/${handle}`;
+      case 'linkedin':
+        return `https://linkedin.com/in/${handle}`;
+      case 'telegram':
+        return `https://t.me/${handle}`;
+      case 'threads':
+        return `https://threads.net/@${handle}`;
+      default:
+        return safeHref(clean);
+    }
+  }
+  return safeHref(clean);
+}
+
+export async function compressImageFileForEmail(
+  file: File
+): Promise<{ filename: string; mimeType: string; contentBase64: string; dataUrl: string }> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid image file (PNG, JPG, WebP, or GIF).');
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error('Image is too large. Please pick an image smaller than 12 MB.');
+  }
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read the selected image.'));
+    reader.readAsDataURL(file);
+  });
+
+  // Resize/compress on canvas for fast, reliable email delivery
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Could not decode the selected image.'));
+    el.src = rawDataUrl;
+  });
+
+  const maxWidth = 960;
+  let width = img.naturalWidth || img.width || 600;
+  let height = img.naturalHeight || img.height || 400;
+  if (width > maxWidth) {
+    height = Math.max(1, Math.round((height * maxWidth) / width));
+    width = maxWidth;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not prepare image for email.');
+  }
+  // White backdrop prevents transparent PNGs turning black in JPEG
+  const keepPng = file.type === 'image/png' && file.size < 450 * 1024;
+  if (!keepPng) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+  }
+  ctx.drawImage(img, 0, 0, width, height);
+
+  const outMime = keepPng ? 'image/png' : 'image/jpeg';
+  let outDataUrl = canvas.toDataURL(outMime, keepPng ? undefined : 0.82);
+  if (outDataUrl.length > 1_900_000 && !keepPng) {
+    outDataUrl = canvas.toDataURL('image/jpeg', 0.65);
+  }
+  const base64 = outDataUrl.replace(/^data:[^;]+;base64,/, '');
+  const baseName = (file.name || 'image').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 60) || 'image';
+  const ext = outMime === 'image/png' ? 'png' : 'jpg';
+
+  return {
+    filename: `${baseName}.${ext}`,
+    mimeType: outMime,
+    contentBase64: base64,
+    dataUrl: outDataUrl,
+  };
 }
 
 export function isValidEmail(email: string): boolean {
@@ -295,17 +443,61 @@ function formatMoney(amount: number, currency: string): string {
   return `${currency} ${num.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 }
 
+function readSavedSocialLinksSafe(): GmailSocialLink[] {
+  try {
+    const raw = localStorage.getItem(SOCIAL_LINKS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((l) => l && l.platform && l.url && l.enabled !== false);
+  } catch {
+    return [];
+  }
+}
+
+function buildSocialFooterHtml(links?: GmailSocialLink[]): string {
+  const active = (links ?? readSavedSocialLinksSafe()).filter((l) => l.enabled && safeHref(l.url));
+  if (active.length === 0) return '';
+
+  const chips = active
+    .map((l) => {
+      const meta = GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === l.platform);
+      const href = safeHref(l.url)!;
+      const color = meta?.color || '#334155';
+      const text = escapeHtml(l.label || meta?.label || l.platform);
+      return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:3px 4px;padding:6px 12px;border-radius:999px;background:${escapeHtml(color)};color:#ffffff;text-decoration:none;font-size:11px;font-weight:700;letter-spacing:0.01em;">${text}</a>`;
+    })
+    .join('');
+
+  return `<div style="margin-top:12px;padding-top:12px;border-top:1px solid #e2e8f0;">
+    <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#94a3b8;margin-bottom:6px;">Connect with us</div>
+    <div style="text-align:center;line-height:1.8;">${chips}</div>
+  </div>`;
+}
+
+function buildSocialFooterText(links?: GmailSocialLink[]): string {
+  const active = (links ?? readSavedSocialLinksSafe()).filter((l) => l.enabled && safeHref(l.url));
+  if (active.length === 0) return '';
+  return [
+    '',
+    'Connect with us:',
+    ...active.map((l) => `${l.label}: ${safeHref(l.url)}`),
+  ].join('\n');
+}
+
 function wrapBrandedEmailHtml(
   business: BusinessProfile,
   title: string,
   innerHtml: string,
-  accentHex = '#0E6A33'
+  accentHex = '#0E6A33',
+  socialLinks?: GmailSocialLink[]
 ): string {
   const bName = escapeHtml(business.name || 'Briivu Business');
   const footerMeta = [business.phone, business.email, business.address]
     .filter(Boolean)
     .map(escapeHtml)
     .join(' · ');
+  const socialFooterHtml = buildSocialFooterHtml(socialLinks);
 
   return `<!DOCTYPE html>
 <html>
@@ -330,6 +522,7 @@ function wrapBrandedEmailHtml(
             <td style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:16px 24px;font-size:12px;color:#64748b;text-align:center;">
               <div style="font-weight:700;color:#334155;">${bName}</div>
               ${footerMeta ? `<div style="margin-top:4px;">${footerMeta}</div>` : ''}
+              ${socialFooterHtml}
             </td>
           </tr>
         </table>
@@ -347,8 +540,9 @@ export function buildCustomEmailContent(params: {
   imageUrl?: string;
   ctaUrl?: string;
   ctaLabel?: string;
+  socialLinks?: GmailSocialLink[];
 }): { subject: string; text: string; html: string } {
-  const safeImg = safeHref(params.imageUrl);
+  const safeImg = safeImageSrc(params.imageUrl);
   const safeLink = safeHref(params.ctaUrl);
   const paragraphs = String(params.body || '')
     .split(/\n{2,}/)
@@ -366,11 +560,19 @@ export function buildCustomEmailContent(params: {
   const textParts = [params.body.trim()];
   if (safeLink) textParts.push(`\n${params.ctaLabel || 'Link'}: ${safeLink}`);
   if (params.business.name) textParts.push(`\n— ${params.business.name}`);
+  const socialText = buildSocialFooterText(params.socialLinks);
+  if (socialText) textParts.push(socialText);
 
   return {
     subject: params.subject.trim() || `Update from ${params.business.name || 'Briivu'}`,
     text: textParts.join('\n'),
-    html: wrapBrandedEmailHtml(params.business, params.subject || 'Update', `${imgHtml}${paragraphs}${btnHtml}`),
+    html: wrapBrandedEmailHtml(
+      params.business,
+      params.subject || 'Update',
+      `${imgHtml}${paragraphs}${btnHtml}`,
+      '#0E6A33',
+      params.socialLinks
+    ),
   };
 }
 
@@ -433,6 +635,8 @@ export function buildProductEmailContent(params: {
   ];
   if (safeStore) textLines.push('', `Order / View Store: ${safeStore}`);
   if (params.business.phone) textLines.push(`Call/WhatsApp: ${params.business.phone}`);
+  const socialText = buildSocialFooterText();
+  if (socialText) textLines.push(socialText);
 
   return {
     subject,
@@ -562,6 +766,8 @@ export function buildDocumentEmailContent(params: {
   if (balanceDue > 0) textLines.push(`Balance Due: ${formatMoney(balanceDue, currency)}`);
   if (receipt.bankDetails) textLines.push('', `Payment Details:\n${receipt.bankDetails}`);
   if (receipt.notes) textLines.push('', `Notes: ${receipt.notes}`);
+  const socialText = buildSocialFooterText();
+  if (socialText) textLines.push(socialText);
 
   return {
     docLabel,
@@ -614,6 +820,27 @@ export const GmailMarketingService = {
   saveContacts(contacts: GmailContact[]): void {
     try {
       localStorage.setItem(CONTACTS_STORAGE_KEY, JSON.stringify(contacts));
+    } catch {
+      // Ignore storage quota errors
+    }
+  },
+
+  loadSocialLinks(): GmailSocialLink[] {
+    try {
+      const raw = localStorage.getItem(SOCIAL_LINKS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((l) => l && l.id && l.platform && l.url)
+        : [];
+    } catch {
+      return [];
+    }
+  },
+
+  saveSocialLinks(links: GmailSocialLink[]): void {
+    try {
+      localStorage.setItem(SOCIAL_LINKS_STORAGE_KEY, JSON.stringify(links));
     } catch {
       // Ignore storage quota errors
     }
