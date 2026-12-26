@@ -17,26 +17,20 @@ export const VALID_GOOGLE_SERVICES = new Set<GoogleIntegrationId>([
   'google-hotels',
   'google-maps',
   'google-classroom',
-  'google-merchant',
-  'google-analytics',
   'google-business-profile',
   'google-sheets',
   'gmail-api',
   'google-ads',
-  'google-adsense',
 ]);
 
 export const GOOGLE_SERVICE_LABELS: Record<GoogleIntegrationId, string> = {
   'google-hotels': 'Google Hotels',
   'google-maps': 'Google Maps',
   'google-classroom': 'Google Classroom',
-  'google-merchant': 'Google Merchant Center',
-  'google-analytics': 'Google Analytics',
   'google-business-profile': 'Google Business Profile',
   'google-sheets': 'Google Sheets',
   'gmail-api': 'Gmail',
   'google-ads': 'Google Ads',
-  'google-adsense': 'Google AdSense',
 };
 
 const GOOGLE_SERVICE_SCOPES: Record<GoogleIntegrationId, string[]> = {
@@ -52,18 +46,9 @@ const GOOGLE_SERVICE_SCOPES: Record<GoogleIntegrationId, string[]> = {
     'email',
     'profile',
     'https://www.googleapis.com/auth/classroom.courses.readonly',
-  ],
-  'google-merchant': [
-    'openid',
-    'email',
-    'profile',
-    'https://www.googleapis.com/auth/content',
-  ],
-  'google-analytics': [
-    'openid',
-    'email',
-    'profile',
-    'https://www.googleapis.com/auth/analytics.readonly',
+    'https://www.googleapis.com/auth/classroom.rosters.readonly',
+    'https://www.googleapis.com/auth/classroom.coursework.students.readonly',
+    'https://www.googleapis.com/auth/classroom.announcements.readonly',
   ],
   'google-business-profile': [
     'openid',
@@ -88,12 +73,6 @@ const GOOGLE_SERVICE_SCOPES: Record<GoogleIntegrationId, string[]> = {
     'email',
     'profile',
     'https://www.googleapis.com/auth/adwords',
-  ],
-  'google-adsense': [
-    'openid',
-    'email',
-    'profile',
-    'https://www.googleapis.com/auth/adsense.readonly',
   ],
 };
 
@@ -803,12 +782,98 @@ export async function handleGoogleIntegrationsRoutes(params: {
           return sanitizeJsonResponse(
             {
               ok: false,
-              error: 'Add a Google Maps API Key in the settings form below (or set GOOGLE_MAPS_API_KEY in Cloudflare Worker variables).',
+              error: 'Add a Google Maps API Key in settings (or set GOOGLE_MAPS_API_KEY in Cloudflare Worker variables).',
             },
             400,
             corsHeaders
           );
         }
+
+        if (action === 'distance') {
+          const origin = String(payload.origin || cfg.defaultAddress || '').trim();
+          const destination = String(payload.destination || '').trim();
+          if (!origin || !destination) {
+            return sanitizeJsonResponse(
+              { ok: false, error: 'Provide both your business address and a delivery destination.' },
+              400,
+              corsHeaders
+            );
+          }
+
+          const directionsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}`;
+          const dmUrl = `https://maps.googleapis.com/maps/api/distancematrix/json?origins=${encodeURIComponent(origin)}&destinations=${encodeURIComponent(destination)}&units=metric&key=${encodeURIComponent(mapsKey)}`;
+          const dmRes = await fetch(dmUrl);
+          const dmData: any = await dmRes.json().catch(() => ({}));
+          const element = dmData?.rows?.[0]?.elements?.[0];
+          if (dmData?.status === 'OK' && element?.status === 'OK') {
+            return sanitizeJsonResponse(
+              {
+                ok: true,
+                result: {
+                  mode: 'driving',
+                  originAddress: String(dmData.origin_addresses?.[0] || origin),
+                  destinationAddress: String(dmData.destination_addresses?.[0] || destination),
+                  distanceText: String(element.distance?.text || ''),
+                  distanceMeters: Number(element.distance?.value || 0),
+                  durationText: String(element.duration?.text || ''),
+                  durationSeconds: Number(element.duration?.value || 0),
+                  directionsUrl,
+                },
+              },
+              200,
+              corsHeaders
+            );
+          }
+
+          // Fallback to dual geocoding + Haversine estimate if Distance Matrix API is not enabled on the key
+          const [oRes, dRes] = await Promise.all([
+            fetch(`https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(origin)}&key=${encodeURIComponent(mapsKey)}`),
+            fetch(`https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(destination)}&key=${encodeURIComponent(mapsKey)}`),
+          ]);
+          const [oData, dData]: [any, any] = await Promise.all([
+            oRes.json().catch(() => ({})),
+            dRes.json().catch(() => ({})),
+          ]);
+          const oLoc = oData?.results?.[0]?.geometry?.location;
+          const dLoc = dData?.results?.[0]?.geometry?.location;
+          if (!oLoc || !dLoc) {
+            return sanitizeJsonResponse(
+              {
+                ok: false,
+                error: dmData?.error_message || oData?.error_message || dData?.error_message || 'Could not calculate route between those two addresses.',
+              },
+              400,
+              corsHeaders
+            );
+          }
+          const toRad = (deg: number) => (deg * Math.PI) / 180;
+          const rKm = 6371;
+          const dLat = toRad(Number(dLoc.lat) - Number(oLoc.lat));
+          const dLng = toRad(Number(dLoc.lng) - Number(oLoc.lng));
+          const a =
+            Math.sin(dLat / 2) ** 2 +
+            Math.cos(toRad(Number(oLoc.lat))) *
+              Math.cos(toRad(Number(dLoc.lat))) *
+              Math.sin(dLng / 2) ** 2;
+          const km = rKm * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                mode: 'straight-line',
+                originAddress: String(oData.results[0].formatted_address || origin),
+                destinationAddress: String(dData.results[0].formatted_address || destination),
+                distanceText: `${km.toFixed(1)} km (direct)`,
+                distanceMeters: Math.round(km * 1000),
+                durationText: 'Open Google Maps for live traffic',
+                directionsUrl,
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
         const address = String(payload.address || cfg.defaultAddress || '').trim();
         if (!address) {
           return sanitizeJsonResponse({ ok: false, error: 'Enter a business address or city to verify with Google Maps.' }, 400, corsHeaders);
@@ -824,11 +889,20 @@ export async function handleGoogleIntegrationsRoutes(params: {
           );
         }
         const top = data.results[0];
+        const lat = top.geometry?.location?.lat;
+        const lng = top.geometry?.location?.lng;
+        const placeId = top.place_id;
+        const mapsUrl =
+          lat !== undefined && lng !== undefined
+            ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lng}`)}${placeId ? `&query_place_id=${encodeURIComponent(String(placeId))}` : ''}`
+            : undefined;
         const summary = {
-          formattedAddress: top.formatted_address,
-          lat: top.geometry?.location?.lat,
-          lng: top.geometry?.location?.lng,
-          placeId: top.place_id,
+          formattedAddress: String(top.formatted_address || address),
+          lat,
+          lng,
+          placeId,
+          mapsUrl,
+          types: Array.isArray(top.types) ? top.types.slice(0, 4) : [],
         };
         await persistSummary(summary, { defaultAddress: address });
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
@@ -852,68 +926,6 @@ export async function handleGoogleIntegrationsRoutes(params: {
         'Content-Type': 'application/json',
       };
 
-      // --- GOOGLE ANALYTICS (GA4) ---
-      if (serviceId === 'google-analytics') {
-        if (action === 'run_report') {
-          const propId = String(payload.propertyId || cfg.propertyId || '').replace(/^properties\//i, '').trim();
-          if (!propId) {
-            return sanitizeJsonResponse({ ok: false, error: 'Select or enter a GA4 Property ID first.' }, 400, corsHeaders);
-          }
-          const res = await fetch(
-            `https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(propId)}:runReport`,
-            {
-              method: 'POST',
-              headers: authHeaders,
-              body: JSON.stringify({
-                dateRanges: [{ startDate: '30daysAgo', endDate: 'today' }],
-                metrics: [
-                  { name: 'activeUsers' },
-                  { name: 'sessions' },
-                  { name: 'screenPageViews' },
-                  { name: 'eventCount' },
-                ],
-              }),
-            }
-          );
-          const data: any = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `GA4 report failed (HTTP ${res.status}).`) }, 400, corsHeaders);
-          }
-          const vals = data?.rows?.[0]?.metricValues || [];
-          const summary = {
-            propertyId: propId,
-            activeUsers: Number(vals[0]?.value || 0),
-            sessions: Number(vals[1]?.value || 0),
-            screenPageViews: Number(vals[2]?.value || 0),
-            eventCount: Number(vals[3]?.value || 0),
-            range: 'Last 30 days',
-          };
-          await persistSummary(summary, { propertyId: propId });
-          return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
-        }
-
-        const res = await fetch('https://analyticsadmin.googleapis.com/v1beta/accountSummaries?pageSize=25', {
-          headers: authHeaders,
-        });
-        const data: any = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `GA4 accounts lookup failed (HTTP ${res.status}).`) }, 400, corsHeaders);
-        }
-        const properties: { propertyId: string; displayName: string; accountName: string }[] = [];
-        for (const acc of data?.accountSummaries || []) {
-          for (const p of acc?.propertySummaries || []) {
-            properties.push({
-              propertyId: String(p.property || '').replace(/^properties\//i, ''),
-              displayName: String(p.displayName || p.property),
-              accountName: String(acc.displayName || ''),
-            });
-          }
-        }
-        const summary = { properties };
-        await persistSummary(summary);
-        return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
-      }
-
       // --- GOOGLE ADS API ---
       if (serviceId === 'google-ads') {
         const devToken = String(sec.developerToken || env.GOOGLE_ADS_DEVELOPER_TOKEN || '').trim();
@@ -921,7 +933,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           return sanitizeJsonResponse(
             {
               ok: false,
-              error: 'Google Ads requires a Developer Token. Save it in the settings form below or set GOOGLE_ADS_DEVELOPER_TOKEN in Cloudflare.',
+              error: 'Google Ads requires a Developer Token. Save it in settings or set GOOGLE_ADS_DEVELOPER_TOKEN in Cloudflare.',
             },
             400,
             corsHeaders
@@ -937,19 +949,62 @@ export async function handleGoogleIntegrationsRoutes(params: {
           adsHeaders['login-customer-id'] = loginCustomerId;
         }
 
+        if (action === 'toggle_campaign') {
+          const customerId = String(payload.customerId || cfg.customerId || '').replace(/[^0-9]/g, '');
+          const campaignId = String(payload.campaignId || '').replace(/[^0-9]/g, '');
+          const targetStatus = payload.status === 'PAUSED' ? 'PAUSED' : 'ENABLED';
+          if (!customerId || !campaignId) {
+            return sanitizeJsonResponse({ ok: false, error: 'Missing Ad Account ID or Campaign ID.' }, 400, corsHeaders);
+          }
+          const mutateRes = await fetch(
+            `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(customerId)}/campaigns:mutate`,
+            {
+              method: 'POST',
+              headers: adsHeaders,
+              body: JSON.stringify({
+                operations: [
+                  {
+                    updateMask: 'status',
+                    update: {
+                      resourceName: `customers/${customerId}/campaigns/${campaignId}`,
+                      status: targetStatus,
+                    },
+                  },
+                ],
+              }),
+            }
+          );
+          const mutateData: any = await mutateRes.json().catch(() => ({}));
+          if (!mutateRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(mutateData, `Could not update campaign (HTTP ${mutateRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse(
+            { ok: true, result: { campaignId, status: targetStatus, updatedAt: nowIso } },
+            200,
+            corsHeaders
+          );
+        }
+
         if (action === 'campaigns') {
           const customerId = String(payload.customerId || cfg.customerId || '').replace(/[^0-9]/g, '');
           if (!customerId) {
             return sanitizeJsonResponse({ ok: false, error: 'Enter your 10-digit Google Ads Customer ID (without dashes).' }, 400, corsHeaders);
           }
+          const allowedRanges = new Set(['LAST_7_DAYS', 'LAST_30_DAYS', 'THIS_MONTH']);
+          const range = allowedRanges.has(String(payload.dateRange || '')) ? String(payload.dateRange) : 'LAST_30_DAYS';
+          const dateClause = `segments.date DURING ${range}`;
+
           const res = await fetch(
             `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(customerId)}/googleAds:search`,
             {
               method: 'POST',
               headers: adsHeaders,
               body: JSON.stringify({
-                query:
-                  'SELECT campaign.id, campaign.name, campaign.status, metrics.impressions, metrics.clicks, metrics.cost_micros FROM campaign ORDER BY metrics.impressions DESC LIMIT 20',
+                query: `SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, campaign_budget.amount_micros, metrics.impressions, metrics.clicks, metrics.ctr, metrics.average_cpc, metrics.conversions, metrics.cost_micros FROM campaign WHERE ${dateClause} ORDER BY metrics.impressions DESC LIMIT 30`,
               }),
             }
           );
@@ -961,11 +1016,25 @@ export async function handleGoogleIntegrationsRoutes(params: {
             id: String(r.campaign?.id || ''),
             name: String(r.campaign?.name || ''),
             status: String(r.campaign?.status || ''),
+            channelType: String(r.campaign?.advertisingChannelType || ''),
+            dailyBudget: r.campaignBudget?.amountMicros ? Number(r.campaignBudget.amountMicros) / 1_000_000 : undefined,
             impressions: Number(r.metrics?.impressions || 0),
             clicks: Number(r.metrics?.clicks || 0),
+            ctr: Number(r.metrics?.ctr || 0),
+            averageCpc: Number(r.metrics?.averageCpc || 0) / 1_000_000,
+            conversions: Number(r.metrics?.conversions || 0),
             cost: Number(r.metrics?.costMicros || 0) / 1_000_000,
           }));
-          const summary = { customerId, campaigns };
+          const totals = campaigns.reduce(
+            (acc: any, c: any) => ({
+              impressions: acc.impressions + c.impressions,
+              clicks: acc.clicks + c.clicks,
+              conversions: acc.conversions + c.conversions,
+              cost: acc.cost + c.cost,
+            }),
+            { impressions: 0, clicks: 0, conversions: 0, cost: 0 }
+          );
+          const summary = { customerId, dateRange: range, totals, campaigns };
           await persistSummary(summary, { customerId });
           return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
         }
@@ -977,53 +1046,177 @@ export async function handleGoogleIntegrationsRoutes(params: {
         if (!res.ok) {
           return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Could not list Google Ads customers (HTTP ${res.status}).`) }, 400, corsHeaders);
         }
-        const customerIds = (data?.resourceNames || []).map((rn: string) => rn.replace(/^customers\//i, ''));
-        const summary = { customerIds };
+        const customerIds: string[] = (data?.resourceNames || []).map((rn: string) => rn.replace(/^customers\//i, ''));
+        const customers = await Promise.all(
+          customerIds.slice(0, 10).map(async (cid) => {
+            try {
+              const infoRes = await fetch(
+                `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(cid)}/googleAds:search`,
+                {
+                  method: 'POST',
+                  headers: adsHeaders,
+                  body: JSON.stringify({
+                    query: 'SELECT customer.id, customer.descriptive_name, customer.currency_code, customer.manager FROM customer LIMIT 1',
+                  }),
+                }
+              );
+              const infoData: any = await infoRes.json().catch(() => ({}));
+              const c = infoData?.results?.[0]?.customer;
+              if (infoRes.ok && c) {
+                return {
+                  id: String(c.id || cid),
+                  descriptiveName: String(c.descriptiveName || `Ad Account ${cid}`),
+                  currencyCode: String(c.currencyCode || ''),
+                  manager: Boolean(c.manager),
+                };
+              }
+            } catch {
+              // Fallback to bare ID
+            }
+            return { id: cid, descriptiveName: `Ad Account ${cid}`, currencyCode: '', manager: false };
+          })
+        );
+        const summary = { customerIds, customers };
         await persistSummary(summary);
-        return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
-      }
-
-      // --- GOOGLE ADSENSE MANAGEMENT API ---
-      if (serviceId === 'google-adsense') {
-        const accRes = await fetch('https://adsense.googleapis.com/v2/accounts', { headers: authHeaders });
-        const accData: any = await accRes.json().catch(() => ({}));
-        if (!accRes.ok) {
-          return sanitizeJsonResponse({ ok: false, error: parseApiError(accData, `AdSense accounts lookup failed (HTTP ${accRes.status}).`) }, 400, corsHeaders);
-        }
-        const accounts = (accData?.accounts || []).map((a: any) => ({
-          name: String(a.name || ''),
-          displayName: String(a.displayName || a.name || ''),
-          state: String(a.state || ''),
-          timeZone: String(a.timeZone?.id || ''),
-        }));
-
-        let report: Record<string, any> | undefined;
-        const targetAccount = String(payload.accountName || accounts[0]?.name || '').trim();
-        if (action === 'report' && targetAccount) {
-          const repUrl = `https://adsense.googleapis.com/v2/${targetAccount}/reports:generate?dateRange=LAST_30_DAYS&metrics=ESTIMATED_EARNINGS&metrics=PAGE_VIEWS&metrics=CLICKS&metrics=IMPRESSIONS&metrics=PAGE_VIEWS_RPM`;
-          const repRes = await fetch(repUrl, { headers: authHeaders });
-          const repData: any = await repRes.json().catch(() => ({}));
-          if (repRes.ok) {
-            const cells = repData?.totals?.cells || repData?.rows?.[0]?.cells || [];
-            report = {
-              estimatedEarnings: cells[0]?.value || '0',
-              pageViews: Number(cells[1]?.value || 0),
-              clicks: Number(cells[2]?.value || 0),
-              impressions: Number(cells[3]?.value || 0),
-              pageViewsRpm: cells[4]?.value || '0',
-              range: 'Last 30 days',
-            };
-          } else {
-            return sanitizeJsonResponse({ ok: false, error: parseApiError(repData, `AdSense report failed (HTTP ${repRes.status}).`) }, 400, corsHeaders);
-          }
-        }
-        const summary = { accounts, report };
-        await persistSummary(summary, targetAccount ? { publisherId: targetAccount.replace(/^accounts\//i, '') } : undefined);
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
       }
 
       // --- GOOGLE BUSINESS PROFILE / HOTELS ---
       if (serviceId === 'google-business-profile' || serviceId === 'google-hotels') {
+        if (action === 'update_location' && serviceId === 'google-business-profile') {
+          const rawLocName = String(payload.locationName || '').trim();
+          const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
+          if (!/^locations\/[A-Za-z0-9_-]+$/.test(locationName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid Google Business Profile location first.' }, 400, corsHeaders);
+          }
+          const updateFields: string[] = [];
+          const patchBody: Record<string, any> = {};
+          if (typeof payload.primaryPhone === 'string' && payload.primaryPhone.trim()) {
+            patchBody.phoneNumbers = { primaryPhone: payload.primaryPhone.trim() };
+            updateFields.push('phoneNumbers');
+          }
+          if (typeof payload.websiteUri === 'string' && payload.websiteUri.trim()) {
+            const site = payload.websiteUri.trim();
+            if (!/^https?:\/\//i.test(site)) {
+              return sanitizeJsonResponse({ ok: false, error: 'Website URL must start with https:// or http://' }, 400, corsHeaders);
+            }
+            patchBody.websiteUri = site;
+            updateFields.push('websiteUri');
+          }
+          if (typeof payload.description === 'string') {
+            patchBody.profile = { description: payload.description.trim().slice(0, 750) };
+            updateFields.push('profile.description');
+          }
+          if (updateFields.length === 0) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter at least one detail to update.' }, 400, corsHeaders);
+          }
+          const patchUrl = `https://mybusinessbusinessinformation.googleapis.com/v1/${locationName}?updateMask=${encodeURIComponent(updateFields.join(','))}`;
+          const patchRes = await fetch(patchUrl, {
+            method: 'PATCH',
+            headers: authHeaders,
+            body: JSON.stringify(patchBody),
+          });
+          const patchData: any = await patchRes.json().catch(() => ({}));
+          if (!patchRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(patchData, `Could not update location (HTTP ${patchRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse({ ok: true, result: { updatedLocation: patchData, updatedAt: nowIso } }, 200, corsHeaders);
+        }
+
+        if (action === 'reviews' && serviceId === 'google-business-profile') {
+          const accountName = String(payload.accountName || '').trim();
+          const rawLocName = String(payload.locationName || '').trim();
+          const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
+          if (!/^accounts\/[A-Za-z0-9_-]+$/.test(accountName) || !/^locations\/[A-Za-z0-9_-]+$/.test(locationName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid Business Profile account and location.' }, 400, corsHeaders);
+          }
+          const revRes = await fetch(
+            `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/reviews?pageSize=25`,
+            { headers: authHeaders }
+          );
+          const revData: any = await revRes.json().catch(() => ({}));
+          if (!revRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(revData, `Could not load customer reviews (HTTP ${revRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          const reviews = (revData?.reviews || []).map((r: any) => ({
+            reviewId: String(r.reviewId || ''),
+            name: String(r.name || ''),
+            reviewerName: String(r.reviewer?.displayName || 'Google User'),
+            starRating: String(r.starRating || 'FIVE'),
+            comment: String(r.comment || ''),
+            createTime: String(r.createTime || ''),
+            replyComment: r.reviewReply?.comment ? String(r.reviewReply.comment) : undefined,
+            replyUpdateTime: r.reviewReply?.updateTime ? String(r.reviewReply.updateTime) : undefined,
+          }));
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                reviews,
+                averageRating: Number(revData?.averageRating || 0),
+                totalReviewCount: Number(revData?.totalReviewCount || reviews.length),
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'reply_review' && serviceId === 'google-business-profile') {
+          const reviewName = String(payload.reviewName || '').trim();
+          const comment = String(payload.comment || '').trim();
+          if (!/^accounts\/[A-Za-z0-9_-]+\/locations\/[A-Za-z0-9_-]+\/reviews\/[A-Za-z0-9_-]+$/.test(reviewName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid review reference.' }, 400, corsHeaders);
+          }
+          if (!comment) {
+            return sanitizeJsonResponse({ ok: false, error: 'Write a reply message before sending.' }, 400, corsHeaders);
+          }
+          const replyRes = await fetch(`https://mybusiness.googleapis.com/v4/${reviewName}/reply`, {
+            method: 'PUT',
+            headers: authHeaders,
+            body: JSON.stringify({ comment: comment.slice(0, 4000) }),
+          });
+          const replyData: any = await replyRes.json().catch(() => ({}));
+          if (!replyRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(replyData, `Could not send review reply (HTTP ${replyRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse(
+            { ok: true, result: { reviewName, replyComment: replyData?.comment || comment, updatedAt: nowIso } },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'sync_rooms' && serviceId === 'google-hotels') {
+          const snapshot = {
+            syncedAt: nowIso,
+            hotelCenterAccountId: cfg.hotelCenterAccountId || undefined,
+            totalRooms: Number(payload.totalRooms || 0),
+            availableRooms: Number(payload.availableRooms || 0),
+            occupiedRooms: Number(payload.occupiedRooms || 0),
+            currency: String(payload.currency || 'UGX'),
+            minOvernightRate: Number(payload.minOvernightRate || 0),
+            maxOvernightRate: Number(payload.maxOvernightRate || 0),
+            rooms: Array.isArray(payload.rooms) ? payload.rooms.slice(0, 50) : [],
+          };
+          const prevSummary = safeJsonParse<Record<string, any>>(row?.analytics_json, {});
+          const merged = { ...prevSummary, hotelSnapshot: snapshot };
+          await persistSummary(merged);
+          return sanitizeJsonResponse({ ok: true, result: merged }, 200, corsHeaders);
+        }
+
         const accRes = await fetch('https://mybusinessaccountmanagement.googleapis.com/v1/accounts', {
           headers: authHeaders,
         });
@@ -1036,25 +1229,48 @@ export async function handleGoogleIntegrationsRoutes(params: {
           );
         }
         const accounts = Array.isArray(accData?.accounts) ? accData.accounts : [];
-        const locations: { name: string; title: string; storeCode?: string; websiteUri?: string }[] = [];
+        const locations: Array<Record<string, any>> = [];
         for (const acc of accounts.slice(0, 3)) {
           const locRes = await fetch(
-            `https://mybusinessbusinessinformation.googleapis.com/v1/${acc.name}/locations?readMask=name,title,storeCode,websiteUri&pageSize=20`,
+            `https://mybusinessbusinessinformation.googleapis.com/v1/${acc.name}/locations?readMask=name,title,storeCode,websiteUri,phoneNumbers,storefrontAddress,categories,profile,metadata&pageSize=20`,
             { headers: authHeaders }
           );
           if (locRes.ok) {
             const locData: any = await locRes.json().catch(() => ({}));
             for (const loc of locData?.locations || []) {
+              const addr = loc.storefrontAddress;
+              const addressText = addr
+                ? [
+                    ...(Array.isArray(addr.addressLines) ? addr.addressLines : []),
+                    addr.locality,
+                    addr.administrativeArea,
+                    addr.regionCode,
+                  ]
+                    .filter(Boolean)
+                    .join(', ')
+                : '';
               locations.push({
+                accountName: String(acc.name || ''),
+                accountDisplayName: String(acc.accountName || acc.name || ''),
                 name: String(loc.name || ''),
                 title: String(loc.title || loc.name || ''),
-                storeCode: loc.storeCode,
-                websiteUri: loc.websiteUri,
+                storeCode: loc.storeCode || undefined,
+                websiteUri: loc.websiteUri || undefined,
+                primaryPhone: loc.phoneNumbers?.primaryPhone || undefined,
+                address: addressText || undefined,
+                primaryCategory: loc.categories?.primaryCategory?.displayName || undefined,
+                description: loc.profile?.description || undefined,
+                mapsUri: loc.metadata?.mapsUri || undefined,
+                newReviewUri: loc.metadata?.newReviewUri || undefined,
               });
             }
           }
         }
+        const prevSummary = safeJsonParse<Record<string, any>>(row?.analytics_json, {});
         const summary = {
+          ...(serviceId === 'google-hotels' && prevSummary?.hotelSnapshot
+            ? { hotelSnapshot: prevSummary.hotelSnapshot }
+            : {}),
           accountsCount: accounts.length,
           hotelCenterAccountId: cfg.hotelCenterAccountId,
           locations,
@@ -1065,7 +1281,74 @@ export async function handleGoogleIntegrationsRoutes(params: {
 
       // --- GOOGLE CLASSROOM ---
       if (serviceId === 'google-classroom') {
-        const res = await fetch('https://classroom.googleapis.com/v1/courses?pageSize=20', { headers: authHeaders });
+        if (action === 'course_details') {
+          const courseId = String(payload.courseId || '').trim();
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid Google Classroom course.' }, 400, corsHeaders);
+          }
+          const [studentsRes, workRes, annRes] = await Promise.all([
+            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/students?pageSize=60`, {
+              headers: authHeaders,
+            }),
+            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork?pageSize=25`, {
+              headers: authHeaders,
+            }),
+            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/announcements?pageSize=15`, {
+              headers: authHeaders,
+            }),
+          ]);
+          const [studentsData, workData, annData]: [any, any, any] = await Promise.all([
+            studentsRes.json().catch(() => ({})),
+            workRes.json().catch(() => ({})),
+            annRes.json().catch(() => ({})),
+          ]);
+          const scopeWarning =
+            studentsRes.status === 403 || workRes.status === 403
+              ? 'Reconnect Google Classroom once to grant roster and coursework permissions.'
+              : undefined;
+          const students = studentsRes.ok
+            ? (studentsData?.students || []).map((s: any) => ({
+                userId: String(s.userId || ''),
+                fullName: String(s.profile?.name?.fullName || 'Student'),
+                emailAddress: String(s.profile?.emailAddress || ''),
+                photoUrl: s.profile?.photoUrl ? String(s.profile.photoUrl) : undefined,
+              }))
+            : [];
+          const courseWork = workRes.ok
+            ? (workData?.courseWork || []).map((w: any) => ({
+                id: String(w.id || ''),
+                title: String(w.title || ''),
+                description: w.description ? String(w.description) : undefined,
+                state: String(w.state || ''),
+                maxPoints: w.maxPoints ?? undefined,
+                alternateLink: w.alternateLink ? String(w.alternateLink) : undefined,
+              }))
+            : [];
+          const announcements = annRes.ok
+            ? (annData?.announcements || []).map((a: any) => ({
+                id: String(a.id || ''),
+                text: String(a.text || ''),
+                updateTime: String(a.updateTime || ''),
+                alternateLink: a.alternateLink ? String(a.alternateLink) : undefined,
+              }))
+            : [];
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                courseId,
+                students,
+                courseWork,
+                announcements,
+                scopeWarning,
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        const res = await fetch('https://classroom.googleapis.com/v1/courses?pageSize=30', { headers: authHeaders });
         const data: any = await res.json().catch(() => ({}));
         if (!res.ok) {
           return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Classroom lookup failed (HTTP ${res.status}).`) }, 400, corsHeaders);
@@ -1074,95 +1357,183 @@ export async function handleGoogleIntegrationsRoutes(params: {
           id: String(c.id || ''),
           name: String(c.name || ''),
           section: c.section || '',
+          room: c.room || '',
+          descriptionHeading: c.descriptionHeading || '',
           courseState: String(c.courseState || ''),
+          alternateLink: c.alternateLink || '',
+          updateTime: c.updateTime || '',
         }));
         const summary = { courses };
         await persistSummary(summary);
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
       }
 
-      // --- GOOGLE MERCHANT CENTER (Merchant API v1) ---
-      if (serviceId === 'google-merchant') {
-        let res = await fetch('https://merchantapi.googleapis.com/accounts/v1/accounts', {
-          headers: authHeaders,
-        });
-        if (res.status === 404) {
-          res = await fetch('https://merchantapi.googleapis.com/accounts/v1beta/accounts', {
-            headers: authHeaders,
-          });
-        }
-        const data: any = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return sanitizeJsonResponse(
-            { ok: false, error: parseApiError(data, `Merchant API lookup failed (HTTP ${res.status}).`) },
-            400,
-            corsHeaders
-          );
-        }
-        const rawAccounts: any[] = Array.isArray(data?.accounts) ? data.accounts : [];
-        const accounts = rawAccounts.map((acc: any) => {
-          const name = String(acc.name || '');
-          const extractedId = String(acc.accountId || name.replace(/^accounts\//, '') || '');
-          return {
-            name,
-            accountId: extractedId,
-            accountName: String(acc.accountName || ''),
-            timeZone: acc.timeZone?.id || undefined,
-            languageCode: acc.languageCode || undefined,
-          };
-        });
-        const accountIdentifiers = accounts.map((a) => ({
-          merchantId: a.accountId,
-          accountName: a.accountName || undefined,
-        }));
-        const summary = { accounts, accountIdentifiers };
-        await persistSummary(
-          summary,
-          accountIdentifiers[0]?.merchantId ? { merchantId: accountIdentifiers[0].merchantId } : undefined
-        );
-        return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
-      }
-
       // --- GOOGLE SHEETS ---
       if (serviceId === 'google-sheets') {
+        const cleanTabName = (raw: unknown, fallback = 'Briivu Export') =>
+          String(raw || fallback)
+            .replace(/[\[\]*?/\\:']/g, ' ')
+            .trim()
+            .slice(0, 60) || fallback;
+
         if (action === 'create') {
-          const title = String(payload.title || 'Briivu Business Export').trim();
+          const title = String(payload.title || 'Briivu Business Export').trim().slice(0, 120);
+          const tabName = cleanTabName(payload.sheetName, 'Briivu Export');
+          const rows = Array.isArray(payload.rows) ? payload.rows.slice(0, 1000) : [];
           const res = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
             method: 'POST',
             headers: authHeaders,
             body: JSON.stringify({
               properties: { title },
-              sheets: [{ properties: { title: 'Briivu Export' } }],
+              sheets: [{ properties: { title: tabName } }],
             }),
           });
           const data: any = await res.json().catch(() => ({}));
           if (!res.ok || !data?.spreadsheetId) {
             return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Could not create Google Sheet (HTTP ${res.status}).`) }, 400, corsHeaders);
           }
+          const newId = String(data.spreadsheetId);
+          let exportedRows = 0;
+          if (rows.length > 0) {
+            const valRes = await fetch(
+              `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(newId)}/values/${encodeURIComponent(`'${tabName}'!A1`)}?valueInputOption=USER_ENTERED`,
+              {
+                method: 'PUT',
+                headers: authHeaders,
+                body: JSON.stringify({ values: rows }),
+              }
+            );
+            if (valRes.ok) {
+              exportedRows = rows.length;
+            }
+          }
           const summary = {
-            spreadsheetId: String(data.spreadsheetId),
-            spreadsheetUrl: String(data.spreadsheetUrl || ''),
+            spreadsheetId: newId,
+            spreadsheetUrl: String(data.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${newId}/edit`),
             title,
+            tabs: [tabName],
+            lastExportedTab: rows.length > 0 ? tabName : undefined,
+            lastExportedRows: exportedRows,
+            lastExportedAt: rows.length > 0 ? nowIso : undefined,
           };
-          await persistSummary(summary, { spreadsheetId: String(data.spreadsheetId) });
+          await persistSummary(summary, { spreadsheetId: newId });
           return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
         }
+
+        if (action === 'export_rows') {
+          const sheetId = String(payload.spreadsheetId || cfg.spreadsheetId || '').trim();
+          const tabName = cleanTabName(payload.sheetName, 'Briivu Export');
+          const mode = payload.mode === 'append' ? 'append' : 'replace';
+          const rows = Array.isArray(payload.rows) ? payload.rows.slice(0, 1500) : [];
+          if (!sheetId) {
+            return sanitizeJsonResponse({ ok: false, error: 'Create a new Google Sheet or enter an existing Spreadsheet ID first.' }, 400, corsHeaders);
+          }
+          if (rows.length === 0) {
+            return sanitizeJsonResponse({ ok: false, error: 'There are no rows to export.' }, 400, corsHeaders);
+          }
+
+          // Inspect spreadsheet metadata so we ensure the target tab exists
+          const metaRes = await fetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties.title`,
+            { headers: authHeaders }
+          );
+          const metaData: any = await metaRes.json().catch(() => ({}));
+          if (!metaRes.ok) {
+            return sanitizeJsonResponse({ ok: false, error: parseApiError(metaData, `Could not access Google Sheet (HTTP ${metaRes.status}).`) }, 400, corsHeaders);
+          }
+          const existingTabs: string[] = (metaData?.sheets || []).map((s: any) => String(s.properties?.title || ''));
+          if (!existingTabs.includes(tabName)) {
+            const addRes = await fetch(
+              `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}:batchUpdate`,
+              {
+                method: 'POST',
+                headers: authHeaders,
+                body: JSON.stringify({
+                  requests: [{ addSheet: { properties: { title: tabName } } }],
+                }),
+              }
+            );
+            if (addRes.ok) existingTabs.push(tabName);
+          }
+
+          if (mode === 'append') {
+            const appRes = await fetch(
+              `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${tabName}'!A1`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+              {
+                method: 'POST',
+                headers: authHeaders,
+                body: JSON.stringify({ values: rows }),
+              }
+            );
+            const appData: any = await appRes.json().catch(() => ({}));
+            if (!appRes.ok) {
+              return sanitizeJsonResponse({ ok: false, error: parseApiError(appData, `Could not append rows (HTTP ${appRes.status}).`) }, 400, corsHeaders);
+            }
+          } else {
+            await fetch(
+              `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${tabName}'!A:ZZ`)}:clear`,
+              { method: 'POST', headers: authHeaders, body: '{}' }
+            ).catch(() => {});
+            const putRes = await fetch(
+              `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${tabName}'!A1`)}?valueInputOption=USER_ENTERED`,
+              {
+                method: 'PUT',
+                headers: authHeaders,
+                body: JSON.stringify({ values: rows }),
+              }
+            );
+            const putData: any = await putRes.json().catch(() => ({}));
+            if (!putRes.ok) {
+              return sanitizeJsonResponse({ ok: false, error: parseApiError(putData, `Could not write rows (HTTP ${putRes.status}).`) }, 400, corsHeaders);
+            }
+          }
+
+          const summary = {
+            spreadsheetId: String(metaData.spreadsheetId || sheetId),
+            spreadsheetUrl: String(metaData.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${sheetId}/edit`),
+            title: String(metaData.properties?.title || 'Google Sheet'),
+            tabs: existingTabs,
+            lastExportedTab: tabName,
+            lastExportedRows: rows.length,
+            lastExportedAt: nowIso,
+            previewRows: rows.slice(0, 15),
+          };
+          await persistSummary(summary, { spreadsheetId: sheetId });
+          return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
+        }
+
         const sheetId = String(payload.spreadsheetId || cfg.spreadsheetId || '').trim();
         if (!sheetId) {
           return sanitizeJsonResponse({ ok: false, error: 'Create a new Google Sheet or enter an existing Spreadsheet ID.' }, 400, corsHeaders);
         }
         const res = await fetch(
-          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=spreadsheetId,spreadsheetUrl,properties.title`,
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties.title`,
           { headers: authHeaders }
         );
         const data: any = await res.json().catch(() => ({}));
         if (!res.ok) {
           return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Could not read Google Sheet (HTTP ${res.status}).`) }, 400, corsHeaders);
         }
+        const tabs: string[] = (data?.sheets || []).map((s: any) => String(s.properties?.title || '')).filter(Boolean);
+        const activeTab = cleanTabName(payload.sheetName || tabs[0] || 'Sheet1', 'Sheet1');
+        let previewRows: any[][] = [];
+        if (tabs.length > 0) {
+          const valRes = await fetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${activeTab}'!A1:M20`)}`,
+            { headers: authHeaders }
+          );
+          if (valRes.ok) {
+            const valData: any = await valRes.json().catch(() => ({}));
+            previewRows = Array.isArray(valData?.values) ? valData.values : [];
+          }
+        }
         const summary = {
           spreadsheetId: String(data.spreadsheetId),
           spreadsheetUrl: String(data.spreadsheetUrl || ''),
           title: String(data.properties?.title || ''),
+          tabs,
+          activeTab,
+          previewRows,
         };
         await persistSummary(summary, { spreadsheetId: sheetId });
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);

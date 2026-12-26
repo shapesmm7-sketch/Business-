@@ -3125,13 +3125,10 @@ export type GoogleIntegrationId =
   | 'google-hotels'
   | 'google-maps'
   | 'google-classroom'
-  | 'google-merchant'
-  | 'google-analytics'
   | 'google-business-profile'
   | 'google-sheets'
   | 'gmail-api'
-  | 'google-ads'
-  | 'google-adsense';
+  | 'google-ads';
 
 export interface GoogleIntegrationConnection {
   serviceId: GoogleIntegrationId;
