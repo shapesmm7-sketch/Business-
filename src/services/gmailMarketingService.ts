@@ -106,9 +106,135 @@ export interface GmailBulkSendResult {
   error?: string;
 }
 
+export interface GmailEmailGroup {
+  id: string;
+  name: string;
+  description?: string;
+  color: string;
+  createdAt: string;
+}
+
+export interface GmailEmailTemplate {
+  id: string;
+  name: string;
+  category: 'offer' | 'weekend' | 'product' | 'reminder' | 'followup' | 'custom';
+  subject: string;
+  body: string;
+  imageUrl?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+  isBuiltIn?: boolean;
+  updatedAt: string;
+}
+
+export type GmailScheduleFrequency = 'once' | 'daily' | 'weekend' | 'weekly' | 'monthly';
+
+export interface GmailScheduledCampaign {
+  id: string;
+  name: string;
+  enabled: boolean;
+  frequency: GmailScheduleFrequency;
+  timeOfDay: string; // "HH:mm"
+  runDate?: string; // "YYYY-MM-DD" for 'once'
+  dayOfWeek?: number; // 0 (Sun) - 6 (Sat) for 'weekly'
+  dayOfMonth?: number; // 1 - 28 for 'monthly'
+  weekendDays?: number[]; // e.g. [6] (Sat), [0] (Sun), or [6, 0]
+  recipientMode: 'all' | 'group' | 'custom';
+  targetGroup?: string;
+  customEmails?: string;
+  templateId?: string;
+  subject: string;
+  body: string;
+  imageUrl?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+  createdAt: string;
+  lastRunAt?: string;
+  lastRunKey?: string;
+  lastRunSummary?: string;
+  totalRuns: number;
+  nextRunAt?: string | null;
+}
+
+export const GMAIL_GROUP_COLORS = [
+  '#E11D48', // Rose
+  '#0E6A33', // Emerald
+  '#2563EB', // Blue
+  '#7C3AED', // Violet
+  '#D97706', // Amber
+  '#0891B2', // Cyan
+  '#475569', // Slate
+];
+
+export const BUILT_IN_EMAIL_TEMPLATES: GmailEmailTemplate[] = [
+  {
+    id: 'builtin-weekend-sale',
+    name: 'Weekend Flash Sale',
+    category: 'weekend',
+    subject: 'Weekend Special! Save Big This Saturday & Sunday',
+    body: 'Hello {name},\n\nThe weekend is here and we have a special treat waiting for you!\n\nVisit us this Saturday and Sunday to enjoy exclusive weekend discounts on our top-selling items while stocks last.\n\nWe look forward to serving you!',
+    ctaLabel: 'See Weekend Deals',
+    isBuiltIn: true,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin-special-offer',
+    name: 'Special Offer / Discount',
+    category: 'offer',
+    subject: 'Exclusive Offer Just for You — Limited Time!',
+    body: 'Hello {name},\n\nThank you for being a valued customer! As a special appreciation, enjoy an exclusive discount on your next order.\n\nOffer details:\n• Discount: 15% Off\n• Valid until: End of this week\n\nReply to this email or visit us to claim your offer today.',
+    ctaLabel: 'Claim Offer',
+    isBuiltIn: true,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin-new-arrival',
+    name: 'New Arrival Announcement',
+    category: 'product',
+    subject: 'Just Arrived! Check Out What Is New in Store',
+    body: 'Hello {name},\n\nWe have just stocked fresh new arrivals that we know you will love!\n\nBe among the first to explore our latest collection before the most popular picks sell out.',
+    ctaLabel: 'View New Arrivals',
+    isBuiltIn: true,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin-restock',
+    name: 'Back in Stock Alert',
+    category: 'product',
+    subject: 'Good News! Your Favorites Are Back in Stock',
+    body: 'Hello {name},\n\nGreat news — our best-selling items are officially back on the shelves!\n\nStock is limited, so order early or drop by today to reserve yours.',
+    ctaLabel: 'Order Now',
+    isBuiltIn: true,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin-payment-reminder',
+    name: 'Friendly Payment Reminder',
+    category: 'reminder',
+    subject: 'Friendly Reminder: Upcoming Balance Due',
+    body: 'Hello {name},\n\nThis is a polite reminder regarding your open invoice balance with us.\n\nIf you have already made payment, please accept our thanks and disregard this note. Otherwise, feel free to reach out if you need another copy of your invoice or payment details.',
+    ctaLabel: 'View Details',
+    isBuiltIn: true,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin-thank-you',
+    name: 'Thank You & Follow-Up',
+    category: 'followup',
+    subject: 'Thank You for Choosing Us!',
+    body: 'Hello {name},\n\nThank you so much for your recent purchase and continued support! We truly appreciate having you as a customer.\n\nIf there is anything we can help you with or any item you are looking for next, simply reply to this email anytime.',
+    ctaLabel: 'Visit Us Again',
+    isBuiltIn: true,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
 const CONTACTS_STORAGE_KEY = 'briivu_gmail_contacts_v1';
 const SENT_LOG_STORAGE_KEY = 'briivu_gmail_sent_log_v1';
 const SOCIAL_LINKS_STORAGE_KEY = 'briivu_gmail_social_links_v1';
+const GROUPS_STORAGE_KEY = 'briivu_gmail_groups_v1';
+const TEMPLATES_STORAGE_KEY = 'briivu_gmail_templates_v1';
+const SCHEDULES_STORAGE_KEY = 'briivu_gmail_schedules_v1';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function makeId(prefix: string): string {
@@ -1105,4 +1231,496 @@ export const GmailMarketingService = {
       error: totalSent === 0 ? allFailed[0]?.error || lastError || 'Failed to send emails.' : undefined,
     };
   },
+
+  // --- EMAIL GROUPS ---
+  loadGroups(): GmailEmailGroup[] {
+    try {
+      const raw = localStorage.getItem(GROUPS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((g) => g && g.id && typeof g.name === 'string' && g.name.trim())
+        : [];
+    } catch {
+      return [];
+    }
+  },
+
+  saveGroups(groups: GmailEmailGroup[]): void {
+    try {
+      localStorage.setItem(GROUPS_STORAGE_KEY, JSON.stringify(groups));
+    } catch {
+      // Ignore storage quota errors
+    }
+  },
+
+  upsertGroup(input: { id?: string; name: string; description?: string; color?: string }): {
+    groups: GmailEmailGroup[];
+    contacts: GmailContact[];
+    error?: string;
+  } {
+    const cleanName = input.name.trim();
+    if (!cleanName) {
+      return { groups: this.loadGroups(), contacts: this.loadContacts(), error: 'Group name is required.' };
+    }
+    const existing = this.loadGroups();
+    let contacts = this.loadContacts();
+
+    if (input.id) {
+      const target = existing.find((g) => g.id === input.id);
+      if (!target) {
+        return { groups: existing, contacts, error: 'Group not found.' };
+      }
+      if (existing.some((g) => g.id !== input.id && g.name.toLowerCase() === cleanName.toLowerCase())) {
+        return { groups: existing, contacts, error: 'Another group already uses that name.' };
+      }
+      const oldName = target.name;
+      const nextGroups = existing.map((g) =>
+        g.id === input.id
+          ? {
+              ...g,
+              name: cleanName,
+              description: input.description?.trim() || undefined,
+              color: input.color || g.color,
+            }
+          : g
+      );
+      this.saveGroups(nextGroups);
+      if (oldName !== cleanName) {
+        contacts = contacts.map((c) => ((c.group || 'General') === oldName ? { ...c, group: cleanName } : c));
+        this.saveContacts(contacts);
+        const schedules = this.loadSchedules().map((s) =>
+          s.targetGroup === oldName ? { ...s, targetGroup: cleanName } : s
+        );
+        this.saveSchedules(schedules);
+      }
+      return { groups: nextGroups, contacts };
+    }
+
+    if (
+      cleanName.toLowerCase() === 'general' ||
+      existing.some((g) => g.name.toLowerCase() === cleanName.toLowerCase())
+    ) {
+      return { groups: existing, contacts, error: 'A group with that name already exists.' };
+    }
+
+    const nextGroups: GmailEmailGroup[] = [
+      ...existing,
+      {
+        id: makeId('gmg'),
+        name: cleanName,
+        description: input.description?.trim() || undefined,
+        color: input.color || GMAIL_GROUP_COLORS[existing.length % GMAIL_GROUP_COLORS.length],
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    this.saveGroups(nextGroups);
+    return { groups: nextGroups, contacts };
+  },
+
+  deleteGroup(id: string): { groups: GmailEmailGroup[]; contacts: GmailContact[] } {
+    const existing = this.loadGroups();
+    const target = existing.find((g) => g.id === id);
+    const nextGroups = existing.filter((g) => g.id !== id);
+    this.saveGroups(nextGroups);
+
+    let contacts = this.loadContacts();
+    if (target) {
+      contacts = contacts.map((c) =>
+        (c.group || 'General') === target.name ? { ...c, group: 'General' } : c
+      );
+      this.saveContacts(contacts);
+    }
+    return { groups: nextGroups, contacts };
+  },
+
+  assignContactsToGroup(contactIds: string[], groupName: string): GmailContact[] {
+    const idSet = new Set(contactIds);
+    const cleanGroup = groupName.trim() || 'General';
+    const next = this.loadContacts().map((c) => (idSet.has(c.id) ? { ...c, group: cleanGroup } : c));
+    this.saveContacts(next);
+    return next;
+  },
+
+  // --- EMAIL TEMPLATES ---
+  loadTemplates(): GmailEmailTemplate[] {
+    try {
+      const raw = localStorage.getItem(TEMPLATES_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((t) => t && t.id && typeof t.name === 'string' && typeof t.subject === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  },
+
+  saveTemplates(templates: GmailEmailTemplate[]): void {
+    try {
+      localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
+    } catch {
+      // Ignore storage quota errors
+    }
+  },
+
+  upsertTemplate(input: Omit<GmailEmailTemplate, 'id' | 'updatedAt' | 'isBuiltIn'> & { id?: string }): GmailEmailTemplate[] {
+    const existing = this.loadTemplates();
+    const nowIso = new Date().toISOString();
+    if (input.id && !input.id.startsWith('builtin-')) {
+      const next = existing.map((t) =>
+        t.id === input.id
+          ? {
+              ...t,
+              name: input.name.trim(),
+              category: input.category,
+              subject: input.subject.trim(),
+              body: input.body,
+              imageUrl: input.imageUrl?.trim() || undefined,
+              ctaLabel: input.ctaLabel?.trim() || undefined,
+              ctaUrl: input.ctaUrl?.trim() || undefined,
+              updatedAt: nowIso,
+            }
+          : t
+      );
+      this.saveTemplates(next);
+      return next;
+    }
+
+    const next: GmailEmailTemplate[] = [
+      {
+        id: makeId('gmt'),
+        name: input.name.trim(),
+        category: input.category,
+        subject: input.subject.trim(),
+        body: input.body,
+        imageUrl: input.imageUrl?.trim() || undefined,
+        ctaLabel: input.ctaLabel?.trim() || undefined,
+        ctaUrl: input.ctaUrl?.trim() || undefined,
+        isBuiltIn: false,
+        updatedAt: nowIso,
+      },
+      ...existing,
+    ];
+    this.saveTemplates(next);
+    return next;
+  },
+
+  deleteTemplate(id: string): GmailEmailTemplate[] {
+    const next = this.loadTemplates().filter((t) => t.id !== id);
+    this.saveTemplates(next);
+    return next;
+  },
+
+  // --- SCHEDULED & AUTOMATIC EMAILS ---
+  loadSchedules(): GmailScheduledCampaign[] {
+    try {
+      const raw = localStorage.getItem(SCHEDULES_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((s) => s && s.id && typeof s.name === 'string' && typeof s.subject === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  },
+
+  saveSchedules(schedules: GmailScheduledCampaign[]): void {
+    try {
+      localStorage.setItem(SCHEDULES_STORAGE_KEY, JSON.stringify(schedules));
+    } catch {
+      // Ignore storage quota errors
+    }
+  },
+
+  upsertSchedule(
+    input: Omit<GmailScheduledCampaign, 'id' | 'createdAt' | 'totalRuns' | 'nextRunAt'> & {
+      id?: string;
+    }
+  ): GmailScheduledCampaign[] {
+    const existing = this.loadSchedules();
+    const nowIso = new Date().toISOString();
+
+    if (input.id) {
+      const next = existing.map((s) => {
+        if (s.id !== input.id) return s;
+        const merged: GmailScheduledCampaign = {
+          ...s,
+          ...input,
+          id: s.id,
+          createdAt: s.createdAt,
+          totalRuns: s.totalRuns || 0,
+        };
+        merged.nextRunAt = merged.enabled ? computeNextRunAt(merged) : null;
+        return merged;
+      });
+      this.saveSchedules(next);
+      return next;
+    }
+
+    const created: GmailScheduledCampaign = {
+      ...input,
+      id: makeId('gms'),
+      createdAt: nowIso,
+      totalRuns: 0,
+    };
+    created.nextRunAt = created.enabled ? computeNextRunAt(created) : null;
+    const next = [created, ...existing];
+    this.saveSchedules(next);
+    return next;
+  },
+
+  deleteSchedule(id: string): GmailScheduledCampaign[] {
+    const next = this.loadSchedules().filter((s) => s.id !== id);
+    this.saveSchedules(next);
+    return next;
+  },
+
+  async runSingleSchedule(
+    schedule: GmailScheduledCampaign,
+    business: BusinessProfile,
+    replyTo?: string,
+    onProgress?: (sent: number, total: number) => void
+  ): Promise<GmailBulkSendResult> {
+    const contacts = this.loadContacts();
+    const recipients = resolveScheduleRecipients(schedule, contacts);
+    if (recipients.length === 0) {
+      return {
+        ok: false,
+        sentCount: 0,
+        failedCount: 0,
+        failed: [],
+        sentEmails: [],
+        error: 'No valid recipients found for this scheduled email.',
+      };
+    }
+
+    const built = buildCustomEmailContent({
+      business,
+      subject: schedule.subject,
+      body: schedule.body,
+      imageUrl: schedule.imageUrl || undefined,
+      ctaLabel: schedule.ctaLabel || undefined,
+      ctaUrl: schedule.ctaUrl || undefined,
+    });
+
+    const res = await this.sendBulkWithProgress({
+      type: 'bulk',
+      recipients,
+      subject: built.subject,
+      body: built.text,
+      htmlBody: built.html,
+      replyTo: replyTo || business.email,
+      onProgress,
+    });
+
+    const now = new Date();
+    const occKey = getOccurrenceKey(schedule, now);
+    const updated = this.loadSchedules().map((s) => {
+      if (s.id !== schedule.id) return s;
+      const isOnce = s.frequency === 'once';
+      const next: GmailScheduledCampaign = {
+        ...s,
+        enabled: isOnce && res.ok ? false : s.enabled,
+        lastRunAt: now.toISOString(),
+        lastRunKey: occKey,
+        totalRuns: (s.totalRuns || 0) + (res.ok ? 1 : 0),
+        lastRunSummary: res.ok
+          ? `Sent ${res.sentCount}/${recipients.length}${res.failedCount ? ` (${res.failedCount} failed)` : ''}`
+          : res.error || 'Send failed',
+      };
+      next.nextRunAt = next.enabled ? computeNextRunAt(next, new Date(now.getTime() + 60_000)) : null;
+      return next;
+    });
+    this.saveSchedules(updated);
+    return res;
+  },
+
+  async runDueSchedules(
+    business: BusinessProfile,
+    replyTo?: string
+  ): Promise<{ ranCount: number; sentEmailsCount: number; schedules: GmailScheduledCampaign[] }> {
+    const schedules = this.loadSchedules();
+    const now = new Date();
+    const due = schedules.filter((s) => isScheduleDue(s, now));
+    if (due.length === 0) {
+      return { ranCount: 0, sentEmailsCount: 0, schedules };
+    }
+
+    let ranCount = 0;
+    let sentEmailsCount = 0;
+    for (const s of due) {
+      const res = await this.runSingleSchedule(s, business, replyTo);
+      ranCount += 1;
+      sentEmailsCount += res.sentCount;
+    }
+    return { ranCount, sentEmailsCount, schedules: this.loadSchedules() };
+  },
 };
+
+// --- SCHEDULE RECURRENCE HELPERS ---
+
+function parseTimeOfDay(timeOfDay: string): { hour: number; minute: number } {
+  const m = String(timeOfDay || '09:00').match(/^(\d{1,2}):(\d{2})$/);
+  const hour = m ? Math.min(23, Math.max(0, Number(m[1]))) : 9;
+  const minute = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
+  return { hour, minute };
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export function getOccurrenceKey(schedule: GmailScheduledCampaign, date = new Date()): string {
+  const dayKey = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+  if (schedule.frequency === 'once') {
+    return `once:${schedule.runDate || dayKey}:${schedule.timeOfDay}`;
+  }
+  if (schedule.frequency === 'monthly') {
+    return `monthly:${date.getFullYear()}-${pad2(date.getMonth() + 1)}:${schedule.timeOfDay}`;
+  }
+  return `${schedule.frequency}:${dayKey}:${schedule.timeOfDay}`;
+}
+
+export function computeNextRunAt(
+  schedule: GmailScheduledCampaign,
+  fromDate = new Date()
+): string | null {
+  if (!schedule.enabled) return null;
+  const { hour, minute } = parseTimeOfDay(schedule.timeOfDay);
+
+  if (schedule.frequency === 'once') {
+    if (!schedule.runDate) return null;
+    const parts = schedule.runDate.split('-').map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+    const dt = new Date(parts[0], parts[1] - 1, parts[2], hour, minute, 0, 0);
+    return dt.toISOString();
+  }
+
+  const candidate = new Date(
+    fromDate.getFullYear(),
+    fromDate.getMonth(),
+    fromDate.getDate(),
+    hour,
+    minute,
+    0,
+    0
+  );
+
+  if (schedule.frequency === 'daily') {
+    if (candidate <= fromDate) candidate.setDate(candidate.getDate() + 1);
+    return candidate.toISOString();
+  }
+
+  if (schedule.frequency === 'weekend') {
+    const days = schedule.weekendDays && schedule.weekendDays.length > 0 ? schedule.weekendDays : [6, 0];
+    for (let offset = 0; offset <= 8; offset++) {
+      const check = new Date(candidate.getTime());
+      check.setDate(candidate.getDate() + offset);
+      if (days.includes(check.getDay()) && check > fromDate) {
+        return check.toISOString();
+      }
+    }
+    return candidate.toISOString();
+  }
+
+  if (schedule.frequency === 'weekly') {
+    const targetDay = typeof schedule.dayOfWeek === 'number' ? schedule.dayOfWeek : 5;
+    for (let offset = 0; offset <= 8; offset++) {
+      const check = new Date(candidate.getTime());
+      check.setDate(candidate.getDate() + offset);
+      if (check.getDay() === targetDay && check > fromDate) {
+        return check.toISOString();
+      }
+    }
+    return candidate.toISOString();
+  }
+
+  // Monthly
+  const dom = Math.min(28, Math.max(1, Number(schedule.dayOfMonth || 1)));
+  candidate.setDate(dom);
+  if (candidate <= fromDate) {
+    candidate.setMonth(candidate.getMonth() + 1);
+    candidate.setDate(dom);
+  }
+  return candidate.toISOString();
+}
+
+export function isScheduleDue(schedule: GmailScheduledCampaign, now = new Date()): boolean {
+  if (!schedule.enabled) return false;
+  const occKey = getOccurrenceKey(schedule, now);
+  if (schedule.lastRunKey === occKey) return false;
+
+  const { hour, minute } = parseTimeOfDay(schedule.timeOfDay);
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const targetMinutes = hour * 60 + minute;
+
+  if (schedule.frequency === 'once') {
+    if (!schedule.runDate) return false;
+    const parts = schedule.runDate.split('-').map(Number);
+    if (parts.length !== 3) return false;
+    const dueTime = new Date(parts[0], parts[1] - 1, parts[2], hour, minute, 0, 0);
+    return now >= dueTime;
+  }
+
+  if (schedule.frequency === 'daily') {
+    return nowMinutes >= targetMinutes;
+  }
+
+  if (schedule.frequency === 'weekend') {
+    const days = schedule.weekendDays && schedule.weekendDays.length > 0 ? schedule.weekendDays : [6, 0];
+    return days.includes(now.getDay()) && nowMinutes >= targetMinutes;
+  }
+
+  if (schedule.frequency === 'weekly') {
+    const targetDay = typeof schedule.dayOfWeek === 'number' ? schedule.dayOfWeek : 5;
+    return now.getDay() === targetDay && nowMinutes >= targetMinutes;
+  }
+
+  const dom = Math.min(28, Math.max(1, Number(schedule.dayOfMonth || 1)));
+  return now.getDate() === dom && nowMinutes >= targetMinutes;
+}
+
+export function describeSchedule(schedule: GmailScheduledCampaign): string {
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const time = schedule.timeOfDay || '09:00';
+  if (schedule.frequency === 'once') {
+    return `Once on ${schedule.runDate || 'TBD'} at ${time}`;
+  }
+  if (schedule.frequency === 'daily') {
+    return `Every day at ${time}`;
+  }
+  if (schedule.frequency === 'weekend') {
+    const days = (schedule.weekendDays?.length ? schedule.weekendDays : [6, 0])
+      .map((d) => dayNames[d])
+      .join(' & ');
+    return `Every weekend (${days}) at ${time}`;
+  }
+  if (schedule.frequency === 'weekly') {
+    const d = typeof schedule.dayOfWeek === 'number' ? schedule.dayOfWeek : 5;
+    return `Every ${dayNames[d]} at ${time}`;
+  }
+  return `Monthly on day ${schedule.dayOfMonth || 1} at ${time}`;
+}
+
+export function resolveScheduleRecipients(
+  schedule: GmailScheduledCampaign,
+  contacts: GmailContact[]
+): Array<{ email: string; name?: string }> {
+  const map = new Map<string, { email: string; name?: string }>();
+  const add = (email: string, name?: string) => {
+    const clean = email.trim().toLowerCase();
+    if (!isValidEmail(clean) || map.has(clean)) return;
+    map.set(clean, { email: clean, name });
+  };
+  if (schedule.recipientMode === 'all') {
+    contacts.forEach((c) => add(c.email, c.name));
+  } else if (schedule.recipientMode === 'group') {
+    const grp = schedule.targetGroup || 'General';
+    contacts.filter((c) => (c.group || 'General') === grp).forEach((c) => add(c.email, c.name));
+  } else if (schedule.customEmails) {
+    parseBulkEmails(schedule.customEmails).valid.forEach((p) => add(p.email, p.name));
+  }
+  return Array.from(map.values());
+}

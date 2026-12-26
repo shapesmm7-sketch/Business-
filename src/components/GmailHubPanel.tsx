@@ -1,7 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  CalendarClock,
   Check,
   CheckCircle2,
   ClipboardPaste,
@@ -9,8 +10,10 @@ import {
   Edit3,
   Eye,
   FileText,
+  FolderPlus,
   History,
   ImagePlus,
+  LayoutTemplate,
   Link2,
   Loader2,
   Mail,
@@ -32,11 +35,15 @@ import { BusinessProfile, GoogleIntegrationConnection, Receipt } from '../types'
 import { StorageService } from '../services/storage';
 import { IntegrationsService } from '../services/integrationsService';
 import {
+  BUILT_IN_EMAIL_TEMPLATES,
   GMAIL_SOCIAL_PLATFORMS,
   GmailAttachmentPayload,
   GmailCampaignLog,
   GmailContact,
+  GmailEmailGroup,
+  GmailEmailTemplate,
   GmailMarketingService,
+  GmailScheduledCampaign,
   GmailSocialLink,
   GmailSocialPlatform,
   buildCustomEmailContent,
@@ -52,9 +59,20 @@ import {
   parseContactsCsv,
 } from '../services/gmailMarketingService';
 import { ConfirmActionModal } from './ConfirmActionModal';
+import { GmailGroupsTab } from './gmail/GmailGroupsTab';
+import { GmailTemplatesTab } from './gmail/GmailTemplatesTab';
+import { GmailSchedulesTab } from './gmail/GmailSchedulesTab';
 
 type GmailSection = 'account' | 'email';
-type GmailTab = 'compose' | 'contacts' | 'products' | 'documents' | 'history';
+type GmailTab =
+  | 'compose'
+  | 'groups'
+  | 'templates'
+  | 'schedules'
+  | 'contacts'
+  | 'products'
+  | 'documents'
+  | 'history';
 
 interface GmailHubPanelProps {
   business: BusinessProfile;
@@ -91,6 +109,17 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const [contacts, setContacts] = useState<GmailContact[]>(() =>
     GmailMarketingService.loadContacts()
   );
+  const [groupsMeta, setGroupsMeta] = useState<GmailEmailGroup[]>(() =>
+    GmailMarketingService.loadGroups()
+  );
+  const [templates, setTemplates] = useState<GmailEmailTemplate[]>(() =>
+    GmailMarketingService.loadTemplates()
+  );
+  const [schedules, setSchedules] = useState<GmailScheduledCampaign[]>(() =>
+    GmailMarketingService.loadSchedules()
+  );
+  const [scheduleInitialTemplate, setScheduleInitialTemplate] = useState<GmailEmailTemplate | null>(null);
+  const autoRunInFlightRef = useRef(false);
   const [sentLog, setSentLog] = useState<GmailCampaignLog[]>(() =>
     GmailMarketingService.loadSentLog()
   );
@@ -102,6 +131,39 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const [newSocialPlatform, setNewSocialPlatform] = useState<GmailSocialPlatform>('facebook');
   const [newSocialUrl, setNewSocialUrl] = useState('');
   const [newSocialLabel, setNewSocialLabel] = useState('');
+
+  // Auto-run due scheduled emails while Gmail is connected and app is open
+  useEffect(() => {
+    if (!isConnected) return;
+    let cancelled = false;
+    const checkDue = async () => {
+      if (autoRunInFlightRef.current || cancelled) return;
+      autoRunInFlightRef.current = true;
+      try {
+        const res = await GmailMarketingService.runDueSchedules(
+          business,
+          business.email || connection?.accountEmail
+        );
+        if (!cancelled && res.ranCount > 0) {
+          setSchedules(res.schedules);
+          setSentLog(GmailMarketingService.loadSentLog());
+          onBanner(
+            'success',
+            `Automatic schedule sent ${res.sentEmailsCount} email${res.sentEmailsCount === 1 ? '' : 's'} across ${res.ranCount} campaign${res.ranCount === 1 ? '' : 's'}.`
+          );
+          await onRefreshStatus();
+        }
+      } finally {
+        autoRunInFlightRef.current = false;
+      }
+    };
+    void checkDue();
+    const timer = window.setInterval(() => void checkDue(), 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isConnected, business, connection?.accountEmail]);
 
   // Real Briivu business data
   const products = useMemo(() => StorageService.getInventoryProducts(), []);
@@ -120,11 +182,16 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
 
   const groups = useMemo(() => {
     const set = new Set<string>(['General']);
+    for (const g of groupsMeta) {
+      if (g.name?.trim()) set.add(g.name.trim());
+    }
     for (const c of contacts) {
       if (c.group?.trim()) set.add(c.group.trim());
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [contacts]);
+    return Array.from(set).sort((a, b) =>
+      a === 'General' ? -1 : b === 'General' ? 1 : a.localeCompare(b)
+    );
+  }, [contacts, groupsMeta]);
 
   // Contacts tab state
   const csvInputRef = useRef<HTMLInputElement | null>(null);
@@ -1412,6 +1479,9 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         {(
           [
             { id: 'compose', label: 'Bulk Email', icon: Send },
+            { id: 'groups', label: `Groups (${groups.length})`, icon: FolderPlus },
+            { id: 'templates', label: `Templates (${templates.length + BUILT_IN_EMAIL_TEMPLATES.length})`, icon: LayoutTemplate },
+            { id: 'schedules', label: `Auto & Schedule (${schedules.filter((s) => s.enabled).length})`, icon: CalendarClock },
             { id: 'contacts', label: `Contacts & CSV (${contacts.length})`, icon: Users },
             { id: 'products', label: 'Products', icon: Package },
             { id: 'documents', label: 'Receipts & Invoices', icon: FileText },
@@ -1461,14 +1531,67 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                 Send one message privately to many recipients. Use <code className="font-bold text-rose-600">{'{name}'}</code> to personalize.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowBulkPreview((v) => !v)}
-              className={secondaryBtnCls}
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span>{showBulkPreview ? 'Hide Preview' : 'Preview Email'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                value=""
+                onChange={(e) => {
+                  const id = e.target.value;
+                  if (!id) return;
+                  const tpl = [...templates, ...BUILT_IN_EMAIL_TEMPLATES].find((t) => t.id === id);
+                  if (!tpl) return;
+                  setBulkSubject(tpl.subject);
+                  setBulkBody(tpl.body);
+                  if (tpl.imageUrl) {
+                    setBulkImageMode('url');
+                    setBulkImageUrl(tpl.imageUrl);
+                  }
+                  if (tpl.ctaLabel) setBulkCtaLabel(tpl.ctaLabel);
+                  if (tpl.ctaUrl) setBulkCtaUrl(tpl.ctaUrl);
+                  onBanner('info', `Loaded template "${tpl.name}".`);
+                }}
+                className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                aria-label="Load Email Template"
+              >
+                <option value="">Use Template...</option>
+                {[...templates, ...BUILT_IN_EMAIL_TEMPLATES].map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.isBuiltIn ? `[Starter] ${t.name}` : t.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!bulkSubject.trim() || !bulkBody.trim()) {
+                    onBanner('error', 'Write a subject and message first to save it as a template.');
+                    return;
+                  }
+                  const next = GmailMarketingService.upsertTemplate({
+                    name: bulkSubject.trim().slice(0, 40),
+                    category: 'custom',
+                    subject: bulkSubject.trim(),
+                    body: bulkBody,
+                    imageUrl: bulkImageMode === 'url' ? bulkImageUrl || undefined : undefined,
+                    ctaLabel: bulkCtaLabel || undefined,
+                    ctaUrl: bulkCtaUrl || undefined,
+                  });
+                  setTemplates(next);
+                  onBanner('success', 'Saved as a reusable email template!');
+                }}
+                className={secondaryBtnCls}
+              >
+                <LayoutTemplate className="w-3.5 h-3.5 text-amber-600" />
+                <span>Save Template</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBulkPreview((v) => !v)}
+                className={secondaryBtnCls}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{showBulkPreview ? 'Hide Preview' : 'Preview Email'}</span>
+              </button>
+            </div>
           </div>
 
           {renderRecipientPicker()}
@@ -2397,6 +2520,69 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB: EMAIL GROUPS */}
+      {tab === 'groups' && (
+        <GmailGroupsTab
+          groupsMeta={groupsMeta}
+          contacts={contacts}
+          onGroupsChange={setGroupsMeta}
+          onContactsChange={setContacts}
+          onEmailGroup={(groupName) => {
+            setRecipientMode('group');
+            setTargetGroup(groupName);
+            setTab('compose');
+            onBanner('info', `Ready to email group "${groupName}".`);
+          }}
+          onBanner={onBanner}
+        />
+      )}
+
+      {/* TAB: EMAIL TEMPLATES */}
+      {tab === 'templates' && (
+        <GmailTemplatesTab
+          business={business}
+          socialLinks={socialLinks}
+          templates={templates}
+          onTemplatesChange={setTemplates}
+          onUseTemplate={(tpl) => {
+            setBulkSubject(tpl.subject);
+            setBulkBody(tpl.body);
+            if (tpl.imageUrl) {
+              setBulkImageMode('url');
+              setBulkImageUrl(tpl.imageUrl);
+            }
+            setBulkCtaLabel(tpl.ctaLabel || '');
+            setBulkCtaUrl(tpl.ctaUrl || '');
+            setTab('compose');
+            onBanner('info', `Loaded template "${tpl.name}" into Bulk Email.`);
+          }}
+          onScheduleTemplate={(tpl) => {
+            setScheduleInitialTemplate(tpl);
+            setTab('schedules');
+          }}
+          onBanner={onBanner}
+        />
+      )}
+
+      {/* TAB: SCHEDULED & AUTOMATIC EMAILS */}
+      {tab === 'schedules' && (
+        <GmailSchedulesTab
+          business={business}
+          isConnected={isConnected}
+          contacts={contacts}
+          groups={groups}
+          templates={templates}
+          socialLinks={socialLinks}
+          schedules={schedules}
+          initialTemplate={scheduleInitialTemplate}
+          onClearInitialTemplate={() => setScheduleInitialTemplate(null)}
+          onSchedulesChange={setSchedules}
+          onSentLogRefresh={() => setSentLog(GmailMarketingService.loadSentLog())}
+          onRefreshStatus={onRefreshStatus}
+          onBanner={onBanner}
+        />
       )}
         </div>
       )}
