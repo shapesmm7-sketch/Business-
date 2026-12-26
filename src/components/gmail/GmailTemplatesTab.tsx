@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   CalendarClock,
   Check,
@@ -8,24 +8,26 @@ import {
   FilePlus2,
   LayoutTemplate,
   Plus,
+  RotateCcw,
   Send,
   Trash2,
   X,
 } from 'lucide-react';
 import { BusinessProfile } from '../../types';
 import {
-  BUILT_IN_EMAIL_TEMPLATES,
   GmailEmailTemplate,
   GmailMarketingService,
   GmailSocialLink,
   buildCustomEmailContent,
 } from '../../services/gmailMarketingService';
 import { ConfirmActionModal } from '../ConfirmActionModal';
+import { GmailPreviewModal } from './GmailPreviewModal';
 
 interface GmailTemplatesTabProps {
   business: BusinessProfile;
   socialLinks: GmailSocialLink[];
   templates: GmailEmailTemplate[];
+  senderEmail?: string;
   onTemplatesChange: (next: GmailEmailTemplate[]) => void;
   onUseTemplate: (tpl: GmailEmailTemplate) => void;
   onScheduleTemplate: (tpl: GmailEmailTemplate) => void;
@@ -53,11 +55,13 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
   business,
   socialLinks,
   templates,
+  senderEmail,
   onTemplatesChange,
   onUseTemplate,
   onScheduleTemplate,
   onBanner,
 }) => {
+  const formRef = useRef<HTMLFormElement | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -70,6 +74,11 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
   const [previewTpl, setPreviewTpl] = useState<GmailEmailTemplate | null>(null);
   const [pendingDelete, setPendingDelete] = useState<GmailEmailTemplate | null>(null);
 
+  const { customTemplates, starterTemplates, editedBuiltInIds } = useMemo(
+    () => GmailMarketingService.getEffectiveTemplates(templates),
+    [templates]
+  );
+
   const previewBuilt = useMemo(() => {
     if (!previewTpl) return null;
     return buildCustomEmailContent({
@@ -80,8 +89,9 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
       ctaLabel: previewTpl.ctaLabel,
       ctaUrl: previewTpl.ctaUrl,
       socialLinks,
+      senderEmail,
     });
-  }, [previewTpl, business, socialLinks]);
+  }, [previewTpl, business, socialLinks, senderEmail]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -98,11 +108,12 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
   const openNew = () => {
     resetForm();
     setFormOpen(true);
+    window.setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
   };
 
   const openEdit = (tpl: GmailEmailTemplate, asDuplicate = false) => {
-    setEditingId(asDuplicate || tpl.isBuiltIn ? null : tpl.id);
-    setName(asDuplicate || tpl.isBuiltIn ? `${tpl.name} (Copy)` : tpl.name);
+    setEditingId(asDuplicate ? null : tpl.id);
+    setName(asDuplicate ? `${tpl.name} (Copy)` : tpl.name);
     setCategory(tpl.category);
     setSubject(tpl.subject);
     setBody(tpl.body);
@@ -110,6 +121,14 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
     setCtaLabel(tpl.ctaLabel || '');
     setCtaUrl(tpl.ctaUrl || '');
     setFormOpen(true);
+    window.setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
+  };
+
+  const handleResetBuiltIn = (tpl: GmailEmailTemplate) => {
+    const next = GmailMarketingService.deleteTemplate(tpl.id);
+    onTemplatesChange(next);
+    if (previewTpl?.id === tpl.id) setPreviewTpl(null);
+    onBanner('info', `Restored default content for "${tpl.name}".`);
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -157,7 +176,7 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
               </span>
               {tpl.isBuiltIn && (
                 <span className="text-[9.5px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                  Starter
+                  {editedBuiltInIds.has(tpl.id) ? 'Starter · Edited' : 'Starter'}
                 </span>
               )}
             </div>
@@ -199,35 +218,47 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
         </div>
 
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => openEdit(tpl, false)}
+            className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            title={`Edit ${tpl.name}`}
+            aria-label={`Edit ${tpl.name}`}
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+          </button>
           {tpl.isBuiltIn ? (
-            <button
-              type="button"
-              onClick={() => openEdit(tpl, true)}
-              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              title="Customize a copy"
-              aria-label={`Copy ${tpl.name}`}
-            >
-              <Copy className="w-3.5 h-3.5" />
-            </button>
-          ) : (
             <>
               <button
                 type="button"
-                onClick={() => openEdit(tpl, false)}
+                onClick={() => openEdit(tpl, true)}
                 className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                aria-label={`Edit ${tpl.name}`}
+                title="Duplicate as custom template"
+                aria-label={`Copy ${tpl.name}`}
               >
-                <Edit3 className="w-3.5 h-3.5" />
+                <Copy className="w-3.5 h-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={() => setPendingDelete(tpl)}
-                className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
-                aria-label={`Delete ${tpl.name}`}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
+              {editedBuiltInIds.has(tpl.id) && (
+                <button
+                  type="button"
+                  onClick={() => handleResetBuiltIn(tpl)}
+                  className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/30 cursor-pointer"
+                  title="Restore default template"
+                  aria-label={`Reset ${tpl.name}`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              )}
             </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setPendingDelete(tpl)}
+              className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+              aria-label={`Delete ${tpl.name}`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
           )}
         </div>
       </div>
@@ -258,8 +289,9 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
       {/* Create / Edit Template Form */}
       {formOpen && (
         <form
+          ref={formRef}
           onSubmit={handleSave}
-          className="bg-white dark:bg-slate-900 border-2 border-rose-500/40 rounded-2xl p-4 space-y-3"
+          className="bg-white dark:bg-slate-900 border-2 border-rose-500/40 rounded-2xl p-4 space-y-3 scroll-mt-4"
         >
           <div className="flex items-center justify-between">
             <h4 className="text-sm font-black text-slate-900 dark:text-white">
@@ -366,45 +398,37 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
         </form>
       )}
 
-      {/* Preview Drawer */}
-      {previewTpl && previewBuilt && (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-100">
-          <div className="px-3 py-2 bg-slate-200 dark:bg-slate-800 flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-slate-200">
-            <span>Preview: {previewTpl.name} — {previewBuilt.subject}</span>
-            <button type="button" onClick={() => setPreviewTpl(null)} className="cursor-pointer">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <iframe
-            title="Template email preview"
-            sandbox=""
-            srcDoc={previewBuilt.html}
-            className="w-full h-80 bg-white border-0"
-          />
-        </div>
-      )}
+      <GmailPreviewModal
+        open={Boolean(previewTpl && previewBuilt)}
+        title={previewTpl ? `Preview: ${previewTpl.name}` : 'Template Preview'}
+        subject={previewBuilt?.subject}
+        html={previewBuilt?.html || ''}
+        onClose={() => setPreviewTpl(null)}
+      />
 
       {/* Saved Custom Templates */}
       <div className="space-y-2.5">
         <div className="text-xs font-black uppercase tracking-wider text-slate-500">
-          Your Saved Templates ({templates.length})
+          Your Saved Templates ({customTemplates.length})
         </div>
-        {templates.length === 0 ? (
+        {customTemplates.length === 0 ? (
           <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-500">
-            No custom templates saved yet. Click <strong>New Template</strong> or copy one of the starter templates below.
+            No custom templates saved yet. Click <strong>New Template</strong> or edit any starter template below.
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">{templates.map(renderCard)}</div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {customTemplates.map(renderCard)}
+          </div>
         )}
       </div>
 
       {/* Starter Built-in Templates */}
       <div className="space-y-2.5">
         <div className="text-xs font-black uppercase tracking-wider text-slate-500">
-          Ready-Made Starter Templates
+          Starter Templates ({starterTemplates.length}) — Tap Edit to Customize
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {BUILT_IN_EMAIL_TEMPLATES.map(renderCard)}
+          {starterTemplates.map(renderCard)}
         </div>
       </div>
 

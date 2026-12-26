@@ -686,7 +686,6 @@ export const ReceiptPreviewScreen: React.FC<ReceiptPreviewScreenProps> = ({
                 subject: built.subject,
                 body: built.text,
                 htmlBody: built.html,
-                replyTo: effBiz.email,
               });
               if (res.ok) {
                 showToast(`${built.docLabel} sent to ${res.sentCount} recipient(s) via Gmail!`, false);

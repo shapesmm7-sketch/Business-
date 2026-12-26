@@ -922,6 +922,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           mediaUrl: resolvedMediaUrl,
           mediaMimeType: resolvedMimeType,
           productName: prod?.name,
+          senderEmail: gmailConn?.accountEmail || undefined,
         });
         const gRes = await GmailMarketingService.sendBulkWithProgress({
           type: 'post',
@@ -929,7 +930,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           subject: built.subject,
           body: built.text,
           htmlBody: built.html,
-          replyTo: business.email || gmailConn?.accountEmail,
+          replyTo: gmailConn?.accountEmail || undefined,
           onProgress: (sent, total) =>
             setPublishProgressText(`Sending post via Gmail (${sent}/${total})...`),
         });

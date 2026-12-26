@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import { BusinessProfile } from '../../types';
 import {
-  BUILT_IN_EMAIL_TEMPLATES,
   GmailContact,
   GmailEmailTemplate,
   GmailMarketingService,
@@ -28,10 +27,12 @@ import {
   resolveScheduleRecipients,
 } from '../../services/gmailMarketingService';
 import { ConfirmActionModal } from '../ConfirmActionModal';
+import { GmailPreviewModal } from './GmailPreviewModal';
 
 interface GmailSchedulesTabProps {
   business: BusinessProfile;
   isConnected: boolean;
+  senderEmail?: string;
   contacts: GmailContact[];
   groups: string[];
   templates: GmailEmailTemplate[];
@@ -66,6 +67,7 @@ function todayIsoDate(): string {
 export const GmailSchedulesTab: React.FC<GmailSchedulesTabProps> = ({
   business,
   isConnected,
+  senderEmail,
   contacts,
   groups,
   templates,
@@ -79,7 +81,7 @@ export const GmailSchedulesTab: React.FC<GmailSchedulesTabProps> = ({
   onBanner,
 }) => {
   const allTemplates = useMemo(
-    () => [...templates, ...BUILT_IN_EMAIL_TEMPLATES],
+    () => GmailMarketingService.getEffectiveTemplates(templates).allTemplates,
     [templates]
   );
 
@@ -120,8 +122,9 @@ export const GmailSchedulesTab: React.FC<GmailSchedulesTabProps> = ({
       ctaLabel: previewSchedule.ctaLabel,
       ctaUrl: previewSchedule.ctaUrl,
       socialLinks,
+      senderEmail,
     });
-  }, [previewSchedule, business, socialLinks]);
+  }, [previewSchedule, business, socialLinks, senderEmail]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -263,7 +266,7 @@ export const GmailSchedulesTab: React.FC<GmailSchedulesTabProps> = ({
     }
     setRunningId(s.id);
     try {
-      const res = await GmailMarketingService.runSingleSchedule(s, business);
+      const res = await GmailMarketingService.runSingleSchedule(s, business, senderEmail);
       onSchedulesChange(GmailMarketingService.loadSchedules());
       onSentLogRefresh();
       await onRefreshStatus();
@@ -590,23 +593,13 @@ export const GmailSchedulesTab: React.FC<GmailSchedulesTabProps> = ({
         </form>
       )}
 
-      {/* Preview Drawer */}
-      {previewSchedule && previewBuilt && (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-100">
-          <div className="px-3 py-2 bg-slate-200 dark:bg-slate-800 flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-slate-200">
-            <span>Preview: {previewSchedule.name} — {previewBuilt.subject}</span>
-            <button type="button" onClick={() => setPreviewSchedule(null)} className="cursor-pointer">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <iframe
-            title="Scheduled email preview"
-            sandbox=""
-            srcDoc={previewBuilt.html}
-            className="w-full h-80 bg-white border-0"
-          />
-        </div>
-      )}
+      <GmailPreviewModal
+        open={Boolean(previewSchedule && previewBuilt)}
+        title={previewSchedule ? `Preview: ${previewSchedule.name}` : 'Scheduled Email Preview'}
+        subject={previewBuilt?.subject}
+        html={previewBuilt?.html || ''}
+        onClose={() => setPreviewSchedule(null)}
+      />
 
       {/* Schedules List */}
       {schedules.length === 0 ? (

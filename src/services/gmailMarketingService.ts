@@ -701,10 +701,12 @@ function wrapBrandedEmailHtml(
   title: string,
   innerHtml: string,
   accentHex = '#0E6A33',
-  socialLinks?: GmailSocialLink[]
+  socialLinks?: GmailSocialLink[],
+  senderEmail?: string
 ): string {
   const bName = escapeHtml(business.name || 'Briivu Business');
-  const footerMeta = [business.phone, business.email, business.address]
+  const displayEmail = (senderEmail || '').trim();
+  const footerMeta = [business.phone, displayEmail, business.address]
     .filter(Boolean)
     .map(escapeHtml)
     .join(' · ');
@@ -720,8 +722,8 @@ function wrapBrandedEmailHtml(
         <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
           <tr>
             <td style="background:${escapeHtml(accentHex)};padding:20px 24px;color:#ffffff;">
-              <div style="font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;opacity:0.9;">${bName}</div>
-              <div style="font-size:20px;font-weight:800;margin-top:4px;line-height:1.3;">${escapeHtml(title)}</div>
+              <div style="font-size:12px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:#FCD34D;">${bName}</div>
+              <div style="font-size:20px;font-weight:800;margin-top:4px;line-height:1.3;color:#ffffff;">${escapeHtml(title)}</div>
             </td>
           </tr>
           <tr>
@@ -752,6 +754,7 @@ export function buildCustomEmailContent(params: {
   ctaUrl?: string;
   ctaLabel?: string;
   socialLinks?: GmailSocialLink[];
+  senderEmail?: string;
 }): { subject: string; text: string; html: string } {
   const safeImg = safeImageSrc(params.imageUrl);
   const safeLink = safeHref(params.ctaUrl);
@@ -782,7 +785,8 @@ export function buildCustomEmailContent(params: {
       params.subject || 'Update',
       `${imgHtml}${paragraphs}${btnHtml}`,
       '#0E6A33',
-      params.socialLinks
+      params.socialLinks,
+      params.senderEmail
     ),
   };
 }
@@ -794,6 +798,7 @@ export function buildProductEmailContent(params: {
   updateType: 'new' | 'discount' | 'restock' | 'update';
   customNote?: string;
   storeUrl?: string;
+  senderEmail?: string;
 }): { subject: string; text: string; html: string } {
   const labelMap = {
     new: 'New Arrival',
@@ -852,7 +857,14 @@ export function buildProductEmailContent(params: {
   return {
     subject,
     text: textLines.join('\n'),
-    html: wrapBrandedEmailHtml(params.business, badgeLabel, `${noteHtml}${cardsHtml}${storeBtn}`),
+    html: wrapBrandedEmailHtml(
+      params.business,
+      badgeLabel,
+      `${noteHtml}${cardsHtml}${storeBtn}`,
+      '#0E6A33',
+      undefined,
+      params.senderEmail
+    ),
   };
 }
 
@@ -860,6 +872,7 @@ export function buildDocumentEmailContent(params: {
   business: BusinessProfile;
   receipt: Receipt;
   customNote?: string;
+  senderEmail?: string;
 }): { subject: string; text: string; html: string; docLabel: string } {
   const { business, receipt } = params;
   const docType = receipt.documentType || 'receipt';
@@ -988,7 +1001,9 @@ export function buildDocumentEmailContent(params: {
       business,
       `${docLabel} #${docNum}`,
       `${intro}${metaHtml}${itemsTable}${totalsHtml}${extraHtml}`,
-      accent
+      accent,
+      undefined,
+      params.senderEmail
     ),
   };
 }
@@ -1000,6 +1015,7 @@ export function buildSocialPostEmailContent(params: {
   mediaUrl?: string;
   mediaMimeType?: string;
   productName?: string;
+  senderEmail?: string;
 }): { subject: string; text: string; html: string } {
   const isVideo = String(params.mediaMimeType || '').toLowerCase().startsWith('video/');
   const defaultSubject = params.productName
@@ -1013,6 +1029,7 @@ export function buildSocialPostEmailContent(params: {
     imageUrl: !isVideo ? params.mediaUrl : undefined,
     ctaUrl: isVideo ? params.mediaUrl : undefined,
     ctaLabel: isVideo ? 'Watch Video' : undefined,
+    senderEmail: params.senderEmail,
   });
 }
 
@@ -1364,25 +1381,54 @@ export const GmailMarketingService = {
     }
   },
 
+  getEffectiveTemplates(saved?: GmailEmailTemplate[]): {
+    customTemplates: GmailEmailTemplate[];
+    starterTemplates: GmailEmailTemplate[];
+    allTemplates: GmailEmailTemplate[];
+    editedBuiltInIds: Set<string>;
+  } {
+    const list = saved ?? this.loadTemplates();
+    const overrideById = new Map<string, GmailEmailTemplate>();
+    const customTemplates: GmailEmailTemplate[] = [];
+    for (const t of list) {
+      if (t.id.startsWith('builtin-')) {
+        overrideById.set(t.id, t);
+      } else {
+        customTemplates.push(t);
+      }
+    }
+    const editedBuiltInIds = new Set<string>(overrideById.keys());
+    const starterTemplates = BUILT_IN_EMAIL_TEMPLATES.map((b) => overrideById.get(b.id) || b);
+    return {
+      customTemplates,
+      starterTemplates,
+      allTemplates: [...customTemplates, ...starterTemplates],
+      editedBuiltInIds,
+    };
+  },
+
   upsertTemplate(input: Omit<GmailEmailTemplate, 'id' | 'updatedAt' | 'isBuiltIn'> & { id?: string }): GmailEmailTemplate[] {
     const existing = this.loadTemplates();
     const nowIso = new Date().toISOString();
-    if (input.id && !input.id.startsWith('builtin-')) {
-      const next = existing.map((t) =>
-        t.id === input.id
-          ? {
-              ...t,
-              name: input.name.trim(),
-              category: input.category,
-              subject: input.subject.trim(),
-              body: input.body,
-              imageUrl: input.imageUrl?.trim() || undefined,
-              ctaLabel: input.ctaLabel?.trim() || undefined,
-              ctaUrl: input.ctaUrl?.trim() || undefined,
-              updatedAt: nowIso,
-            }
-          : t
-      );
+    if (input.id) {
+      const isBuiltIn = input.id.startsWith('builtin-');
+      const idx = existing.findIndex((t) => t.id === input.id);
+      const updatedRecord: GmailEmailTemplate = {
+        id: input.id,
+        name: input.name.trim(),
+        category: input.category,
+        subject: input.subject.trim(),
+        body: input.body,
+        imageUrl: input.imageUrl?.trim() || undefined,
+        ctaLabel: input.ctaLabel?.trim() || undefined,
+        ctaUrl: input.ctaUrl?.trim() || undefined,
+        isBuiltIn,
+        updatedAt: nowIso,
+      };
+      const next =
+        idx >= 0
+          ? existing.map((t) => (t.id === input.id ? updatedRecord : t))
+          : [updatedRecord, ...existing];
       this.saveTemplates(next);
       return next;
     }
@@ -1503,6 +1549,7 @@ export const GmailMarketingService = {
       imageUrl: schedule.imageUrl || undefined,
       ctaLabel: schedule.ctaLabel || undefined,
       ctaUrl: schedule.ctaUrl || undefined,
+      senderEmail: replyTo || undefined,
     });
 
     const res = await this.sendBulkWithProgress({
@@ -1511,7 +1558,7 @@ export const GmailMarketingService = {
       subject: built.subject,
       body: built.text,
       htmlBody: built.html,
-      replyTo: replyTo || business.email,
+      replyTo: replyTo || undefined,
       onProgress,
     });
 

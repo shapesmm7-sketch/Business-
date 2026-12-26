@@ -34,7 +34,6 @@ import { BusinessProfile, GoogleIntegrationConnection, Receipt } from '../types'
 import { StorageService } from '../services/storage';
 import { IntegrationsService } from '../services/integrationsService';
 import {
-  BUILT_IN_EMAIL_TEMPLATES,
   GmailAttachmentPayload,
   GmailCampaignLog,
   GmailContact,
@@ -58,6 +57,7 @@ import { GmailGroupsTab } from './gmail/GmailGroupsTab';
 import { GmailTemplatesTab } from './gmail/GmailTemplatesTab';
 import { GmailSchedulesTab } from './gmail/GmailSchedulesTab';
 import { GmailSocialFooterEditor } from './gmail/GmailSocialFooterEditor';
+import { GmailPreviewModal } from './gmail/GmailPreviewModal';
 
 type GmailSection = 'account' | 'email';
 type GmailTab =
@@ -111,6 +111,10 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const [templates, setTemplates] = useState<GmailEmailTemplate[]>(() =>
     GmailMarketingService.loadTemplates()
   );
+  const allEffectiveTemplates = useMemo(
+    () => GmailMarketingService.getEffectiveTemplates(templates).allTemplates,
+    [templates]
+  );
   const [schedules, setSchedules] = useState<GmailScheduledCampaign[]>(() =>
     GmailMarketingService.loadSchedules()
   );
@@ -133,7 +137,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       try {
         const res = await GmailMarketingService.runDueSchedules(
           business,
-          business.email || connection?.accountEmail
+          connection?.accountEmail || undefined
         );
         if (!cancelled && res.ranCount > 0) {
           setSchedules(res.schedules);
@@ -202,7 +206,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
 
   // Shared recipient selector helper (used by Bulk Email & Products)
   const [recipientMode, setRecipientMode] = useState<'all' | 'group' | 'selected' | 'custom'>('all');
-  const [targetGroup, setTargetGroup] = useState('General');
+  const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [extraEmailsRaw, setExtraEmailsRaw] = useState('');
 
   // Bulk Email composer state
@@ -273,9 +277,12 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     if (recipientMode === 'all') {
       contacts.forEach((c) => add(c.email, c.name));
     } else if (recipientMode === 'group') {
-      contacts
-        .filter((c) => (c.group || 'General') === targetGroup)
-        .forEach((c) => add(c.email, c.name));
+      const groupSet = new Set(selectedGroups.map((g) => g.toLowerCase()));
+      if (groupSet.size > 0) {
+        contacts
+          .filter((c) => groupSet.has((c.group || 'General').trim().toLowerCase()))
+          .forEach((c) => add(c.email, c.name));
+      }
     } else if (recipientMode === 'selected') {
       const idSet = new Set(selectedContactIds);
       contacts.filter((c) => idSet.has(c.id)).forEach((c) => add(c.email, c.name));
@@ -287,7 +294,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const resolvedRecipients = useMemo(resolveRecipients, [
     recipientMode,
     contacts,
-    targetGroup,
+    selectedGroups,
     selectedContactIds,
     parsedExtraEmails,
   ]);
@@ -497,7 +504,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         body: params.text,
         htmlBody: params.html,
         attachments: params.attachments,
-        replyTo: business.email || connection?.accountEmail,
+        replyTo: connection?.accountEmail || undefined,
         onProgress: (sent, total) => setSendProgress({ sent, total }),
       });
       setSentLog(GmailMarketingService.loadSentLog());
@@ -561,6 +568,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       ctaUrl: bulkCtaUrl || undefined,
       ctaLabel: bulkCtaLabel || undefined,
       socialLinks,
+      senderEmail: connection?.accountEmail || undefined,
     });
     setConfirmSend({
       title: `Send to ${resolvedRecipients.length} email${resolvedRecipients.length === 1 ? '' : 's'}?`,
@@ -602,6 +610,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       updateType: productUpdateType,
       customNote: productNote,
       storeUrl: productStoreUrl || undefined,
+      senderEmail: connection?.accountEmail || undefined,
     });
     setConfirmSend({
       title: `Send ${selectedProducts.length} product${selectedProducts.length === 1 ? '' : 's'} to ${resolvedRecipients.length} email${resolvedRecipients.length === 1 ? '' : 's'}?`,
@@ -628,6 +637,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       business,
       receipt: activeDoc,
       customNote: docNote,
+      senderEmail: connection?.accountEmail || undefined,
     });
     const docType = activeDoc.documentType || 'receipt';
     setConfirmSend({
@@ -644,7 +654,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             subject: built.subject,
             body: built.text,
             htmlBody: built.html,
-            replyTo: business.email || connection?.accountEmail,
+            replyTo: connection?.accountEmail || undefined,
             onProgress: (sent, total) => setSendProgress({ sent, total }),
           });
           setSentLog(GmailMarketingService.loadSentLog());
@@ -680,45 +690,115 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       </div>
 
       <div className="flex flex-wrap gap-1.5">
-        {(
-          [
-            { id: 'all', label: `All Saved (${contacts.length})` },
-            { id: 'group', label: 'By Group' },
-            { id: 'selected', label: `Selected (${selectedContactIds.length})` },
-            { id: 'custom', label: 'Paste Only' },
-          ] as const
-        ).map((m) => (
+        <button
+          type="button"
+          onClick={() => {
+            setRecipientMode('all');
+            setSelectedGroups([]);
+          }}
+          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+            recipientMode === 'all'
+              ? 'bg-rose-600 border-rose-600 text-white'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+          }`}
+        >
+          All Saved ({contacts.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setRecipientMode('custom');
+            setSelectedGroups([]);
+          }}
+          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+            recipientMode === 'custom'
+              ? 'bg-rose-600 border-rose-600 text-white'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+          }`}
+        >
+          Paste Only
+        </button>
+
+        {selectedContactIds.length > 0 && (
           <button
-            key={m.id}
             type="button"
-            onClick={() => setRecipientMode(m.id)}
+            onClick={() => {
+              setRecipientMode('selected');
+              setSelectedGroups([]);
+            }}
             className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
-              recipientMode === m.id
+              recipientMode === 'selected'
                 ? 'bg-rose-600 border-rose-600 text-white'
                 : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
             }`}
           >
-            {m.label}
+            Selected ({selectedContactIds.length})
           </button>
-        ))}
+        )}
       </div>
 
-      {recipientMode === 'group' && (
-        <select
-          value={targetGroup}
-          onChange={(e) => setTargetGroup(e.target.value)}
-          className={inputCls}
-        >
+      {/* Multi-select Group Buttons */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+            Select Email Groups (tap as many as you want)
+          </span>
+          {recipientMode === 'group' && selectedGroups.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedGroups([]);
+                setRecipientMode('all');
+              }}
+              className="text-[10.5px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+            >
+              Clear ({selectedGroups.length})
+            </button>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-1.5">
           {groups.map((g) => {
-            const count = contacts.filter((c) => (c.group || 'General') === g).length;
+            const count = contacts.filter(
+              (c) => (c.group || 'General').trim().toLowerCase() === g.toLowerCase()
+            ).length;
+            const isSelected =
+              recipientMode === 'group' &&
+              selectedGroups.some((sg) => sg.toLowerCase() === g.toLowerCase());
             return (
-              <option key={g} value={g}>
-                {g} ({count})
-              </option>
+              <button
+                key={g}
+                type="button"
+                onClick={() => {
+                  setRecipientMode('group');
+                  setSelectedGroups((prev) => {
+                    const exists = prev.some((sg) => sg.toLowerCase() === g.toLowerCase());
+                    if (exists) {
+                      return prev.filter((sg) => sg.toLowerCase() !== g.toLowerCase());
+                    }
+                    return [...prev, g];
+                  });
+                }}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1.5 cursor-pointer transition ${
+                  isSelected
+                    ? 'bg-slate-900 dark:bg-white border-slate-900 dark:border-white text-white dark:text-slate-900'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-400'
+                }`}
+              >
+                {isSelected && <Check className="w-3 h-3 shrink-0" />}
+                <span>{g}</span>
+                <span
+                  className={`text-[10px] tabular-nums ${
+                    isSelected ? 'opacity-80' : 'text-slate-400'
+                  }`}
+                >
+                  ({count})
+                </span>
+              </button>
             );
           })}
-        </select>
-      )}
+        </div>
+      </div>
 
       <div>
         <label className={labelCls}>
@@ -759,8 +839,9 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         ctaUrl: bulkCtaUrl || undefined,
         ctaLabel: bulkCtaLabel || undefined,
         socialLinks,
+        senderEmail: connection?.accountEmail || undefined,
       }),
-    [business, bulkSubject, bulkBody, previewImageSrc, bulkCtaUrl, bulkCtaLabel, socialLinks]
+    [business, bulkSubject, bulkBody, previewImageSrc, bulkCtaUrl, bulkCtaLabel, socialLinks, connection?.accountEmail]
   );
 
   const productPreviewBuilt = useMemo(
@@ -772,8 +853,9 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         updateType: productUpdateType,
         customNote: productNote,
         storeUrl: productStoreUrl || undefined,
+        senderEmail: connection?.accountEmail || undefined,
       }),
-    [business, currency, selectedProducts, productUpdateType, productNote, productStoreUrl, socialLinks]
+    [business, currency, selectedProducts, productUpdateType, productNote, productStoreUrl, socialLinks, connection?.accountEmail]
   );
 
   const totalSentCount = useMemo(
@@ -1031,7 +1113,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           [
             { id: 'compose', label: 'Bulk Email', icon: Send },
             { id: 'groups', label: `Groups (${groups.length})`, icon: FolderPlus },
-            { id: 'templates', label: `Templates (${templates.length + BUILT_IN_EMAIL_TEMPLATES.length})`, icon: LayoutTemplate },
+            { id: 'templates', label: `Templates (${allEffectiveTemplates.length})`, icon: LayoutTemplate },
             { id: 'schedules', label: `Auto & Schedule (${schedules.filter((s) => s.enabled).length})`, icon: CalendarClock },
             { id: 'contacts', label: `Contacts & CSV (${contacts.length})`, icon: Users },
             { id: 'products', label: 'Products', icon: Package },
@@ -1088,7 +1170,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                 onChange={(e) => {
                   const id = e.target.value;
                   if (!id) return;
-                  const tpl = [...templates, ...BUILT_IN_EMAIL_TEMPLATES].find((t) => t.id === id);
+                  const tpl = allEffectiveTemplates.find((t) => t.id === id);
                   if (!tpl) return;
                   setBulkSubject(tpl.subject);
                   setBulkBody(tpl.body);
@@ -1104,7 +1186,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                 aria-label="Load Email Template"
               >
                 <option value="">Use Template...</option>
-                {[...templates, ...BUILT_IN_EMAIL_TEMPLATES].map((t) => (
+                {allEffectiveTemplates.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.isBuiltIn ? `[Starter] ${t.name}` : t.name}
                   </option>
@@ -1308,19 +1390,13 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             />
           </div>
 
-          {showBulkPreview && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-100">
-              <div className="px-3 py-1.5 bg-slate-200 dark:bg-slate-800 text-[10.5px] font-bold text-slate-700 dark:text-slate-300">
-                Email Preview — Subject: {bulkPreviewBuilt.subject}
-              </div>
-              <iframe
-                title="Bulk email preview"
-                sandbox=""
-                srcDoc={bulkPreviewBuilt.html}
-                className="w-full h-80 bg-white border-0"
-              />
-            </div>
-          )}
+          <GmailPreviewModal
+            open={showBulkPreview}
+            title="Email Preview"
+            subject={bulkPreviewBuilt.subject}
+            html={bulkPreviewBuilt.html}
+            onClose={() => setShowBulkPreview(false)}
+          />
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <span className="text-[11px] text-slate-500">
@@ -1795,19 +1871,13 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
 
           {renderRecipientPicker()}
 
-          {showProductPreview && selectedProducts.length > 0 && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-100">
-              <div className="px-3 py-1.5 bg-slate-200 dark:bg-slate-800 text-[10.5px] font-bold text-slate-700 dark:text-slate-300">
-                Product Email Preview — Subject: {productPreviewBuilt.subject}
-              </div>
-              <iframe
-                title="Product email preview"
-                sandbox=""
-                srcDoc={productPreviewBuilt.html}
-                className="w-full h-80 bg-white border-0"
-              />
-            </div>
-          )}
+          <GmailPreviewModal
+            open={showProductPreview && selectedProducts.length > 0}
+            title="Product Email Preview"
+            subject={productPreviewBuilt.subject}
+            html={productPreviewBuilt.html}
+            onClose={() => setShowProductPreview(false)}
+          />
 
           <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
             <button
@@ -1934,6 +2004,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               business,
               receipt: activeDoc,
               customNote: docNote,
+              senderEmail: connection?.accountEmail || undefined,
             });
             return (
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
@@ -1983,14 +2054,13 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                   </div>
                 </div>
 
-                {showDocPreview && (
-                  <iframe
-                    title="Document email preview"
-                    sandbox=""
-                    srcDoc={built.html}
-                    className="w-full h-80 rounded-lg border border-slate-200 dark:border-slate-700 bg-white"
-                  />
-                )}
+                <GmailPreviewModal
+                  open={showDocPreview}
+                  title={`${built.docLabel} Email Preview`}
+                  subject={built.subject}
+                  html={built.html}
+                  onClose={() => setShowDocPreview(false)}
+                />
 
                 <div className="flex justify-end gap-2">
                   <button type="button" onClick={() => setActiveDoc(null)} className={secondaryBtnCls}>
@@ -2068,11 +2138,12 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         <GmailGroupsTab
           groupsMeta={groupsMeta}
           contacts={contacts}
+          customers={customers}
           onGroupsChange={setGroupsMeta}
           onContactsChange={setContacts}
           onEmailGroup={(groupName) => {
             setRecipientMode('group');
-            setTargetGroup(groupName);
+            setSelectedGroups([groupName]);
             setTab('compose');
             onBanner('info', `Ready to email group "${groupName}".`);
           }}
@@ -2086,6 +2157,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           business={business}
           socialLinks={socialLinks}
           templates={templates}
+          senderEmail={connection?.accountEmail}
           onTemplatesChange={setTemplates}
           onUseTemplate={(tpl) => {
             setBulkSubject(tpl.subject);
@@ -2112,6 +2184,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         <GmailSchedulesTab
           business={business}
           isConnected={isConnected}
+          senderEmail={connection?.accountEmail}
           contacts={contacts}
           groups={groups}
           templates={templates}
