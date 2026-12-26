@@ -204,7 +204,7 @@ export const GmailSocialFooterEditor: React.FC<GmailSocialFooterEditorProps> = (
           ) : (
             <>
               <Plus className="w-3.5 h-3.5" />
-              <span>Add Social Links</span>
+              <span>{socialLinks.length > 0 ? 'Manage Social Links' : 'Add Social Links'}</span>
             </>
           )}
         </button>
@@ -332,15 +332,23 @@ export const GmailSocialFooterEditor: React.FC<GmailSocialFooterEditorProps> = (
                           </div>
 
                           {addedLink ? (
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <span className="px-2 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-bold inline-flex items-center gap-1">
-                                <Check className="w-3 h-3" />
-                                <span>Added</span>
-                              </span>
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleSocialLink(addedLink.id)}
+                                className={`px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer border inline-flex items-center gap-1 transition ${
+                                  addedLink.enabled
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500'
+                                }`}
+                              >
+                                {addedLink.enabled && <Check className="w-3 h-3" />}
+                                <span>{addedLink.enabled ? 'Shown' : 'Hidden'}</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => handleDeleteSocialLink(addedLink.id)}
-                                className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                                className="px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-900 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer transition"
                                 aria-label={`Remove ${derived.label}`}
                               >
                                 <Trash2 className="w-3 h-3" />
@@ -367,144 +375,131 @@ export const GmailSocialFooterEditor: React.FC<GmailSocialFooterEditorProps> = (
           )}
 
           {socialAddMode === 'custom' && (
-            <form onSubmit={handleAddSocialLink} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-              <div className="sm:col-span-3">
-                <label className={labelCls}>Platform</label>
-                <select
-                  value={newSocialPlatform}
-                  onChange={(e) => setNewSocialPlatform(e.target.value as GmailSocialPlatform)}
-                  className={inputCls}
-                >
-                  {GMAIL_SOCIAL_PLATFORMS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="sm:col-span-5">
-                <label className={labelCls}>Link, Handle, or WhatsApp Number *</label>
-                <input
-                  type="text"
-                  value={newSocialUrl}
-                  onChange={(e) => setNewSocialUrl(e.target.value)}
-                  placeholder={
-                    GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === newSocialPlatform)?.placeholder ||
-                    'https://...'
-                  }
-                  className={inputCls}
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className={labelCls}>Label (Optional)</label>
-                <input
-                  type="text"
-                  value={newSocialLabel}
-                  onChange={(e) => setNewSocialLabel(e.target.value)}
-                  placeholder="Default"
-                  className={inputCls}
-                />
-              </div>
-              <div className="sm:col-span-2 flex items-end">
-                <button type="submit" className={`${primaryBtnCls} w-full`}>
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add</span>
-                </button>
-              </div>
-            </form>
+            <div className="space-y-3">
+              <form onSubmit={handleAddSocialLink} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-3">
+                  <label className={labelCls}>Platform</label>
+                  <select
+                    value={newSocialPlatform}
+                    onChange={(e) => setNewSocialPlatform(e.target.value as GmailSocialPlatform)}
+                    className={inputCls}
+                  >
+                    {GMAIL_SOCIAL_PLATFORMS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-5">
+                  <label className={labelCls}>Link, Handle, or WhatsApp Number *</label>
+                  <input
+                    type="text"
+                    value={newSocialUrl}
+                    onChange={(e) => setNewSocialUrl(e.target.value)}
+                    placeholder={
+                      GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === newSocialPlatform)?.placeholder ||
+                      'https://...'
+                    }
+                    className={inputCls}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className={labelCls}>Label (Optional)</label>
+                  <input
+                    type="text"
+                    value={newSocialLabel}
+                    onChange={(e) => setNewSocialLabel(e.target.value)}
+                    placeholder="Default"
+                    className={inputCls}
+                  />
+                </div>
+                <div className="sm:col-span-2 flex items-end">
+                  <button type="submit" className={`${primaryBtnCls} w-full`}>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                </div>
+              </form>
+
+              {socialLinks.some((l) => l.source !== 'connected') && (
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
+                  {socialLinks
+                    .filter((l) => l.source !== 'connected')
+                    .map((link) => {
+                      const meta = GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === link.platform);
+                      return (
+                        <div
+                          key={link.id}
+                          className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: meta?.color || '#334155' }}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                                {link.label}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate max-w-[220px] sm:max-w-[320px]">
+                                {link.url}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleSocialLink(link.id)}
+                              className={`px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer border transition ${
+                                link.enabled
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500'
+                              }`}
+                            >
+                              {link.enabled ? 'Shown' : 'Hidden'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSocialLink(link.id)}
+                              className="px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                              aria-label={`Remove ${link.label}`}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Remove</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}
 
-      {socialLinks.length > 0 && (
-        <div className="space-y-2 pt-1">
-          {socialLinks.map((link) => {
-            const meta = GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === link.platform);
-            return (
-              <div
-                key={link.id}
-                className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
+      {enabledCount > 0 && (
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 p-3 text-center">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+            Connect with us
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {socialLinks
+              .filter((l) => l.enabled)
+              .map((l) => {
+                const meta = GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === l.platform);
+                return (
                   <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    key={l.id}
+                    className="inline-block px-2.5 py-0.5 rounded-full text-[10.5px] font-bold text-white"
                     style={{ backgroundColor: meta?.color || '#334155' }}
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                        {link.label}
-                      </span>
-                      {link.source === 'connected' && (
-                        <span className="text-[9.5px] font-bold uppercase px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300">
-                          Connected
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 truncate max-w-[240px] sm:max-w-[360px]">
-                      {link.url}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSocialLink(link.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer border transition ${
-                      link.enabled
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500'
-                    }`}
                   >
-                    {link.enabled ? 'Shown in Footer' : 'Hidden'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteSocialLink(link.id)}
-                    className="px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer transition"
-                    aria-label={`Remove ${link.label}`}
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    <span>Remove</span>
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-
-          {enabledCount > 0 && (
-            <div className="p-3 rounded-xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 text-center">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                Live Email Footer Preview
-              </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-2.5 max-w-md mx-auto">
-                <div className="text-[11px] font-bold text-slate-700">
-                  {business.name || 'Your Business'}
-                </div>
-                <div className="mt-1.5 pt-1.5 border-t border-slate-200">
-                  <div className="text-[9.5px] font-bold uppercase tracking-wide text-slate-400 mb-1">
-                    Connect with us
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-1.5">
-                    {socialLinks
-                      .filter((l) => l.enabled)
-                      .map((l) => {
-                        const meta = GMAIL_SOCIAL_PLATFORMS.find((p) => p.id === l.platform);
-                        return (
-                          <span
-                            key={l.id}
-                            className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white"
-                            style={{ backgroundColor: meta?.color || '#334155' }}
-                          >
-                            {l.label}
-                          </span>
-                        );
-                      })}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+                    {l.label}
+                  </span>
+                );
+              })}
+          </div>
         </div>
       )}
     </div>
