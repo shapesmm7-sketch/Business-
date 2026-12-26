@@ -155,6 +155,8 @@ function foldBase64(b64: string): string {
 
 function buildMimeMessage(params: {
   to: string;
+  cc?: string;
+  bcc?: string;
   subject: string;
   textBody: string;
   htmlBody?: string;
@@ -162,11 +164,13 @@ function buildMimeMessage(params: {
   attachments?: Array<{ filename: string; mimeType: string; contentBase64: string; contentId?: string }>;
 }): string {
   const safeTo = params.to.replace(/[\r\n]+/g, '').trim();
-  const headers: string[] = [
-    `To: ${safeTo}`,
-    `Subject: ${encodeMimeHeaderUtf8(params.subject)}`,
-    'MIME-Version: 1.0',
-  ];
+  const safeCc = String(params.cc || '').replace(/[\r\n]+/g, '').trim();
+  const safeBcc = String(params.bcc || '').replace(/[\r\n]+/g, '').trim();
+  const headers: string[] = [];
+  if (safeTo) headers.push(`To: ${safeTo}`);
+  if (safeCc) headers.push(`Cc: ${safeCc}`);
+  if (safeBcc) headers.push(`Bcc: ${safeBcc}`);
+  headers.push(`Subject: ${encodeMimeHeaderUtf8(params.subject)}`, 'MIME-Version: 1.0');
   if (params.replyTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(params.replyTo.trim())) {
     headers.push(`Reply-To: ${params.replyTo.trim()}`);
   }
@@ -1258,18 +1262,38 @@ export async function handleGoogleIntegrationsRoutes(params: {
         }
 
         if (action === 'send_test' || action === 'send') {
-          const to = String(payload.to || row?.account_handle || userEmail).trim();
+          const parseAddressList = (val: unknown): string[] => {
+            const rawList = Array.isArray(val)
+              ? val.map((v) => String(v || ''))
+              : String(val || '').split(/[\s,;]+/);
+            const uniq = new Set<string>();
+            for (const item of rawList) {
+              const clean = item.trim().toLowerCase();
+              if (emailRegex.test(clean)) uniq.add(clean);
+            }
+            return Array.from(uniq).slice(0, 50);
+          };
+
+          const toList = parseAddressList(payload.to || (action === 'send_test' ? row?.account_handle || userEmail : ''));
+          const ccList = parseAddressList(payload.cc);
+          const bccList = parseAddressList(payload.bcc);
+          const totalCount = toList.length + ccList.length + bccList.length;
+
           const subject = String(payload.subject || 'Message from Briivu').trim();
           const textBody = String(
             payload.body || 'Sent from Briivu using your connected Gmail account.'
           ).trim();
           const htmlBody = payload.htmlBody ? String(payload.htmlBody) : undefined;
           const replyTo = payload.replyTo ? String(payload.replyTo).trim() : undefined;
-          if (!emailRegex.test(to)) {
-            return sanitizeJsonResponse({ ok: false, error: 'Enter a valid recipient email address.' }, 400, corsHeaders);
+
+          if (totalCount === 0) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter at least one valid recipient email address.' }, 400, corsHeaders);
           }
+
           const rawMime = buildMimeMessage({
-            to,
+            to: toList.join(', '),
+            cc: ccList.join(', '),
+            bcc: bccList.join(', '),
             subject,
             textBody,
             htmlBody,
@@ -1285,7 +1309,13 @@ export async function handleGoogleIntegrationsRoutes(params: {
           if (!res.ok) {
             return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Gmail send failed (HTTP ${res.status}).`) }, 400, corsHeaders);
           }
-          const summary = { lastSentTo: to, messageId: String(data.id || ''), sentAt: nowIso };
+          const summary = {
+            lastSentTo: toList[0] || ccList[0] || bccList[0] || '',
+            recipientCount: totalCount,
+            sentCount: totalCount,
+            messageId: String(data.id || ''),
+            sentAt: nowIso,
+          };
           await persistSummary(summary);
           return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
         }

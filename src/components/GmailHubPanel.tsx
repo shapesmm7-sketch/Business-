@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   CalendarClock,
   Check,
   CheckCircle2,
   ClipboardPaste,
+  Copy,
   Download,
   Edit3,
   Eye,
@@ -16,14 +18,17 @@ import {
   Link2,
   Loader2,
   Mail,
+  Newspaper,
   Package,
   Plug,
   Plus,
+  RotateCcw,
   Search,
   Send,
   Settings2,
   Share2,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Unlink,
   Upload,
@@ -58,8 +63,11 @@ import { GmailTemplatesTab } from './gmail/GmailTemplatesTab';
 import { GmailSchedulesTab } from './gmail/GmailSchedulesTab';
 import { GmailSocialFooterEditor } from './gmail/GmailSocialFooterEditor';
 import { GmailPreviewModal } from './gmail/GmailPreviewModal';
+import { GmailMessageComposer } from './gmail/GmailMessageComposer';
+import { GmailNewslettersWorkspace } from './gmail/GmailNewslettersWorkspace';
 
 type GmailSection = 'account' | 'email';
+type EmailSectionMode = 'home' | 'message' | 'offers' | 'newsletters';
 type GmailTab =
   | 'compose'
   | 'groups'
@@ -97,6 +105,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const isConnected = Boolean(connection?.connected);
 
   const [section, setSection] = useState<GmailSection>('account');
+  const [emailMode, setEmailMode] = useState<EmailSectionMode>('home');
   const [tab, setTab] = useState<GmailTab>('compose');
   const [isConnecting, setIsConnecting] = useState(false);
   const [pendingDisconnect, setPendingDisconnect] = useState(false);
@@ -243,14 +252,38 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const [showDocPreview, setShowDocPreview] = useState(false);
 
   // Sending & confirm dialog state
+  const panelTopRef = useRef<HTMLDivElement | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [sendProgress, setSendProgress] = useState<{ sent: number; total: number } | null>(null);
   const [lastSendNotice, setLastSendNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [sendResultModal, setSendResultModal] = useState<{
+    ok: boolean;
+    title: string;
+    text: string;
+  } | null>(null);
+  const [previewSentEntry, setPreviewSentEntry] = useState<GmailCampaignLog | null>(null);
   const [confirmSend, setConfirmSend] = useState<{
     title: string;
     message: string;
     run: () => Promise<void>;
   } | null>(null);
+
+  const scrollToTopNotice = () => {
+    window.setTimeout(() => {
+      panelTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
+  const handleChildSentComplete = async (ok: boolean, title: string, text: string) => {
+    setSentLog(GmailMarketingService.loadSentLog());
+    setLastSendNotice({ ok, text });
+    setSendResultModal({ ok, title, text });
+    onBanner(ok ? 'success' : 'error', text);
+    scrollToTopNotice();
+    if (ok) {
+      await onRefreshStatus();
+    }
+  };
 
   const filteredContacts = useMemo(() => {
     const q = contactSearch.trim().toLowerCase();
@@ -485,12 +518,18 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   };
 
   const executeBulkSend = async (params: {
-    type: 'bulk' | 'product';
+    type: GmailCampaignLog['type'];
     recipients: Array<{ email: string; name?: string }>;
     subject: string;
     text: string;
     html: string;
     attachments?: GmailAttachmentPayload[];
+    meta?: {
+      rawBody?: string;
+      imageUrl?: string;
+      ctaLabel?: string;
+      ctaUrl?: string;
+    };
     onSuccess?: () => void;
   }) => {
     setIsSending(true);
@@ -505,6 +544,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         htmlBody: params.html,
         attachments: params.attachments,
         replyTo: connection?.accountEmail || undefined,
+        meta: params.meta,
         onProgress: (sent, total) => setSendProgress({ sent, total }),
       });
       setSentLog(GmailMarketingService.loadSentLog());
@@ -513,13 +553,25 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           params.recipients.length === 1 ? '' : 's'
         }${res.failedCount > 0 ? ` (${res.failedCount} failed)` : ''} via Gmail.`;
         setLastSendNotice({ ok: true, text: msg });
+        setSendResultModal({
+          ok: true,
+          title: res.failedCount > 0 ? 'Sent With Some Failures' : 'Email Sent Successfully!',
+          text: msg,
+        });
         onBanner('success', msg);
         params.onSuccess?.();
+        scrollToTopNotice();
         await onRefreshStatus();
       } else {
         const msg = res.error || 'Could not send emails via Gmail.';
         setLastSendNotice({ ok: false, text: msg });
+        setSendResultModal({
+          ok: false,
+          title: 'Could Not Send Email',
+          text: msg,
+        });
         onBanner('error', msg);
+        scrollToTopNotice();
       }
     } finally {
       setIsSending(false);
@@ -581,6 +633,12 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           text: built.text,
           html: built.html,
           attachments,
+          meta: {
+            rawBody: bulkBody,
+            imageUrl: bulkImageMode === 'url' ? bulkImageUrl || undefined : undefined,
+            ctaLabel: bulkCtaLabel || undefined,
+            ctaUrl: bulkCtaUrl || undefined,
+          },
           onSuccess: () => {
             setBulkSubject('');
             setBulkBody('');
@@ -661,13 +719,25 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           if (res.ok) {
             const msg = `${built.docLabel} #${activeDoc.receiptNumber} sent to ${res.sentCount} recipient${res.sentCount === 1 ? '' : 's'}.`;
             setLastSendNotice({ ok: true, text: msg });
+            setSendResultModal({
+              ok: true,
+              title: `${built.docLabel} Sent Successfully!`,
+              text: msg,
+            });
             onBanner('success', msg);
             setActiveDoc(null);
+            scrollToTopNotice();
             await onRefreshStatus();
           } else {
             const msg = res.error || `Could not send ${built.docLabel.toLowerCase()}.`;
             setLastSendNotice({ ok: false, text: msg });
+            setSendResultModal({
+              ok: false,
+              title: `Could Not Send ${built.docLabel}`,
+              text: msg,
+            });
             onBanner('error', msg);
+            scrollToTopNotice();
           }
         } finally {
           setIsSending(false);
@@ -864,7 +934,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   );
 
   return (
-    <div className="space-y-4">
+    <div ref={panelTopRef} className="space-y-4 scroll-mt-4">
       {/* Header */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -912,10 +982,18 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             <div className="text-[10px] font-bold uppercase text-slate-400">Email Groups</div>
             <div className="text-base font-black text-slate-900 dark:text-white tabular-nums">{groups.length}</div>
           </div>
-          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
-            <div className="text-[10px] font-bold uppercase text-slate-400">Emails Sent</div>
+          <button
+            type="button"
+            onClick={() => {
+              setSection('email');
+              setEmailMode('offers');
+              setTab('history');
+            }}
+            className="text-left p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 hover:border-rose-400 cursor-pointer transition"
+          >
+            <div className="text-[10px] font-bold uppercase text-slate-400">Sent Emails</div>
             <div className="text-base font-black text-rose-600 dark:text-rose-400 tabular-nums">{totalSentCount}</div>
-          </div>
+          </button>
           <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
             <div className="text-[10px] font-bold uppercase text-slate-400">Docs Ready</div>
             <div className="text-base font-black text-slate-900 dark:text-white tabular-nums">{receipts.length}</div>
@@ -990,7 +1068,10 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         <button
           type="button"
           id="btn-gmail-section-email"
-          onClick={() => setSection('email')}
+          onClick={() => {
+            setSection('email');
+            setEmailMode('home');
+          }}
           className={`flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-xs sm:text-sm font-black transition cursor-pointer ${
             section === 'email'
               ? 'bg-rose-600 text-white shadow-sm'
@@ -1005,7 +1086,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                 section === 'email' ? 'opacity-85' : 'text-slate-400'
               }`}
             >
-              Compose, Bulk Send, Groups, CSV &amp; Docs
+              Message, Offers &amp; Promo, Newsletters
             </div>
           </div>
         </button>
@@ -1104,55 +1185,191 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         </div>
       )}
 
-      {/* SECTION 2: EMAIL STUDIO */}
+      {/* SECTION 2: EMAIL (3 Top-Level Sections: Message, Offers & Promo, Newsletters) */}
       {section === 'email' && (
         <div className="space-y-4">
-      {/* Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-        {(
-          [
-            { id: 'compose', label: 'Bulk Email', icon: Send },
-            { id: 'groups', label: `Groups (${groups.length})`, icon: FolderPlus },
-            { id: 'templates', label: `Templates (${allEffectiveTemplates.length})`, icon: LayoutTemplate },
-            { id: 'schedules', label: `Auto & Schedule (${schedules.filter((s) => s.enabled).length})`, icon: CalendarClock },
-            { id: 'contacts', label: `Contacts & CSV (${contacts.length})`, icon: Users },
-            { id: 'products', label: 'Products', icon: Package },
-            { id: 'documents', label: 'Receipts & Invoices', icon: FileText },
-            { id: 'history', label: `Sent Log (${sentLog.length})`, icon: History },
-          ] as const
-        ).map((item) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 border cursor-pointer transition shrink-0 ${
-                active
-                  ? 'bg-rose-600 border-rose-600 text-white'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
-      </div>
+          {emailMode === 'home' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <button
+                type="button"
+                id="btn-email-mode-message"
+                onClick={() => setEmailMode('message')}
+                className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-500 rounded-2xl p-5 space-y-2.5 cursor-pointer transition shadow-xs"
+              >
+                <div className="w-11 h-11 rounded-xl bg-sky-100 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400 flex items-center justify-center">
+                  <Mail className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">Message</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Simple direct email with To, CC, BCC, Subject, Message &amp; Attachments.
+                  </p>
+                </div>
+              </button>
 
-      {!isConnected && (
-        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
-          <span>You can prepare emails, lists, and groups now. Connect Gmail under <strong>Account</strong> before sending.</span>
-          <button
-            type="button"
-            onClick={() => setSection('account')}
-            className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
-          >
-            Go to Account
-          </button>
-        </div>
-      )}
+              <button
+                type="button"
+                id="btn-email-mode-offers"
+                onClick={() => setEmailMode('offers')}
+                className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-500 rounded-2xl p-5 space-y-2.5 cursor-pointer transition shadow-xs"
+              >
+                <div className="w-11 h-11 rounded-xl bg-rose-100 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                    Offers &amp; Promo
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Bulk promotions, groups, templates, schedules, products &amp; receipts.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                id="btn-email-mode-newsletters"
+                onClick={() => setEmailMode('newsletters')}
+                className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-500 rounded-2xl p-5 space-y-2.5 cursor-pointer transition shadow-xs"
+              >
+                <div className="w-11 h-11 rounded-xl bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
+                  <Newspaper className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">Newsletters</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Full multi-section newsletter builder with headlines, sections, layouts &amp; subscribers.
+                  </p>
+                </div>
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Active Section Switcher Bar */}
+              <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2">
+                <button
+                  type="button"
+                  onClick={() => setEmailMode('home')}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Sections</span>
+                </button>
+                <div className="flex flex-wrap items-center gap-1.5 flex-1">
+                  {(
+                    [
+                      { id: 'message', label: 'Message', icon: Mail },
+                      { id: 'offers', label: 'Offers & Promo', icon: Sparkles },
+                      { id: 'newsletters', label: 'Newsletters', icon: Newspaper },
+                    ] as const
+                  ).map((m) => {
+                    const Icon = m.icon;
+                    const active = emailMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setEmailMode(m.id)}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition ${
+                          active
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{m.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {!isConnected && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+                  <span>You can prepare emails, lists, and groups now. Connect Gmail under <strong>Account</strong> before sending.</span>
+                  <button
+                    type="button"
+                    onClick={() => setSection('account')}
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                  >
+                    Go to Account
+                  </button>
+                </div>
+              )}
+
+              {emailMode === 'message' && (
+                <GmailMessageComposer
+                  business={business}
+                  isConnected={isConnected}
+                  senderEmail={connection?.accountEmail || undefined}
+                  contacts={contacts}
+                  onSentComplete={(ok, title, msg) => void handleChildSentComplete(ok, title, msg)}
+                  onBanner={onBanner}
+                />
+              )}
+
+              {emailMode === 'newsletters' && (
+                <GmailNewslettersWorkspace
+                  business={business}
+                  isConnected={isConnected}
+                  senderEmail={connection?.accountEmail || undefined}
+                  contacts={contacts}
+                  groupsMeta={groupsMeta}
+                  groups={groups}
+                  customers={customers}
+                  socialLinks={socialLinks}
+                  connectedSocialAccounts={connectedSocialAccounts}
+                  sentLog={sentLog}
+                  onContactsChange={setContacts}
+                  onGroupsChange={setGroupsMeta}
+                  onSocialLinksChange={setSocialLinks}
+                  onSentLogRefresh={() => setSentLog(GmailMarketingService.loadSentLog())}
+                  onRefreshStatus={onRefreshStatus}
+                  onSentComplete={(ok, title, msg) => void handleChildSentComplete(ok, title, msg)}
+                  onScheduleNewsletter={(tpl) => {
+                    setScheduleInitialTemplate(tpl);
+                    setEmailMode('offers');
+                    setTab('schedules');
+                  }}
+                  onBanner={onBanner}
+                />
+              )}
+
+              {emailMode === 'offers' && (
+                <div className="space-y-4">
+                  {/* Offers & Promo Navigation Tabs */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                    {(
+                      [
+                        { id: 'compose', label: 'Bulk Email', icon: Send },
+                        { id: 'groups', label: `Groups (${groups.length})`, icon: FolderPlus },
+                        { id: 'templates', label: `Templates (${allEffectiveTemplates.length})`, icon: LayoutTemplate },
+                        { id: 'schedules', label: `Auto & Schedule (${schedules.filter((s) => s.enabled).length})`, icon: CalendarClock },
+                        { id: 'contacts', label: `Contacts & CSV (${contacts.length})`, icon: Users },
+                        { id: 'products', label: 'Products', icon: Package },
+                        { id: 'documents', label: 'Receipts & Invoices', icon: FileText },
+                        { id: 'history', label: `Sent (${sentLog.length})`, icon: History },
+                      ] as const
+                    ).map((item) => {
+                      const Icon = item.icon;
+                      const active = tab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setTab(item.id)}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 border cursor-pointer transition shrink-0 ${
+                            active
+                              ? 'bg-rose-600 border-rose-600 text-white'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
       {/* TAB 1: BULK EMAIL COMPOSER */}
       {tab === 'compose' && (
@@ -2082,13 +2299,13 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         </div>
       )}
 
-      {/* TAB 5: OUTBOUND SENT LOG */}
+      {/* TAB 5: SENT EMAILS (Preview, Duplicate & Resend) */}
       {tab === 'history' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
           <div>
-            <h3 className="text-sm font-black text-slate-900 dark:text-white">Outbound Sent History</h3>
+            <h3 className="text-sm font-black text-slate-900 dark:text-white">Sent Emails</h3>
             <p className="text-[11px] text-slate-500">
-              Local log of emails sent from Briivu only. Briivu never reads your Gmail inbox.
+              Emails sent from Briivu only. Preview, duplicate to edit, or resend any message right from here.
             </p>
           </div>
           {sentLog.length === 0 ? (
@@ -2096,38 +2313,145 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               No emails sent from Briivu yet.
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-              {sentLog.map((entry) => (
-                <div key={entry.id} className="p-3 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
-                        {entry.type}
-                      </span>
-                      <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-                        {entry.subject}
-                      </span>
+            <div className="space-y-2.5">
+              {sentLog.map((entry) => {
+                const entryRecipients =
+                  entry.recipients && entry.recipients.length > 0
+                    ? entry.recipients
+                    : entry.previewRecipients.map((email) => ({ email }));
+                const canDirectResend = Boolean(
+                  entryRecipients.length > 0 && (entry.htmlBody || entry.bodyText)
+                );
+                const handleDuplicate = () => {
+                  setBulkSubject(entry.subject || '');
+                  setBulkBody(entry.rawBody || entry.bodyText || '');
+                  if (entry.imageUrl) {
+                    setBulkImageMode('url');
+                    setBulkImageUrl(entry.imageUrl);
+                  } else {
+                    setBulkImageUrl('');
+                  }
+                  setBulkUploadedImage(null);
+                  setBulkCtaLabel(entry.ctaLabel || '');
+                  setBulkCtaUrl(entry.ctaUrl || '');
+                  if (entryRecipients.length > 0) {
+                    setRecipientMode('custom');
+                    setSelectedGroups([]);
+                    setExtraEmailsRaw(entryRecipients.map((r) => r.email).join(', '));
+                  }
+                  setTab('compose');
+                  scrollToTopNotice();
+                  onBanner('info', `Duplicated "${entry.subject}" into Bulk Email. Edit and send anytime.`);
+                };
+                const handleResend = () => {
+                  if (!requireConnected()) return;
+                  if (!canDirectResend) {
+                    handleDuplicate();
+                    onBanner('info', 'This older email had no saved copy—loaded into Bulk Email so you can resend.');
+                    return;
+                  }
+                  setConfirmSend({
+                    title: `Resend "${entry.subject}"?`,
+                    message: `This will resend the email to ${entryRecipients.length} recipient${
+                      entryRecipients.length === 1 ? '' : 's'
+                    } from your connected Gmail account (${connection?.accountEmail || 'Gmail'}).`,
+                    run: () =>
+                      executeBulkSend({
+                        type: entry.type,
+                        recipients: entryRecipients,
+                        subject: entry.subject,
+                        text: entry.bodyText || entry.rawBody || '',
+                        html:
+                          entry.htmlBody ||
+                          buildCustomEmailContent({
+                            business,
+                            subject: entry.subject,
+                            body: entry.rawBody || entry.bodyText || '',
+                            imageUrl: entry.imageUrl,
+                            ctaLabel: entry.ctaLabel,
+                            ctaUrl: entry.ctaUrl,
+                            socialLinks,
+                            senderEmail: connection?.accountEmail || undefined,
+                          }).html,
+                        meta: {
+                          rawBody: entry.rawBody,
+                          imageUrl: entry.imageUrl,
+                          ctaLabel: entry.ctaLabel,
+                          ctaUrl: entry.ctaUrl,
+                        },
+                      }),
+                  });
+                };
+
+                return (
+                  <div
+                    key={entry.id}
+                    className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
+                            {entry.type}
+                          </span>
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white break-words">
+                            {entry.subject}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          To: {entry.previewRecipients.join(', ')}
+                          {entry.recipientCount > entry.previewRecipients.length
+                            ? ` +${entry.recipientCount - entry.previewRecipients.length} more`
+                            : ''}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-xs font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          {entry.sentCount}/{entry.recipientCount} sent
+                        </div>
+                        {entry.failedCount > 0 && (
+                          <div className="text-[10px] font-bold text-rose-600">
+                            {entry.failedCount} failed
+                          </div>
+                        )}
+                        <div className="text-[10px] text-slate-400">
+                          {new Date(entry.createdAt).toLocaleString()}
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                      To: {entry.previewRecipients.join(', ')}
-                      {entry.recipientCount > entry.previewRecipients.length
-                        ? ` +${entry.recipientCount - entry.previewRecipients.length} more`
-                        : ''}
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                      {entry.htmlBody && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewSentEntry(entry)}
+                          className={secondaryBtnCls}
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Preview</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleDuplicate}
+                        className={secondaryBtnCls}
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Duplicate</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSending || !isConnected}
+                        onClick={handleResend}
+                        className={primaryBtnCls}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Resend</span>
+                      </button>
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-xs font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
-                      {entry.sentCount}/{entry.recipientCount} sent
-                    </div>
-                    {entry.failedCount > 0 && (
-                      <div className="text-[10px] font-bold text-rose-600">{entry.failedCount} failed</div>
-                    )}
-                    <div className="text-[10px] text-slate-400">
-                      {new Date(entry.createdAt).toLocaleString()}
-                    </div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -2198,6 +2522,10 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           onBanner={onBanner}
         />
       )}
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
 
@@ -2226,6 +2554,76 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           void handleDisconnect();
         }}
       />
+
+      <GmailPreviewModal
+        open={Boolean(previewSentEntry?.htmlBody)}
+        title="Sent Email Preview"
+        subject={previewSentEntry?.subject}
+        html={previewSentEntry?.htmlBody || ''}
+        onClose={() => setPreviewSentEntry(null)}
+      />
+
+      {sendResultModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setSendResultModal(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={sendResultModal.title}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl p-5 text-center space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              className={`w-12 h-12 rounded-2xl mx-auto flex items-center justify-center ${
+                sendResultModal.ok
+                  ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-red-100 dark:bg-red-950/50 text-red-600 dark:text-red-400'
+              }`}
+            >
+              {sendResultModal.ok ? (
+                <CheckCircle2 className="w-6 h-6" />
+              ) : (
+                <AlertCircle className="w-6 h-6" />
+              )}
+            </div>
+            <div>
+              <h3 className="text-base font-black text-slate-900 dark:text-white">
+                {sendResultModal.title}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                {sendResultModal.text}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+              {sendResultModal.ok && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSendResultModal(null);
+                    setSection('email');
+                    setEmailMode('offers');
+                    setTab('history');
+                    scrollToTopNotice();
+                  }}
+                  className={primaryBtnCls}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>View Sent Emails</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSendResultModal(null)}
+                className={secondaryBtnCls}
+              >
+                <span>{sendResultModal.ok ? 'Done' : 'Close'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

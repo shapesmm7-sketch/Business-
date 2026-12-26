@@ -23,6 +23,7 @@ export type GmailCampaignType =
   | 'invoice'
   | 'quotation'
   | 'post'
+  | 'newsletter'
   | 'direct';
 
 export interface GmailCampaignLog {
@@ -35,6 +36,14 @@ export interface GmailCampaignLog {
   previewRecipients: string[];
   createdAt: string;
   errorSample?: string;
+  /** Optional snapshot fields so sent emails can be previewed, duplicated, or resent */
+  recipients?: Array<{ email: string; name?: string }>;
+  bodyText?: string;
+  rawBody?: string;
+  htmlBody?: string;
+  imageUrl?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
 }
 
 export interface ParsedEmailBatch {
@@ -235,7 +244,232 @@ const SOCIAL_LINKS_STORAGE_KEY = 'briivu_gmail_social_links_v1';
 const GROUPS_STORAGE_KEY = 'briivu_gmail_groups_v1';
 const TEMPLATES_STORAGE_KEY = 'briivu_gmail_templates_v1';
 const SCHEDULES_STORAGE_KEY = 'briivu_gmail_schedules_v1';
+const NEWSLETTERS_STORAGE_KEY = 'briivu_gmail_newsletters_v1';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export type NewsletterBlockType = 'section' | 'highlight' | 'grid' | 'cta' | 'divider';
+export type NewsletterHeaderStyle = 'banner' | 'minimal' | 'dark';
+
+export interface NewsletterGridItem {
+  id: string;
+  title: string;
+  description: string;
+  linkLabel?: string;
+  linkUrl?: string;
+}
+
+export interface NewsletterBlock {
+  id: string;
+  type: NewsletterBlockType;
+  heading?: string;
+  body?: string;
+  imageUrl?: string;
+  badge?: string;
+  buttonLabel?: string;
+  buttonUrl?: string;
+  items?: NewsletterGridItem[];
+}
+
+export interface GmailNewsletter {
+  id: string;
+  name: string;
+  subject: string;
+  preheader?: string;
+  themeColor: string;
+  headerStyle: NewsletterHeaderStyle;
+  headline: string;
+  intro: string;
+  heroImageUrl?: string;
+  blocks: NewsletterBlock[];
+  status: 'draft' | 'sent';
+  lastSentAt?: string;
+  updatedAt: string;
+}
+
+export const NEWSLETTER_THEME_COLORS = [
+  { id: 'emerald', label: 'Forest Green', hex: '#0E6A33' },
+  { id: 'blue', label: 'Royal Blue', hex: '#1D4ED8' },
+  { id: 'rose', label: 'Crimson Rose', hex: '#E11D48' },
+  { id: 'navy', label: 'Midnight Navy', hex: '#0F172A' },
+  { id: 'amber', label: 'Warm Amber', hex: '#B45309' },
+  { id: 'violet', label: 'Deep Purple', hex: '#6D28D9' },
+];
+
+export interface NewsletterStarterLayout {
+  layoutId: string;
+  name: string;
+  category: string;
+  description: string;
+  subject: string;
+  preheader: string;
+  themeColor: string;
+  headerStyle: NewsletterHeaderStyle;
+  headline: string;
+  intro: string;
+  blocks: NewsletterBlock[];
+}
+
+export const BUILT_IN_NEWSLETTER_LAYOUTS: NewsletterStarterLayout[] = [
+  {
+    layoutId: 'nl-monthly-digest',
+    name: 'Monthly Business Digest',
+    category: 'Editorial Digest',
+    description: 'Headline banner, intro, two full story sections, a key highlight callout, and action button.',
+    subject: 'Monthly Update: News, Highlights & What Is New',
+    preheader: 'Catch up on this month’s top stories, updates, and upcoming offers.',
+    themeColor: '#0E6A33',
+    headerStyle: 'banner',
+    headline: 'This Month With Us',
+    intro: 'Hello {name},\n\nHere is a quick look at what we have been working on, our latest arrivals, and what is coming up next.',
+    blocks: [
+      {
+        id: 'sec-1',
+        type: 'section',
+        heading: '1. Featured Update & New Highlights',
+        body: 'Share your main news or story here. Tell customers what has changed, what just launched, or how you can help them this month.',
+        buttonLabel: 'Read More',
+        buttonUrl: 'https://',
+      },
+      {
+        id: 'sec-2',
+        type: 'section',
+        heading: '2. Customer Tips & Community Spotlight',
+        body: 'Add a second topic—such as helpful advice, behind-the-scenes progress, or a customer favorite worth checking out.',
+      },
+      {
+        id: 'sec-3',
+        type: 'highlight',
+        badge: 'MEMBER PERK',
+        heading: 'Special Note for Newsletter Subscribers',
+        body: 'Reply to this email or mention this newsletter on your next visit for priority assistance and exclusive savings.',
+      },
+    ],
+  },
+  {
+    layoutId: 'nl-weekly-roundup',
+    name: 'Weekly Highlights & Links',
+    category: 'Quick Roundup',
+    description: 'Clean minimal header with a multi-item highlights grid and closing announcement.',
+    subject: 'Weekly Roundup: 3 Things Worth Checking Out',
+    preheader: 'Your fast weekly summary of deals, tips, and fresh stock.',
+    themeColor: '#1D4ED8',
+    headerStyle: 'minimal',
+    headline: 'Weekly Business Roundup',
+    intro: 'Hello {name},\n\nA fast, easy-to-scan digest of our top picks and updates for the week ahead.',
+    blocks: [
+      {
+        id: 'sec-grid-1',
+        type: 'grid',
+        heading: 'This Week’s Top Highlights',
+        items: [
+          {
+            id: 'item-1',
+            title: 'Fresh Arrivals Now Ready',
+            description: 'Explore newly restocked items available in store and online today.',
+            linkLabel: 'View New Stock',
+            linkUrl: 'https://',
+          },
+          {
+            id: 'item-2',
+            title: 'Weekend Hours & Support',
+            description: 'Open all weekend with fast delivery and WhatsApp order support.',
+            linkLabel: 'Contact Us',
+            linkUrl: 'https://',
+          },
+          {
+            id: 'item-3',
+            title: 'Quick Tip for Customers',
+            description: 'Order early in the week to lock in priority dispatch on popular bundles.',
+          },
+        ],
+      },
+      {
+        id: 'sec-cta-1',
+        type: 'cta',
+        buttonLabel: 'Browse All Updates',
+        buttonUrl: 'https://',
+      },
+    ],
+  },
+  {
+    layoutId: 'nl-product-spotlight',
+    name: 'Product & Store Spotlight',
+    category: 'Catalog Feature',
+    description: 'Bold dark header, spotlight section, two-item showcase, and promo callout.',
+    subject: 'Spotlight Edition: Customer Favorites & New Releases',
+    preheader: 'Take a closer look at this season’s standout picks.',
+    themeColor: '#0F172A',
+    headerStyle: 'dark',
+    headline: 'Product & Store Spotlight',
+    intro: 'Hello {name},\n\nWe hand-picked the standout products and services our customers have been loving most.',
+    blocks: [
+      {
+        id: 'sec-spot-1',
+        type: 'section',
+        heading: 'Featured Release of the Week',
+        body: 'Describe your hero product, service upgrade, or seasonal package and why customers love it.',
+        buttonLabel: 'Order Now',
+        buttonUrl: 'https://',
+      },
+      {
+        id: 'sec-spot-2',
+        type: 'highlight',
+        badge: 'LIMITED OFFER',
+        heading: 'Save When You Bundle',
+        body: 'Combine any two featured items before Sunday to unlock bonus savings.',
+      },
+    ],
+  },
+  {
+    layoutId: 'nl-event-announcement',
+    name: 'Event & Announcement Edition',
+    category: 'Events & News',
+    description: 'High-impact rose banner for events, launches, school notices, or community announcements.',
+    subject: 'Important Announcement & Upcoming Dates',
+    preheader: 'Save the date and see everything you need to know.',
+    themeColor: '#E11D48',
+    headerStyle: 'banner',
+    headline: 'Big News & Upcoming Dates',
+    intro: 'Hello {name},\n\nWe are excited to invite you and share important details about what is coming up next.',
+    blocks: [
+      {
+        id: 'sec-ev-1',
+        type: 'highlight',
+        badge: 'SAVE THE DATE',
+        heading: 'When & Where',
+        body: 'Date: This Saturday at 10:00 AM\nLocation: Main Store / Online\nEntry: Open to all registered customers & subscribers.',
+      },
+      {
+        id: 'sec-ev-2',
+        type: 'section',
+        heading: 'What to Expect',
+        body: 'Walk readers through the schedule, special guests, offers, or key takeaways from your announcement.',
+        buttonLabel: 'Confirm Your Spot',
+        buttonUrl: 'https://',
+      },
+    ],
+  },
+  {
+    layoutId: 'nl-blank',
+    name: 'Blank Newsletter',
+    category: 'Custom',
+    description: 'Clean blank canvas with a headline and one starter section you can customize freely.',
+    subject: '',
+    preheader: '',
+    themeColor: '#0E6A33',
+    headerStyle: 'banner',
+    headline: 'Newsletter Title',
+    intro: 'Hello {name},\n\nWrite your opening paragraph here.',
+    blocks: [
+      {
+        id: 'sec-blank-1',
+        type: 'section',
+        heading: 'Section 1',
+        body: 'Write your first section here.',
+      },
+    ],
+  },
+];
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -706,10 +940,16 @@ function wrapBrandedEmailHtml(
 ): string {
   const bName = escapeHtml(business.name || 'Briivu Business');
   const displayEmail = (senderEmail || '').trim();
-  const footerMeta = [business.phone, displayEmail, business.address]
+  const extraMeta = [business.phone, business.address]
     .filter(Boolean)
     .map(escapeHtml)
     .join(' · ');
+  const emailLineHtml = displayEmail
+    ? `<div style="margin-top:4px;font-size:12px;"><a href="mailto:${escapeHtml(displayEmail)}" style="color:#7DD3FC;text-decoration:none;font-weight:600;">${escapeHtml(displayEmail)}</a></div>`
+    : '';
+  const extraLineHtml = extraMeta
+    ? `<div style="margin-top:4px;font-size:11px;color:#E2E8F0;">${extraMeta}</div>`
+    : '';
   const socialFooterHtml = buildSocialFooterHtml(socialLinks);
 
   return `<!DOCTYPE html>
@@ -722,7 +962,7 @@ function wrapBrandedEmailHtml(
         <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
           <tr>
             <td style="background:${escapeHtml(accentHex)};padding:20px 24px;color:#ffffff;">
-              <div style="font-size:12px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:#FCD34D;">${bName}</div>
+              <div style="font-size:13px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:#FCD34D;text-align:center;line-height:1.4;white-space:normal;overflow-wrap:break-word;word-wrap:break-word;margin-bottom:6px;">${bName}</div>
               <div style="font-size:20px;font-weight:800;margin-top:4px;line-height:1.3;color:#ffffff;">${escapeHtml(title)}</div>
             </td>
           </tr>
@@ -733,8 +973,11 @@ function wrapBrandedEmailHtml(
           </tr>
           <tr>
             <td style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:16px 24px;font-size:12px;color:#64748b;text-align:center;">
-              <div style="font-weight:700;color:#334155;">${bName}</div>
-              ${footerMeta ? `<div style="margin-top:4px;">${footerMeta}</div>` : ''}
+              <div style="background:#0F172A;border-radius:12px;padding:12px 16px;text-align:center;">
+                <div style="font-size:13px;font-weight:800;color:#FCD34D;letter-spacing:0.02em;">${bName}</div>
+                ${emailLineHtml}
+                ${extraLineHtml}
+              </div>
               ${socialFooterHtml}
             </td>
           </tr>
@@ -768,7 +1011,7 @@ export function buildCustomEmailContent(params: {
     : '';
 
   const btnHtml = safeLink
-    ? `<div style="margin:18px 0 6px;"><a href="${escapeHtml(safeLink)}" style="display:inline-block;padding:11px 20px;background:#0E6A33;color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:700;">${escapeHtml(params.ctaLabel || 'Learn More')}</a></div>`
+    ? `<div style="margin:18px 0 6px;text-align:center;"><a href="${escapeHtml(safeLink)}" style="display:inline-block;padding:11px 24px;background:#0E6A33;color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:700;">${escapeHtml(params.ctaLabel || 'Learn More')}</a></div>`
     : '';
 
   const textParts = [params.body.trim()];
@@ -1033,6 +1276,318 @@ export function buildSocialPostEmailContent(params: {
   });
 }
 
+export function buildSimpleMessageEmailContent(params: {
+  business: BusinessProfile;
+  subject: string;
+  body: string;
+  includeSignature?: boolean;
+  senderEmail?: string;
+}): { subject: string; text: string; html: string } {
+  const cleanSubject = params.subject.trim() || `Message from ${params.business.name || 'Briivu'}`;
+  const cleanBody = String(params.body || '').trim();
+  const sigLines = params.includeSignature
+    ? [
+        params.business.name,
+        [params.business.phone, params.senderEmail].filter(Boolean).join(' · '),
+      ].filter(Boolean)
+    : [];
+
+  const text =
+    sigLines.length > 0 ? `${cleanBody}\n\n--\n${sigLines.join('\n')}` : cleanBody;
+
+  const paragraphs = cleanBody
+    .split(/\n{2,}/)
+    .map(
+      (p) =>
+        `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#0f172a;">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`
+    )
+    .join('');
+
+  const sigHtml =
+    sigLines.length > 0
+      ? `<div style="margin-top:20px;padding-top:12px;border-top:1px solid #e2e8f0;font-size:12px;color:#475569;line-height:1.5;">${sigLines
+          .map((line, i) =>
+            i === 0
+              ? `<div style="font-weight:700;color:#0f172a;">${escapeHtml(line)}</div>`
+              : `<div>${escapeHtml(line)}</div>`
+          )
+          .join('')}</div>`
+      : '';
+
+  const html = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:16px;background-color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;">
+    ${paragraphs || '<p style="margin:0;font-size:14px;color:#0f172a;"></p>'}
+    ${sigHtml}
+  </div>
+</body>
+</html>`;
+
+  return { subject: cleanSubject, text, html };
+}
+
+export function buildNewsletterEmailContent(params: {
+  business: BusinessProfile;
+  newsletter: {
+    subject: string;
+    preheader?: string;
+    themeColor?: string;
+    headerStyle?: NewsletterHeaderStyle;
+    headline: string;
+    intro: string;
+    heroImageUrl?: string;
+    blocks: NewsletterBlock[];
+  };
+  socialLinks?: GmailSocialLink[];
+  senderEmail?: string;
+}): { subject: string; text: string; html: string } {
+  const nl = params.newsletter;
+  const accent = /^#[0-9a-fA-F]{6}$/.test(nl.themeColor || '') ? nl.themeColor! : '#0E6A33';
+  const style: NewsletterHeaderStyle = nl.headerStyle || 'banner';
+  const bName = escapeHtml(params.business.name || 'Briivu Business');
+  const displayEmail = (params.senderEmail || '').trim();
+  const extraMeta = [params.business.phone, params.business.address]
+    .filter(Boolean)
+    .map(escapeHtml)
+    .join(' · ');
+
+  const subject =
+    nl.subject.trim() || nl.headline.trim() || `Newsletter from ${params.business.name || 'Briivu'}`;
+
+  const preheaderHtml = nl.preheader?.trim()
+    ? `<div style="display:none;max-height:0;overflow:hidden;font-size:1px;line-height:1px;color:#f1f5f9;opacity:0;">${escapeHtml(nl.preheader.trim())}</div>`
+    : '';
+
+  let headerCellHtml = '';
+  if (style === 'minimal') {
+    headerCellHtml = `<td style="background:#ffffff;padding:22px 24px 16px;border-top:5px solid ${escapeHtml(accent)};border-bottom:1px solid #e2e8f0;">
+      <div style="font-size:12px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:${escapeHtml(accent)};text-align:center;line-height:1.4;white-space:normal;overflow-wrap:break-word;margin-bottom:8px;">${bName}</div>
+      <div style="font-size:23px;font-weight:900;line-height:1.25;color:#0f172a;text-align:center;">${escapeHtml(nl.headline || subject)}</div>
+    </td>`;
+  } else {
+    const bg = style === 'dark' ? '#0F172A' : accent;
+    headerCellHtml = `<td style="background:${escapeHtml(bg)};padding:24px;color:#ffffff;">
+      <div style="font-size:13px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:#FCD34D;text-align:center;line-height:1.4;white-space:normal;overflow-wrap:break-word;word-wrap:break-word;margin-bottom:8px;">${bName}</div>
+      <div style="font-size:22px;font-weight:900;line-height:1.28;color:#ffffff;text-align:center;">${escapeHtml(nl.headline || subject)}</div>
+    </td>`;
+  }
+
+  const safeHero = safeImageSrc(nl.heroImageUrl);
+  const heroImgHtml = safeHero
+    ? `<div style="margin:0 0 18px;"><img src="${escapeHtml(safeHero)}" alt="" style="width:100%;max-width:100%;height:auto;border-radius:12px;display:block;" /></div>`
+    : '';
+
+  const introHtml = nl.intro?.trim()
+    ? nl.intro
+        .trim()
+        .split(/\n{2,}/)
+        .map(
+          (p) =>
+            `<p style="margin:0 0 12px;font-size:14px;line-height:1.65;color:#1e293b;">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`
+        )
+        .join('')
+    : '';
+
+  const blocksHtml = (nl.blocks || [])
+    .map((block) => {
+      if (block.type === 'divider') {
+        return `<hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;" />`;
+      }
+      if (block.type === 'cta') {
+        const href = safeHref(block.buttonUrl);
+        if (!href && !block.buttonLabel?.trim()) return '';
+        return `<div style="margin:20px 0;text-align:center;">
+          <a href="${escapeHtml(href || '#')}" style="display:inline-block;padding:12px 26px;background:${escapeHtml(accent)};color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:800;">${escapeHtml(block.buttonLabel || 'Learn More')}</a>
+        </div>`;
+      }
+      if (block.type === 'highlight') {
+        const href = safeHref(block.buttonUrl);
+        const bodyParas = String(block.body || '')
+          .split(/\n/)
+          .map((l) => `<div style="margin-top:4px;font-size:13.5px;line-height:1.55;color:#1e293b;">${escapeHtml(l)}</div>`)
+          .join('');
+        return `<div style="margin:18px 0;padding:16px 18px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;border-left:4px solid ${escapeHtml(accent)};">
+          ${block.badge?.trim() ? `<span style="display:inline-block;padding:3px 9px;border-radius:999px;background:${escapeHtml(accent)};color:#ffffff;font-size:10px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;margin-bottom:8px;">${escapeHtml(block.badge.trim())}</span>` : ''}
+          ${block.heading?.trim() ? `<div style="font-size:16px;font-weight:800;color:#0f172a;margin-bottom:4px;">${escapeHtml(block.heading.trim())}</div>` : ''}
+          ${bodyParas}
+          ${href ? `<div style="margin-top:12px;"><a href="${escapeHtml(href)}" style="display:inline-block;padding:9px 18px;background:${escapeHtml(accent)};color:#ffffff;text-decoration:none;border-radius:8px;font-size:12px;font-weight:700;">${escapeHtml(block.buttonLabel || 'Open Link')}</a></div>` : ''}
+        </div>`;
+      }
+      if (block.type === 'grid') {
+        const items = (block.items || []).filter((it) => it.title?.trim() || it.description?.trim());
+        if (items.length === 0) return '';
+        const itemsHtml = items
+          .map((it) => {
+            const link = safeHref(it.linkUrl);
+            return `<div style="padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;background:#ffffff;margin-bottom:10px;">
+              <div style="font-size:14px;font-weight:800;color:#0f172a;">${escapeHtml(it.title || 'Highlight')}</div>
+              ${it.description?.trim() ? `<div style="font-size:13px;color:#475569;line-height:1.5;margin-top:4px;">${escapeHtml(it.description.trim())}</div>` : ''}
+              ${link ? `<div style="margin-top:6px;"><a href="${escapeHtml(link)}" style="font-size:12px;font-weight:700;color:${escapeHtml(accent)};text-decoration:none;">${escapeHtml(it.linkLabel || 'Read More')} &rarr;</a></div>` : ''}
+            </div>`;
+          })
+          .join('');
+        return `<div style="margin:20px 0;padding:14px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;">
+          ${block.heading?.trim() ? `<div style="font-size:16px;font-weight:800;color:#0f172a;margin-bottom:10px;">${escapeHtml(block.heading.trim())}</div>` : ''}
+          ${itemsHtml}
+        </div>`;
+      }
+
+      // Default: 'section'
+      const secImg = safeImageSrc(block.imageUrl);
+      const secBtn = safeHref(block.buttonUrl);
+      const secParas = String(block.body || '')
+        .split(/\n{2,}/)
+        .map(
+          (p) =>
+            `<p style="margin:0 0 10px;font-size:14px;line-height:1.65;color:#334155;">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`
+        )
+        .join('');
+      return `<div style="margin:20px 0;padding-top:16px;border-top:1px solid #f1f5f9;">
+        ${block.heading?.trim() ? `<h2 style="margin:0 0 10px;font-size:17px;font-weight:800;color:#0f172a;line-height:1.35;">${escapeHtml(block.heading.trim())}</h2>` : ''}
+        ${secImg ? `<div style="margin:0 0 12px;"><img src="${escapeHtml(secImg)}" alt="" style="max-width:100%;height:auto;border-radius:10px;display:block;" /></div>` : ''}
+        ${secParas}
+        ${secBtn ? `<div style="margin-top:12px;"><a href="${escapeHtml(secBtn)}" style="display:inline-block;padding:10px 20px;background:${escapeHtml(accent)};color:#ffffff;text-decoration:none;border-radius:9px;font-size:12.5px;font-weight:700;">${escapeHtml(block.buttonLabel || 'Read More')}</a></div>` : ''}
+      </div>`;
+    })
+    .join('');
+
+  const emailLineHtml = displayEmail
+    ? `<div style="margin-top:4px;font-size:12px;"><a href="mailto:${escapeHtml(displayEmail)}" style="color:#7DD3FC;text-decoration:none;font-weight:600;">${escapeHtml(displayEmail)}</a></div>`
+    : '';
+  const extraLineHtml = extraMeta
+    ? `<div style="margin-top:4px;font-size:11px;color:#E2E8F0;">${extraMeta}</div>`
+    : '';
+  const socialFooterHtml = buildSocialFooterHtml(params.socialLinks);
+
+  const html = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  ${preheaderHtml}
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f1f5f9;padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
+          <tr>${headerCellHtml}</tr>
+          <tr>
+            <td style="padding:24px;">
+              ${heroImgHtml}
+              ${introHtml}
+              ${blocksHtml}
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:16px 24px;font-size:12px;color:#64748b;text-align:center;">
+              <div style="background:#0F172A;border-radius:12px;padding:12px 16px;text-align:center;">
+                <div style="font-size:13px;font-weight:800;color:#FCD34D;letter-spacing:0.02em;">${bName}</div>
+                ${emailLineHtml}
+                ${extraLineHtml}
+              </div>
+              ${socialFooterHtml}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const textParts: string[] = [
+    `${nl.headline || subject}`,
+    '',
+    nl.intro?.trim() || '',
+  ];
+  for (const b of nl.blocks || []) {
+    if (b.type === 'divider') {
+      textParts.push('---');
+    } else if (b.type === 'grid') {
+      if (b.heading) textParts.push(`\n## ${b.heading}`);
+      for (const it of b.items || []) {
+        textParts.push(`• ${it.title}: ${it.description}${it.linkUrl ? ` (${it.linkUrl})` : ''}`);
+      }
+    } else if (b.type === 'cta') {
+      if (b.buttonUrl) textParts.push(`\n${b.buttonLabel || 'Link'}: ${b.buttonUrl}`);
+    } else {
+      if (b.heading) textParts.push(`\n## ${b.heading}`);
+      if (b.body) textParts.push(b.body);
+      if (b.buttonUrl) textParts.push(`${b.buttonLabel || 'Link'}: ${b.buttonUrl}`);
+    }
+  }
+  const socialText = buildSocialFooterText(params.socialLinks);
+  if (socialText) textParts.push(socialText);
+
+  return {
+    subject,
+    text: textParts.filter(Boolean).join('\n'),
+    html,
+  };
+}
+
+export function prepareNewsletterInlineImages(newsletter: {
+  heroImageUrl?: string;
+  blocks: NewsletterBlock[];
+}): {
+  heroImageUrl?: string;
+  blocks: NewsletterBlock[];
+  attachments: GmailAttachmentPayload[];
+} {
+  const attachments: GmailAttachmentPayload[] = [];
+  const dataUrlToCid = (src: string | undefined, key: string): string | undefined => {
+    if (!src) return src;
+    const m = src.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+    if (!m || attachments.length >= 4) return src;
+    const mimeType = m[1];
+    const ext = mimeType.split('/')[1] || 'jpg';
+    const contentId = `nl_${key}_${Date.now().toString(36)}`;
+    attachments.push({
+      filename: `${key}.${ext === 'jpeg' ? 'jpg' : ext}`,
+      mimeType,
+      contentBase64: m[2],
+      contentId,
+    });
+    return `cid:${contentId}`;
+  };
+
+  const heroImageUrl = dataUrlToCid(newsletter.heroImageUrl, 'hero');
+  const blocks = (newsletter.blocks || []).map((b, idx) =>
+    b.imageUrl
+      ? { ...b, imageUrl: dataUrlToCid(b.imageUrl, `sec_${idx + 1}`) }
+      : b
+  );
+  return { heroImageUrl, blocks, attachments };
+}
+
+export async function readFileAsEmailAttachment(
+  file: File,
+  maxBytes = 4 * 1024 * 1024
+): Promise<GmailAttachmentPayload> {
+  if (file.size > maxBytes) {
+    throw new Error(`"${file.name}" is larger than 4 MB. Choose a smaller file.`);
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const comma = result.indexOf(',');
+      const b64 = comma >= 0 ? result.slice(comma + 1) : result;
+      if (!b64) {
+        reject(new Error(`Could not read "${file.name}".`));
+        return;
+      }
+      resolve({
+        filename: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        contentBase64: b64,
+      });
+    };
+    reader.onerror = () => reject(new Error(`Could not read "${file.name}".`));
+    reader.readAsDataURL(file);
+  });
+}
+
 export const GmailMarketingService = {
   loadContacts(): GmailContact[] {
     try {
@@ -1154,18 +1709,31 @@ export const GmailMarketingService = {
 
   appendSentLog(entry: Omit<GmailCampaignLog, 'id' | 'createdAt'>): GmailCampaignLog[] {
     const existing = this.loadSentLog();
-    const next: GmailCampaignLog[] = [
-      {
-        ...entry,
-        id: makeId('gml'),
-        createdAt: new Date().toISOString(),
-      },
-      ...existing,
-    ].slice(0, 120);
+    const safeHtml =
+      entry.htmlBody && entry.htmlBody.length <= 45_000 && !entry.htmlBody.includes('data:image/')
+        ? entry.htmlBody
+        : undefined;
+    const safeImage =
+      entry.imageUrl && /^https?:\/\//i.test(entry.imageUrl) ? entry.imageUrl : undefined;
+    const newEntry: GmailCampaignLog = {
+      ...entry,
+      htmlBody: safeHtml,
+      imageUrl: safeImage,
+      id: makeId('gml'),
+      createdAt: new Date().toISOString(),
+    };
+    const next: GmailCampaignLog[] = [newEntry, ...existing].slice(0, 60).map((item, idx) =>
+      idx >= 25 && item.htmlBody ? { ...item, htmlBody: undefined } : item
+    );
     try {
       localStorage.setItem(SENT_LOG_STORAGE_KEY, JSON.stringify(next));
     } catch {
-      // Ignore quota errors
+      try {
+        const slim = next.map((item) => ({ ...item, htmlBody: undefined }));
+        localStorage.setItem(SENT_LOG_STORAGE_KEY, JSON.stringify(slim));
+      } catch {
+        // Ignore quota errors
+      }
     }
     return next;
   },
@@ -1178,6 +1746,12 @@ export const GmailMarketingService = {
     htmlBody?: string;
     attachments?: GmailAttachmentPayload[];
     replyTo?: string;
+    meta?: {
+      rawBody?: string;
+      imageUrl?: string;
+      ctaLabel?: string;
+      ctaUrl?: string;
+    };
     onProgress?: (sent: number, total: number) => void;
   }): Promise<GmailBulkSendResult> {
     const seen = new Set<string>();
@@ -1237,6 +1811,13 @@ export const GmailMarketingService = {
       failedCount: allFailed.length,
       previewRecipients: cleanRecipients.slice(0, 5).map((r) => r.email),
       errorSample: allFailed[0]?.error || lastError,
+      recipients: cleanRecipients,
+      bodyText: params.body,
+      rawBody: params.meta?.rawBody,
+      htmlBody: params.htmlBody,
+      imageUrl: params.meta?.imageUrl,
+      ctaLabel: params.meta?.ctaLabel,
+      ctaUrl: params.meta?.ctaUrl,
     });
 
     return {
@@ -1246,6 +1827,113 @@ export const GmailMarketingService = {
       failed: allFailed,
       sentEmails: allSentEmails,
       error: totalSent === 0 ? allFailed[0]?.error || lastError || 'Failed to send emails.' : undefined,
+    };
+  },
+
+  async sendDirectMessage(params: {
+    to: string[];
+    cc?: string[];
+    bcc?: string[];
+    subject: string;
+    body: string;
+    htmlBody?: string;
+    attachments?: GmailAttachmentPayload[];
+    replyTo?: string;
+    rawBody?: string;
+  }): Promise<GmailBulkSendResult> {
+    const normalizeList = (arr?: string[]) => {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const raw of arr || []) {
+        const clean = String(raw || '').trim().toLowerCase();
+        if (isValidEmail(clean) && !seen.has(clean)) {
+          seen.add(clean);
+          out.push(clean);
+        }
+      }
+      return out;
+    };
+
+    const to = normalizeList(params.to);
+    const cc = normalizeList(params.cc);
+    const bcc = normalizeList(params.bcc);
+    const allRecipients = Array.from(new Set([...to, ...cc, ...bcc])).map((email) => ({ email }));
+
+    if (allRecipients.length === 0) {
+      return {
+        ok: false,
+        sentCount: 0,
+        failedCount: 0,
+        failed: [],
+        sentEmails: [],
+        error: 'Enter at least one valid email address in To, CC, or BCC.',
+      };
+    }
+
+    const res = await IntegrationsService.runGoogleAction('gmail-api', 'send', {
+      to,
+      cc,
+      bcc,
+      subject: params.subject,
+      body: params.body,
+      htmlBody: params.htmlBody,
+      attachments: params.attachments,
+      replyTo: params.replyTo,
+    });
+
+    // If an older backend worker hasn't been redeployed yet and only accepts a single `to` string
+    if (
+      !res.ok &&
+      cc.length === 0 &&
+      bcc.length === 0 &&
+      to.length > 1 &&
+      String(res.error || '').toLowerCase().includes('valid recipient')
+    ) {
+      return this.sendBulkWithProgress({
+        type: 'direct',
+        recipients: allRecipients,
+        subject: params.subject,
+        body: params.body,
+        htmlBody: params.htmlBody,
+        attachments: params.attachments,
+        replyTo: params.replyTo,
+        meta: { rawBody: params.rawBody },
+      });
+    }
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        sentCount: 0,
+        failedCount: allRecipients.length,
+        failed: allRecipients.map((r) => ({
+          email: r.email,
+          error: res.error || 'Could not send email via Gmail.',
+        })),
+        sentEmails: [],
+        error: res.error || 'Could not send email via Gmail.',
+      };
+    }
+
+    this.appendSentLog({
+      type: 'direct',
+      subject: params.subject,
+      recipientCount: allRecipients.length,
+      sentCount: allRecipients.length,
+      failedCount: 0,
+      previewRecipients: allRecipients.slice(0, 5).map((r) => r.email),
+      recipients: allRecipients,
+      bodyText: params.body,
+      rawBody: params.rawBody,
+      htmlBody: params.htmlBody,
+    });
+
+    return {
+      ok: true,
+      sentCount: allRecipients.length,
+      failedCount: 0,
+      failed: [],
+      sentEmails: allRecipients.map((r) => r.email),
     };
   },
 
@@ -1603,6 +2291,67 @@ export const GmailMarketingService = {
       sentEmailsCount += res.sentCount;
     }
     return { ranCount, sentEmailsCount, schedules: this.loadSchedules() };
+  },
+
+  // --- NEWSLETTERS ---
+  loadNewsletters(): GmailNewsletter[] {
+    try {
+      const raw = localStorage.getItem(NEWSLETTERS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((n) => n && n.id && typeof n.name === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  },
+
+  saveNewsletters(list: GmailNewsletter[]): void {
+    try {
+      localStorage.setItem(NEWSLETTERS_STORAGE_KEY, JSON.stringify(list));
+    } catch {
+      // Ignore storage quota errors
+    }
+  },
+
+  upsertNewsletter(
+    input: Omit<GmailNewsletter, 'id' | 'updatedAt'> & { id?: string }
+  ): GmailNewsletter[] {
+    const existing = this.loadNewsletters();
+    const nowIso = new Date().toISOString();
+    if (input.id) {
+      const idx = existing.findIndex((n) => n.id === input.id);
+      const record: GmailNewsletter = {
+        ...input,
+        id: input.id,
+        name: input.name.trim() || 'Untitled Newsletter',
+        updatedAt: nowIso,
+      };
+      const next =
+        idx >= 0
+          ? existing.map((n) => (n.id === input.id ? record : n))
+          : [record, ...existing];
+      this.saveNewsletters(next);
+      return next;
+    }
+    const next: GmailNewsletter[] = [
+      {
+        ...input,
+        id: makeId('gnl'),
+        name: input.name.trim() || 'Untitled Newsletter',
+        updatedAt: nowIso,
+      },
+      ...existing,
+    ];
+    this.saveNewsletters(next);
+    return next;
+  },
+
+  deleteNewsletter(id: string): GmailNewsletter[] {
+    const next = this.loadNewsletters().filter((n) => n.id !== id);
+    this.saveNewsletters(next);
+    return next;
   },
 };
 
