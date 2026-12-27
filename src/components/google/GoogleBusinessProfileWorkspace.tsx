@@ -1,15 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   BadgeCheck,
   Building2,
   Calendar,
+  Check,
   ChevronDown,
   Clock,
   ExternalLink,
   Globe,
   Image as ImageIcon,
   ImagePlus,
+  Info,
   ListChecks,
   Loader2,
   MapPin,
@@ -26,11 +29,13 @@ import {
   Send,
   ShieldCheck,
   ShoppingBag,
+  SlidersHorizontal,
   Star,
   Tag,
   Trash2,
   TrendingUp,
   UserCircle2,
+  X,
 } from 'lucide-react';
 import { StorageService } from '../../services/storage';
 import { IntegrationsService } from '../../services/integrationsService';
@@ -78,6 +83,55 @@ interface RawServiceItem {
   isOffered?: boolean;
 }
 
+interface CategoryOption {
+  name: string;
+  displayName: string;
+}
+
+interface OpeningDateValue {
+  year?: number;
+  month?: number;
+  day?: number;
+}
+
+interface SpecialHourPeriod {
+  startDate?: OpeningDateValue;
+  endDate?: OpeningDateValue;
+  closed?: boolean;
+  openTime?: { hours?: number; minutes?: number };
+  closeTime?: { hours?: number; minutes?: number };
+}
+
+interface SpecialHourDraft {
+  date: string;
+  closed: boolean;
+  openTime: string;
+  closeTime: string;
+}
+
+interface GbpAttributeItem {
+  name: string;
+  valueType?: string;
+  values?: Array<boolean | string | number>;
+  repeatedEnumValue?: {
+    setValues?: string[];
+    unsetValues?: string[];
+  };
+  uriValues?: Array<{ uri: string }>;
+}
+
+interface GbpAttributeMetadataItem {
+  parent: string;
+  valueType: string;
+  displayName: string;
+  groupDisplayName?: string;
+  isDeprecated?: boolean;
+  valueMetadata?: Array<{
+    value: string | boolean;
+    displayName: string;
+  }>;
+}
+
 interface BusinessLocationItem {
   accountName: string;
   accountDisplayName?: string;
@@ -92,11 +146,15 @@ interface BusinessLocationItem {
   serviceAreaPlaces?: string[];
   primaryCategory?: string;
   primaryCategoryId?: string;
+  additionalCategories?: CategoryOption[];
   description?: string;
   regularHours?: { periods?: RegularHourPeriod[] };
+  specialHours?: { specialHourPeriods?: SpecialHourPeriod[] };
   openStatus?: string;
+  openingDate?: OpeningDateValue;
   labels?: string[];
   serviceItems?: RawServiceItem[];
+  hasPendingEdits?: boolean;
   mapsUri?: string;
   newReviewUri?: string;
 }
@@ -149,6 +207,8 @@ interface DayHoursState {
   openTime: string;
   closeTime: string;
 }
+
+type EditProfileTab = 'about' | 'contact' | 'location' | 'hours' | 'more';
 
 type GbpView =
   | 'home'
@@ -230,6 +290,35 @@ function parseTimeStr(val: string, fallbackHour: number): { hours: number; minut
   return { hours: fallbackHour, minutes: 0 };
 }
 
+function buildSpecialHoursDraft(periods?: SpecialHourPeriod[]): SpecialHourDraft[] {
+  return (periods || [])
+    .filter((p) => p?.startDate?.year && p?.startDate?.month && p?.startDate?.day)
+    .map((p) => {
+      const y = String(p.startDate?.year || 2026);
+      const m = pad2(Number(p.startDate?.month || 1));
+      const d = pad2(Number(p.startDate?.day || 1));
+      const oh = Number(p.openTime?.hours ?? 9);
+      const om = Number(p.openTime?.minutes ?? 0);
+      const ch = Number(p.closeTime?.hours ?? 17);
+      const cm = Number(p.closeTime?.minutes ?? 0);
+      return {
+        date: `${y}-${m}-${d}`,
+        closed: Boolean(p.closed),
+        openTime: `${pad2(oh)}:${pad2(om)}`,
+        closeTime: `${pad2(ch)}:${pad2(cm)}`,
+      };
+    });
+}
+
+function resolveHoursMode(
+  loc?: BusinessLocationItem
+): 'OPEN_WITH_HOURS' | 'OPEN_NO_HOURS' | 'CLOSED_TEMPORARILY' | 'CLOSED_PERMANENTLY' {
+  if (loc?.openStatus === 'CLOSED_TEMPORARILY') return 'CLOSED_TEMPORARILY';
+  if (loc?.openStatus === 'CLOSED_PERMANENTLY') return 'CLOSED_PERMANENTLY';
+  if (loc?.regularHours?.periods && loc.regularHours.periods.length > 0) return 'OPEN_WITH_HOURS';
+  return 'OPEN_NO_HOURS';
+}
+
 function isSafeHttpUrl(raw?: string): boolean {
   return Boolean(raw && /^https?:\/\/[^\s]+$/i.test(raw.trim()));
 }
@@ -241,6 +330,21 @@ function formatServiceTypeLabel(id?: string): string {
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
 
 export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   business,
@@ -275,18 +379,40 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const loadedPostsForRef = useRef<string>('');
   const loadedReviewsForRef = useRef<string>('');
   const loadedPerfForRef = useRef<string>('');
+  const loadedAttrsForRef = useRef<string>('');
 
-  // Profile Info Editing state
+  // Profile Info Editing state (Google Business information 5-tab editor)
+  const [editTab, setEditTab] = useState<EditProfileTab>('about');
   const [editTitle, setEditTitle] = useState<string>(selectedLoc?.title || '');
   const [editStoreCode, setEditStoreCode] = useState<string>(selectedLoc?.storeCode || '');
   const [editCategoryId, setEditCategoryId] = useState<string>(selectedLoc?.primaryCategoryId || '');
   const [editCategoryLabel, setEditCategoryLabel] = useState<string>(selectedLoc?.primaryCategory || '');
-  const [editPhone, setEditPhone] = useState<string>(selectedLoc?.primaryPhone || '');
-  const [editAdditionalPhone, setEditAdditionalPhone] = useState<string>(
-    selectedLoc?.additionalPhones?.[0] || ''
+  const [editAdditionalCategories, setEditAdditionalCategories] = useState<CategoryOption[]>(
+    Array.isArray(selectedLoc?.additionalCategories) ? selectedLoc.additionalCategories : []
   );
-  const [editWebsite, setEditWebsite] = useState<string>(selectedLoc?.websiteUri || '');
   const [editDescription, setEditDescription] = useState<string>(selectedLoc?.description || '');
+  const [editOpeningYear, setEditOpeningYear] = useState<string>(
+    selectedLoc?.openingDate?.year ? String(selectedLoc.openingDate.year) : ''
+  );
+  const [editOpeningMonth, setEditOpeningMonth] = useState<string>(
+    selectedLoc?.openingDate?.month ? String(selectedLoc.openingDate.month) : ''
+  );
+  const [editOpeningDay, setEditOpeningDay] = useState<string>(
+    selectedLoc?.openingDate?.day ? String(selectedLoc.openingDate.day) : ''
+  );
+
+  // Contact tab state
+  const [editPhone, setEditPhone] = useState<string>(selectedLoc?.primaryPhone || '');
+  const [editAdditionalPhones, setEditAdditionalPhones] = useState<string[]>(
+    Array.isArray(selectedLoc?.additionalPhones) ? selectedLoc.additionalPhones : []
+  );
+  const [newExtraPhone, setNewExtraPhone] = useState<string>('');
+  const [editWebsite, setEditWebsite] = useState<string>(selectedLoc?.websiteUri || '');
+
+  // Location tab state
+  const [showStorefront, setShowStorefront] = useState<boolean>(
+    Boolean(selectedLoc?.storefrontAddress?.addressLines?.length)
+  );
   const [editAddressLine, setEditAddressLine] = useState<string>(
     selectedLoc?.storefrontAddress?.addressLines?.[0] || ''
   );
@@ -302,14 +428,33 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [editRegionCode, setEditRegionCode] = useState<string>(
     selectedLoc?.storefrontAddress?.regionCode || 'UG'
   );
-  const [editServiceAreasText, setEditServiceAreasText] = useState<string>(
-    (selectedLoc?.serviceAreaPlaces || []).join(', ')
+  const [serviceAreaList, setServiceAreaList] = useState<string[]>(
+    Array.isArray(selectedLoc?.serviceAreaPlaces) ? selectedLoc.serviceAreaPlaces : []
   );
-  const [editOpenStatus, setEditOpenStatus] = useState<string>(selectedLoc?.openStatus || 'OPEN');
-  const [editLabelsText, setEditLabelsText] = useState<string>((selectedLoc?.labels || []).join(', '));
+  const [newServiceArea, setNewServiceArea] = useState<string>('');
+
+  // Hours tab state
+  const [editHoursMode, setEditHoursMode] = useState<
+    'OPEN_WITH_HOURS' | 'OPEN_NO_HOURS' | 'CLOSED_TEMPORARILY' | 'CLOSED_PERMANENTLY'
+  >(() => resolveHoursMode(selectedLoc));
   const [editHours, setEditHours] = useState<DayHoursState[]>(() =>
     buildWeekHours(selectedLoc?.regularHours?.periods)
   );
+  const [editSpecialHours, setEditSpecialHours] = useState<SpecialHourDraft[]>(() =>
+    buildSpecialHoursDraft(selectedLoc?.specialHours?.specialHourPeriods)
+  );
+  const [newSpecialDate, setNewSpecialDate] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+
+  // More tab state (Google Attributes + Store code / Labels)
+  const [attrMeta, setAttrMeta] = useState<GbpAttributeMetadataItem[]>([]);
+  const [attrValues, setAttrValues] = useState<Record<string, GbpAttributeItem>>({});
+  const [dirtyAttrIds, setDirtyAttrIds] = useState<string[]>([]);
+  const [editLabelsList, setEditLabelsList] = useState<string[]>(
+    Array.isArray(selectedLoc?.labels) ? selectedLoc.labels : []
+  );
+  const [newLabelInput, setNewLabelInput] = useState<string>('');
 
   // Services Editing state
   const [serviceItems, setServiceItems] = useState<RawServiceItem[]>(
@@ -321,7 +466,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
   // Category search helper
   const [catQuery, setCatQuery] = useState('');
-  const [catOptions, setCatOptions] = useState<Array<{ name: string; displayName: string }>>([]);
+  const [catOptions, setCatOptions] = useState<CategoryOption[]>([]);
 
   // Posts & Composer state
   const inventoryProducts = useMemo(() => StorageService.getInventoryProducts(), []);
@@ -359,7 +504,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [newCategoryId, setNewCategoryId] = useState('');
   const [newCategoryLabel, setNewCategoryLabel] = useState('');
   const [newCatQuery, setNewCatQuery] = useState((business.businessType || '').replace(/_/g, ' '));
-  const [newCatOptions, setNewCatOptions] = useState<Array<{ name: string; displayName: string }>>([]);
+  const [newCatOptions, setNewCatOptions] = useState<CategoryOption[]>([]);
   const [newPhone, setNewPhone] = useState(business.phone || '');
   const [newWebsite, setNewWebsite] = useState(business.website || '');
   const [newAddressLine, setNewAddressLine] = useState(business.address || '');
@@ -381,19 +526,33 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     setEditStoreCode(loc.storeCode || '');
     setEditCategoryId(loc.primaryCategoryId || '');
     setEditCategoryLabel(loc.primaryCategory || '');
-    setEditPhone(loc.primaryPhone || '');
-    setEditAdditionalPhone(loc.additionalPhones?.[0] || '');
-    setEditWebsite(loc.websiteUri || '');
+    setEditAdditionalCategories(
+      Array.isArray(loc.additionalCategories) ? loc.additionalCategories : []
+    );
     setEditDescription(loc.description || '');
+    setEditOpeningYear(loc.openingDate?.year ? String(loc.openingDate.year) : '');
+    setEditOpeningMonth(loc.openingDate?.month ? String(loc.openingDate.month) : '');
+    setEditOpeningDay(loc.openingDate?.day ? String(loc.openingDate.day) : '');
+    setEditPhone(loc.primaryPhone || '');
+    setEditAdditionalPhones(Array.isArray(loc.additionalPhones) ? loc.additionalPhones : []);
+    setNewExtraPhone('');
+    setEditWebsite(loc.websiteUri || '');
+    setShowStorefront(Boolean(loc.storefrontAddress?.addressLines?.length));
     setEditAddressLine(loc.storefrontAddress?.addressLines?.[0] || '');
     setEditLocality(loc.storefrontAddress?.locality || '');
     setEditAdminArea(loc.storefrontAddress?.administrativeArea || '');
     setEditPostalCode(loc.storefrontAddress?.postalCode || '');
     setEditRegionCode(loc.storefrontAddress?.regionCode || 'UG');
-    setEditServiceAreasText((loc.serviceAreaPlaces || []).join(', '));
-    setEditOpenStatus(loc.openStatus || 'OPEN');
-    setEditLabelsText((loc.labels || []).join(', '));
+    setServiceAreaList(Array.isArray(loc.serviceAreaPlaces) ? loc.serviceAreaPlaces : []);
+    setNewServiceArea('');
+    setEditHoursMode(resolveHoursMode(loc));
     setEditHours(buildWeekHours(loc.regularHours?.periods));
+    setEditSpecialHours(buildSpecialHoursDraft(loc.specialHours?.specialHourPeriods));
+    setEditLabelsList(Array.isArray(loc.labels) ? loc.labels : []);
+    setNewLabelInput('');
+    setAttrMeta([]);
+    setAttrValues({});
+    setDirtyAttrIds([]);
     setServiceItems(Array.isArray(loc.serviceItems) ? loc.serviceItems : []);
     setPostCtaUrl(loc.websiteUri || business.website || '');
     setPosts([]);
@@ -405,6 +564,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     loadedPostsForRef.current = '';
     loadedReviewsForRef.current = '';
     loadedPerfForRef.current = '';
+    loadedAttrsForRef.current = '';
   };
 
   useEffect(() => {
@@ -578,6 +738,39 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     }
   };
 
+  const handleLoadAttributes = async (silent = false) => {
+    if (!selectedLoc?.name) return;
+    const key = `${selectedLoc.name}|${editCategoryId}|${editRegionCode}`;
+    if (!silent) {
+      setBusy('attrs');
+      setErrorMsg('');
+    }
+    const res = await IntegrationsService.runGoogleAction('google-business-profile', 'attributes', {
+      locationName: selectedLoc.name,
+      primaryCategoryId: editCategoryId || selectedLoc.primaryCategoryId,
+      regionCode: editRegionCode || selectedLoc.storefrontAddress?.regionCode || 'UG',
+    });
+    if (!silent) setBusy(null);
+    if (res.ok && res.result) {
+      const list: GbpAttributeItem[] = Array.isArray(res.result.attributes)
+        ? res.result.attributes
+        : [];
+      const meta: GbpAttributeMetadataItem[] = Array.isArray(res.result.metadata)
+        ? res.result.metadata
+        : [];
+      const valueMap: Record<string, GbpAttributeItem> = {};
+      for (const item of list) {
+        if (item?.name) valueMap[item.name] = item;
+      }
+      setAttrMeta(meta);
+      setAttrValues(valueMap);
+      setDirtyAttrIds([]);
+      loadedAttrsForRef.current = key;
+    } else if (!silent) {
+      setErrorMsg(res.error || 'Could not load Google Business attributes.');
+    }
+  };
+
   // Auto-load live media when a location is selected (powers Logo, Cover photo, Photos, Profile strength)
   useEffect(() => {
     if (!isConnected || !selectedLoc?.name || !selectedLoc?.accountName) return;
@@ -599,8 +792,14 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     if (activeView === 'performance' && loadedPerfForRef.current !== selectedLoc.name) {
       void handleLoadPerformance(true);
     }
+    if (activeView === 'edit-profile' && editTab === 'more') {
+      const attrKey = `${selectedLoc.name}|${editCategoryId}|${editRegionCode}`;
+      if (loadedAttrsForRef.current !== attrKey) {
+        void handleLoadAttributes(true);
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeView, isConnected, selectedLoc?.name]);
+  }, [activeView, editTab, isConnected, selectedLoc?.name]);
 
   const currentLogo = useMemo(
     () => mediaItems.find((m) => m.category === 'LOGO'),
@@ -613,14 +812,18 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
   // Real profile strength calculation based on Google Business Profile completeness
   const profileStrength = useMemo(() => {
-    if (!selectedLoc) return { score: 0, missing: [] as Array<{ label: string; view: GbpView }> };
-    const checks: Array<{ ok: boolean; label: string; view: GbpView }> = [
-      { ok: Boolean(selectedLoc.primaryCategory), label: 'Category', view: 'edit-profile' },
-      { ok: Boolean(selectedLoc.description && selectedLoc.description.length > 20), label: 'Description', view: 'edit-profile' },
-      { ok: Boolean(selectedLoc.primaryPhone), label: 'Phone number', view: 'edit-profile' },
-      { ok: Boolean(selectedLoc.websiteUri), label: 'Website', view: 'edit-profile' },
-      { ok: Boolean(selectedLoc.address), label: 'Location / Service area', view: 'edit-profile' },
-      { ok: Boolean(selectedLoc.regularHours?.periods?.length), label: 'Opening hours', view: 'hours' },
+    if (!selectedLoc)
+      return {
+        score: 0,
+        missing: [] as Array<{ label: string; view: GbpView; tab?: EditProfileTab }>,
+      };
+    const checks: Array<{ ok: boolean; label: string; view: GbpView; tab?: EditProfileTab }> = [
+      { ok: Boolean(selectedLoc.primaryCategory), label: 'Category', view: 'edit-profile', tab: 'about' },
+      { ok: Boolean(selectedLoc.description && selectedLoc.description.length > 20), label: 'Description', view: 'edit-profile', tab: 'about' },
+      { ok: Boolean(selectedLoc.primaryPhone), label: 'Phone number', view: 'edit-profile', tab: 'contact' },
+      { ok: Boolean(selectedLoc.websiteUri), label: 'Website', view: 'edit-profile', tab: 'contact' },
+      { ok: Boolean(selectedLoc.address || selectedLoc.serviceAreaPlaces?.length), label: 'Location / Service area', view: 'edit-profile', tab: 'location' },
+      { ok: Boolean(selectedLoc.regularHours?.periods?.length), label: 'Opening hours', view: 'edit-profile', tab: 'hours' },
       { ok: Boolean(currentLogo), label: 'Logo', view: 'logo' },
       { ok: Boolean(currentCover), label: 'Cover photo', view: 'cover' },
       { ok: mediaItems.length >= 2, label: 'Photos', view: 'photos' },
@@ -629,14 +832,21 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     const done = checks.filter((c) => c.ok).length;
     return {
       score: Math.round((done / checks.length) * 100),
-      missing: checks.filter((c) => !c.ok).map(({ label, view }) => ({ label, view })),
+      missing: checks.filter((c) => !c.ok).map(({ label, view, tab }) => ({ label, view, tab })),
     };
   }, [selectedLoc, currentLogo, currentCover, mediaItems.length, serviceItems.length]);
 
-  const openSection = (view: GbpView) => {
+  const openSection = (view: GbpView, tab?: EditProfileTab) => {
     setErrorMsg('');
     setShowProfileMenu(false);
-    if (view === 'add-update') {
+    if (view === 'hours') {
+      setEditTab('hours');
+      setActiveView('edit-profile');
+      return;
+    }
+    if (view === 'edit-profile') {
+      setEditTab(tab || 'about');
+    } else if (view === 'add-update') {
       setPostTopic('STANDARD');
     } else if (view === 'add-offer') {
       setPostTopic('OFFER');
@@ -713,34 +923,88 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     }
   };
 
-  const handleUpdateProfileInfo = async (e: React.FormEvent) => {
+  const applyLocationUpdate = async (
+    busyKey: string,
+    payload: Record<string, any>,
+    successMsg: string
+  ) => {
+    if (!selectedLoc) return;
+    setBusy(busyKey);
+    setErrorMsg('');
+    const res = await IntegrationsService.runGoogleAction('google-business-profile', 'update_location', {
+      locationName: selectedLoc.name,
+      ...payload,
+    });
+    setBusy(null);
+    if (res.ok) {
+      if (Array.isArray(res.result?.locations)) {
+        setLocations(res.result.locations);
+        const updated = res.result.locations.find((l: BusinessLocationItem) => l.name === selectedLoc.name);
+        if (updated) {
+          setEditAdditionalCategories(
+            Array.isArray(updated.additionalCategories) ? updated.additionalCategories : []
+          );
+        }
+      }
+      await onRefreshStatus();
+      onBanner('success', successMsg);
+    } else {
+      setErrorMsg(res.error || 'Could not update Google Business Profile.');
+    }
+  };
+
+  const handleSaveAbout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedLoc) return;
-    setBusy('update-profile');
-    setErrorMsg('');
-    const labels = editLabelsText
-      .split(',')
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const serviceAreaPlaces = editServiceAreasText
-      .split(',')
-      .map((p) => p.trim())
-      .filter(Boolean);
+    if (!editTitle.trim()) {
+      setErrorMsg('Business name cannot be empty.');
+      return;
+    }
+    const yearNum = Number(editOpeningYear);
+    const monthNum = Number(editOpeningMonth || 1);
+    const dayNum = Number(editOpeningDay || 1);
+    const openingDate =
+      editOpeningYear.trim() && Number.isFinite(yearNum) && yearNum > 1900
+        ? {
+            year: Math.floor(yearNum),
+            month: Math.min(12, Math.max(1, Math.floor(monthNum))),
+            day: Math.min(31, Math.max(1, Math.floor(dayNum))),
+          }
+        : undefined;
 
-    const payload: Record<string, any> = {
-      locationName: selectedLoc.name,
-      title: editTitle.trim() || undefined,
-      storeCode: editStoreCode.trim(),
-      primaryCategoryId: editCategoryId || undefined,
-      primaryPhone: editPhone.trim() || undefined,
-      additionalPhones: editAdditionalPhone.trim() ? [editAdditionalPhone.trim()] : [],
-      websiteUri: editWebsite.trim() || undefined,
-      description: editDescription,
-      openStatus: editOpenStatus,
-      labels,
-    };
+    await applyLocationUpdate(
+      'save-about',
+      {
+        title: editTitle.trim(),
+        primaryCategoryId: editCategoryId || undefined,
+        additionalCategoryIds: editAdditionalCategories.map((c) => c.name),
+        description: editDescription,
+        ...(openingDate ? { openStatus: selectedLoc.openStatus || 'OPEN', openingDate } : {}),
+      },
+      'About details saved to Google Business Profile.'
+    );
+  };
 
-    if (editAddressLine.trim() || editLocality.trim()) {
+  const handleSaveContact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedLoc) return;
+    const cleanedExtras = editAdditionalPhones.map((p) => p.trim()).filter(Boolean).slice(0, 2);
+    await applyLocationUpdate(
+      'save-contact',
+      {
+        primaryPhone: editPhone.trim(),
+        additionalPhones: cleanedExtras,
+        websiteUri: editWebsite.trim() || undefined,
+      },
+      'Contact information saved to Google Business Profile.'
+    );
+  };
+
+  const handleSaveLocation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedLoc) return;
+    const payload: Record<string, any> = {};
+    if (showStorefront && (editAddressLine.trim() || editLocality.trim())) {
       payload.storefrontAddress = {
         regionCode: editRegionCode.trim() || 'UG',
         addressLines: editAddressLine.trim() ? [editAddressLine.trim()] : [],
@@ -749,53 +1013,144 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         postalCode: editPostalCode.trim(),
       };
     }
-    if (serviceAreaPlaces.length > 0) {
-      payload.serviceAreaPlaces = serviceAreaPlaces;
-      payload.showStorefrontAddress = Boolean(editAddressLine.trim());
+    if (serviceAreaList.length > 0) {
+      payload.serviceAreaPlaces = serviceAreaList;
+      payload.showStorefrontAddress = showStorefront && Boolean(editAddressLine.trim());
     }
+    if (Object.keys(payload).length === 0) {
+      setErrorMsg('Enter a storefront address or add at least one service area before saving.');
+      return;
+    }
+    await applyLocationUpdate(
+      'save-location',
+      payload,
+      'Location & service areas saved to Google Business Profile.'
+    );
+  };
 
-    const res = await IntegrationsService.runGoogleAction('google-business-profile', 'update_location', payload);
+  const handleSaveHours = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedLoc) return;
+    const openStatus =
+      editHoursMode === 'CLOSED_TEMPORARILY'
+        ? 'CLOSED_TEMPORARILY'
+        : editHoursMode === 'CLOSED_PERMANENTLY'
+          ? 'CLOSED_PERMANENTLY'
+          : 'OPEN';
+
+    const periods =
+      editHoursMode === 'OPEN_WITH_HOURS'
+        ? editHours
+            .filter((d) => d.open)
+            .map((d) => ({
+              openDay: d.day,
+              openTime: parseTimeStr(d.openTime, 8),
+              closeDay: d.day,
+              closeTime: parseTimeStr(d.closeTime, 18),
+            }))
+        : editHoursMode === 'OPEN_NO_HOURS'
+          ? []
+          : undefined;
+
+    const specialHourPeriods = editSpecialHours
+      .map((sp) => {
+        const [y, m, d] = sp.date.split('-').map((n) => Number(n));
+        if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return null;
+        return {
+          startDate: { year: y, month: m, day: d },
+          endDate: { year: y, month: m, day: d },
+          closed: sp.closed,
+          ...(sp.closed
+            ? {}
+            : {
+                openTime: parseTimeStr(sp.openTime, 9),
+                closeTime: parseTimeStr(sp.closeTime, 17),
+              }),
+        };
+      })
+      .filter(Boolean);
+
+    await applyLocationUpdate(
+      'save-hours',
+      {
+        openStatus,
+        ...(periods !== undefined ? { regularHours: { periods } } : {}),
+        specialHours: { specialHourPeriods },
+      },
+      'Opening hours saved to Google.'
+    );
+  };
+
+  const handleSaveAttributes = async () => {
+    if (!selectedLoc) return;
+    if (dirtyAttrIds.length === 0) {
+      setErrorMsg('Change at least one attribute before saving.');
+      return;
+    }
+    const payloadAttrs = dirtyAttrIds
+      .map((id) => attrValues[id])
+      .filter((a): a is GbpAttributeItem => Boolean(a && a.name));
+
+    setBusy('save-attrs');
+    setErrorMsg('');
+    const res = await IntegrationsService.runGoogleAction(
+      'google-business-profile',
+      'update_attributes',
+      {
+        locationName: selectedLoc.name,
+        attributeMask: dirtyAttrIds,
+        attributes: payloadAttrs,
+      }
+    );
     setBusy(null);
     if (res.ok) {
-      if (Array.isArray(res.result?.locations)) {
-        setLocations(res.result.locations);
-      }
-      await onRefreshStatus();
-      onBanner('success', 'Business profile details updated on Google.');
+      setDirtyAttrIds([]);
+      onBanner('success', 'Business attributes saved to Google.');
     } else {
-      setErrorMsg(res.error || 'Could not update Google Business Profile.');
+      setErrorMsg(res.error || 'Could not update business attributes.');
     }
   };
 
-  const handleUpdateHours = async (e: React.FormEvent) => {
+  const handleSaveMoreDetails = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedLoc) return;
-    setBusy('update-hours');
-    setErrorMsg('');
-    const periods = editHours
-      .filter((d) => d.open)
-      .map((d) => ({
-        openDay: d.day,
-        openTime: parseTimeStr(d.openTime, 8),
-        closeDay: d.day,
-        closeTime: parseTimeStr(d.closeTime, 18),
-      }));
+    await applyLocationUpdate(
+      'save-more',
+      {
+        storeCode: editStoreCode.trim(),
+        labels: editLabelsList,
+      },
+      'Store code & labels saved to Google.'
+    );
+  };
 
-    const res = await IntegrationsService.runGoogleAction('google-business-profile', 'update_location', {
-      locationName: selectedLoc.name,
-      openStatus: editOpenStatus,
-      regularHours: { periods },
-    });
-    setBusy(null);
-    if (res.ok) {
-      if (Array.isArray(res.result?.locations)) {
-        setLocations(res.result.locations);
+  const setPrimaryCategoryChoice = (cat: CategoryOption) => {
+    const prevPrimary: CategoryOption | null =
+      editCategoryId && editCategoryLabel
+        ? { name: editCategoryId, displayName: editCategoryLabel }
+        : null;
+    setEditCategoryId(cat.name);
+    setEditCategoryLabel(cat.displayName);
+    setEditAdditionalCategories((prev) => {
+      const withoutNew = prev.filter((item) => item.name !== cat.name);
+      if (prevPrimary && prevPrimary.name !== cat.name && withoutNew.length < 9) {
+        return [prevPrimary, ...withoutNew.filter((item) => item.name !== prevPrimary.name)];
       }
-      await onRefreshStatus();
-      onBanner('success', 'Opening hours saved to Google.');
-    } else {
-      setErrorMsg(res.error || 'Could not update opening hours.');
-    }
+      return withoutNew;
+    });
+  };
+
+  const addAdditionalCategoryChoice = (cat: CategoryOption) => {
+    if (cat.name === editCategoryId) return;
+    setEditAdditionalCategories((prev) => {
+      if (prev.some((c) => c.name === cat.name) || prev.length >= 9) return prev;
+      return [...prev, cat];
+    });
+  };
+
+  const updateAttributeDraft = (meta: GbpAttributeMetadataItem, nextItem: GbpAttributeItem) => {
+    setAttrValues((prev) => ({ ...prev, [meta.parent]: nextItem }));
+    setDirtyAttrIds((prev) => (prev.includes(meta.parent) ? prev : [...prev, meta.parent]));
   };
 
   const handleAddServiceDraft = () => {
@@ -1552,7 +1907,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                   <button
                     key={tip.label}
                     type="button"
-                    onClick={() => openSection(tip.view)}
+                    onClick={() => openSection(tip.view, tip.tab)}
                     className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-sky-400 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                   >
                     + Add {tip.label}
@@ -1564,17 +1919,89 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         </div>
       )}
 
-      {/* SECTION: EDIT PROFILE */}
+      {/* SECTION: BUSINESS INFORMATION (Exact Google Business Profile 5-tab editor) */}
       {activeView === 'edit-profile' && selectedLoc && (
         <div className="space-y-4">
-          {renderSubViewBar('Edit profile', `Update business info for ${selectedLoc.title}`)}
-          <form
-            onSubmit={handleUpdateProfileInfo}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 max-w-3xl"
-          >
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveView('home')}
+                  className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                  aria-label="Back to Your business"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                    Business information
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {selectedLoc.title}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => handleLoadLocations(false)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${busy === 'load' ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Refresh</span>
+              </button>
+            </div>
+
+            {/* Horizontal 5-Tab Bar matching Google Business Profile */}
+            <div className="border-t border-slate-100 dark:border-slate-800 px-2 sm:px-4 flex items-center overflow-x-auto no-scrollbar">
+              {(
+                [
+                  { id: 'about', label: 'About' },
+                  { id: 'contact', label: 'Contact' },
+                  { id: 'location', label: 'Location' },
+                  { id: 'hours', label: 'Hours' },
+                  { id: 'more', label: 'More' },
+                ] as Array<{ id: EditProfileTab; label: string }>
+              ).map((tab) => {
+                const isActive = editTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setErrorMsg('');
+                      setEditTab(tab.id);
+                    }}
+                    className={`relative px-4 py-3 text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                      isActive
+                        ? 'text-teal-700 dark:text-teal-400'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                    {isActive && (
+                      <span className="absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-teal-700 dark:bg-teal-400" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* TAB 1: ABOUT */}
+          {editTab === 'about' && (
+            <form
+              onSubmit={handleSaveAbout}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5 max-w-3xl"
+            >
+              <div className="text-sm font-bold text-slate-900 dark:text-white">
+                About your business
+              </div>
+
+              {/* Business name */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Business name
                 </label>
                 <input
@@ -1582,326 +2009,1146 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                   required
                   value={editTitle}
                   onChange={(e) => setEditTitle(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Store code (optional)
-                </label>
-                <input
-                  type="text"
-                  value={editStoreCode}
-                  onChange={(e) => setEditStoreCode(e.target.value)}
-                  placeholder="MAIN-BRANCH"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-            </div>
 
-            {/* Category Search & Picker */}
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-slate-700 dark:text-slate-300">Primary category</span>
-                <span className="font-bold text-sky-700 dark:text-sky-400">
-                  {editCategoryLabel || 'Unassigned'}
-                </span>
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={catQuery}
-                  onChange={(e) => setCatQuery(e.target.value)}
-                  placeholder="Search category (e.g. Recording studio, Store, Salon)..."
-                  className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                />
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => handleSearchCategories('edit')}
-                  className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Search className="w-3 h-3" />
-                  <span>Find</span>
-                </button>
-              </div>
-              {catOptions.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {catOptions.map((c) => (
-                    <button
-                      key={c.name}
-                      type="button"
-                      onClick={() => {
-                        setEditCategoryId(c.name);
-                        setEditCategoryLabel(c.displayName);
-                      }}
-                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
-                        editCategoryId === c.name
-                          ? 'bg-sky-600 border-sky-600 text-white'
-                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                      }`}
-                    >
-                      {c.displayName}
-                    </button>
-                  ))}
+              {/* Business category (Primary + Additional + Pending notice) */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Business category
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    1 primary + up to 9 additional
+                  </span>
                 </div>
-              )}
-            </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                  Description
-                </label>
-                <span className="text-[10px] text-slate-400 tabular-nums">{editDescription.length}/750</span>
-              </div>
-              <textarea
-                rows={3}
-                maxLength={750}
-                value={editDescription}
-                onChange={(e) => setEditDescription(e.target.value)}
-                placeholder="Tell customers about your business, products, and services..."
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Phone number
-                </label>
-                <div className="relative">
-                  <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-                  <input
-                    type="text"
-                    value={editPhone}
-                    onChange={(e) => setEditPhone(e.target.value)}
-                    placeholder="+256 700 000000"
-                    className="w-full pl-8 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Secondary phone (optional)
-                </label>
-                <input
-                  type="text"
-                  value={editAdditionalPhone}
-                  onChange={(e) => setEditAdditionalPhone(e.target.value)}
-                  placeholder="+256 700 000001"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Website
-              </label>
-              <div className="relative">
-                <Globe className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-                <input
-                  type="url"
-                  value={editWebsite}
-                  onChange={(e) => setEditWebsite(e.target.value)}
-                  placeholder="https://yourbusiness.com"
-                  className="w-full pl-8 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-            </div>
-
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
-              <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                <MapPin className="w-3.5 h-3.5 text-sky-600" />
-                <span>Location &amp; Service areas</span>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Street address (leave empty for service-area businesses)
-                </label>
-                <input
-                  type="text"
-                  value={editAddressLine}
-                  onChange={(e) => setEditAddressLine(e.target.value)}
-                  placeholder="Rukanga road"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    City / Town
-                  </label>
-                  <input
-                    type="text"
-                    value={editLocality}
-                    onChange={(e) => setEditLocality(e.target.value)}
-                    placeholder="Kabwohe"
-                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    District / Area
-                  </label>
-                  <input
-                    type="text"
-                    value={editAdminArea}
-                    onChange={(e) => setEditAdminArea(e.target.value)}
-                    placeholder="Western Region"
-                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Country (ISO)
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={2}
-                    value={editRegionCode}
-                    onChange={(e) => setEditRegionCode(e.target.value.toUpperCase())}
-                    placeholder="UG"
-                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs uppercase text-slate-900 dark:text-white"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Service areas (comma-separated, e.g. Kampala, Mbarara, Western Uganda)
-                </label>
-                <input
-                  type="text"
-                  value={editServiceAreasText}
-                  onChange={(e) => setEditServiceAreasText(e.target.value)}
-                  placeholder="Kampala, Uganda, Mbarara, Uganda"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Labels / tags (comma-separated)
-                </label>
-                <input
-                  type="text"
-                  value={editLabelsText}
-                  onChange={(e) => setEditLabelsText(e.target.value)}
-                  placeholder="studio, retail, delivery"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={busy !== null}
-              className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              {busy === 'update-profile' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              <span>Save changes to Google</span>
-            </button>
-          </form>
-        </div>
-      )}
-
-      {/* SECTION: HOURS */}
-      {activeView === 'hours' && selectedLoc && (
-        <div className="space-y-4">
-          {renderSubViewBar('Hours', `Set regular opening hours & status for ${selectedLoc.title}`)}
-          <form
-            onSubmit={handleUpdateHours}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 max-w-2xl"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="w-full sm:w-56">
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Business status
-                </label>
-                <select
-                  value={editOpenStatus}
-                  onChange={(e) => setEditOpenStatus(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                >
-                  <option value="OPEN">Open with main hours</option>
-                  <option value="CLOSED_TEMPORARILY">Temporarily closed</option>
-                  <option value="CLOSED_PERMANENTLY">Permanently closed</option>
-                </select>
-              </div>
-              <button
-                type="button"
-                onClick={applyWeekdayHoursToSat}
-                className="text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
-              >
-                Copy Monday to Mon–Sat
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              {editHours.map((d, idx) => (
-                <div
-                  key={d.day}
-                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
-                >
-                  <label className="inline-flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 w-32 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={d.open}
-                      onChange={(e) =>
-                        setEditHours((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, open: e.target.checked } : item
-                          )
-                        )
-                      }
-                      className="rounded border-slate-300 text-sky-600"
-                    />
-                    <span>{d.label}</span>
-                  </label>
-                  {d.open ? (
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="time"
-                        value={d.openTime}
-                        onChange={(e) =>
-                          setEditHours((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, openTime: e.target.value } : item
-                            )
-                          )
-                        }
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
-                      />
-                      <span className="text-slate-400">–</span>
-                      <input
-                        type="time"
-                        value={d.closeTime}
-                        onChange={(e) =>
-                          setEditHours((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, closeTime: e.target.value } : item
-                            )
-                          )
-                        }
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
-                      />
+                {selectedLoc.hasPendingEdits && (
+                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-start gap-2.5">
+                    <Clock className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0 mt-0.5" />
+                    <div className="text-xs text-slate-700 dark:text-slate-300 space-y-1">
+                      <p className="font-medium">
+                        Your recent edits are under review by Google and may take a short time to finish updating.
+                      </p>
+                      <a
+                        href="https://support.google.com/business/answer/3038177"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-semibold hover:underline"
+                      >
+                        <span>Learn more</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
                     </div>
-                  ) : (
-                    <span className="text-slate-400 text-xs font-medium">Closed</span>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Current
+                  </div>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white">
+                          {editCategoryLabel || 'No primary category selected'}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-600 text-[10px] font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                          PRIMARY
+                        </span>
+                      </div>
+                    </div>
+
+                    {editAdditionalCategories.map((cat) => (
+                      <div
+                        key={cat.name}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                      >
+                        <span className="text-xs sm:text-sm text-slate-800 dark:text-slate-200">
+                          {cat.displayName}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPrimaryCategoryChoice(cat)}
+                            className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                          >
+                            Make primary
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditAdditionalCategories((prev) =>
+                                prev.filter((item) => item.name !== cat.name)
+                              )
+                            }
+                            aria-label={`Remove ${cat.displayName}`}
+                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Search to change primary or add another category
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={catQuery}
+                      onChange={(e) => setCatQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleSearchCategories('edit');
+                        }
+                      }}
+                      placeholder="Search category (e.g. Recording studio, Music producer, Salon)..."
+                      className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => handleSearchCategories('edit')}
+                      className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {busy === 'cat:edit' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Search className="w-3.5 h-3.5" />
+                      )}
+                      <span>Find</span>
+                    </button>
+                  </div>
+                  {catOptions.length > 0 && (
+                    <div className="space-y-1.5 pt-1 max-h-52 overflow-y-auto">
+                      {catOptions.map((c) => {
+                        const isPrimary = editCategoryId === c.name;
+                        const isAdditional = editAdditionalCategories.some((a) => a.name === c.name);
+                        return (
+                          <div
+                            key={c.name}
+                            className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs"
+                          >
+                            <span className="font-medium text-slate-800 dark:text-slate-200">
+                              {c.displayName}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isPrimary}
+                                onClick={() => setPrimaryCategoryChoice(c)}
+                                className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                  isPrimary
+                                    ? 'bg-teal-700 text-white'
+                                    : 'border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-teal-600'
+                                }`}
+                              >
+                                {isPrimary ? 'Primary' : 'Set primary'}
+                              </button>
+                              {!isPrimary && (
+                                <button
+                                  type="button"
+                                  disabled={isAdditional || editAdditionalCategories.length >= 9}
+                                  onClick={() => addAdditionalCategoryChoice(c)}
+                                  className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                    isAdditional
+                                      ? 'bg-sky-600 text-white'
+                                      : 'border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-sky-600 disabled:opacity-40'
+                                  }`}
+                                >
+                                  {isAdditional ? 'Added' : '+ Additional'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
-              ))}
-            </div>
+              </div>
 
-            <button
-              type="submit"
-              disabled={busy !== null}
-              className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              {/* Description */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Description
+                  </label>
+                  <span className="text-[11px] text-slate-400 tabular-nums">
+                    {editDescription.length}/750
+                  </span>
+                </div>
+                <textarea
+                  rows={4}
+                  maxLength={750}
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  placeholder="Tell customers about your business, products, and services..."
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+
+              {/* Opening date */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Opening date (optional)
+                  </label>
+                  {(editOpeningYear || editOpeningMonth || editOpeningDay) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditOpeningYear('');
+                        setEditOpeningMonth('');
+                        setEditOpeningDay('');
+                      }}
+                      className="text-[11px] font-semibold text-slate-500 hover:text-red-600 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      Year
+                    </label>
+                    <input
+                      type="number"
+                      min={1901}
+                      max={2035}
+                      value={editOpeningYear}
+                      onChange={(e) => setEditOpeningYear(e.target.value)}
+                      placeholder="2020"
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      Month
+                    </label>
+                    <select
+                      value={editOpeningMonth}
+                      onChange={(e) => setEditOpeningMonth(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                    >
+                      <option value="">Month</option>
+                      {MONTH_NAMES.map((m, i) => (
+                        <option key={m} value={String(i + 1)}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      Day
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={31}
+                      value={editOpeningDay}
+                      onChange={(e) => setEditOpeningDay(e.target.value)}
+                      placeholder="1"
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy !== null}
+                className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {busy === 'save-about' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                <span>Save About to Google</span>
+              </button>
+            </form>
+          )}
+
+          {/* TAB 2: CONTACT */}
+          {editTab === 'contact' && (
+            <form
+              onSubmit={handleSaveContact}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5 max-w-3xl"
             >
-              {busy === 'update-hours' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              <span>Save hours to Google</span>
-            </button>
-          </form>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">
+                Contact information
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Phone number (Primary)
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={editPhone}
+                      onChange={(e) => setEditPhone(e.target.value)}
+                      placeholder="+256 700 000000"
+                      className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Additional phone numbers (up to 2)
+                  </label>
+                  {editAdditionalPhones.map((num, idx) => (
+                    <div key={`${num}-${idx}`} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={num}
+                        onChange={(e) =>
+                          setEditAdditionalPhones((prev) =>
+                            prev.map((item, i) => (i === idx ? e.target.value : item))
+                          )
+                        }
+                        className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditAdditionalPhones((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label="Remove additional phone"
+                        className="p-2 text-slate-400 hover:text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                  {editAdditionalPhones.length < 2 && (
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newExtraPhone}
+                        onChange={(e) => setNewExtraPhone(e.target.value)}
+                        placeholder="+256 700 000001"
+                        className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newExtraPhone.trim()) return;
+                          setEditAdditionalPhones((prev) => [...prev, newExtraPhone.trim()].slice(0, 2));
+                          setNewExtraPhone('');
+                        }}
+                        className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Website
+                </label>
+                <div className="relative">
+                  <Globe className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="url"
+                    value={editWebsite}
+                    onChange={(e) => setEditWebsite(e.target.value)}
+                    placeholder="https://yourbusiness.com"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy !== null}
+                className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {busy === 'save-contact' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                <span>Save Contact to Google</span>
+              </button>
+            </form>
+          )}
+
+          {/* TAB 3: LOCATION */}
+          {editTab === 'location' && (
+            <form
+              onSubmit={handleSaveLocation}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5 max-w-3xl"
+            >
+              <div className="text-sm font-bold text-slate-900 dark:text-white">
+                Location &amp; areas
+              </div>
+
+              {/* Business location */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                    <span>Business location</span>
+                  </span>
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showStorefront}
+                      onChange={(e) => setShowStorefront(e.target.checked)}
+                      className="rounded border-slate-300 text-teal-700"
+                    />
+                    <span>Show address to customers</span>
+                  </label>
+                </div>
+
+                {showStorefront ? (
+                  <div className="space-y-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Street address
+                      </label>
+                      <input
+                        type="text"
+                        value={editAddressLine}
+                        onChange={(e) => setEditAddressLine(e.target.value)}
+                        placeholder="Rukanga road"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          City / Town
+                        </label>
+                        <input
+                          type="text"
+                          value={editLocality}
+                          onChange={(e) => setEditLocality(e.target.value)}
+                          placeholder="Kabwohe"
+                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          District / Region
+                        </label>
+                        <input
+                          type="text"
+                          value={editAdminArea}
+                          onChange={(e) => setEditAdminArea(e.target.value)}
+                          placeholder="Western Region"
+                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Postal code
+                        </label>
+                        <input
+                          type="text"
+                          value={editPostalCode}
+                          onChange={(e) => setEditPostalCode(e.target.value)}
+                          placeholder="256"
+                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Country (ISO)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={2}
+                          value={editRegionCode}
+                          onChange={(e) => setEditRegionCode(e.target.value.toUpperCase())}
+                          placeholder="UG"
+                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs uppercase text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
+                    No physical address shown on Google Search &amp; Maps (service-area business).
+                  </p>
+                )}
+              </div>
+
+              {/* Service area */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Service area
+                  </span>
+                  <span className="text-[11px] text-slate-400">Up to 20 areas</span>
+                </div>
+
+                {serviceAreaList.length > 0 && (
+                  <div className="space-y-1.5">
+                    {serviceAreaList.map((area, idx) => (
+                      <div
+                        key={`${area}-${idx}`}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200"
+                      >
+                        <span>{area}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setServiceAreaList((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          aria-label={`Remove ${area}`}
+                          className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newServiceArea}
+                    onChange={(e) => setNewServiceArea(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const val = newServiceArea.trim();
+                        if (val && serviceAreaList.length < 20 && !serviceAreaList.includes(val)) {
+                          setServiceAreaList((prev) => [...prev, val]);
+                          setNewServiceArea('');
+                        }
+                      }
+                    }}
+                    placeholder="Add city or region (e.g. Kampala, Uganda)"
+                    className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = newServiceArea.trim();
+                      if (!val || serviceAreaList.length >= 20) return;
+                      if (!serviceAreaList.includes(val)) {
+                        setServiceAreaList((prev) => [...prev, val]);
+                      }
+                      setNewServiceArea('');
+                    }}
+                    className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy !== null}
+                className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {busy === 'save-location' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                <span>Save Location to Google</span>
+              </button>
+            </form>
+          )}
+
+          {/* TAB 4: HOURS */}
+          {editTab === 'hours' && (
+            <form
+              onSubmit={handleSaveHours}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5 max-w-3xl"
+            >
+              <div className="space-y-3">
+                <div className="text-sm font-bold text-slate-900 dark:text-white">
+                  Opening hours
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {(
+                    [
+                      { id: 'OPEN_WITH_HOURS', label: 'Open with main hours' },
+                      { id: 'OPEN_NO_HOURS', label: 'Open with no main hours' },
+                      { id: 'CLOSED_TEMPORARILY', label: 'Temporarily closed' },
+                      { id: 'CLOSED_PERMANENTLY', label: 'Permanently closed' },
+                    ] as const
+                  ).map((opt) => (
+                    <label
+                      key={opt.id}
+                      className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2.5 cursor-pointer ${
+                        editHoursMode === opt.id
+                          ? 'border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 text-teal-900 dark:text-teal-200'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="gbp-hours-mode"
+                        checked={editHoursMode === opt.id}
+                        onChange={() => setEditHoursMode(opt.id)}
+                        className="text-teal-700"
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {editHoursMode === 'OPEN_WITH_HOURS' && (
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Main weekly hours
+                    </span>
+                    <button
+                      type="button"
+                      onClick={applyWeekdayHoursToSat}
+                      className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                    >
+                      Copy Monday to Mon–Sat
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {editHours.map((d, idx) => (
+                      <div
+                        key={d.day}
+                        className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <label className="inline-flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 w-32 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={d.open}
+                            onChange={(e) =>
+                              setEditHours((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, open: e.target.checked } : item
+                                )
+                              )
+                            }
+                            className="rounded border-slate-300 text-teal-700"
+                          />
+                          <span>{d.label}</span>
+                        </label>
+                        {d.open ? (
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="time"
+                              value={d.openTime}
+                              onChange={(e) =>
+                                setEditHours((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, openTime: e.target.value } : item
+                                  )
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
+                            />
+                            <span className="text-slate-400">–</span>
+                            <input
+                              type="time"
+                              value={d.closeTime}
+                              onChange={(e) =>
+                                setEditHours((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, closeTime: e.target.value } : item
+                                  )
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        ) : (
+                          <span className="text-slate-400 text-xs font-medium">Closed</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Special hours (Holidays & custom dates) */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div>
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Special hours
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Set custom hours or holiday closures for specific dates.
+                  </p>
+                </div>
+
+                {editSpecialHours.length > 0 && (
+                  <div className="space-y-2">
+                    {editSpecialHours.map((sp, idx) => (
+                      <div
+                        key={`${sp.date}-${idx}`}
+                        className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="flex items-center gap-3">
+                          <input
+                            type="date"
+                            value={sp.date}
+                            onChange={(e) =>
+                              setEditSpecialHours((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, date: e.target.value } : item
+                                )
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
+                          />
+                          <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={sp.closed}
+                              onChange={(e) =>
+                                setEditSpecialHours((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, closed: e.target.checked } : item
+                                  )
+                                )
+                              }
+                              className="rounded border-slate-300 text-teal-700"
+                            />
+                            <span>Closed</span>
+                          </label>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {!sp.closed && (
+                            <>
+                              <input
+                                type="time"
+                                value={sp.openTime}
+                                onChange={(e) =>
+                                  setEditSpecialHours((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, openTime: e.target.value } : item
+                                    )
+                                  )
+                                }
+                                className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
+                              />
+                              <span className="text-slate-400">–</span>
+                              <input
+                                type="time"
+                                value={sp.closeTime}
+                                onChange={(e) =>
+                                  setEditSpecialHours((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, closeTime: e.target.value } : item
+                                    )
+                                  )
+                                }
+                                className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
+                              />
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditSpecialHours((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            aria-label="Remove special hours"
+                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={newSpecialDate}
+                    onChange={(e) => setNewSpecialDate(e.target.value)}
+                    className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!newSpecialDate) return;
+                      setEditSpecialHours((prev) => [
+                        ...prev,
+                        { date: newSpecialDate, closed: false, openTime: '09:00', closeTime: '17:00' },
+                      ]);
+                    }}
+                    className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add special hours</span>
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy !== null}
+                className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {busy === 'save-hours' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                <span>Save Hours to Google</span>
+              </button>
+            </form>
+          )}
+
+          {/* TAB 5: MORE (Google Attributes + Store Code & Labels) */}
+          {editTab === 'more' && (
+            <div className="space-y-4 max-w-3xl">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <SlidersHorizontal className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                      <span>Attributes &amp; highlights</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Let customers know about amenities, accessibility, payments, and planning options.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => handleLoadAttributes(false)}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${busy === 'attrs' ? 'animate-spin' : ''}`} />
+                      <span>Reload</span>
+                    </button>
+                    {dirtyAttrIds.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        onClick={handleSaveAttributes}
+                        className="px-3.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {busy === 'save-attrs' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Save className="w-3.5 h-3.5" />
+                        )}
+                        <span>Save Attributes ({dirtyAttrIds.length})</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {busy === 'attrs' && attrMeta.length === 0 ? (
+                  <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">
+                    <Loader2 className="w-4 h-4 animate-spin text-teal-700" />
+                    <span>Loading Google Business attributes...</span>
+                  </div>
+                ) : attrMeta.filter((m) => !m.isDeprecated).length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                    No category attributes returned for {editCategoryLabel || 'this business'} yet.
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {Object.entries(
+                      attrMeta
+                        .filter((m) => !m.isDeprecated)
+                        .reduce<Record<string, GbpAttributeMetadataItem[]>>((acc, item) => {
+                          const group = item.groupDisplayName || 'From the business';
+                          if (!acc[group]) acc[group] = [];
+                          acc[group].push(item);
+                          return acc;
+                        }, {})
+                    ).map(([groupName, items]) => (
+                      <div
+                        key={groupName}
+                        className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5"
+                      >
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          {groupName}
+                        </div>
+                        <div className="space-y-2">
+                          {items.map((meta) => {
+                            const current = attrValues[meta.parent];
+                            if (meta.valueType === 'BOOL') {
+                              const val =
+                                current?.values && typeof current.values[0] === 'boolean'
+                                  ? current.values[0]
+                                  : null;
+                              return (
+                                <div
+                                  key={meta.parent}
+                                  className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-xs"
+                                >
+                                  <span className="text-slate-700 dark:text-slate-300 font-medium">
+                                    {meta.displayName}
+                                  </span>
+                                  <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">
+                                    {(
+                                      [
+                                        { label: 'Unset', next: null },
+                                        { label: 'Yes', next: true },
+                                        { label: 'No', next: false },
+                                      ] as const
+                                    ).map((opt) => (
+                                      <button
+                                        key={opt.label}
+                                        type="button"
+                                        onClick={() =>
+                                          updateAttributeDraft(meta, {
+                                            name: meta.parent,
+                                            valueType: 'BOOL',
+                                            values: opt.next === null ? [] : [opt.next],
+                                          })
+                                        }
+                                        className={`px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                                          val === opt.next
+                                            ? 'bg-teal-700 text-white'
+                                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                        }`}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            if (meta.valueType === 'URL') {
+                              const urlVal = current?.uriValues?.[0]?.uri || '';
+                              return (
+                                <div key={meta.parent} className="space-y-1 py-1 text-xs">
+                                  <label className="block font-medium text-slate-700 dark:text-slate-300">
+                                    {meta.displayName}
+                                  </label>
+                                  <input
+                                    type="url"
+                                    value={urlVal}
+                                    onChange={(e) =>
+                                      updateAttributeDraft(meta, {
+                                        name: meta.parent,
+                                        valueType: 'URL',
+                                        uriValues: e.target.value.trim()
+                                          ? [{ uri: e.target.value.trim() }]
+                                          : [],
+                                      })
+                                    }
+                                    placeholder="https://..."
+                                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                                  />
+                                </div>
+                              );
+                            }
+
+                            if (meta.valueType === 'REPEATED_ENUM') {
+                              const setVals = current?.repeatedEnumValue?.setValues || [];
+                              return (
+                                <div key={meta.parent} className="space-y-1.5 py-1 text-xs">
+                                  <div className="font-medium text-slate-700 dark:text-slate-300">
+                                    {meta.displayName}
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {(meta.valueMetadata || []).map((vm) => {
+                                      const vStr = String(vm.value);
+                                      const checked = setVals.includes(vStr);
+                                      return (
+                                        <button
+                                          key={vStr}
+                                          type="button"
+                                          onClick={() => {
+                                            const nextSet = checked
+                                              ? setVals.filter((x) => x !== vStr)
+                                              : [...setVals, vStr];
+                                            const allValues = (meta.valueMetadata || []).map((m) =>
+                                              String(m.value)
+                                            );
+                                            const nextUnset = allValues.filter(
+                                              (x) => !nextSet.includes(x)
+                                            );
+                                            updateAttributeDraft(meta, {
+                                              name: meta.parent,
+                                              valueType: 'REPEATED_ENUM',
+                                              repeatedEnumValue: {
+                                                setValues: nextSet,
+                                                unsetValues: nextUnset,
+                                              },
+                                            });
+                                          }}
+                                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                                            checked
+                                              ? 'bg-teal-700 border-teal-700 text-white'
+                                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                                          }`}
+                                        >
+                                          {checked && <Check className="w-3 h-3" />}
+                                          <span>{vm.displayName}</span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            const enumVal = current?.values?.[0] ? String(current.values[0]) : '';
+                            return (
+                              <div
+                                key={meta.parent}
+                                className="flex flex-wrap items-center justify-between gap-2 py-1 text-xs"
+                              >
+                                <span className="font-medium text-slate-700 dark:text-slate-300">
+                                  {meta.displayName}
+                                </span>
+                                <select
+                                  value={enumVal}
+                                  onChange={(e) =>
+                                    updateAttributeDraft(meta, {
+                                      name: meta.parent,
+                                      valueType: 'ENUM',
+                                      values: e.target.value ? [e.target.value] : [],
+                                    })
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white max-w-[220px]"
+                                >
+                                  <option value="">Not specified</option>
+                                  {(meta.valueMetadata || []).map((vm) => (
+                                    <option key={String(vm.value)} value={String(vm.value)}>
+                                      {vm.displayName}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {attrMeta.filter((m) => !m.isDeprecated).length > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy !== null || dirtyAttrIds.length === 0}
+                    onClick={handleSaveAttributes}
+                    className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {busy === 'save-attrs' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Save className="w-4 h-4" />
+                    )}
+                    <span>
+                      {dirtyAttrIds.length > 0
+                        ? `Save Attributes to Google (${dirtyAttrIds.length})`
+                        : 'No attribute changes pending'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {/* Store code & Labels moved cleanly to More (matching Google Business Profile) */}
+              <form
+                onSubmit={handleSaveMoreDetails}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+              >
+                <div className="text-sm font-bold text-slate-900 dark:text-white">
+                  Store code &amp; labels
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Store code (internal branch identifier)
+                  </label>
+                  <input
+                    type="text"
+                    value={editStoreCode}
+                    onChange={(e) => setEditStoreCode(e.target.value)}
+                    placeholder="MAIN-BRANCH"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Labels / tags (up to 10)
+                  </label>
+                  {editLabelsList.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {editLabelsList.map((lbl, idx) => (
+                        <span
+                          key={`${lbl}-${idx}`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200"
+                        >
+                          <span>{lbl}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditLabelsList((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            aria-label={`Remove ${lbl}`}
+                            className="text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newLabelInput}
+                      onChange={(e) => setNewLabelInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const val = newLabelInput.trim();
+                          if (val && editLabelsList.length < 10 && !editLabelsList.includes(val)) {
+                            setEditLabelsList((prev) => [...prev, val]);
+                            setNewLabelInput('');
+                          }
+                        }
+                      }}
+                      placeholder="Add label (e.g. studio, delivery)"
+                      className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const val = newLabelInput.trim();
+                        if (!val || editLabelsList.length >= 10) return;
+                        if (!editLabelsList.includes(val)) {
+                          setEditLabelsList((prev) => [...prev, val]);
+                        }
+                        setNewLabelInput('');
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busy !== null}
+                  className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {busy === 'save-more' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  <span>Save Store code &amp; Labels</span>
+                </button>
+              </form>
+            </div>
+          )}
         </div>
       )}
 

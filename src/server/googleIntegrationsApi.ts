@@ -700,12 +700,22 @@ function mapGoogleBusinessLocation(
     serviceAreaPlaces: serviceAreaPlaces.length > 0 ? serviceAreaPlaces : undefined,
     primaryCategory: loc.categories?.primaryCategory?.displayName || undefined,
     primaryCategoryId: loc.categories?.primaryCategory?.name || undefined,
+    additionalCategories: Array.isArray(loc.categories?.additionalCategories)
+      ? loc.categories.additionalCategories
+          .map((c: any) => ({
+            name: String(c?.name || ''),
+            displayName: String(c?.displayName || c?.name || ''),
+          }))
+          .filter((c: any) => c.name)
+      : [],
     description: loc.profile?.description || undefined,
     regularHours: loc.regularHours || undefined,
+    specialHours: loc.specialHours || undefined,
     openStatus: loc.openInfo?.status || 'OPEN',
     openingDate: loc.openInfo?.openingDate || undefined,
     labels: Array.isArray(loc.labels) ? loc.labels : [],
     serviceItems: Array.isArray(loc.serviceItems) ? loc.serviceItems : [],
+    hasPendingEdits: Boolean(loc.metadata?.hasPendingEdits),
     mapsUri: loc.metadata?.mapsUri || undefined,
     newReviewUri: loc.metadata?.newReviewUri || undefined,
     placeId: loc.metadata?.placeId || undefined,
@@ -773,7 +783,7 @@ async function discoverGoogleBusinessLocations(accessToken: string): Promise<{
   }));
 
   const FULL_READ_MASK =
-    'name,title,storeCode,websiteUri,phoneNumbers,storefrontAddress,serviceArea,regularHours,openInfo,categories,profile,labels,serviceItems,metadata';
+    'name,title,storeCode,websiteUri,phoneNumbers,storefrontAddress,serviceArea,regularHours,specialHours,openInfo,categories,profile,labels,serviceItems,metadata';
   const MINIMAL_READ_MASK =
     'name,title,storefrontAddress,serviceArea,phoneNumbers,websiteUri,categories,openInfo,metadata';
 
@@ -1971,14 +1981,29 @@ export async function handleGoogleIntegrationsRoutes(params: {
             patchBody.profile = { description: payload.description.trim().slice(0, 750) };
             updateFields.push('profile.description');
           }
-          if (payload.primaryCategoryId && typeof payload.primaryCategoryId === 'string') {
-            const cat = payload.primaryCategoryId.trim();
-            patchBody.categories = {
-              primaryCategory: {
-                name: cat.startsWith('categories/') ? cat : `categories/${cat}`,
-              },
-            };
-            updateFields.push('categories.primaryCategory');
+          if (
+            (payload.primaryCategoryId && typeof payload.primaryCategoryId === 'string') ||
+            Array.isArray(payload.additionalCategoryIds)
+          ) {
+            const primaryCat = String(payload.primaryCategoryId || '').trim();
+            if (primaryCat) {
+              const additionalList = Array.isArray(payload.additionalCategoryIds)
+                ? payload.additionalCategoryIds
+                    .map((c: any) => String(c || '').trim())
+                    .filter((c: string) => c && c !== primaryCat)
+                    .slice(0, 9)
+                    .map((c: string) => ({
+                      name: c.startsWith('categories/') ? c : `categories/${c}`,
+                    }))
+                : undefined;
+              patchBody.categories = {
+                primaryCategory: {
+                  name: primaryCat.startsWith('categories/') ? primaryCat : `categories/${primaryCat}`,
+                },
+                ...(additionalList ? { additionalCategories: additionalList } : {}),
+              };
+              updateFields.push('categories');
+            }
           }
           if (payload.storefrontAddress && typeof payload.storefrontAddress === 'object') {
             const sa = payload.storefrontAddress;
@@ -2024,6 +2049,31 @@ export async function handleGoogleIntegrationsRoutes(params: {
               })),
             };
             updateFields.push('regularHours');
+          }
+          if (payload.specialHours && Array.isArray(payload.specialHours.specialHourPeriods)) {
+            patchBody.specialHours = {
+              specialHourPeriods: payload.specialHours.specialHourPeriods
+                .slice(0, 30)
+                .filter((sp: any) => sp?.startDate?.year && sp?.startDate?.month && sp?.startDate?.day)
+                .map((sp: any) => {
+                  const startDate = {
+                    year: Number(sp.startDate.year),
+                    month: Math.min(12, Math.max(1, Number(sp.startDate.month))),
+                    day: Math.min(31, Math.max(1, Number(sp.startDate.day))),
+                  };
+                  if (sp.closed) {
+                    return { startDate, endDate: startDate, closed: true };
+                  }
+                  return {
+                    startDate,
+                    endDate: startDate,
+                    closed: false,
+                    openTime: { hours: Number(sp.openTime?.hours ?? 8), minutes: Number(sp.openTime?.minutes ?? 0) },
+                    closeTime: { hours: Number(sp.closeTime?.hours ?? 18), minutes: Number(sp.closeTime?.minutes ?? 0) },
+                  };
+                }),
+            };
+            updateFields.push('specialHours');
           }
           if (Array.isArray(payload.labels)) {
             patchBody.labels = payload.labels.map((l: any) => String(l || '').trim().slice(0, 50)).filter(Boolean).slice(0, 10);
@@ -2129,6 +2179,86 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 updatedAt: nowIso,
               },
             },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'attributes' && serviceId === 'google-business-profile') {
+          const rawLocName = String(payload.locationName || '').trim();
+          const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
+          if (!/^locations\/[A-Za-z0-9_-]+$/.test(locationName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid Google Business Profile location first.' }, 400, corsHeaders);
+          }
+          const regionCode = String(payload.regionCode || 'UG').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) || 'UG';
+          const rawCat = String(payload.primaryCategoryId || '').trim();
+          const catName = rawCat ? (rawCat.startsWith('categories/') ? rawCat : `categories/${rawCat}`) : '';
+
+          const [locAttrRes, metaRes] = await Promise.all([
+            fetch(`https://mybusinessbusinessinformation.googleapis.com/v1/${locationName}/attributes`, {
+              headers: authHeaders,
+            }),
+            catName
+              ? fetch(
+                  `https://mybusinessbusinessinformation.googleapis.com/v1/attributes?categoryName=${encodeURIComponent(
+                    catName
+                  )}&regionCode=${encodeURIComponent(regionCode)}&languageCode=en&pageSize=100`,
+                  { headers: authHeaders }
+                )
+              : Promise.resolve(null),
+          ]);
+
+          const locAttrData: any = await locAttrRes.json().catch(() => ({}));
+          if (!locAttrRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(locAttrData, `Could not load business attributes (HTTP ${locAttrRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+
+          const metaData: any = metaRes && metaRes.ok ? await metaRes.json().catch(() => ({})) : {};
+          const attributes = Array.isArray(locAttrData?.attributes) ? locAttrData.attributes : [];
+          const metadata = Array.isArray(metaData?.attributeMetadata) ? metaData.attributeMetadata : [];
+          return sanitizeJsonResponse({ ok: true, result: { attributes, metadata } }, 200, corsHeaders);
+        }
+
+        if (action === 'update_attributes' && serviceId === 'google-business-profile') {
+          const rawLocName = String(payload.locationName || '').trim();
+          const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
+          if (!/^locations\/[A-Za-z0-9_-]+$/.test(locationName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid Google Business Profile location first.' }, 400, corsHeaders);
+          }
+          const incomingMask = Array.isArray(payload.attributeMask)
+            ? payload.attributeMask.map((m: any) => String(m || '').trim()).filter(Boolean)
+            : [];
+          const incomingAttrs = Array.isArray(payload.attributes) ? payload.attributes.slice(0, 80) : [];
+          if (incomingMask.length === 0) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select at least one attribute change before saving.' }, 400, corsHeaders);
+          }
+          const patchAttrRes = await fetch(
+            `https://mybusinessbusinessinformation.googleapis.com/v1/${locationName}/attributes?attributeMask=${encodeURIComponent(
+              incomingMask.join(',')
+            )}`,
+            {
+              method: 'PATCH',
+              headers: authHeaders,
+              body: JSON.stringify({
+                name: `${locationName}/attributes`,
+                attributes: incomingAttrs,
+              }),
+            }
+          );
+          const patchAttrData: any = await patchAttrRes.json().catch(() => ({}));
+          if (!patchAttrRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(patchAttrData, `Could not save business attributes (HTTP ${patchAttrRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse(
+            { ok: true, result: { attributes: Array.isArray(patchAttrData?.attributes) ? patchAttrData.attributes : incomingAttrs } },
             200,
             corsHeaders
           );
