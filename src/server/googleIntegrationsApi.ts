@@ -90,8 +90,22 @@ function maskSecret(val?: string | null): string | undefined {
   return `••••${clean.slice(-4)}`;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 20000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function encodeBase64UrlBytes(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
+  const chunkSize = 0x4000;
   let bin = '';
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const slice = bytes.subarray(i, i + chunkSize);
@@ -101,7 +115,7 @@ function encodeBase64UrlBytes(bytes: Uint8Array): string {
 }
 
 function encodeBase64Standard(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
+  const chunkSize = 0x4000;
   let bin = '';
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const slice = bytes.subarray(i, i + chunkSize);
@@ -322,16 +336,20 @@ export async function refreshGoogleAccessTokenIfNeeded(
   if (!clientId || !clientSecret) return sec;
 
   try {
-    const res = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'refresh_token',
-        refresh_token: refreshToken,
-        client_id: clientId,
-        client_secret: clientSecret,
-      }).toString(),
-    });
+    const res = await fetchWithTimeout(
+      'https://oauth2.googleapis.com/token',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          client_id: clientId,
+          client_secret: clientSecret,
+        }).toString(),
+      },
+      10000
+    );
     const data: any = await res.json().catch(() => ({}));
     if (res.ok && data?.access_token) {
       const nextSec = {
@@ -734,6 +752,29 @@ function formatGbpDiscoveryError(rawMsg: string, status: number): string {
     return 'Your Google Business Profile session expired. Click Reconnect above and try again.';
   }
   return rawMsg || `Google Business Profile API returned HTTP ${status}.`;
+}
+
+function formatGbpActionError(data: any, fallback: string, status: number): string {
+  const rawMsg = parseApiError(data, fallback);
+  const lower = rawMsg.toLowerCase();
+  if (status === 401 || lower.includes('invalid authentication') || lower.includes('unauthenticated')) {
+    return 'Your Google Business Profile session expired. Click Reconnect Google above and try again.';
+  }
+  if (lower.includes('mybusiness.googleapis.com') && (lower.includes('has not been used') || lower.includes('disabled'))) {
+    const projectMatch = rawMsg.match(/project[=/](\d+)/i);
+    const projectId = projectMatch?.[1];
+    const consoleLink = projectId
+      ? ` https://console.developers.google.com/apis/api/mybusiness.googleapis.com/overview?project=${projectId}`
+      : '';
+    return `Posts, Photos, and Reviews use Google's legacy Google My Business API (mybusiness.googleapis.com), which is separate from My Business Business Information API and stays hidden/disabled until Google approves your Business Profile API Basic Access form (or once approved, enable it in Google Cloud).${consoleLink}`;
+  }
+  if (lower.includes('has not been used in project') || lower.includes('is disabled')) {
+    return `This Google Business Profile API is disabled on your Google Cloud project: ${rawMsg}`;
+  }
+  if (lower.includes('quota') && (lower.includes('0') || lower.includes('exceeded') || lower.includes('rate limit'))) {
+    return 'Google Business Profile write/edit quota on this Google Cloud project is still 0 pending Google Basic Access approval. Reading profiles & analytics works now; editing and posting activate as soon as Google approves your API access request.';
+  }
+  return rawMsg;
 }
 
 async function discoverGoogleBusinessLocations(accessToken: string): Promise<{
@@ -1910,7 +1951,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const createData: any = await createRes.json().catch(() => ({}));
           if (!createRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(createData, `Could not create Google Business Profile (HTTP ${createRes.status}).`) },
+              { ok: false, error: formatGbpActionError(createData, `Could not create Google Business Profile (HTTP ${createRes.status}).`, createRes.status) },
               400,
               corsHeaders
             );
@@ -2154,7 +2195,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const patchData: any = await patchRes.json().catch(() => ({}));
           if (!patchRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(patchData, `Could not update location (HTTP ${patchRes.status}).`) },
+              { ok: false, error: formatGbpActionError(patchData, `Could not update location (HTTP ${patchRes.status}).`, patchRes.status) },
               400,
               corsHeaders
             );
@@ -2211,7 +2252,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const locAttrData: any = await locAttrRes.json().catch(() => ({}));
           if (!locAttrRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(locAttrData, `Could not load business attributes (HTTP ${locAttrRes.status}).`) },
+              { ok: false, error: formatGbpActionError(locAttrData, `Could not load business attributes (HTTP ${locAttrRes.status}).`, locAttrRes.status) },
               400,
               corsHeaders
             );
@@ -2252,7 +2293,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const patchAttrData: any = await patchAttrRes.json().catch(() => ({}));
           if (!patchAttrRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(patchAttrData, `Could not save business attributes (HTTP ${patchAttrRes.status}).`) },
+              { ok: false, error: formatGbpActionError(patchAttrData, `Could not save business attributes (HTTP ${patchAttrRes.status}).`, patchAttrRes.status) },
               400,
               corsHeaders
             );
@@ -2278,7 +2319,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const postsData: any = await postsRes.json().catch(() => ({}));
           if (!postsRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(postsData, `Could not load Google Posts (HTTP ${postsRes.status}).`) },
+              { ok: false, error: formatGbpActionError(postsData, `Could not load Google Posts (HTTP ${postsRes.status}).`, postsRes.status) },
               400,
               corsHeaders
             );
@@ -2384,7 +2425,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const createdPost: any = await createPostRes.json().catch(() => ({}));
           if (!createPostRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(createdPost, `Could not publish post to Google (HTTP ${createPostRes.status}).`) },
+              { ok: false, error: formatGbpActionError(createdPost, `Could not publish post to Google (HTTP ${createPostRes.status}).`, createPostRes.status) },
               400,
               corsHeaders
             );
@@ -2424,7 +2465,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           if (!delRes.ok) {
             const delData: any = await delRes.json().catch(() => ({}));
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(delData, `Could not delete post (HTTP ${delRes.status}).`) },
+              { ok: false, error: formatGbpActionError(delData, `Could not delete post (HTTP ${delRes.status}).`, delRes.status) },
               400,
               corsHeaders
             );
@@ -2446,7 +2487,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const mediaData: any = await mediaRes.json().catch(() => ({}));
           if (!mediaRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(mediaData, `Could not load profile photos (HTTP ${mediaRes.status}).`) },
+              { ok: false, error: formatGbpActionError(mediaData, `Could not load profile photos (HTTP ${mediaRes.status}).`, mediaRes.status) },
               400,
               corsHeaders
             );
@@ -2489,7 +2530,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const addData: any = await addRes.json().catch(() => ({}));
           if (!addRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(addData, `Could not add photo to profile (HTTP ${addRes.status}).`) },
+              { ok: false, error: formatGbpActionError(addData, `Could not add photo to profile (HTTP ${addRes.status}).`, addRes.status) },
               400,
               corsHeaders
             );
@@ -2524,7 +2565,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           if (!delRes.ok) {
             const delData: any = await delRes.json().catch(() => ({}));
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(delData, `Could not remove photo (HTTP ${delRes.status}).`) },
+              { ok: false, error: formatGbpActionError(delData, `Could not remove photo (HTTP ${delRes.status}).`, delRes.status) },
               400,
               corsHeaders
             );
@@ -2546,7 +2587,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const revData: any = await revRes.json().catch(() => ({}));
           if (!revRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(revData, `Could not load customer reviews (HTTP ${revRes.status}).`) },
+              { ok: false, error: formatGbpActionError(revData, `Could not load customer reviews (HTTP ${revRes.status}).`, revRes.status) },
               400,
               corsHeaders
             );
@@ -2592,7 +2633,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const replyData: any = await replyRes.json().catch(() => ({}));
           if (!replyRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(replyData, `Could not send review reply (HTTP ${replyRes.status}).`) },
+              { ok: false, error: formatGbpActionError(replyData, `Could not send review reply (HTTP ${replyRes.status}).`, replyRes.status) },
               400,
               corsHeaders
             );
@@ -2616,7 +2657,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           if (!delReplyRes.ok) {
             const errData: any = await delReplyRes.json().catch(() => ({}));
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(errData, `Could not remove review reply (HTTP ${delReplyRes.status}).`) },
+              { ok: false, error: formatGbpActionError(errData, `Could not remove review reply (HTTP ${delReplyRes.status}).`, delReplyRes.status) },
               400,
               corsHeaders
             );
@@ -2657,7 +2698,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const perfData: any = await perfRes.json().catch(() => ({}));
           if (!perfRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(perfData, `Could not load profile insights (HTTP ${perfRes.status}).`) },
+              { ok: false, error: formatGbpActionError(perfData, `Could not load profile insights (HTTP ${perfRes.status}).`, perfRes.status) },
               400,
               corsHeaders
             );
@@ -3910,6 +3951,34 @@ export async function handleGoogleIntegrationsRoutes(params: {
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
         const rawAttachments = Array.isArray(payload.attachments) ? payload.attachments : [];
 
+        const sendRawMimeWithAuth = async (rawEncoded: string, timeoutMs: number): Promise<{ res: Response; data: any }> => {
+          const doSend = (token: string) =>
+            fetchWithTimeout(
+              'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  Accept: 'application/json',
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ raw: rawEncoded }),
+              },
+              timeoutMs
+            );
+
+          let res = await doSend(accessToken);
+          if (res.status === 401 && row) {
+            const refreshed = await refreshGoogleAccessTokenIfNeeded(db, row, env, true);
+            const freshToken = String(refreshed.accessToken || '').trim();
+            if (freshToken && freshToken !== accessToken) {
+              res = await doSend(freshToken);
+            }
+          }
+          const data: any = await res.json().catch(() => ({}));
+          return { res, data };
+        };
+
         if (action === 'send_bulk') {
           const rawRecipients: Array<any> = Array.isArray(payload.recipients) ? payload.recipients : [];
           const seen = new Set<string>();
@@ -3938,21 +4007,16 @@ export async function handleGoogleIntegrationsRoutes(params: {
             tpl.replace(/\{name\}/gi, name || 'Valued Customer');
 
           for (const rec of batch) {
-            const mime = buildMimeMessage({
-              to: rec.email,
-              subject: applyTokens(subjectTpl, rec.name),
-              textBody: applyTokens(textTpl, rec.name),
-              htmlBody: htmlTpl ? applyTokens(htmlTpl, rec.name) : undefined,
-              replyTo,
-              attachments: rawAttachments,
-            });
             try {
-              const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-                method: 'POST',
-                headers: authHeaders,
-                body: JSON.stringify({ raw: encodeBase64UrlStr(mime) }),
+              const mime = buildMimeMessage({
+                to: rec.email,
+                subject: applyTokens(subjectTpl, rec.name),
+                textBody: applyTokens(textTpl, rec.name),
+                htmlBody: htmlTpl ? applyTokens(htmlTpl, rec.name) : undefined,
+                replyTo,
+                attachments: rawAttachments,
               });
-              const data: any = await res.json().catch(() => ({}));
+              const { res, data } = await sendRawMimeWithAuth(encodeBase64UrlStr(mime), 15000);
               if (!res.ok) {
                 failed.push({
                   email: rec.email,
@@ -3962,9 +4026,12 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 sentEmails.push(rec.email);
               }
             } catch (err: any) {
+              const isTimeout = err?.name === 'AbortError';
               failed.push({
                 email: rec.email,
-                error: String(err?.message || 'Network error'),
+                error: isTimeout
+                  ? 'Gmail request timed out. Please retry.'
+                  : String(err?.message || 'Network error'),
               });
             }
           }
@@ -4037,12 +4104,25 @@ export async function handleGoogleIntegrationsRoutes(params: {
             replyTo,
             attachments: rawAttachments,
           });
-          const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-            method: 'POST',
-            headers: authHeaders,
-            body: JSON.stringify({ raw: encodeBase64UrlStr(rawMime) }),
-          });
-          const data: any = await res.json().catch(() => ({}));
+          let res: Response;
+          let data: any;
+          try {
+            const sent = await sendRawMimeWithAuth(encodeBase64UrlStr(rawMime), 20000);
+            res = sent.res;
+            data = sent.data;
+          } catch (err: any) {
+            const isTimeout = err?.name === 'AbortError';
+            return sanitizeJsonResponse(
+              {
+                ok: false,
+                error: isTimeout
+                  ? 'Gmail took too long to respond. Wait a moment and check Sent mail before retrying.'
+                  : String(err?.message || 'Could not reach Gmail to send this message.'),
+              },
+              isTimeout ? 504 : 502,
+              corsHeaders
+            );
+          }
           if (!res.ok) {
             return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Gmail send failed (HTTP ${res.status}).`) }, 400, corsHeaders);
           }
@@ -4069,7 +4149,17 @@ export async function handleGoogleIntegrationsRoutes(params: {
 
       return sanitizeJsonResponse({ ok: false, error: 'Unsupported Google integration action.' }, 400, corsHeaders);
     } catch (err: any) {
-      return sanitizeJsonResponse({ ok: false, error: String(err?.message || 'Google API request failed.') }, 502, corsHeaders);
+      const isTimeout = err?.name === 'AbortError';
+      return sanitizeJsonResponse(
+        {
+          ok: false,
+          error: isTimeout
+            ? 'Google API request timed out. Please try again.'
+            : String(err?.message || 'Google API request failed.'),
+        },
+        isTimeout ? 504 : 502,
+        corsHeaders
+      );
     }
   }
 

@@ -1687,21 +1687,41 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         onDisconnect={onDisconnect}
       />
 
-      {errorMsg && (
-        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
-          <span className="leading-relaxed">{errorMsg}</span>
-          {/expired|reconnect|401|auth/i.test(errorMsg) && (
-            <button
-              type="button"
-              disabled={isConnecting}
-              onClick={onOAuthConnect}
-              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold shrink-0 cursor-pointer"
-            >
-              Reconnect Google
-            </button>
-          )}
-        </div>
-      )}
+      {errorMsg && (() => {
+        const consoleUrlMatch = errorMsg.match(/https:\/\/console\.(?:developers|cloud)\.google\.com\/[^\s)]+/i);
+        const consoleUrl = consoleUrlMatch?.[0];
+        const cleanMsg = consoleUrl ? errorMsg.replace(consoleUrl, '').trim() : errorMsg;
+        return (
+          <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 overflow-hidden">
+            <span className="leading-relaxed min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+              {cleanMsg}
+            </span>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {consoleUrl && (
+                <a
+                  href={consoleUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-200 hover:bg-red-100/60 text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  <span>Open in Google Cloud</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+              {/expired|reconnect|401|auth/i.test(errorMsg) && (
+                <button
+                  type="button"
+                  disabled={isConnecting}
+                  onClick={onOAuthConnect}
+                  className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold shrink-0 cursor-pointer"
+                >
+                  Reconnect Google
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* HOME HUB: Google Business Profile "Your business" + Exact Action Grid */}
       {activeView === 'home' && selectedLoc && (

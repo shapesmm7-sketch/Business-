@@ -2272,19 +2272,46 @@ export const IntegrationsService = {
     if (!email) {
       return { ok: false, error: 'Sign in to Briivu first.' };
     }
+    const controller = new AbortController();
+    const timeoutMs = action === 'send_bulk' ? 60000 : 30000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/google/action`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ serviceId, action, payload }),
+        signal: controller.signal,
       });
       const data: any = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
-        return { ok: false, error: data?.error || `Request failed (HTTP ${res.status}).` };
+        if (data?.error) {
+          return { ok: false, error: String(data.error) };
+        }
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          return {
+            ok: false,
+            error:
+              serviceId === 'gmail-api' && (action === 'send' || action === 'send_bulk' || action === 'send_test')
+                ? `Temporary server gateway timeout (HTTP ${res.status}). Check your Gmail Sent folder before retrying so you don't send duplicates.`
+                : `Temporary server gateway error (HTTP ${res.status}). Please wait a moment and try again.`,
+          };
+        }
+        return { ok: false, error: `Request failed (HTTP ${res.status}).` };
       }
       return { ok: true, result: data.result };
     } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return {
+          ok: false,
+          error:
+            serviceId === 'gmail-api' && (action === 'send' || action === 'send_bulk' || action === 'send_test')
+              ? 'Sending timed out after waiting for Gmail. Check your Gmail Sent folder before retrying.'
+              : 'Request timed out. Please check your connection and try again.',
+        };
+      }
       return { ok: false, error: String(err?.message || 'Google API request failed.') };
+    } finally {
+      clearTimeout(timer);
     }
   },
 
