@@ -2222,7 +2222,6 @@ export const IntegrationsService = {
     measurementId?: string;
     customerId?: string;
     loginCustomerId?: string;
-    hotelCenterAccountId?: string;
     merchantId?: string;
     spreadsheetId?: string;
     publisherId?: string;

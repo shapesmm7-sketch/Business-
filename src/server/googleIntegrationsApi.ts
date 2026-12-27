@@ -15,7 +15,6 @@ const DEFAULT_GOOGLE_WEB_CLIENT_ID =
 const DEFAULT_WORKER_ORIGIN = 'https://briivu.com';
 
 export const VALID_GOOGLE_SERVICES = new Set<GoogleIntegrationId>([
-  'google-hotels',
   'google-maps',
   'google-classroom',
   'google-business-profile',
@@ -25,7 +24,6 @@ export const VALID_GOOGLE_SERVICES = new Set<GoogleIntegrationId>([
 ]);
 
 export const GOOGLE_SERVICE_LABELS: Record<GoogleIntegrationId, string> = {
-  'google-hotels': 'Google Hotels',
   'google-maps': 'Google Maps',
   'google-classroom': 'Google Classroom',
   'google-business-profile': 'Google Business Profile',
@@ -35,12 +33,6 @@ export const GOOGLE_SERVICE_LABELS: Record<GoogleIntegrationId, string> = {
 };
 
 const GOOGLE_SERVICE_SCOPES: Record<GoogleIntegrationId, string[]> = {
-  'google-hotels': [
-    'openid',
-    'email',
-    'profile',
-    'https://www.googleapis.com/auth/business.manage',
-  ],
   'google-maps': ['openid', 'email', 'profile'],
   'google-classroom': [
     'openid',
@@ -54,6 +46,7 @@ const GOOGLE_SERVICE_SCOPES: Record<GoogleIntegrationId, string[]> = {
     'https://www.googleapis.com/auth/classroom.courseworkmaterials',
     'https://www.googleapis.com/auth/classroom.topics',
     'https://www.googleapis.com/auth/classroom.announcements',
+    'https://www.googleapis.com/auth/drive.file',
   ],
   'google-business-profile': [
     'openid',
@@ -476,6 +469,15 @@ export async function exchangeGoogleOAuthCallback(params: {
           accountsCount: discovered.accounts.length,
           accounts: discovered.accounts,
           locations: discovered.locations,
+          locationError: discovered.locationError || undefined,
+        });
+      } else if (discovered.error) {
+        nextAnalyticsJson = JSON.stringify({
+          ...prevAnalytics,
+          accountsCount: 0,
+          accounts: [],
+          locations: [],
+          locationError: discovered.error,
         });
       }
     } catch {
@@ -659,80 +661,199 @@ async function discoverGoogleAdsAccounts(
   return { ok: true, customers: Array.from(accountMap.values()) };
 }
 
+function mapGoogleBusinessLocation(
+  accName: string,
+  accDisplayName: string,
+  loc: any
+): Record<string, any> {
+  const addr = loc.storefrontAddress;
+  const serviceAreaPlaces = Array.isArray(loc.serviceArea?.places?.placeInfos)
+    ? loc.serviceArea.places.placeInfos
+        .map((p: any) => String(p?.placeName || '').trim())
+        .filter(Boolean)
+    : [];
+  const addressText = addr
+    ? [
+        ...(Array.isArray(addr.addressLines) ? addr.addressLines : []),
+        addr.locality,
+        addr.administrativeArea,
+        addr.regionCode,
+      ]
+        .filter(Boolean)
+        .join(', ')
+    : serviceAreaPlaces.length > 0
+      ? `Service area: ${serviceAreaPlaces.slice(0, 4).join(', ')}`
+      : '';
+  return {
+    accountName: String(accName || ''),
+    accountDisplayName: String(accDisplayName || accName || ''),
+    name: String(loc.name || ''),
+    title: String(loc.title || loc.name || ''),
+    storeCode: loc.storeCode || undefined,
+    websiteUri: loc.websiteUri || undefined,
+    primaryPhone: loc.phoneNumbers?.primaryPhone || undefined,
+    additionalPhones: Array.isArray(loc.phoneNumbers?.additionalPhones)
+      ? loc.phoneNumbers.additionalPhones
+      : [],
+    address: addressText || undefined,
+    storefrontAddress: addr || undefined,
+    serviceAreaPlaces: serviceAreaPlaces.length > 0 ? serviceAreaPlaces : undefined,
+    primaryCategory: loc.categories?.primaryCategory?.displayName || undefined,
+    primaryCategoryId: loc.categories?.primaryCategory?.name || undefined,
+    description: loc.profile?.description || undefined,
+    regularHours: loc.regularHours || undefined,
+    openStatus: loc.openInfo?.status || 'OPEN',
+    openingDate: loc.openInfo?.openingDate || undefined,
+    labels: Array.isArray(loc.labels) ? loc.labels : [],
+    serviceItems: Array.isArray(loc.serviceItems) ? loc.serviceItems : [],
+    mapsUri: loc.metadata?.mapsUri || undefined,
+    newReviewUri: loc.metadata?.newReviewUri || undefined,
+    placeId: loc.metadata?.placeId || undefined,
+  };
+}
+
+function formatGbpDiscoveryError(rawMsg: string, status: number): string {
+  const lower = String(rawMsg || '').toLowerCase();
+  if (lower.includes('quota') && (lower.includes('0') || lower.includes('exceeded'))) {
+    return 'Google Business Profile API access is not approved yet on this Google Cloud project (quota is 0). Request Business Profile API Basic Access in Google Cloud Console, then click Sync Profiles.';
+  }
+  if (lower.includes('has not been used in project') || lower.includes('is disabled')) {
+    return `Enable the My Business Business Information API in Google Cloud Console (${rawMsg}).`;
+  }
+  if (status === 401 || lower.includes('invalid authentication')) {
+    return 'Your Google Business Profile session expired. Click Reconnect above and try again.';
+  }
+  return rawMsg || `Google Business Profile API returned HTTP ${status}.`;
+}
+
 async function discoverGoogleBusinessLocations(accessToken: string): Promise<{
   ok: boolean;
   accounts: Array<{ name: string; accountName: string; type?: string; role?: string }>;
   locations: Array<Record<string, any>>;
   error?: string;
+  locationError?: string;
+  statusCode?: number;
 }> {
   const headers = { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' };
-  const accRes = await fetch('https://mybusinessaccountmanagement.googleapis.com/v1/accounts', {
-    headers,
-  });
-  const accData: any = await accRes.json().catch(() => ({}));
-  if (!accRes.ok) {
-    return {
-      ok: false,
-      accounts: [],
-      locations: [],
-      error: parseApiError(accData, `Google Business Profile lookup failed (HTTP ${accRes.status}).`),
-    };
+  const rawAccounts: any[] = [];
+  let accPageToken = '';
+
+  // 1. Fetch all pages of Google Business accounts
+  for (let page = 0; page < 5; page++) {
+    const accUrl = `https://mybusinessaccountmanagement.googleapis.com/v1/accounts?pageSize=20${
+      accPageToken ? `&pageToken=${encodeURIComponent(accPageToken)}` : ''
+    }`;
+    const accRes = await fetch(accUrl, { headers });
+    const accData: any = await accRes.json().catch(() => ({}));
+    if (!accRes.ok) {
+      if (rawAccounts.length === 0) {
+        const msg = parseApiError(accData, `Google Business Profile account lookup failed (HTTP ${accRes.status}).`);
+        return {
+          ok: false,
+          accounts: [],
+          locations: [],
+          statusCode: accRes.status,
+          error: formatGbpDiscoveryError(msg, accRes.status),
+        };
+      }
+      break;
+    }
+    if (Array.isArray(accData?.accounts)) {
+      rawAccounts.push(...accData.accounts);
+    }
+    accPageToken = accData?.nextPageToken ? String(accData.nextPageToken) : '';
+    if (!accPageToken) break;
   }
-  const rawAccounts = Array.isArray(accData?.accounts) ? accData.accounts : [];
+
   const accounts = rawAccounts.map((acc: any) => ({
     name: String(acc.name || ''),
     accountName: String(acc.accountName || acc.name || ''),
     type: acc.type ? String(acc.type) : undefined,
     role: acc.role ? String(acc.role) : undefined,
   }));
+
+  const FULL_READ_MASK =
+    'name,title,storeCode,websiteUri,phoneNumbers,storefrontAddress,serviceArea,regularHours,openInfo,categories,profile,labels,serviceItems,metadata';
+  const MINIMAL_READ_MASK =
+    'name,title,storefrontAddress,serviceArea,phoneNumbers,websiteUri,categories,openInfo,metadata';
+
+  const seenLocNames = new Set<string>();
   const locations: Array<Record<string, any>> = [];
-  for (const acc of rawAccounts.slice(0, 5)) {
-    const locRes = await fetch(
-      `https://mybusinessbusinessinformation.googleapis.com/v1/${acc.name}/locations?readMask=name,title,storeCode,websiteUri,phoneNumbers,storefrontAddress,regularHours,openInfo,categories,profile,labels,metadata&pageSize=25`,
-      { headers }
-    );
-    if (locRes.ok) {
-      const locData: any = await locRes.json().catch(() => ({}));
+  const locationErrors: string[] = [];
+  let firstErrorStatus = 0;
+
+  const fetchLocationsForParent = async (parentName: string, parentDisplay: string) => {
+    let readMask = FULL_READ_MASK;
+    let nextPageToken = '';
+
+    for (let page = 0; page < 5; page++) {
+      const locUrl = `https://mybusinessbusinessinformation.googleapis.com/v1/${parentName}/locations?readMask=${encodeURIComponent(
+        readMask
+      )}&pageSize=100${nextPageToken ? `&pageToken=${encodeURIComponent(nextPageToken)}` : ''}`;
+      let locRes = await fetch(locUrl, { headers });
+      let locData: any = await locRes.json().catch(() => ({}));
+
+      // If Google rejected one of the optional fields in FULL_READ_MASK, retry with MINIMAL_READ_MASK
+      if (!locRes.ok && locRes.status === 400 && readMask === FULL_READ_MASK) {
+        readMask = MINIMAL_READ_MASK;
+        const retryUrl = `https://mybusinessbusinessinformation.googleapis.com/v1/${parentName}/locations?readMask=${encodeURIComponent(
+          readMask
+        )}&pageSize=100${nextPageToken ? `&pageToken=${encodeURIComponent(nextPageToken)}` : ''}`;
+        locRes = await fetch(retryUrl, { headers });
+        locData = await locRes.json().catch(() => ({}));
+      }
+
+      if (!locRes.ok) {
+        if (!firstErrorStatus) firstErrorStatus = locRes.status;
+        const errText = parseApiError(locData, `Could not load locations for ${parentDisplay} (HTTP ${locRes.status}).`);
+        locationErrors.push(formatGbpDiscoveryError(errText, locRes.status));
+        break;
+      }
+
       for (const loc of locData?.locations || []) {
-        const addr = loc.storefrontAddress;
-        const addressText = addr
-          ? [
-              ...(Array.isArray(addr.addressLines) ? addr.addressLines : []),
-              addr.locality,
-              addr.administrativeArea,
-              addr.regionCode,
-            ]
-              .filter(Boolean)
-              .join(', ')
-          : '';
-        locations.push({
-          accountName: String(acc.name || ''),
-          accountDisplayName: String(acc.accountName || acc.name || ''),
-          name: String(loc.name || ''),
-          title: String(loc.title || loc.name || ''),
-          storeCode: loc.storeCode || undefined,
-          websiteUri: loc.websiteUri || undefined,
-          primaryPhone: loc.phoneNumbers?.primaryPhone || undefined,
-          additionalPhones: Array.isArray(loc.phoneNumbers?.additionalPhones)
-            ? loc.phoneNumbers.additionalPhones
-            : [],
-          address: addressText || undefined,
-          storefrontAddress: addr || undefined,
-          primaryCategory: loc.categories?.primaryCategory?.displayName || undefined,
-          primaryCategoryId: loc.categories?.primaryCategory?.name || undefined,
-          description: loc.profile?.description || undefined,
-          regularHours: loc.regularHours || undefined,
-          openStatus: loc.openInfo?.status || 'OPEN',
-          openingDate: loc.openInfo?.openingDate || undefined,
-          labels: Array.isArray(loc.labels) ? loc.labels : [],
-          mapsUri: loc.metadata?.mapsUri || undefined,
-          newReviewUri: loc.metadata?.newReviewUri || undefined,
-          placeId: loc.metadata?.placeId || undefined,
-        });
+        const locName = String(loc?.name || '');
+        if (!locName || seenLocNames.has(locName)) continue;
+        seenLocNames.add(locName);
+        locations.push(mapGoogleBusinessLocation(parentName, parentDisplay, loc));
+      }
+
+      nextPageToken = locData?.nextPageToken ? String(locData.nextPageToken) : '';
+      if (!nextPageToken) break;
+    }
+  };
+
+  // 2. Fetch locations across ALL returned accounts (up to 25)
+  for (const acc of rawAccounts.slice(0, 25)) {
+    const accName = String(acc.name || '');
+    if (!accName) continue;
+    await fetchLocationsForParent(accName, String(acc.accountName || accName));
+  }
+
+  // 3. Fallback: try Google's wildcard accounts/-/locations endpoint if per-account lookup found nothing
+  if (locations.length === 0) {
+    const wildcardParent = rawAccounts[0]?.name ? String(rawAccounts[0].name) : 'accounts/-';
+    await fetchLocationsForParent('accounts/-', String(rawAccounts[0]?.accountName || 'Google Business'));
+    // Keep accountName accurate on wildcard hits so posts/reviews/photos calls work
+    if (wildcardParent.startsWith('accounts/') && wildcardParent !== 'accounts/-') {
+      for (const loc of locations) {
+        if (loc.accountName === 'accounts/-') {
+          loc.accountName = wildcardParent;
+        }
       }
     }
   }
-  return { ok: true, accounts, locations };
+
+  const locationError = locations.length === 0 && locationErrors.length > 0
+    ? locationErrors[0]
+    : undefined;
+
+  return {
+    ok: true,
+    accounts,
+    locations,
+    locationError,
+    statusCode: locations.length === 0 && firstErrorStatus ? firstErrorStatus : 200,
+  };
 }
 
 export function mapGoogleRowToConnection(row: any): GoogleIntegrationConnection | null {
@@ -753,7 +874,6 @@ export function mapGoogleRowToConnection(row: any): GoogleIntegrationConnection 
       measurementId: cfg.measurementId || undefined,
       customerId: cfg.customerId || undefined,
       loginCustomerId: cfg.loginCustomerId || undefined,
-      hotelCenterAccountId: cfg.hotelCenterAccountId || undefined,
       merchantId: cfg.merchantId || undefined,
       spreadsheetId: cfg.spreadsheetId || undefined,
       publisherId: cfg.publisherId || undefined,
@@ -918,7 +1038,6 @@ export async function handleGoogleIntegrationsRoutes(params: {
       measurementId: cleanField(body.measurementId, prevCfg.measurementId),
       customerId: cleanField(body.customerId, prevCfg.customerId)?.replace(/[^0-9]/g, ''),
       loginCustomerId: cleanField(body.loginCustomerId, prevCfg.loginCustomerId)?.replace(/[^0-9]/g, ''),
-      hotelCenterAccountId: cleanField(body.hotelCenterAccountId, prevCfg.hotelCenterAccountId),
       merchantId: cleanField(body.merchantId, prevCfg.merchantId),
       spreadsheetId: cleanField(body.spreadsheetId, prevCfg.spreadsheetId),
       publisherId: cleanField(body.publisherId, prevCfg.publisherId),
@@ -1677,8 +1796,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
       }
 
-      // --- GOOGLE BUSINESS PROFILE / HOTELS ---
-      if (serviceId === 'google-business-profile' || serviceId === 'google-hotels') {
+      // --- GOOGLE BUSINESS PROFILE ---
+      if (serviceId === 'google-business-profile') {
         if (action === 'search_categories' && serviceId === 'google-business-profile') {
           const query = String(payload.query || '').trim();
           const regionCode = String(payload.regionCode || 'UG').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) || 'UG';
@@ -1910,6 +2029,68 @@ export async function handleGoogleIntegrationsRoutes(params: {
             patchBody.labels = payload.labels.map((l: any) => String(l || '').trim().slice(0, 50)).filter(Boolean).slice(0, 10);
             updateFields.push('labels');
           }
+          if (Array.isArray(payload.serviceAreaPlaces)) {
+            const cleanedPlaces = payload.serviceAreaPlaces
+              .map((p: any) => String(p || '').trim().slice(0, 120))
+              .filter(Boolean)
+              .slice(0, 20);
+            if (cleanedPlaces.length > 0) {
+              patchBody.serviceArea = {
+                businessType: payload.showStorefrontAddress ? 'CUSTOMER_AND_BUSINESS_LOCATION' : 'CUSTOMER_LOCATION_ONLY',
+                places: {
+                  placeInfos: cleanedPlaces.map((placeName: string) => ({ placeName })),
+                },
+              };
+              updateFields.push('serviceArea');
+            }
+          }
+          if (Array.isArray(payload.serviceItems)) {
+            const normalizedServices: Array<Record<string, any>> = [];
+            for (const item of payload.serviceItems.slice(0, 50)) {
+              if (!item || typeof item !== 'object') continue;
+              const entry: Record<string, any> = {};
+              if (item.structuredServiceItem && typeof item.structuredServiceItem === 'object' && item.structuredServiceItem.serviceTypeId) {
+                entry.structuredServiceItem = {
+                  serviceTypeId: String(item.structuredServiceItem.serviceTypeId).trim(),
+                  ...(item.structuredServiceItem.description
+                    ? { description: String(item.structuredServiceItem.description).trim().slice(0, 300) }
+                    : {}),
+                };
+              } else if (item.freeFormServiceItem && typeof item.freeFormServiceItem === 'object') {
+                const displayName = String(item.freeFormServiceItem?.label?.displayName || '').trim().slice(0, 100);
+                const rawCat = String(item.freeFormServiceItem?.category || '').trim();
+                if (!displayName || !rawCat) continue;
+                const category = rawCat.startsWith('categories/') ? rawCat : `categories/${rawCat}`;
+                const desc = String(item.freeFormServiceItem?.label?.description || '').trim().slice(0, 300);
+                entry.freeFormServiceItem = {
+                  category,
+                  label: {
+                    displayName,
+                    ...(desc ? { description: desc } : {}),
+                  },
+                };
+              } else {
+                continue;
+              }
+              if (item.price && typeof item.price === 'object' && item.price.currencyCode) {
+                const currencyCode = String(item.price.currencyCode).trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3);
+                const unitsNum = Number(item.price.units ?? 0);
+                if (currencyCode.length === 3 && Number.isFinite(unitsNum) && unitsNum >= 0) {
+                  entry.price = {
+                    currencyCode,
+                    units: String(Math.floor(unitsNum)),
+                    nanos: Number.isFinite(Number(item.price.nanos)) ? Number(item.price.nanos) : 0,
+                  };
+                }
+              }
+              if (typeof item.isOffered === 'boolean') {
+                entry.isOffered = item.isOffered;
+              }
+              normalizedServices.push(entry);
+            }
+            patchBody.serviceItems = normalizedServices;
+            updateFields.push('serviceItems');
+          }
           if (updateFields.length === 0) {
             return sanitizeJsonResponse({ ok: false, error: 'Make at least one change before saving.' }, 400, corsHeaders);
           }
@@ -2129,7 +2310,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
             return sanitizeJsonResponse({ ok: false, error: 'Select a valid Business Profile account and location.' }, 400, corsHeaders);
           }
           const mediaRes = await fetch(
-            `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media?pageSize=30`,
+            `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media?pageSize=100`,
             { headers: authHeaders }
           );
           const mediaData: any = await mediaRes.json().catch(() => ({}));
@@ -2387,25 +2568,14 @@ export async function handleGoogleIntegrationsRoutes(params: {
           );
         }
 
-        if (action === 'sync_rooms' && serviceId === 'google-hotels') {
-          const snapshot = {
-            syncedAt: nowIso,
-            hotelCenterAccountId: cfg.hotelCenterAccountId || undefined,
-            totalRooms: Number(payload.totalRooms || 0),
-            availableRooms: Number(payload.availableRooms || 0),
-            occupiedRooms: Number(payload.occupiedRooms || 0),
-            currency: String(payload.currency || 'UGX'),
-            minOvernightRate: Number(payload.minOvernightRate || 0),
-            maxOvernightRate: Number(payload.maxOvernightRate || 0),
-            rooms: Array.isArray(payload.rooms) ? payload.rooms.slice(0, 50) : [],
-          };
-          const prevSummary = safeJsonParse<Record<string, any>>(row?.analytics_json, {});
-          const merged = { ...prevSummary, hotelSnapshot: snapshot };
-          await persistSummary(merged);
-          return sanitizeJsonResponse({ ok: true, result: merged }, 200, corsHeaders);
+        let discovered = await discoverGoogleBusinessLocations(accessToken);
+        if ((!discovered.ok && discovered.statusCode === 401) || (discovered.ok && discovered.statusCode === 401)) {
+          const refreshedSec = row ? await refreshGoogleAccessTokenIfNeeded(db, row, env, true) : {};
+          const freshToken = String(refreshedSec.accessToken || '').trim();
+          if (freshToken && freshToken !== accessToken) {
+            discovered = await discoverGoogleBusinessLocations(freshToken);
+          }
         }
-
-        const discovered = await discoverGoogleBusinessLocations(accessToken);
         if (!discovered.ok) {
           return sanitizeJsonResponse(
             { ok: false, error: discovered.error || 'Google Business Profile lookup failed.' },
@@ -2413,15 +2583,11 @@ export async function handleGoogleIntegrationsRoutes(params: {
             corsHeaders
           );
         }
-        const prevSummary = safeJsonParse<Record<string, any>>(row?.analytics_json, {});
         const summary = {
-          ...(serviceId === 'google-hotels' && prevSummary?.hotelSnapshot
-            ? { hotelSnapshot: prevSummary.hotelSnapshot }
-            : {}),
           accountsCount: discovered.accounts.length,
           accounts: discovered.accounts,
-          hotelCenterAccountId: cfg.hotelCenterAccountId,
           locations: discovered.locations,
+          locationError: discovered.locationError || undefined,
         };
         await persistSummary(summary);
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
@@ -2560,26 +2726,308 @@ export async function handleGoogleIntegrationsRoutes(params: {
           return sanitizeJsonResponse({ ok: true, result: { acceptedId: invitationId } }, 200, corsHeaders);
         }
 
+        const buildClassroomMaterials = (pl: Record<string, any>): any[] => {
+          const out: any[] = [];
+          if (Array.isArray(pl.attachments)) {
+            for (const att of pl.attachments.slice(0, 10)) {
+              if (att?.type === 'drive' && att?.fileId && /^[A-Za-z0-9_-]{5,120}$/.test(String(att.fileId).trim())) {
+                out.push({
+                  driveFile: {
+                    driveFile: { id: String(att.fileId).trim() },
+                    shareMode: 'VIEW',
+                  },
+                });
+              } else if (att?.url && /^https?:\/\/[^\s]+$/i.test(String(att.url).trim())) {
+                out.push({
+                  link: {
+                    url: String(att.url).trim(),
+                    ...(att.title ? { title: String(att.title).trim().slice(0, 100) } : {}),
+                  },
+                });
+              }
+            }
+          }
+          if (pl.linkUrl && /^https?:\/\/[^\s]+$/i.test(String(pl.linkUrl).trim())) {
+            out.push({
+              link: {
+                url: String(pl.linkUrl).trim(),
+                ...(pl.linkTitle ? { title: String(pl.linkTitle).trim().slice(0, 100) } : {}),
+              },
+            });
+          }
+          return out.slice(0, 10);
+        };
+
+        const ensureClassroomCommentsTable = async () => {
+          if (!db) return;
+          await db
+            .prepare(
+              `CREATE TABLE IF NOT EXISTS classroom_comments (
+                id TEXT PRIMARY KEY,
+                owner_email TEXT NOT NULL,
+                course_id TEXT NOT NULL,
+                item_type TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                parent_comment_id TEXT,
+                author_name TEXT NOT NULL,
+                author_role TEXT NOT NULL,
+                author_email TEXT,
+                author_photo TEXT,
+                body TEXT NOT NULL,
+                created_at TEXT NOT NULL
+              )`
+            )
+            .run()
+            .catch(() => {});
+        };
+
+        if (action === 'upload_media') {
+          const filename = String(payload.filename || `classroom_image_${Date.now()}.jpg`)
+            .replace(/[^a-zA-Z0-9._-]+/g, '_')
+            .slice(0, 120);
+          const allowedMimes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+          const mimeType = allowedMimes.has(String(payload.mimeType || '').toLowerCase())
+            ? String(payload.mimeType).toLowerCase()
+            : 'image/jpeg';
+          const rawB64 = String(payload.dataBase64 || '')
+            .replace(/^data:[^;]+;base64,/i, '')
+            .replace(/\s+/g, '');
+          if (!rawB64) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select an image file to upload.' }, 400, corsHeaders);
+          }
+          let bytes: Uint8Array;
+          try {
+            const bin = atob(rawB64);
+            if (bin.length > 5 * 1024 * 1024) {
+              return sanitizeJsonResponse({ ok: false, error: 'Image must be smaller than 5 MB.' }, 400, corsHeaders);
+            }
+            bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          } catch {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid image data.' }, 400, corsHeaders);
+          }
+
+          const boundary = `briivu_cls_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+          const metadataPart = JSON.stringify({ name: filename, mimeType });
+          const headerBytes = new TextEncoder().encode(
+            `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadataPart}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`
+          );
+          const footerBytes = new TextEncoder().encode(`\r\n--${boundary}--`);
+          const multipartBody = new Uint8Array(headerBytes.length + bytes.length + footerBytes.length);
+          multipartBody.set(headerBytes, 0);
+          multipartBody.set(bytes, headerBytes.length);
+          multipartBody.set(footerBytes, headerBytes.length + bytes.length);
+
+          const upRes = await fetch(
+            'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,thumbnailLink',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': `multipart/related; boundary=${boundary}`,
+              },
+              body: multipartBody,
+            }
+          );
+          const upData: any = await upRes.json().catch(() => ({}));
+          if (!upRes.ok || !upData?.id) {
+            const msg = String(upData?.error?.message || '').toLowerCase();
+            if (upRes.status === 403 && (msg.includes('insufficient') || msg.includes('scope') || msg.includes('permission'))) {
+              return sanitizeJsonResponse(
+                {
+                  ok: true,
+                  result: {
+                    uploaded: false,
+                    needsReauth: true,
+                    message: 'Reconnect Google Classroom once to allow native Google Drive uploads.',
+                  },
+                },
+                200,
+                corsHeaders
+              );
+            }
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(upData, `Could not upload image (HTTP ${upRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+
+          const fileId = String(upData.id);
+          await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ role: 'reader', type: 'anyone' }),
+          }).catch(() => {});
+
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                uploaded: true,
+                driveFileId: fileId,
+                title: String(upData.name || filename),
+                alternateLink: String(upData.webViewLink || `https://drive.google.com/file/d/${fileId}/view`),
+                thumbnailUrl: upData.thumbnailLink ? String(upData.thumbnailLink) : undefined,
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'fetch_media') {
+          const rawFileId = String(payload.fileId || '').trim();
+          const rawThumbUrl = String(payload.thumbnailUrl || '').trim();
+          const ALLOWED_MEDIA_HOSTS = new Set([
+            'lh3.googleusercontent.com',
+            'lh4.googleusercontent.com',
+            'lh5.googleusercontent.com',
+            'lh6.googleusercontent.com',
+            'drive.google.com',
+            'docs.google.com',
+            'briivu.com',
+          ]);
+
+          const candidateUrls: string[] = [];
+          if (rawThumbUrl) {
+            try {
+              const parsed = new URL(rawThumbUrl);
+              if (
+                parsed.protocol === 'https:' &&
+                !parsed.username &&
+                !parsed.password &&
+                ALLOWED_MEDIA_HOSTS.has(parsed.hostname.toLowerCase())
+              ) {
+                if (parsed.hostname.toLowerCase().endsWith('.googleusercontent.com')) {
+                  const hiRes = rawThumbUrl.replace(/=[sw]\d+(?:-h\d+)?(?:-[a-zA-Z0-9_-]+)*$/i, '=w1600');
+                  if (hiRes !== rawThumbUrl) candidateUrls.push(hiRes);
+                }
+                candidateUrls.push(parsed.toString());
+              }
+            } catch {
+              // Ignore malformed URL
+            }
+          }
+          if (/^[A-Za-z0-9_-]{8,120}$/.test(rawFileId)) {
+            candidateUrls.push(`https://drive.google.com/thumbnail?id=${encodeURIComponent(rawFileId)}&sz=w1600`);
+            candidateUrls.push(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(rawFileId)}?alt=media`);
+          }
+          if (candidateUrls.length === 0) {
+            return sanitizeJsonResponse({ ok: false, error: 'Unsupported or missing media reference.' }, 400, corsHeaders);
+          }
+
+          for (const targetUrl of candidateUrls) {
+            try {
+              const imgRes = await fetch(targetUrl, {
+                headers: { Authorization: `Bearer ${accessToken}` },
+              });
+              if (!imgRes.ok) continue;
+              const contentType = String(imgRes.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+              if (!contentType.startsWith('image/')) continue;
+              const arrBuf = await imgRes.arrayBuffer();
+              if (arrBuf.byteLength === 0 || arrBuf.byteLength > 4.5 * 1024 * 1024) continue;
+              const b64 = encodeBase64Standard(new Uint8Array(arrBuf));
+              return sanitizeJsonResponse(
+                { ok: true, result: { dataUrl: `data:${contentType};base64,${b64}` } },
+                200,
+                corsHeaders
+              );
+            } catch {
+              // Try next candidate
+            }
+          }
+          return sanitizeJsonResponse({ ok: false, error: 'Could not load Classroom image.' }, 404, corsHeaders);
+        }
+
+        if (action === 'add_comment') {
+          const courseId = String(payload.courseId || '').trim();
+          const itemType = ['announcement', 'coursework', 'submission'].includes(String(payload.itemType))
+            ? String(payload.itemType)
+            : 'announcement';
+          const itemId = String(payload.itemId || '').trim();
+          const parentCommentId = payload.parentCommentId ? String(payload.parentCommentId).trim().slice(0, 120) : null;
+          const authorName = String(payload.authorName || row?.display_name || 'Teacher').trim().slice(0, 80);
+          const authorRole = String(payload.authorRole || 'TEACHER').trim().slice(0, 30);
+          const authorEmail = String(payload.authorEmail || userEmail || '').trim().slice(0, 120);
+          const authorPhoto = payload.authorPhoto && /^https?:\/\//i.test(String(payload.authorPhoto)) ? String(payload.authorPhoto).trim() : null;
+          const commentBody = String(payload.body || '').trim().slice(0, 2000);
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !/^[A-Za-z0-9_-]+$/.test(itemId) || !commentBody) {
+            return sanitizeJsonResponse({ ok: false, error: 'Write a comment before posting.' }, 400, corsHeaders);
+          }
+          await ensureClassroomCommentsTable();
+          const commentId = `cc_${Date.now().toString(36)}_${generateSecureToken(6)}`;
+          await db
+            .prepare(
+              `INSERT INTO classroom_comments
+                (id, owner_email, course_id, item_type, item_id, parent_comment_id, author_name, author_role, author_email, author_photo, body, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(
+              commentId,
+              userEmail,
+              courseId,
+              itemType,
+              itemId,
+              parentCommentId,
+              authorName,
+              authorRole,
+              authorEmail,
+              authorPhoto,
+              commentBody,
+              nowIso
+            )
+            .run();
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                comment: {
+                  id: commentId,
+                  courseId,
+                  itemType,
+                  itemId,
+                  parentCommentId: parentCommentId || undefined,
+                  authorName,
+                  authorRole,
+                  authorEmail,
+                  authorPhoto: authorPhoto || undefined,
+                  body: commentBody,
+                  createdAt: nowIso,
+                },
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'delete_comment') {
+          const courseId = String(payload.courseId || '').trim();
+          const commentId = String(payload.commentId || '').trim();
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !/^[A-Za-z0-9_-]+$/.test(commentId)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid comment reference.' }, 400, corsHeaders);
+          }
+          await ensureClassroomCommentsTable();
+          await db
+            .prepare(`DELETE FROM classroom_comments WHERE (id = ? OR parent_comment_id = ?) AND owner_email = ? AND course_id = ?`)
+            .bind(commentId, commentId, userEmail, courseId)
+            .run();
+          return sanitizeJsonResponse({ ok: true, result: { deletedCommentId: commentId } }, 200, corsHeaders);
+        }
+
         if (action === 'create_announcement') {
           const courseId = String(payload.courseId || '').trim();
           const text = String(payload.text || '').trim().slice(0, 3000);
-          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !text) {
-            return sanitizeJsonResponse({ ok: false, error: 'Select a class and write an announcement.' }, 400, corsHeaders);
+          const mats = buildClassroomMaterials(payload);
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || (!text && mats.length === 0)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a class and write an announcement or attach an image.' }, 400, corsHeaders);
           }
           const annBody: Record<string, any> = {
-            text,
+            text: text || 'Shared an attachment',
             state: payload.state === 'DRAFT' ? 'DRAFT' : 'PUBLISHED',
           };
-          if (payload.linkUrl && /^https?:\/\/[^\s]+$/i.test(String(payload.linkUrl).trim())) {
-            annBody.materials = [
-              {
-                link: {
-                  url: String(payload.linkUrl).trim(),
-                  ...(payload.linkTitle ? { title: String(payload.linkTitle).trim().slice(0, 100) } : {}),
-                },
-              },
-            ];
-          }
+          if (mats.length > 0) annBody.materials = mats;
           const createRes = await fetch(
             `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/announcements`,
             { method: 'POST', headers: authHeaders, body: JSON.stringify(annBody) }
@@ -2601,6 +3049,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
                   id: String(createData.id || ''),
                   text: String(createData.text || text),
                   state: String(createData.state || 'PUBLISHED'),
+                  creatorUserId: createData.creatorUserId ? String(createData.creatorUserId) : undefined,
+                  creationTime: createData.creationTime ? String(createData.creationTime) : nowIso,
                   updateTime: String(createData.updateTime || nowIso),
                   alternateLink: createData.alternateLink ? String(createData.alternateLink) : undefined,
                   materials: Array.isArray(createData.materials) ? createData.materials : [],
@@ -2689,16 +3139,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
               cwBody.multipleChoiceQuestion = { choices: cleanChoices };
             }
           }
-          if (payload.linkUrl && /^https?:\/\/[^\s]+$/i.test(String(payload.linkUrl).trim())) {
-            cwBody.materials = [
-              {
-                link: {
-                  url: String(payload.linkUrl).trim(),
-                  ...(payload.linkTitle ? { title: String(payload.linkTitle).trim().slice(0, 100) } : {}),
-                },
-              },
-            ];
-          }
+          const cwMats = buildClassroomMaterials(payload);
+          if (cwMats.length > 0) cwBody.materials = cwMats;
 
           const cwRes = await fetch(
             `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork`,
@@ -2769,16 +3211,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
           };
           if (payload.description) matBody.description = String(payload.description).trim().slice(0, 3000);
           if (payload.topicId) matBody.topicId = String(payload.topicId).trim();
-          if (payload.linkUrl && /^https?:\/\/[^\s]+$/i.test(String(payload.linkUrl).trim())) {
-            matBody.materials = [
-              {
-                link: {
-                  url: String(payload.linkUrl).trim(),
-                  ...(payload.linkTitle ? { title: String(payload.linkTitle).trim().slice(0, 100) } : {}),
-                },
-              },
-            ];
-          }
+          const matMats = buildClassroomMaterials(payload);
+          if (matMats.length > 0) matBody.materials = matMats;
           const matRes = await fetch(
             `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWorkMaterials`,
             { method: 'POST', headers: authHeaders, body: JSON.stringify(matBody) }
@@ -3077,6 +3511,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 id: String(a.id || ''),
                 text: String(a.text || ''),
                 state: String(a.state || 'PUBLISHED'),
+                creatorUserId: a.creatorUserId ? String(a.creatorUserId) : undefined,
+                creationTime: a.creationTime ? String(a.creationTime) : undefined,
                 updateTime: String(a.updateTime || ''),
                 alternateLink: a.alternateLink ? String(a.alternateLink) : undefined,
                 materials: Array.isArray(a.materials) ? a.materials : [],
@@ -3089,6 +3525,33 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 role: String(inv.role || 'STUDENT'),
               }))
             : [];
+          await ensureClassroomCommentsTable();
+          const commentsRes: any = db
+            ? await db
+                .prepare(
+                  `SELECT id, course_id, item_type, item_id, parent_comment_id, author_name, author_role, author_email, author_photo, body, created_at
+                   FROM classroom_comments
+                   WHERE owner_email = ? AND course_id = ?
+                   ORDER BY created_at ASC
+                   LIMIT 300`
+                )
+                .bind(userEmail, courseId)
+                .all()
+                .catch(() => ({ results: [] }))
+            : { results: [] };
+          const comments = (Array.isArray(commentsRes?.results) ? commentsRes.results : []).map((cm: any) => ({
+            id: String(cm.id || ''),
+            courseId: String(cm.course_id || courseId),
+            itemType: String(cm.item_type || 'announcement'),
+            itemId: String(cm.item_id || ''),
+            parentCommentId: cm.parent_comment_id ? String(cm.parent_comment_id) : undefined,
+            authorName: String(cm.author_name || 'Member'),
+            authorRole: String(cm.author_role || 'TEACHER'),
+            authorEmail: cm.author_email ? String(cm.author_email) : undefined,
+            authorPhoto: cm.author_photo ? String(cm.author_photo) : undefined,
+            body: String(cm.body || ''),
+            createdAt: String(cm.created_at || ''),
+          }));
           return sanitizeJsonResponse(
             {
               ok: true,
@@ -3101,6 +3564,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 topics,
                 announcements,
                 invitations,
+                comments,
                 scopeWarning,
               },
             },

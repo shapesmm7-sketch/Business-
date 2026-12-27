@@ -3,6 +3,7 @@ import { ArrowLeft, CheckCircle2, Link2, Loader2, RefreshCw, Unplug } from 'luci
 import {
   BusinessProfile,
   GoogleIntegrationConnection,
+  GoogleIntegrationId,
   SocialConfiguredProviders,
 } from '../../types';
 
@@ -16,6 +17,7 @@ export interface GoogleWorkspaceProps {
   onOAuthConnect: () => Promise<void>;
   onDisconnect: () => void;
   isConnecting: boolean;
+  onOpenService?: (serviceId: GoogleIntegrationId) => void;
 }
 
 interface GoogleWorkspaceHeaderProps {

@@ -5,16 +5,18 @@ import {
   CheckCircle2,
   ClipboardList,
   Copy,
+  CornerDownRight,
   ExternalLink,
   FilePlus2,
   FolderPlus,
   GraduationCap,
   HelpCircle,
+  ImagePlus,
   Link2,
   Loader2,
+  MessageCircle,
   MessageSquare,
   Plus,
-  PlusCircle,
   RefreshCw,
   Repeat,
   Send,
@@ -23,10 +25,11 @@ import {
   Trash2,
   UserPlus,
   Users,
+  X,
+  ZoomIn,
 } from 'lucide-react';
-import { StorageService } from '../../services/storage';
+import { CloudflareService } from '../../services/cloudflareService';
 import { IntegrationsService } from '../../services/integrationsService';
-import { Receipt } from '../../types';
 import { GoogleWorkspaceHeader, GoogleWorkspaceProps } from './GoogleWorkspaceHeader';
 
 interface ClassroomCourse {
@@ -50,9 +53,12 @@ interface ClassroomPerson {
 }
 
 interface ClassroomMaterialLink {
-  link?: { url?: string; title?: string };
-  driveFile?: { driveFile?: { title?: string; alternateLink?: string } };
-  youtubeVideo?: { title?: string; alternateLink?: string };
+  link?: { url?: string; title?: string; thumbnailUrl?: string };
+  driveFile?: {
+    driveFile?: { id?: string; title?: string; alternateLink?: string; thumbnailUrl?: string };
+    shareMode?: string;
+  };
+  youtubeVideo?: { id?: string; title?: string; alternateLink?: string; thumbnailUrl?: string };
 }
 
 interface ClassroomTopic {
@@ -87,6 +93,8 @@ interface ClassroomAnnouncement {
   id: string;
   text: string;
   state?: string;
+  creatorUserId?: string;
+  creationTime?: string;
   updateTime?: string;
   alternateLink?: string;
   materials?: ClassroomMaterialLink[];
@@ -112,8 +120,128 @@ interface PendingInvite {
   role: string;
 }
 
-type DetailTab = 'stream' | 'classwork' | 'people' | 'grades' | 'store';
+interface ClassroomComment {
+  id: string;
+  courseId: string;
+  itemType: 'announcement' | 'coursework' | 'submission';
+  itemId: string;
+  parentCommentId?: string;
+  authorName: string;
+  authorRole: string;
+  authorEmail?: string;
+  authorPhoto?: string;
+  body: string;
+  createdAt: string;
+}
+
+interface PendingUploadedMedia {
+  localId: string;
+  filename: string;
+  mimeType: string;
+  previewDataUrl: string;
+  attachment: {
+    type: 'drive' | 'link';
+    fileId?: string;
+    url?: string;
+    title: string;
+  };
+}
+
+type DetailTab = 'stream' | 'classwork' | 'people' | 'grades';
 type CreateWorkMode = 'none' | 'ASSIGNMENT' | 'QUIZ' | 'SHORT_ANSWER' | 'MULTIPLE_CHOICE' | 'MATERIAL' | 'TOPIC';
+
+async function compressClassroomImageFile(file: File): Promise<{
+  filename: string;
+  mimeType: string;
+  dataUrl: string;
+}> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read image file.'));
+    reader.readAsDataURL(file);
+  });
+
+  const isGif = file.type === 'image/gif';
+  if (isGif && file.size < 3 * 1024 * 1024) {
+    return {
+      filename: file.name || `classroom_${Date.now()}.gif`,
+      mimeType: 'image/gif',
+      dataUrl: rawDataUrl,
+    };
+  }
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Unsupported image format.'));
+    image.src = rawDataUrl;
+  });
+
+  const maxSide = 1600;
+  let w = img.naturalWidth || img.width || 1200;
+  let h = img.naturalHeight || img.height || 1200;
+  if (w > maxSide || h > maxSide) {
+    const scale = maxSide / Math.max(w, h);
+    w = Math.max(1, Math.round(w * scale));
+    h = Math.max(1, Math.round(h * scale));
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      filename: file.name || `classroom_${Date.now()}.jpg`,
+      mimeType: file.type || 'image/jpeg',
+      dataUrl: rawDataUrl,
+    };
+  }
+  const keepPng = file.type === 'image/png';
+  if (!keepPng) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+  }
+  ctx.drawImage(img, 0, 0, w, h);
+  const outMime = keepPng ? 'image/png' : 'image/jpeg';
+  let outDataUrl = canvas.toDataURL(outMime, keepPng ? undefined : 0.85);
+  if (outDataUrl.length > 2_500_000 && !keepPng) {
+    outDataUrl = canvas.toDataURL('image/jpeg', 0.72);
+  }
+  const safeBase =
+    (file.name || 'classroom_photo')
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-zA-Z0-9._-]+/g, '_')
+      .slice(0, 60) || 'classroom_photo';
+  return {
+    filename: `${safeBase}.${keepPng ? 'png' : 'jpg'}`,
+    mimeType: outMime,
+    dataUrl: outDataUrl,
+  };
+}
+
+function isLikelyImageAttachment(mat: ClassroomMaterialLink): boolean {
+  const driveTitle = String(mat.driveFile?.driveFile?.title || '').toLowerCase();
+  const driveThumb = String(mat.driveFile?.driveFile?.thumbnailUrl || '');
+  const linkUrl = String(mat.link?.url || '').toLowerCase();
+  const linkTitle = String(mat.link?.title || '').toLowerCase();
+  const linkThumb = String(mat.link?.thumbnailUrl || '');
+  const imgExtRe = /\.(png|jpe?g|webp|gif|bmp|avif)(\?.*)?$/i;
+
+  if (driveThumb || imgExtRe.test(driveTitle)) return true;
+  if (linkUrl.includes('/api/files/') || imgExtRe.test(linkUrl) || imgExtRe.test(linkTitle) || Boolean(linkThumb)) {
+    return true;
+  }
+  return false;
+}
+
+function normalizePersonPhoto(raw?: string): string | undefined {
+  const s = String(raw || '').trim();
+  if (!s) return undefined;
+  if (s.startsWith('//')) return `https:${s}`;
+  return s;
+}
 
 export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
   business,
@@ -125,7 +253,6 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
   onDisconnect,
   isConnecting,
 }) => {
-  const currency = business.currency || 'UGX';
   const isConnected = Boolean(connection?.connected);
   const autoLoadedRef = useRef(false);
 
@@ -146,6 +273,7 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [topics, setTopics] = useState<ClassroomTopic[]>([]);
   const [announcements, setAnnouncements] = useState<ClassroomAnnouncement[]>([]);
   const [courseInvites, setCourseInvites] = useState<PendingInvite[]>([]);
+  const [comments, setComments] = useState<ClassroomComment[]>([]);
 
   const [scopeWarning, setScopeWarning] = useState<string>('');
   const [detailTab, setDetailTab] = useState<DetailTab>('stream');
@@ -163,12 +291,16 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [editClassSection, setEditClassSection] = useState('');
   const [editClassRoom, setEditClassRoom] = useState('');
 
-  // Stream Announcement composer
+  // Stream Announcement composer (supports device image uploads + optional URL)
+  const annFileRef = useRef<HTMLInputElement | null>(null);
   const [annText, setAnnText] = useState('');
   const [annLinkUrl, setAnnLinkUrl] = useState('');
   const [annLinkTitle, setAnnLinkTitle] = useState('');
+  const [annUploads, setAnnUploads] = useState<PendingUploadedMedia[]>([]);
+  const [uploadingAnnMedia, setUploadingAnnMedia] = useState(false);
 
-  // Classwork Creator state
+  // Classwork Creator state (also supports device image uploads + optional URL)
+  const cwFileRef = useRef<HTMLInputElement | null>(null);
   const [createWorkMode, setCreateWorkMode] = useState<CreateWorkMode>('none');
   const [cwTitle, setCwTitle] = useState('');
   const [cwDesc, setCwDesc] = useState('');
@@ -177,8 +309,20 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [cwDueDate, setCwDueDate] = useState('');
   const [cwLinkUrl, setCwLinkUrl] = useState('');
   const [cwLinkTitle, setCwLinkTitle] = useState('');
+  const [cwUploads, setCwUploads] = useState<PendingUploadedMedia[]>([]);
+  const [uploadingCwMedia, setUploadingCwMedia] = useState(false);
   const [cwChoicesText, setCwChoicesText] = useState('Option A, Option B, Option C');
   const [newTopicName, setNewTopicName] = useState('');
+
+  // Media cache & lightbox for Google Classroom Drive images
+  const [resolvedMediaMap, setResolvedMediaMap] = useState<Record<string, string>>({});
+  const fetchingMediaKeysRef = useRef<Set<string>>(new Set());
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
+
+  // Comments & replies state
+  const [openCommentsKeys, setOpenCommentsKeys] = useState<Record<string, boolean>>({});
+  const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
+  const [replyingTo, setReplyingTo] = useState<Record<string, ClassroomComment | null>>({});
 
   // People invite state
   const [inviteEmail, setInviteEmail] = useState('');
@@ -188,21 +332,6 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [selectedWorkId, setSelectedWorkId] = useState('');
   const [submissions, setSubmissions] = useState<ClassroomSubmission[]>([]);
   const [gradeDrafts, setGradeDrafts] = useState<Record<string, string>>({});
-
-  // School Store & Fees Invoice Builder state
-  const products = useMemo(() => StorageService.getInventoryProducts().slice(0, 40), []);
-  const schoolTerms = useMemo(() => StorageService.getSchoolTerms(), []);
-  const [selectedStudentId, setSelectedStudentId] = useState<string>('');
-  const [customRecipient, setCustomRecipient] = useState<string>('');
-  const [selectedProductId, setSelectedProductId] = useState<string>(products[0]?.id || '');
-  const [itemTitle, setItemTitle] = useState<string>(products[0]?.name || 'School Books & Supplies');
-  const [itemQty, setItemQty] = useState<number>(1);
-  const [itemPrice, setItemPrice] = useState<number>(products[0]?.sellingPrice || 0);
-  const [recentOrders, setRecentOrders] = useState<Receipt[]>(() =>
-    StorageService.getReceipts()
-      .filter((r) => (r.notes || '').includes('[Google Classroom:'))
-      .slice(0, 10)
-  );
 
   const selectedCourse = courses.find((c) => c.id === selectedCourseId) || courses[0];
 
@@ -246,6 +375,46 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isConnected]);
 
+  const prefetchClassroomImages = (
+    annList: ClassroomAnnouncement[],
+    workList: ClassroomWork[],
+    matList: ClassroomStudyMaterial[]
+  ) => {
+    const allMats: ClassroomMaterialLink[] = [];
+    for (const a of annList) if (Array.isArray(a.materials)) allMats.push(...a.materials);
+    for (const w of workList) if (Array.isArray(w.materials)) allMats.push(...w.materials);
+    for (const m of matList) if (Array.isArray(m.materials)) allMats.push(...m.materials);
+
+    for (const m of allMats) {
+      if (!isLikelyImageAttachment(m)) continue;
+      const fileId = m.driveFile?.driveFile?.id;
+      const thumbUrl = m.driveFile?.driveFile?.thumbnailUrl || m.link?.thumbnailUrl;
+      const directUrl = m.link?.url;
+      // Direct R2/public image URLs render directly without proxy
+      if (
+        !fileId &&
+        !thumbUrl &&
+        directUrl &&
+        (directUrl.includes('/api/files/') || /\.(png|jpe?g|webp|gif|bmp)(\?.*)?$/i.test(directUrl))
+      ) {
+        continue;
+      }
+      const cacheKey = fileId ? `drive:${fileId}` : thumbUrl ? `thumb:${thumbUrl}` : '';
+      if (!cacheKey || resolvedMediaMap[cacheKey] || fetchingMediaKeysRef.current.has(cacheKey)) {
+        continue;
+      }
+      fetchingMediaKeysRef.current.add(cacheKey);
+      void IntegrationsService.runGoogleAction('google-classroom', 'fetch_media', {
+        fileId,
+        thumbnailUrl: thumbUrl,
+      }).then((r) => {
+        if (r.ok && r.result?.dataUrl) {
+          setResolvedMediaMap((prev) => ({ ...prev, [cacheKey]: String(r.result.dataUrl) }));
+        }
+      });
+    }
+  };
+
   const handleSelectCourse = async (course: ClassroomCourse, silent = false) => {
     setSelectedCourseId(course.id);
     setEditClassName(course.name);
@@ -264,22 +433,115 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
     if (res.ok && res.result) {
       const loadedStudents: ClassroomPerson[] = Array.isArray(res.result.students) ? res.result.students : [];
       const loadedWork: ClassroomWork[] = Array.isArray(res.result.courseWork) ? res.result.courseWork : [];
+      const loadedMats: ClassroomStudyMaterial[] = Array.isArray(res.result.materials) ? res.result.materials : [];
+      const loadedAnns: ClassroomAnnouncement[] = Array.isArray(res.result.announcements) ? res.result.announcements : [];
       setStudents(loadedStudents);
       setTeachers(Array.isArray(res.result.teachers) ? res.result.teachers : []);
       setCourseWork(loadedWork);
-      setMaterials(Array.isArray(res.result.materials) ? res.result.materials : []);
+      setMaterials(loadedMats);
       setTopics(Array.isArray(res.result.topics) ? res.result.topics : []);
-      setAnnouncements(Array.isArray(res.result.announcements) ? res.result.announcements : []);
+      setAnnouncements(loadedAnns);
       setCourseInvites(Array.isArray(res.result.invitations) ? res.result.invitations : []);
+      setComments(Array.isArray(res.result.comments) ? res.result.comments : []);
       setScopeWarning(res.result.scopeWarning || '');
-      if (loadedStudents[0]?.userId) {
-        setSelectedStudentId(loadedStudents[0].userId);
-      }
       if (loadedWork[0]?.id) {
         setSelectedWorkId(loadedWork[0].id);
       }
+      prefetchClassroomImages(loadedAnns, loadedWork, loadedMats);
     } else if (!silent) {
       setErrorMsg(res.error || 'Could not load class details.');
+    }
+  };
+
+  // Upload one or more images directly from user's device (Google Drive primary + Briivu R2 fallback)
+  const uploadDeviceImages = async (
+    files: FileList | null,
+    target: 'announcement' | 'coursework'
+  ) => {
+    if (!files || files.length === 0) return;
+    if (!isConnected) {
+      onOAuthConnect();
+      return;
+    }
+    const setTargetUploading =
+      target === 'announcement' ? setUploadingAnnMedia : setUploadingCwMedia;
+    const setTargetUploads = target === 'announcement' ? setAnnUploads : setCwUploads;
+
+    setTargetUploading(true);
+    setErrorMsg('');
+    const uploadedItems: PendingUploadedMedia[] = [];
+    let usedCloudFallback = false;
+
+    try {
+      for (const file of Array.from(files).slice(0, 6)) {
+        const compressed = await compressClassroomImageFile(file);
+        const driveRes = await IntegrationsService.runGoogleAction('google-classroom', 'upload_media', {
+          filename: compressed.filename,
+          mimeType: compressed.mimeType,
+          dataBase64: compressed.dataUrl,
+        });
+
+        if (driveRes.ok && driveRes.result?.uploaded && driveRes.result?.driveFileId) {
+          const fid = String(driveRes.result.driveFileId);
+          setResolvedMediaMap((prev) => ({ ...prev, [`drive:${fid}`]: compressed.dataUrl }));
+          uploadedItems.push({
+            localId: `up_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            filename: compressed.filename,
+            mimeType: compressed.mimeType,
+            previewDataUrl: compressed.dataUrl,
+            attachment: {
+              type: 'drive',
+              fileId: fid,
+              title: String(driveRes.result.title || compressed.filename),
+            },
+          });
+          continue;
+        }
+
+        // Fallback to Briivu Cloud R2 if Drive scope wasn't granted yet so upload still succeeds immediately
+        const r2Res = await CloudflareService.uploadFile({
+          filename: compressed.filename,
+          data: compressed.dataUrl,
+          mimeType: compressed.mimeType,
+          folder: 'photos',
+          force: true,
+        });
+        if (r2Res.success && r2Res.url) {
+          usedCloudFallback = true;
+          uploadedItems.push({
+            localId: `up_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            filename: compressed.filename,
+            mimeType: compressed.mimeType,
+            previewDataUrl: compressed.dataUrl,
+            attachment: {
+              type: 'link',
+              url: r2Res.url,
+              title: compressed.filename,
+            },
+          });
+        } else {
+          setErrorMsg(
+            driveRes.result?.message ||
+              driveRes.error ||
+              r2Res.message ||
+              `Could not upload "${file.name}".`
+          );
+        }
+      }
+
+      if (uploadedItems.length > 0) {
+        setTargetUploads((prev) => [...prev, ...uploadedItems]);
+        onBanner(
+          usedCloudFallback ? 'info' : 'success',
+          usedCloudFallback
+            ? `${uploadedItems.length} photo(s) uploaded via Briivu Cloud (reconnect Classroom once to upload directly to Google Drive).`
+            : `${uploadedItems.length} photo(s) uploaded & ready to post to Google Classroom!`
+        );
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not process selected photo.');
+    } finally {
+      setTargetUploading(false);
     }
   };
 
@@ -366,21 +628,25 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
   const handlePostAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedCourse || !annText.trim()) return;
+    if (!selectedCourse || (!annText.trim() && annUploads.length === 0)) return;
     setBusy('post-ann');
     setErrorMsg('');
     const res = await IntegrationsService.runGoogleAction('google-classroom', 'create_announcement', {
       courseId: selectedCourse.id,
       text: annText.trim(),
+      attachments: annUploads.map((u) => u.attachment),
       linkUrl: annLinkUrl.trim() || undefined,
       linkTitle: annLinkTitle.trim() || undefined,
     });
     setBusy(null);
     if (res.ok && res.result?.announcement) {
-      setAnnouncements((prev) => [res.result.announcement, ...prev]);
+      const posted: ClassroomAnnouncement = res.result.announcement;
+      setAnnouncements((prev) => [posted, ...prev]);
+      prefetchClassroomImages([posted], [], []);
       setAnnText('');
       setAnnLinkUrl('');
       setAnnLinkTitle('');
+      setAnnUploads([]);
       onBanner('success', 'Announcement posted to Google Classroom Stream!');
     } else {
       setErrorMsg(res.error || 'Could not post announcement.');
@@ -442,12 +708,15 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
         title: cwTitle.trim(),
         description: cwDesc.trim() || undefined,
         topicId: cwTopicId || undefined,
+        attachments: cwUploads.map((u) => u.attachment),
         linkUrl: cwLinkUrl.trim() || undefined,
         linkTitle: cwLinkTitle.trim() || undefined,
       });
       setBusy(null);
       if (res.ok && res.result?.material) {
-        setMaterials((prev) => [res.result.material, ...prev]);
+        const createdMat: ClassroomStudyMaterial = res.result.material;
+        setMaterials((prev) => [createdMat, ...prev]);
+        prefetchClassroomImages([], [], [createdMat]);
         resetWorkForm();
         onBanner('success', 'Study material published to Classwork!');
       } else {
@@ -481,13 +750,16 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
       maxPoints: cwPoints !== '' ? Number(cwPoints) : undefined,
       dueDate: cwDueDate || undefined,
       choices,
+      attachments: cwUploads.map((u) => u.attachment),
       linkUrl: cwLinkUrl.trim() || undefined,
       linkTitle: cwLinkTitle.trim() || undefined,
     });
     setBusy(null);
     if (res.ok && res.result?.courseWork) {
-      setCourseWork((prev) => [res.result.courseWork, ...prev]);
-      setSelectedWorkId(res.result.courseWork.id);
+      const createdCw: ClassroomWork = res.result.courseWork;
+      setCourseWork((prev) => [createdCw, ...prev]);
+      prefetchClassroomImages([], [createdCw], []);
+      setSelectedWorkId(createdCw.id);
       resetWorkForm();
       onBanner('success', 'Published to Google Classroom Classwork!');
     } else {
@@ -502,6 +774,7 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
     setCwDueDate('');
     setCwLinkUrl('');
     setCwLinkTitle('');
+    setCwUploads([]);
   };
 
   const handleDeleteCourseWork = async (workId: string) => {
@@ -533,6 +806,58 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
       onBanner('info', 'Material removed.');
     } else {
       setErrorMsg(res.error || 'Could not delete material.');
+    }
+  };
+
+  const handleAddComment = async (
+    itemType: 'announcement' | 'coursework' | 'submission',
+    itemId: string
+  ) => {
+    if (!selectedCourse) return;
+    const key = `${itemType}:${itemId}`;
+    const body = (commentInputs[key] || '').trim();
+    if (!body) return;
+    const replyTarget = replyingTo[key];
+    const activeTeacher =
+      teachers.find((t) => t.emailAddress?.toLowerCase() === connection?.accountEmail?.toLowerCase()) ||
+      teachers[0];
+
+    setBusy(`cmt:${key}`);
+    setErrorMsg('');
+    const res = await IntegrationsService.runGoogleAction('google-classroom', 'add_comment', {
+      courseId: selectedCourse.id,
+      itemType,
+      itemId,
+      parentCommentId: replyTarget?.parentCommentId || replyTarget?.id || undefined,
+      authorName: activeTeacher?.fullName || connection?.accountName || business.name || 'Teacher',
+      authorRole: 'TEACHER',
+      authorEmail: connection?.accountEmail || '',
+      authorPhoto: normalizePersonPhoto(activeTeacher?.photoUrl),
+      body,
+    });
+    setBusy(null);
+    if (res.ok && res.result?.comment) {
+      setComments((prev) => [...prev, res.result.comment]);
+      setCommentInputs((p) => ({ ...p, [key]: '' }));
+      setReplyingTo((p) => ({ ...p, [key]: null }));
+      setOpenCommentsKeys((p) => ({ ...p, [key]: true }));
+    } else {
+      setErrorMsg(res.error || 'Could not post comment.');
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    if (!selectedCourse) return;
+    setBusy(`del-cmt:${commentId}`);
+    const res = await IntegrationsService.runGoogleAction('google-classroom', 'delete_comment', {
+      courseId: selectedCourse.id,
+      commentId,
+    });
+    setBusy(null);
+    if (res.ok) {
+      setComments((prev) => prev.filter((c) => c.id !== commentId && c.parentCommentId !== commentId));
+    } else {
+      setErrorMsg(res.error || 'Could not remove comment.');
     }
   };
 
@@ -653,93 +978,12 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
     }
   };
 
-  const handleProductPick = (prodId: string) => {
-    setSelectedProductId(prodId);
-    const p = products.find((item) => item.id === prodId);
-    if (p) {
-      setItemTitle(p.name);
-      setItemPrice(Number(p.sellingPrice || 0));
-    }
-  };
-
-  const handleCreateSchoolInvoice = (e: React.FormEvent) => {
-    e.preventDefault();
-    const student = students.find((s) => s.userId === selectedStudentId);
-    const customerName =
-      student?.fullName ||
-      customRecipient.trim() ||
-      (selectedCourse
-        ? `${selectedCourse.name}${selectedCourse.section ? ` (${selectedCourse.section})` : ''}`
-        : 'Class Order');
-    const cleanTitle = itemTitle.trim() || 'School Store / Fee Item';
-    const qty = Math.max(1, Number(itemQty) || 1);
-    const unitPrice = Math.max(0, Number(itemPrice) || 0);
-    const total = qty * unitPrice;
-
-    const invNumber = StorageService.generateInvoiceNumber();
-    const receipt: Receipt = {
-      id: `cls_inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      documentType: 'invoice',
-      receiptNumber: invNumber,
-      createdAt: new Date().toISOString(),
-      customerName,
-      customerEmail: student?.emailAddress || undefined,
-      items: [
-        {
-          id: `item_${Date.now()}`,
-          name: cleanTitle,
-          quantity: qty,
-          unitPrice,
-          subtotal: total,
-          inventoryProductId: selectedProductId || undefined,
-        },
-      ],
-      subtotal: total,
-      discount: 0,
-      discountType: 'fixed',
-      discountAmount: 0,
-      total,
-      amountPaid: 0,
-      balance: -total,
-      paymentStatus: 'unpaid',
-      paymentMethod: 'Cash',
-      notes: `[Google Classroom: ${selectedCourse?.name || 'School'}]`,
-      template: 'modern',
-      businessSnapshot: business,
-    };
-
-    const ok = StorageService.saveReceipt(receipt, { skipStockDeduction: true });
-    if (ok) {
-      StorageService.advanceInvoiceSequence();
-      setRecentOrders((prev) => [receipt, ...prev].slice(0, 10));
-      onBanner('success', `Created school invoice ${invNumber} for ${customerName}.`);
-    } else {
-      onBanner('error', 'Could not save school invoice.');
-    }
-  };
-
-  // Unified Stream items (Announcements + Assignments/Materials ordered smoothly)
-  const streamFeed = useMemo(() => {
-    const annItems = announcements.map((a) => ({
-      kind: 'announcement' as const,
-      id: a.id,
-      title: 'Class Announcement',
-      text: a.text,
-      time: a.updateTime || '',
-      link: a.alternateLink,
-      materials: a.materials || [],
-    }));
-    const workItems = courseWork.map((w) => ({
-      kind: 'work' as const,
-      id: w.id,
-      title: `Posted ${w.workType === 'ASSIGNMENT' ? 'assignment' : 'question'}: ${w.title}`,
-      text: w.description || '',
-      time: '',
-      link: w.alternateLink,
-      materials: w.materials || [],
-    }));
-    return [...annItems, ...workItems];
-  }, [announcements, courseWork]);
+  const peopleById = useMemo(() => {
+    const m = new Map<string, ClassroomPerson>();
+    for (const tc of teachers) m.set(tc.userId, tc);
+    for (const st of students) m.set(st.userId, st);
+    return m;
+  }, [teachers, students]);
 
   const studentById = useMemo(() => {
     const m = new Map<string, ClassroomPerson>();
@@ -747,13 +991,328 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
     return m;
   }, [students]);
 
+  // Unified Stream items (Announcements + Assignments/Materials)
+  const streamFeed = useMemo(() => {
+    const annItems = announcements.map((a) => ({
+      kind: 'announcement' as const,
+      id: a.id,
+      creatorUserId: a.creatorUserId,
+      title: a.creatorUserId
+        ? peopleById.get(a.creatorUserId)?.fullName || 'Class Announcement'
+        : 'Class Announcement',
+      text: a.text,
+      time: a.updateTime || a.creationTime || '',
+      link: a.alternateLink,
+      materials: a.materials || [],
+    }));
+    const workItems = courseWork.map((w) => ({
+      kind: 'work' as const,
+      id: w.id,
+      creatorUserId: undefined as string | undefined,
+      title: `Posted ${w.workType === 'ASSIGNMENT' ? 'assignment' : 'question'}: ${w.title}`,
+      text: w.description || '',
+      time: '',
+      link: w.alternateLink,
+      materials: w.materials || [],
+    }));
+    return [...annItems, ...workItems];
+  }, [announcements, courseWork, peopleById]);
+
   const selectedGradingWork = courseWork.find((w) => w.id === selectedWorkId) || null;
+
+  // Render inline images + attachment links cleanly for announcements, classwork, and materials
+  const renderMaterials = (mats: ClassroomMaterialLink[]) => {
+    if (!mats || mats.length === 0) return null;
+    const imageCards: Array<{ key: string; src: string; title: string; openUrl?: string }> = [];
+    const linkItems: Array<{ url: string; label: string }> = [];
+
+    mats.forEach((m, idx) => {
+      const fileId = m.driveFile?.driveFile?.id;
+      const thumbUrl = m.driveFile?.driveFile?.thumbnailUrl || m.link?.thumbnailUrl;
+      const linkUrl = m.link?.url;
+      const openUrl = linkUrl || m.driveFile?.driveFile?.alternateLink || m.youtubeVideo?.alternateLink;
+      const label =
+        m.link?.title ||
+        m.driveFile?.driveFile?.title ||
+        m.youtubeVideo?.title ||
+        openUrl ||
+        'Attachment';
+
+      if (isLikelyImageAttachment(m)) {
+        const cacheKey = fileId ? `drive:${fileId}` : thumbUrl ? `thumb:${thumbUrl}` : '';
+        const cachedSrc = cacheKey ? resolvedMediaMap[cacheKey] : undefined;
+        const directSrc =
+          !fileId &&
+          linkUrl &&
+          (linkUrl.includes('/api/files/') || /\.(png|jpe?g|webp|gif|bmp)(\?.*)?$/i.test(linkUrl))
+            ? linkUrl
+            : undefined;
+        const src = cachedSrc || directSrc || thumbUrl || '';
+        imageCards.push({
+          key: cacheKey || `img-${idx}`,
+          src,
+          title: label,
+          openUrl,
+        });
+      } else if (openUrl) {
+        linkItems.push({ url: openUrl, label });
+      }
+    });
+
+    return (
+      <div className="space-y-2.5 pt-1">
+        {imageCards.length > 0 && (
+          <div className={`grid gap-2.5 ${imageCards.length === 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
+            {imageCards.map((imgCard) => (
+              <div
+                key={imgCard.key}
+                className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50"
+              >
+                {imgCard.src ? (
+                  <button
+                    type="button"
+                    onClick={() => setLightboxImage({ src: imgCard.src, title: imgCard.title })}
+                    className="relative group block w-full text-left cursor-zoom-in"
+                  >
+                    <img
+                      src={imgCard.src}
+                      alt={imgCard.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full max-h-[420px] object-contain bg-slate-100 dark:bg-slate-950"
+                    />
+                    <span className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-slate-900/75 text-white text-[10px] font-semibold inline-flex items-center gap-1 opacity-90 group-hover:opacity-100">
+                      <ZoomIn className="w-3 h-3" />
+                      <span>Full View</span>
+                    </span>
+                  </button>
+                ) : (
+                  <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Loading photo {imgCard.title}...</span>
+                  </div>
+                )}
+                <div className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800">
+                  <span className="truncate text-slate-600 dark:text-slate-300 font-medium">{imgCard.title}</span>
+                  {imgCard.openUrl && (
+                    <a
+                      href={imgCard.openUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-lime-700 dark:text-lime-400 font-semibold shrink-0 hover:underline inline-flex items-center gap-1"
+                    >
+                      <span>Open</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {linkItems.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {linkItems.map((lk, idx) => (
+              <a
+                key={idx}
+                href={lk.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold text-sky-600 dark:text-sky-400 inline-flex items-center gap-1.5 hover:underline"
+              >
+                <Link2 className="w-3 h-3" />
+                <span className="truncate max-w-[220px]">{lk.label}</span>
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Render inline comments & replies drawer for any announcement, assignment, or submission
+  const renderCommentsSection = (
+    itemType: 'announcement' | 'coursework' | 'submission',
+    itemId: string,
+    externalLink?: string
+  ) => {
+    const key = `${itemType}:${itemId}`;
+    const itemComments = comments.filter((c) => c.itemType === itemType && c.itemId === itemId);
+    const parentComments = itemComments.filter((c) => !c.parentCommentId);
+    const repliesMap = new Map<string, ClassroomComment[]>();
+    for (const c of itemComments) {
+      if (c.parentCommentId) {
+        const arr = repliesMap.get(c.parentCommentId) || [];
+        arr.push(c);
+        repliesMap.set(c.parentCommentId, arr);
+      }
+    }
+    const isOpen = openCommentsKeys[key] ?? itemComments.length > 0;
+    const replyTarget = replyingTo[key];
+
+    return (
+      <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setOpenCommentsKeys((p) => ({ ...p, [key]: !isOpen }))}
+            className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>
+              {itemComments.length === 0
+                ? 'Add class comment or reply'
+                : `${itemComments.length} class comment${itemComments.length === 1 ? '' : 's'}`}
+            </span>
+          </button>
+          {externalLink && (
+            <a
+              href={externalLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[10px] text-slate-500 dark:text-slate-400 hover:text-lime-700 inline-flex items-center gap-1"
+            >
+              <span>External Google Comments</span>
+              <ExternalLink className="w-2.5 h-2.5" />
+            </a>
+          )}
+        </div>
+
+        {isOpen && (
+          <div className="space-y-2.5 bg-slate-50/80 dark:bg-slate-800/40 rounded-xl p-3 border border-slate-200/70 dark:border-slate-800">
+            {itemComments.length === 0 ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                No comments in Briivu for this post yet. Post an update or reply below. (Google Classroom&apos;s API does not share comments typed directly on classroom.google.com.)
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {parentComments.map((cmt) => {
+                  const childReplies = repliesMap.get(cmt.id) || [];
+                  return (
+                    <div key={cmt.id} className="space-y-1.5">
+                      <div className="flex items-start justify-between gap-2 bg-white dark:bg-slate-900 rounded-lg p-2.5 border border-slate-200/70 dark:border-slate-800">
+                        <div className="space-y-0.5 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="font-bold text-slate-900 dark:text-white">{cmt.authorName}</span>
+                            <span className="text-[10px] text-lime-700 dark:text-lime-400 font-semibold">
+                              {cmt.authorRole}
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {new Date(cmt.createdAt).toLocaleString()}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line">
+                            {cmt.body}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setReplyingTo((p) => ({ ...p, [key]: cmt }))}
+                            className="px-2 py-0.5 rounded text-[10px] font-semibold text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 cursor-pointer"
+                          >
+                            Reply
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() => handleDeleteComment(cmt.id)}
+                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                            aria-label="Delete comment"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {childReplies.length > 0 && (
+                        <div className="pl-4 sm:pl-6 space-y-1.5">
+                          {childReplies.map((rep) => (
+                            <div
+                              key={rep.id}
+                              className="flex items-start justify-between gap-2 bg-white dark:bg-slate-900 rounded-lg p-2 border border-slate-200/70 dark:border-slate-800"
+                            >
+                              <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                                <CornerDownRight className="w-3 h-3 text-slate-400 mt-0.5 shrink-0" />
+                                <div className="space-y-0.5 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                    <span className="font-bold text-slate-900 dark:text-white">{rep.authorName}</span>
+                                    <span className="text-[10px] text-slate-400">
+                                      {new Date(rep.createdAt).toLocaleString()}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line">
+                                    {rep.body}
+                                  </p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={busy !== null}
+                                onClick={() => handleDeleteComment(rep.id)}
+                                className="p-1 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                                aria-label="Delete reply"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {replyTarget && (
+              <div className="flex items-center justify-between px-2.5 py-1 rounded bg-sky-50 dark:bg-sky-950/40 text-[11px] text-sky-800 dark:text-sky-200">
+                <span>Replying to <strong>{replyTarget.authorName}</strong></span>
+                <button
+                  type="button"
+                  onClick={() => setReplyingTo((p) => ({ ...p, [key]: null }))}
+                  className="text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={commentInputs[key] || ''}
+                onChange={(e) => setCommentInputs((p) => ({ ...p, [key]: e.target.value }))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleAddComment(itemType, itemId);
+                  }
+                }}
+                placeholder={replyTarget ? `Reply to ${replyTarget.authorName}...` : 'Write a class comment or reply...'}
+                className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+              />
+              <button
+                type="button"
+                disabled={busy !== null || !(commentInputs[key] || '').trim()}
+                onClick={() => handleAddComment(itemType, itemId)}
+                className="px-3 py-1.5 rounded-lg bg-lime-600 hover:bg-lime-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                {busy === `cmt:${key}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                <span>Reply</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-4">
       <GoogleWorkspaceHeader
         title="Google Classroom"
-        subtitle="Connect or create Google Classes, manage Stream, Classwork, People, Grading & School Billing directly from Briivu"
+        subtitle="Connect or create Google Classes, upload device photos, view full Stream images, manage Classwork, People, Grading & Replies directly in Briivu"
         icon={GraduationCap}
         accentBg="bg-lime-600 text-white"
         connection={connection}
@@ -814,11 +1373,6 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                   Google Classes ({courses.length})
                 </h3>
-                {schoolTerms.length > 0 && (
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {schoolTerms.find((t) => t.status === 'active')?.name || schoolTerms[0]?.name}
-                  </p>
-                )}
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -842,7 +1396,6 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
               </div>
             </div>
 
-            {/* Create Class Form */}
             {showCreateClass && (
               <form
                 onSubmit={handleCreateCourse}
@@ -959,7 +1512,6 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
               </div>
             )}
 
-            {/* Account connection & external Google Classroom setup link */}
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2 text-[11px]">
               <div className="flex items-center justify-between gap-2">
                 <button
@@ -983,9 +1535,8 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Selected Class (Stream, Classwork, People, Grades, School Store) */}
+        {/* RIGHT COLUMN */}
         <div className="lg:col-span-8 space-y-4">
-          {/* Selected Class Banner + Tabs */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3">
             {selectedCourse ? (
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1077,14 +1628,12 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
               </form>
             )}
 
-            {/* Main Google Classroom Navigation Tabs */}
             <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-x-auto max-w-full">
               {[
                 { id: 'stream' as DetailTab, label: 'Stream', icon: MessageSquare },
                 { id: 'classwork' as DetailTab, label: `Classwork (${courseWork.length + materials.length})`, icon: BookOpen },
                 { id: 'people' as DetailTab, label: `People (${teachers.length + students.length})`, icon: Users },
                 { id: 'grades' as DetailTab, label: 'Grades', icon: Award },
-                { id: 'store' as DetailTab, label: 'School Store & Fees', icon: ClipboardList },
               ].map((t) => {
                 const Icon = t.icon;
                 return (
@@ -1106,11 +1655,10 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* CONTENT AREA */}
           {busy === 'details' ? (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl py-16 flex items-center justify-center gap-2 text-xs text-slate-500">
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Syncing class Stream, Classwork &amp; People from Google Classroom...</span>
+              <span>Syncing class Stream, Photos, Classwork &amp; People from Google Classroom...</span>
             </div>
           ) : !selectedCourse ? (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-2">
@@ -1119,11 +1667,24 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 Connect or Create a Google Class
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Click New Class or connect your Google Classroom account on the left to manage Stream announcements, assignments, people, and grades.
+                Click New Class or connect your Google Classroom account on the left to manage Stream announcements, photos, assignments, people, and grades.
               </p>
             </div>
           ) : detailTab === 'stream' ? (
             <div className="space-y-4">
+              {/* Hidden file picker for announcement photos */}
+              <input
+                ref={annFileRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  void uploadDeviceImages(e.target.files, 'announcement');
+                  e.target.value = '';
+                }}
+              />
+
               {/* New Announcement Composer */}
               <form
                 onSubmit={handlePostAnnouncement}
@@ -1157,34 +1718,78 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
                 <textarea
                   rows={3}
-                  required
                   value={annText}
                   onChange={(e) => setAnnText(e.target.value)}
                   placeholder={`Announce something to ${selectedCourse.name}...`}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
                 />
 
+                {/* Uploaded Device Images Preview */}
+                {annUploads.length > 0 && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    {annUploads.map((up) => (
+                      <div
+                        key={up.localId}
+                        className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      >
+                        <img
+                          src={up.previewDataUrl}
+                          alt={up.filename}
+                          className="w-full h-28 object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAnnUploads((prev) => prev.filter((item) => item.localId !== up.localId))
+                          }
+                          className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-slate-900/75 text-white flex items-center justify-center cursor-pointer hover:bg-red-600"
+                          aria-label="Remove uploaded image"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                        <div className="px-2 py-1 text-[10px] truncate text-slate-600 dark:text-slate-300">
+                          {up.filename}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
                     type="url"
                     value={annLinkUrl}
                     onChange={(e) => setAnnLinkUrl(e.target.value)}
-                    placeholder="Attach link / photo URL (optional https://...)"
+                    placeholder="Optional link URL (https://...)"
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
                   />
                   <input
                     type="text"
                     value={annLinkTitle}
                     onChange={(e) => setAnnLinkTitle(e.target.value)}
-                    placeholder="Attachment title (optional)"
+                    placeholder="Link title (optional)"
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
                   />
                 </div>
 
-                <div className="flex justify-end">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={uploadingAnnMedia || busy !== null}
+                    onClick={() => annFileRef.current?.click()}
+                    className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {uploadingAnnMedia ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <ImagePlus className="w-3.5 h-3.5 text-lime-600" />
+                    )}
+                    <span>{uploadingAnnMedia ? 'Uploading Photo...' : 'Upload Photo from Device'}</span>
+                  </button>
+
                   <button
                     type="submit"
-                    disabled={busy !== null || !annText.trim()}
+                    disabled={busy !== null || uploadingAnnMedia || (!annText.trim() && annUploads.length === 0)}
                     className="px-4 py-2 rounded-lg bg-lime-600 hover:bg-lime-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     {busy === 'post-ann' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
@@ -1200,106 +1805,109 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                     No announcements or stream updates in {selectedCourse.name} yet.
                   </div>
                 ) : (
-                  streamFeed.map((item) => (
-                    <div
-                      key={`${item.kind}:${item.id}`}
-                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                          <div
-                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                              item.kind === 'announcement'
-                                ? 'bg-lime-100 dark:bg-lime-950/60 text-lime-700 dark:text-lime-400'
-                                : 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400'
-                            }`}
-                          >
-                            {item.kind === 'announcement' ? (
-                              <MessageSquare className="w-4 h-4" />
+                  streamFeed.map((item) => {
+                    const author = item.creatorUserId ? peopleById.get(item.creatorUserId) : undefined;
+                    const authorPhoto = normalizePersonPhoto(author?.photoUrl);
+                    return (
+                      <div
+                        key={`${item.kind}:${item.id}`}
+                        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            {authorPhoto ? (
+                              <img
+                                src={authorPhoto}
+                                alt={item.title}
+                                referrerPolicy="no-referrer"
+                                className="w-8 h-8 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                              />
                             ) : (
-                              <ClipboardList className="w-4 h-4" />
-                            )}
-                          </div>
-                          <div>
-                            <div className="text-xs font-bold text-slate-900 dark:text-white">
-                              {item.title}
-                            </div>
-                            {item.time && (
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                {new Date(item.time).toLocaleDateString()}
+                              <div
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                  item.kind === 'announcement'
+                                    ? 'bg-lime-100 dark:bg-lime-950/60 text-lime-700 dark:text-lime-400'
+                                    : 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400'
+                                }`}
+                              >
+                                {item.kind === 'announcement' ? (
+                                  <MessageSquare className="w-4 h-4" />
+                                ) : (
+                                  <ClipboardList className="w-4 h-4" />
+                                )}
                               </div>
                             )}
+                            <div>
+                              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                                {item.title}
+                              </div>
+                              {item.time && (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {new Date(item.time).toLocaleDateString()}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {item.link && (
+                              <a
+                                href={item.link}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[11px] font-semibold text-lime-700 dark:text-lime-400 hover:underline inline-flex items-center gap-1"
+                              >
+                                <span>View</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                            {item.kind === 'announcement' && (
+                              <button
+                                type="button"
+                                disabled={busy !== null}
+                                onClick={() => handleDeleteAnnouncement(item.id)}
+                                className="text-slate-400 hover:text-red-600 p-1 cursor-pointer"
+                                aria-label="Delete announcement"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          {item.link && (
-                            <a
-                              href={item.link}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[11px] font-semibold text-lime-700 dark:text-lime-400 hover:underline inline-flex items-center gap-1"
-                            >
-                              <span>View</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                          )}
-                          {item.kind === 'announcement' && (
-                            <button
-                              type="button"
-                              disabled={busy !== null}
-                              onClick={() => handleDeleteAnnouncement(item.id)}
-                              className="text-slate-400 hover:text-red-600 p-1 cursor-pointer"
-                              aria-label="Delete announcement"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
+                        {item.text && (
+                          <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                            {item.text}
+                          </p>
+                        )}
+
+                        {renderMaterials(item.materials)}
+
+                        {renderCommentsSection(
+                          item.kind === 'announcement' ? 'announcement' : 'coursework',
+                          item.id,
+                          item.link
+                        )}
                       </div>
-
-                      {item.text && (
-                        <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                          {item.text}
-                        </p>
-                      )}
-
-                      {item.materials.length > 0 && (
-                        <div className="flex flex-wrap gap-2 pt-1">
-                          {item.materials.map((m, idx) => {
-                            const url =
-                              m.link?.url ||
-                              m.driveFile?.driveFile?.alternateLink ||
-                              m.youtubeVideo?.alternateLink;
-                            const label =
-                              m.link?.title ||
-                              m.driveFile?.driveFile?.title ||
-                              m.youtubeVideo?.title ||
-                              url;
-                            if (!url) return null;
-                            return (
-                              <a
-                                key={idx}
-                                href={url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold text-sky-600 dark:text-sky-400 inline-flex items-center gap-1.5 hover:underline"
-                              >
-                                <Link2 className="w-3 h-3" />
-                                <span className="truncate max-w-[200px]">{label}</span>
-                              </a>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
           ) : detailTab === 'classwork' ? (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-              {/* + Create Bar (mirrors Google Classroom + Create menu) */}
+              <input
+                ref={cwFileRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  void uploadDeviceImages(e.target.files, 'coursework');
+                  e.target.value = '';
+                }}
+              />
+
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -1336,7 +1944,6 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 </div>
               </div>
 
-              {/* Active Creation Form */}
               {createWorkMode !== 'none' && (
                 <form
                   onSubmit={handleCreateTopicOrWork}
@@ -1443,6 +2050,28 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                         </div>
                       )}
 
+                      {cwUploads.length > 0 && (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          {cwUploads.map((up) => (
+                            <div
+                              key={up.localId}
+                              className="relative rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                            >
+                              <img src={up.previewDataUrl} alt={up.filename} className="w-full h-24 object-cover" />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCwUploads((prev) => prev.filter((item) => item.localId !== up.localId))
+                                }
+                                className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/75 text-white flex items-center justify-center cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <input
                           type="url"
@@ -1451,7 +2080,7 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                           placeholder={
                             createWorkMode === 'QUIZ'
                               ? 'Google Form / Quiz URL (https://...)'
-                              : 'Attach resource link URL (optional https://...)'
+                              : 'Optional resource link URL (https://...)'
                           }
                           className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                         />
@@ -1464,28 +2093,43 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                         />
                       </div>
 
-                      <div className="flex justify-end gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <button
                           type="button"
-                          onClick={resetWorkForm}
-                          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                          disabled={uploadingCwMedia || busy !== null}
+                          onClick={() => cwFileRef.current?.click()}
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          Cancel
+                          {uploadingCwMedia ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ImagePlus className="w-3.5 h-3.5 text-lime-600" />
+                          )}
+                          <span>{uploadingCwMedia ? 'Uploading...' : 'Upload Photo from Device'}</span>
                         </button>
-                        <button
-                          type="submit"
-                          disabled={busy !== null}
-                          className="px-4 py-1.5 rounded-lg bg-lime-600 hover:bg-lime-700 text-white text-xs font-bold cursor-pointer"
-                        >
-                          {busy === 'cw-save' ? 'Publishing...' : 'Publish to Classwork'}
-                        </button>
+
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={resetWorkForm}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={busy !== null || uploadingCwMedia}
+                            className="px-4 py-1.5 rounded-lg bg-lime-600 hover:bg-lime-700 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {busy === 'cw-save' ? 'Publishing...' : 'Publish to Classwork'}
+                          </button>
+                        </div>
                       </div>
                     </>
                   )}
                 </form>
               )}
 
-              {/* Topics Chips */}
               {topics.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
@@ -1502,62 +2146,66 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* Assignments, Questions & Materials List */}
               {courseWork.length === 0 && materials.length === 0 ? (
                 <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
                   No assignments, questions, or materials in {selectedCourse.name} yet. Use + above to create one!
                 </div>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   {courseWork.map((w) => {
                     const topicName = topics.find((t) => t.topicId === w.topicId)?.name;
                     return (
                       <div
                         key={w.id}
-                        className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-start justify-between gap-3"
+                        className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5"
                       >
-                        <div className="space-y-1 min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-bold text-slate-900 dark:text-white">{w.title}</span>
-                            {topicName && (
-                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-lime-50 dark:bg-lime-950/50 text-lime-700 dark:text-lime-300">
-                                {topicName}
-                              </span>
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white">{w.title}</span>
+                              {topicName && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-lime-50 dark:bg-lime-950/50 text-lime-700 dark:text-lime-300">
+                                  {topicName}
+                                </span>
+                              )}
+                            </div>
+                            {w.description && (
+                              <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line">
+                                {w.description}
+                              </p>
                             )}
+                            <div className="text-[11px] text-slate-400 tabular-nums">
+                              {w.workType?.replace(/_/g, ' ') || 'ASSIGNMENT'}
+                              {w.maxPoints !== undefined ? ` · ${w.maxPoints} pts` : ''}
+                              {w.dueDate?.year ? ` · Due ${w.dueDate.year}-${String(w.dueDate.month).padStart(2, '0')}-${String(w.dueDate.day).padStart(2, '0')}` : ''}
+                            </div>
                           </div>
-                          {w.description && (
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
-                              {w.description}
-                            </p>
-                          )}
-                          <div className="text-[11px] text-slate-400 tabular-nums">
-                            {w.workType?.replace(/_/g, ' ') || 'ASSIGNMENT'}
-                            {w.maxPoints !== undefined ? ` · ${w.maxPoints} pts` : ''}
-                            {w.dueDate?.year ? ` · Due ${w.dueDate.year}-${String(w.dueDate.month).padStart(2, '0')}-${String(w.dueDate.day).padStart(2, '0')}` : ''}
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailTab('grades');
+                                void handleLoadSubmissions(w.id);
+                              }}
+                              className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold text-lime-700 dark:text-lime-400 cursor-pointer"
+                            >
+                              Grade Work
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy !== null}
+                              onClick={() => handleDeleteCourseWork(w.id)}
+                              className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                              aria-label="Delete assignment"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDetailTab('grades');
-                              void handleLoadSubmissions(w.id);
-                            }}
-                            className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold text-lime-700 dark:text-lime-400 cursor-pointer"
-                          >
-                            Grade Work
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy !== null}
-                            onClick={() => handleDeleteCourseWork(w.id)}
-                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                            aria-label="Delete assignment"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        {renderMaterials(w.materials || [])}
+                        {renderCommentsSection('coursework', w.id, w.alternateLink)}
                       </div>
                     );
                   })}
@@ -1567,33 +2215,37 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                     return (
                       <div
                         key={m.id}
-                        className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 flex items-start justify-between gap-3"
+                        className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-2.5"
                       >
-                        <div className="space-y-1 min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-bold text-slate-900 dark:text-white">{m.title}</span>
-                            <span className="text-[10px] font-semibold text-slate-500">Material</span>
-                            {topicName && (
-                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
-                                {topicName}
-                              </span>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="space-y-1 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white">{m.title}</span>
+                              <span className="text-[10px] font-semibold text-slate-500">Material</span>
+                              {topicName && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                                  {topicName}
+                                </span>
+                              )}
+                            </div>
+                            {m.description && (
+                              <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line">
+                                {m.description}
+                              </p>
                             )}
                           </div>
-                          {m.description && (
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
-                              {m.description}
-                            </p>
-                          )}
+                          <button
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() => handleDeleteMaterial(m.id)}
+                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                            aria-label="Delete material"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          disabled={busy !== null}
-                          onClick={() => handleDeleteMaterial(m.id)}
-                          className="p-1 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
-                          aria-label="Delete material"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {renderMaterials(m.materials || [])}
+                        {renderCommentsSection('coursework', m.id, m.alternateLink)}
                       </div>
                     );
                   })}
@@ -1602,7 +2254,6 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
             </div>
           ) : detailTab === 'people' ? (
             <div className="space-y-4">
-              {/* Invite Teacher or Student */}
               <form
                 onSubmit={handleInvitePerson}
                 className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center gap-2.5"
@@ -1633,7 +2284,6 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 </button>
               </form>
 
-              {/* Teachers */}
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2.5">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                   Teachers ({teachers.length})
@@ -1666,7 +2316,6 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 )}
               </div>
 
-              {/* Students */}
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -1700,17 +2349,7 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                           <tr key={st.userId} className="border-b last:border-b-0 border-slate-100 dark:border-slate-800/70">
                             <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{st.fullName}</td>
                             <td className="py-2 px-3 text-slate-500 dark:text-slate-400">{st.emailAddress || '—'}</td>
-                            <td className="py-2 px-3 text-right whitespace-nowrap space-x-2">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedStudentId(st.userId);
-                                  setDetailTab('store');
-                                }}
-                                className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                              >
-                                Bill Fees
-                              </button>
+                            <td className="py-2 px-3 text-right whitespace-nowrap">
                               <button
                                 type="button"
                                 onClick={() => handleRemovePerson(st.userId, 'STUDENT')}
@@ -1733,10 +2372,10 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Student Grading
+                    Student Grading &amp; Feedback
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Pick any assignment or question to grade and return marks directly to Google Classroom.
+                    Pick any assignment or question to grade, return marks, and leave feedback replies.
                   </p>
                 </div>
 
@@ -1778,227 +2417,124 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                   <strong>{selectedGradingWork?.title || 'this assignment'}</strong>.
                 </div>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   {submissions.map((sub) => {
                     const stu = studentById.get(sub.userId);
                     const maxPts = selectedGradingWork?.maxPoints;
                     return (
                       <div
                         key={sub.id}
-                        className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3"
+                        className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5"
                       >
-                        <div className="space-y-1 min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-bold text-slate-900 dark:text-white">
-                              {stu?.fullName || `Student ${sub.userId.slice(0, 6)}`}
-                            </span>
-                            <span
-                              className={`text-[10px] font-bold uppercase ${
-                                sub.state === 'RETURNED'
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : sub.state === 'TURNED_IN'
-                                    ? 'text-sky-600 dark:text-sky-400'
-                                    : 'text-amber-600 dark:text-amber-400'
-                              }`}
-                            >
-                              {sub.state.replace(/_/g, ' ')}{sub.late ? ' (Late)' : ''}
-                            </span>
-                          </div>
-                          {(sub.shortAnswer || sub.choiceAnswer) && (
-                            <p className="text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5 rounded">
-                              Answer: {sub.shortAnswer || sub.choiceAnswer}
-                            </p>
-                          )}
-                          {sub.alternateLink && (
-                            <a
-                              href={sub.alternateLink}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[11px] font-semibold text-lime-700 dark:text-lime-400 hover:underline inline-flex items-center gap-1"
-                            >
-                              <span>Inspect Submission</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              min={0}
-                              max={maxPts ?? 1000}
-                              step="any"
-                              value={gradeDrafts[sub.id] ?? ''}
-                              onChange={(e) =>
-                                setGradeDrafts((p) => ({ ...p, [sub.id]: e.target.value }))
-                              }
-                              placeholder="Score"
-                              className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
-                            />
-                            {maxPts !== undefined && (
-                              <span className="text-[11px] text-slate-500 tabular-nums">/ {maxPts}</span>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-1 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                {stu?.fullName || `Student ${sub.userId.slice(0, 6)}`}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold uppercase ${
+                                  sub.state === 'RETURNED'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : sub.state === 'TURNED_IN'
+                                      ? 'text-sky-600 dark:text-sky-400'
+                                      : 'text-amber-600 dark:text-amber-400'
+                                }`}
+                              >
+                                {sub.state.replace(/_/g, ' ')}{sub.late ? ' (Late)' : ''}
+                              </span>
+                            </div>
+                            {(sub.shortAnswer || sub.choiceAnswer) && (
+                              <p className="text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5 rounded">
+                                Answer: {sub.shortAnswer || sub.choiceAnswer}
+                              </p>
+                            )}
+                            {sub.alternateLink && (
+                              <a
+                                href={sub.alternateLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[11px] font-semibold text-lime-700 dark:text-lime-400 hover:underline inline-flex items-center gap-1"
+                              >
+                                <span>Inspect Submission</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            disabled={busy !== null}
-                            onClick={() => handleSaveGrade(sub.id, false)}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                          >
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy !== null}
-                            onClick={() => handleSaveGrade(sub.id, true)}
-                            className="px-3 py-1.5 rounded-lg bg-lime-600 hover:bg-lime-700 text-white text-[11px] font-semibold cursor-pointer"
-                          >
-                            Return
-                          </button>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={0}
+                                max={maxPts ?? 1000}
+                                step="any"
+                                value={gradeDrafts[sub.id] ?? ''}
+                                onChange={(e) =>
+                                  setGradeDrafts((p) => ({ ...p, [sub.id]: e.target.value }))
+                                }
+                                placeholder="Score"
+                                className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
+                              />
+                              {maxPts !== undefined && (
+                                <span className="text-[11px] text-slate-500 tabular-nums">/ {maxPts}</span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busy !== null}
+                              onClick={() => handleSaveGrade(sub.id, false)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy !== null}
+                              onClick={() => handleSaveGrade(sub.id, true)}
+                              className="px-3 py-1.5 rounded-lg bg-lime-600 hover:bg-lime-700 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Return
+                            </button>
+                          </div>
                         </div>
+
+                        {renderCommentsSection('submission', sub.id, sub.alternateLink)}
                       </div>
                     );
                   })}
                 </div>
               )}
             </div>
-          ) : (
-            /* TAB 5: SCHOOL STORE & FEES */
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-              <form
-                onSubmit={handleCreateSchoolInvoice}
-                className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700"
-              >
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Student or Class Section
-                  </label>
-                  {students.length > 0 ? (
-                    <select
-                      value={selectedStudentId}
-                      onChange={(e) => setSelectedStudentId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                    >
-                      {students.map((st) => (
-                        <option key={st.userId} value={st.userId}>
-                          {st.fullName}
-                        </option>
-                      ))}
-                      <option value="">Whole Class ({selectedCourse?.name || 'Custom'})</option>
-                    </select>
-                  ) : (
-                    <input
-                      type="text"
-                      value={customRecipient}
-                      onChange={(e) => setCustomRecipient(e.target.value)}
-                      placeholder={selectedCourse?.name || 'Student or Class Name'}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                    />
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    School Store Item (from Inventory)
-                  </label>
-                  <select
-                    value={selectedProductId}
-                    onChange={(e) => handleProductPick(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  >
-                    <option value="">Custom Fee / Book Item</option>
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({Number(p.sellingPrice || 0).toLocaleString()} {currency})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Item / Fee Description
-                  </label>
-                  <input
-                    type="text"
-                    value={itemTitle}
-                    onChange={(e) => setItemTitle(e.target.value)}
-                    placeholder="Textbooks / Uniform / Term Fees"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Qty
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={itemQty}
-                      onChange={(e) => setItemQty(Math.max(1, Number(e.target.value) || 1))}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Unit Price ({currency})
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={itemPrice}
-                      onChange={(e) => setItemPrice(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums text-slate-900 dark:text-white"
-                    />
-                  </div>
-                </div>
-
-                <div className="sm:col-span-2 flex items-center justify-between pt-1">
-                  <div className="text-xs font-bold text-slate-900 dark:text-white tabular-nums">
-                    Total: {(itemQty * itemPrice).toLocaleString()} {currency}
-                  </div>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-lg bg-lime-600 hover:bg-lime-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <PlusCircle className="w-3.5 h-3.5" />
-                    <span>Create School Invoice</span>
-                  </button>
-                </div>
-              </form>
-
-              {recentOrders.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    Recent Classroom Orders &amp; Fee Invoices
-                  </div>
-                  {recentOrders.map((inv) => (
-                    <div
-                      key={inv.id}
-                      className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-slate-900 dark:text-white truncate">
-                          {inv.receiptNumber} · {inv.customerName}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {inv.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')}
-                        </div>
-                      </div>
-                      <div className="font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
-                        {Number(inv.total || 0).toLocaleString()} {currency}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+          ) : null}
         </div>
       </div>
+
+      {/* Full-Screen Photo Lightbox */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/90 flex flex-col items-center justify-center p-4"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div className="w-full max-w-4xl flex items-center justify-between pb-3 text-white">
+            <span className="text-xs font-semibold truncate">{lightboxImage.title}</span>
+            <button
+              type="button"
+              onClick={() => setLightboxImage(null)}
+              className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+              aria-label="Close full image"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <img
+            src={lightboxImage.src}
+            alt={lightboxImage.title}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[82vh] max-w-full object-contain rounded-xl shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 };

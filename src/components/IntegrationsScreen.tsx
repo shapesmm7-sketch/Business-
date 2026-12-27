@@ -1645,10 +1645,6 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           googleConnections={googleConnections}
           configuredProviders={configuredProviders}
           onOpenGoogleDriveSync={onOpenGoogleDriveSync}
-          onOpenYouTube={() => {
-            setActiveSection('social');
-            setSocialTab('accounts');
-          }}
           onRefreshStatus={refreshIntegrationsFromServer}
           onBanner={showBanner}
         />

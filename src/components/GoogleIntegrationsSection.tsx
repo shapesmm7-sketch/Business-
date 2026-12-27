@@ -4,12 +4,9 @@ import {
   Cloud,
   FileSpreadsheet,
   GraduationCap,
-  Hotel,
   Mail,
   MapPin,
   Megaphone,
-  ShieldCheck,
-  Video,
 } from 'lucide-react';
 import {
   BusinessProfile,
@@ -24,7 +21,6 @@ import { GoogleWorkspaceProps } from './google/GoogleWorkspaceHeader';
 import { GoogleSheetsWorkspace } from './google/GoogleSheetsWorkspace';
 import { GoogleMapsWorkspace } from './google/GoogleMapsWorkspace';
 import { GoogleBusinessProfileWorkspace } from './google/GoogleBusinessProfileWorkspace';
-import { GoogleHotelsWorkspace } from './google/GoogleHotelsWorkspace';
 import { GoogleAdsWorkspace } from './google/GoogleAdsWorkspace';
 import { GoogleClassroomWorkspace } from './google/GoogleClassroomWorkspace';
 
@@ -48,16 +44,6 @@ const GOOGLE_SERVICES: GoogleServiceMeta[] = [
     description: 'Connect or create a Google Ads account with Google OAuth, boost Briivu or uploaded products, and track live campaign results.',
     icon: Megaphone,
     accentBg: 'bg-blue-600 text-white',
-    supportsOAuth: true,
-  },
-  {
-    id: 'google-hotels',
-    name: 'Google Hotels',
-    category: 'Hospitality & Hotels',
-    group: 'cloud',
-    description: 'Manage room nightly rates and availability, export rate feeds, and sync your Google hotel listing.',
-    icon: Hotel,
-    accentBg: 'bg-amber-600 text-white',
     supportsOAuth: true,
   },
   {
@@ -105,7 +91,7 @@ const GOOGLE_SERVICES: GoogleServiceMeta[] = [
     name: 'Google Classroom',
     category: 'Schools & Education',
     group: 'cloud',
-    description: 'Connect or create classes, post Stream announcements, create assignments, quizzes & materials, manage People, grade work & bill fees.',
+    description: 'Connect or create classes, post Stream announcements with photos & replies, create assignments, quizzes & materials, manage People & grade work.',
     icon: GraduationCap,
     accentBg: 'bg-lime-600 text-white',
     supportsOAuth: true,
@@ -117,7 +103,6 @@ interface GoogleIntegrationsSectionProps {
   googleConnections: GoogleIntegrationConnection[];
   configuredProviders: SocialConfiguredProviders;
   onOpenGoogleDriveSync: () => void;
-  onOpenYouTube: () => void;
   onRefreshStatus: () => Promise<void>;
   onBanner: (type: 'success' | 'error' | 'info', message: string) => void;
 }
@@ -127,7 +112,6 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
   googleConnections,
   configuredProviders,
   onOpenGoogleDriveSync,
-  onOpenYouTube,
   onRefreshStatus,
   onBanner,
 }) => {
@@ -177,8 +161,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
     }
   };
 
-  const adsServices = GOOGLE_SERVICES.filter((s) => s.group === 'ads');
-  const cloudServices = GOOGLE_SERVICES.filter((s) => s.group === 'cloud');
+  const allServices = GOOGLE_SERVICES;
 
   if (showGmailHub) {
     return (
@@ -207,6 +190,14 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
       onOAuthConnect: () => handleOAuthConnect(activeMeta),
       onDisconnect: () => setPendingDisconnect(activeMeta),
       isConnecting,
+      onOpenService: (targetId) => {
+        if (targetId === 'gmail-api') {
+          setActiveWorkspaceId(null);
+          setShowGmailHub(true);
+          return;
+        }
+        setActiveWorkspaceId(targetId);
+      },
     };
 
     return (
@@ -216,7 +207,6 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
         {activeMeta.id === 'google-business-profile' && (
           <GoogleBusinessProfileWorkspace {...workspaceProps} />
         )}
-        {activeMeta.id === 'google-hotels' && <GoogleHotelsWorkspace {...workspaceProps} />}
         {activeMeta.id === 'google-ads' && <GoogleAdsWorkspace {...workspaceProps} />}
         {activeMeta.id === 'google-classroom' && <GoogleClassroomWorkspace {...workspaceProps} />}
 
@@ -286,88 +276,35 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
 
   return (
     <div className="space-y-5">
-      {/* Core Google Drive & YouTube */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center">
-                <Cloud className="w-5 h-5" />
-              </div>
-              <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300">
-                Active
-              </span>
+      {/* Google Drive Backup & Sync */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+              <Cloud className="w-5 h-5" />
             </div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Google Drive Backup &amp; Sync
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Back up and restore your receipts, invoices, stock, and business settings safely to your own Google Drive.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenGoogleDriveSync}
-            className="w-full py-2.5 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors cursor-pointer"
-          >
-            Open Google Drive Backup
-          </button>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="w-10 h-10 rounded-xl bg-red-600 text-white flex items-center justify-center">
-                <Video className="w-5 h-5" />
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Google Drive Backup &amp; Sync
+                </h2>
+                <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300">
+                  Active
+                </span>
               </div>
-              <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300">
-                {configuredProviders.youtubeOAuth ? 'Ready to Connect' : 'Setup Needed'}
-              </span>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Back up and restore your receipts, invoices, stock, and business settings safely to your own Google Drive.
+              </p>
             </div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              YouTube
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Connect your YouTube channel under Social Media to track your subscribers, views, and video performance.
-            </p>
           </div>
-          <button
-            type="button"
-            onClick={onOpenYouTube}
-            className="w-full py-2.5 px-4 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
-          >
-            Manage YouTube in Social Media
-          </button>
         </div>
-      </div>
-
-      {/* Google Ads Section */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Google Ads
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Monitor your paid ad campaigns, clicks, conversions, and spend by signing in with Google.
-            </p>
-          </div>
-          <span
-            className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0 ${
-              configuredProviders.googleOAuthConfigured
-                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'
-                : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>
-              {configuredProviders.googleOAuthConfigured ? 'Google Sign-In Ready' : 'Setup Needed'}
-            </span>
-          </span>
-        </div>
-        <div className="grid grid-cols-1 gap-3">
-          {adsServices.map(renderServiceCard)}
-        </div>
+        <button
+          type="button"
+          onClick={onOpenGoogleDriveSync}
+          className="sm:w-auto w-full py-2.5 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          Open Google Drive Backup
+        </button>
       </div>
 
       {/* All Google Business Tools */}
@@ -381,7 +318,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
           </p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {cloudServices.map(renderServiceCard)}
+          {allServices.map(renderServiceCard)}
         </div>
       </div>
     </div>

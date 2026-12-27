@@ -3122,7 +3122,6 @@ export interface SocialAccountConnection {
 }
 
 export type GoogleIntegrationId =
-  | 'google-hotels'
   | 'google-maps'
   | 'google-classroom'
   | 'google-business-profile'
@@ -3142,7 +3141,6 @@ export interface GoogleIntegrationConnection {
     measurementId?: string;
     customerId?: string;
     loginCustomerId?: string;
-    hotelCenterAccountId?: string;
     merchantId?: string;
     spreadsheetId?: string;
     publisherId?: string;
