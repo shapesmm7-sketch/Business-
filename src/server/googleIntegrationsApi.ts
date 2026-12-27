@@ -6,6 +6,7 @@ export interface GoogleIntegrationsEnv {
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
   GOOGLE_MAPS_API_KEY?: string;
   GOOGLE_ADS_DEVELOPER_TOKEN?: string;
+  GOOGLE_ADS_MANAGER_CUSTOMER_ID?: string;
   YOUTUBE_REDIRECT_URI?: string;
 }
 
@@ -45,10 +46,14 @@ const GOOGLE_SERVICE_SCOPES: Record<GoogleIntegrationId, string[]> = {
     'openid',
     'email',
     'profile',
-    'https://www.googleapis.com/auth/classroom.courses.readonly',
-    'https://www.googleapis.com/auth/classroom.rosters.readonly',
-    'https://www.googleapis.com/auth/classroom.coursework.students.readonly',
-    'https://www.googleapis.com/auth/classroom.announcements.readonly',
+    'https://www.googleapis.com/auth/classroom.courses',
+    'https://www.googleapis.com/auth/classroom.rosters',
+    'https://www.googleapis.com/auth/classroom.profile.emails',
+    'https://www.googleapis.com/auth/classroom.profile.photos',
+    'https://www.googleapis.com/auth/classroom.coursework.students',
+    'https://www.googleapis.com/auth/classroom.courseworkmaterials',
+    'https://www.googleapis.com/auth/classroom.topics',
+    'https://www.googleapis.com/auth/classroom.announcements',
   ],
   'google-business-profile': [
     'openid',
@@ -426,11 +431,84 @@ export async function exchangeGoogleOAuthCallback(params: {
 
   const prevCfg = safeJsonParse<Record<string, any>>(existingRow?.config_json, {});
   const prevSec = safeJsonParse<Record<string, any>>(existingRow?.secret_json, {});
+  const prevAnalytics = safeJsonParse<Record<string, any>>(existingRow?.analytics_json, {});
 
-  const nextCfg = {
+  let nextCfg: Record<string, any> = {
     ...prevCfg,
     authMethod: prevSec.developerToken || prevSec.mapsApiKey ? 'both' : 'oauth',
   };
+  let nextAnalyticsJson: string | null = existingRow?.analytics_json || null;
+
+  if (serviceId === 'google-ads') {
+    const devToken = String(env.GOOGLE_ADS_DEVELOPER_TOKEN || prevSec.developerToken || '').trim();
+    if (devToken) {
+      try {
+        const discovered = await discoverGoogleAdsAccounts(accessToken, devToken);
+        if (discovered.ok && discovered.customers.length > 0) {
+          const preferred =
+            discovered.customers.find((c) => !c.manager) || discovered.customers[0];
+          const chosenCustomerId = nextCfg.customerId || preferred?.id || '';
+          const chosenObj = discovered.customers.find((c) => c.id === chosenCustomerId) || preferred;
+          nextCfg = {
+            ...nextCfg,
+            customerId: chosenCustomerId || undefined,
+            loginCustomerId: chosenObj?.managerId || nextCfg.loginCustomerId || undefined,
+          };
+          nextAnalyticsJson = JSON.stringify({
+            ...prevAnalytics,
+            customerIds: discovered.customers.map((c) => c.id),
+            customers: discovered.customers,
+            customerId: chosenCustomerId || undefined,
+          });
+        }
+      } catch {
+        // Non-fatal: user can also discover inside workspace
+      }
+    }
+  }
+
+  if (serviceId === 'google-business-profile') {
+    try {
+      const discovered = await discoverGoogleBusinessLocations(accessToken);
+      if (discovered.ok) {
+        nextAnalyticsJson = JSON.stringify({
+          ...prevAnalytics,
+          accountsCount: discovered.accounts.length,
+          accounts: discovered.accounts,
+          locations: discovered.locations,
+        });
+      }
+    } catch {
+      // Non-fatal: user can also refresh inside workspace
+    }
+  }
+
+  if (serviceId === 'google-classroom') {
+    try {
+      const cRes = await fetch('https://classroom.googleapis.com/v1/courses?pageSize=40', {
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      });
+      if (cRes.ok) {
+        const cData: any = await cRes.json().catch(() => ({}));
+        const courses = (cData?.courses || []).map((c: any) => ({
+          id: String(c.id || ''),
+          name: String(c.name || ''),
+          section: c.section || '',
+          room: c.room || '',
+          descriptionHeading: c.descriptionHeading || '',
+          description: c.description || '',
+          courseState: String(c.courseState || ''),
+          enrollmentCode: c.enrollmentCode || '',
+          alternateLink: c.alternateLink || '',
+          updateTime: c.updateTime || '',
+        }));
+        nextAnalyticsJson = JSON.stringify({ ...prevAnalytics, courses });
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
   const nextSec = {
     ...prevSec,
     accessToken,
@@ -451,6 +529,7 @@ export async function exchangeGoogleOAuthCallback(params: {
          account_id = excluded.account_id,
          config_json = excluded.config_json,
          secret_json = excluded.secret_json,
+         analytics_json = COALESCE(excluded.analytics_json, integrations_connections.analytics_json),
          last_synced_at = excluded.last_synced_at,
          updated_at = excluded.updated_at`
     )
@@ -463,13 +542,197 @@ export async function exchangeGoogleOAuthCallback(params: {
       externalId,
       JSON.stringify(nextCfg),
       JSON.stringify(nextSec),
-      existingRow?.analytics_json || null,
+      nextAnalyticsJson,
       nowIso,
       nowIso
     )
     .run();
 
   return { ok: true, displayName: accountName, accountEmail };
+}
+
+interface DiscoveredAdsAccount {
+  id: string;
+  descriptiveName: string;
+  currencyCode?: string;
+  manager: boolean;
+  managerId?: string;
+}
+
+async function discoverGoogleAdsAccounts(
+  accessToken: string,
+  devToken: string
+): Promise<{ ok: boolean; customers: DiscoveredAdsAccount[]; error?: string }> {
+  const baseHeaders: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+    'developer-token': devToken,
+    'Content-Type': 'application/json',
+  };
+  const listRes = await fetch('https://googleads.googleapis.com/v18/customers:listAccessibleCustomers', {
+    headers: baseHeaders,
+  });
+  const listData: any = await listRes.json().catch(() => ({}));
+  if (!listRes.ok) {
+    const detailErr = listData?.error?.details?.[0]?.errors?.[0]?.message || listData?.error?.message;
+    return {
+      ok: false,
+      customers: [],
+      error: detailErr || `Could not list Google Ads accounts (HTTP ${listRes.status}).`,
+    };
+  }
+  const topIds: string[] = (listData?.resourceNames || [])
+    .map((rn: string) => String(rn).replace(/^customers\//i, '').replace(/[^0-9]/g, ''))
+    .filter(Boolean);
+
+  const accountMap = new Map<string, DiscoveredAdsAccount>();
+
+  await Promise.all(
+    topIds.slice(0, 10).map(async (cid) => {
+      try {
+        const infoRes = await fetch(
+          `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(cid)}/googleAds:search`,
+          {
+            method: 'POST',
+            headers: baseHeaders,
+            body: JSON.stringify({
+              query: 'SELECT customer.id, customer.descriptive_name, customer.currency_code, customer.manager FROM customer LIMIT 1',
+            }),
+          }
+        );
+        const infoData: any = await infoRes.json().catch(() => ({}));
+        const c = infoData?.results?.[0]?.customer;
+        if (infoRes.ok && c) {
+          const isManager = Boolean(c.manager);
+          const id = String(c.id || cid).replace(/[^0-9]/g, '');
+          accountMap.set(id, {
+            id,
+            descriptiveName: String(c.descriptiveName || `Ad Account ${id}`),
+            currencyCode: String(c.currencyCode || ''),
+            manager: isManager,
+          });
+
+          // If this is a manager account (MCC), also pull its enabled client accounts
+          if (isManager) {
+            const subRes = await fetch(
+              `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(id)}/googleAds:search`,
+              {
+                method: 'POST',
+                headers: { ...baseHeaders, 'login-customer-id': id },
+                body: JSON.stringify({
+                  query:
+                    "SELECT customer_client.id, customer_client.descriptive_name, customer_client.currency_code, customer_client.manager FROM customer_client WHERE customer_client.status = 'ENABLED' LIMIT 25",
+                }),
+              }
+            );
+            const subData: any = await subRes.json().catch(() => ({}));
+            if (subRes.ok && Array.isArray(subData?.results)) {
+              for (const row of subData.results) {
+                const sc = row?.customerClient;
+                const scId = String(sc?.id || '').replace(/[^0-9]/g, '');
+                if (!scId || scId === id || accountMap.has(scId)) continue;
+                accountMap.set(scId, {
+                  id: scId,
+                  descriptiveName: String(sc?.descriptiveName || `Ad Account ${scId}`),
+                  currencyCode: String(sc?.currencyCode || ''),
+                  manager: Boolean(sc?.manager),
+                  managerId: id,
+                });
+              }
+            }
+          }
+          return;
+        }
+      } catch {
+        // Fallback to bare ID
+      }
+      if (!accountMap.has(cid)) {
+        accountMap.set(cid, {
+          id: cid,
+          descriptiveName: `Ad Account ${cid}`,
+          currencyCode: '',
+          manager: false,
+        });
+      }
+    })
+  );
+
+  return { ok: true, customers: Array.from(accountMap.values()) };
+}
+
+async function discoverGoogleBusinessLocations(accessToken: string): Promise<{
+  ok: boolean;
+  accounts: Array<{ name: string; accountName: string; type?: string; role?: string }>;
+  locations: Array<Record<string, any>>;
+  error?: string;
+}> {
+  const headers = { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' };
+  const accRes = await fetch('https://mybusinessaccountmanagement.googleapis.com/v1/accounts', {
+    headers,
+  });
+  const accData: any = await accRes.json().catch(() => ({}));
+  if (!accRes.ok) {
+    return {
+      ok: false,
+      accounts: [],
+      locations: [],
+      error: parseApiError(accData, `Google Business Profile lookup failed (HTTP ${accRes.status}).`),
+    };
+  }
+  const rawAccounts = Array.isArray(accData?.accounts) ? accData.accounts : [];
+  const accounts = rawAccounts.map((acc: any) => ({
+    name: String(acc.name || ''),
+    accountName: String(acc.accountName || acc.name || ''),
+    type: acc.type ? String(acc.type) : undefined,
+    role: acc.role ? String(acc.role) : undefined,
+  }));
+  const locations: Array<Record<string, any>> = [];
+  for (const acc of rawAccounts.slice(0, 5)) {
+    const locRes = await fetch(
+      `https://mybusinessbusinessinformation.googleapis.com/v1/${acc.name}/locations?readMask=name,title,storeCode,websiteUri,phoneNumbers,storefrontAddress,regularHours,openInfo,categories,profile,labels,metadata&pageSize=25`,
+      { headers }
+    );
+    if (locRes.ok) {
+      const locData: any = await locRes.json().catch(() => ({}));
+      for (const loc of locData?.locations || []) {
+        const addr = loc.storefrontAddress;
+        const addressText = addr
+          ? [
+              ...(Array.isArray(addr.addressLines) ? addr.addressLines : []),
+              addr.locality,
+              addr.administrativeArea,
+              addr.regionCode,
+            ]
+              .filter(Boolean)
+              .join(', ')
+          : '';
+        locations.push({
+          accountName: String(acc.name || ''),
+          accountDisplayName: String(acc.accountName || acc.name || ''),
+          name: String(loc.name || ''),
+          title: String(loc.title || loc.name || ''),
+          storeCode: loc.storeCode || undefined,
+          websiteUri: loc.websiteUri || undefined,
+          primaryPhone: loc.phoneNumbers?.primaryPhone || undefined,
+          additionalPhones: Array.isArray(loc.phoneNumbers?.additionalPhones)
+            ? loc.phoneNumbers.additionalPhones
+            : [],
+          address: addressText || undefined,
+          storefrontAddress: addr || undefined,
+          primaryCategory: loc.categories?.primaryCategory?.displayName || undefined,
+          primaryCategoryId: loc.categories?.primaryCategory?.name || undefined,
+          description: loc.profile?.description || undefined,
+          regularHours: loc.regularHours || undefined,
+          openStatus: loc.openInfo?.status || 'OPEN',
+          openingDate: loc.openInfo?.openingDate || undefined,
+          labels: Array.isArray(loc.labels) ? loc.labels : [],
+          mapsUri: loc.metadata?.mapsUri || undefined,
+          newReviewUri: loc.metadata?.newReviewUri || undefined,
+          placeId: loc.metadata?.placeId || undefined,
+        });
+      }
+    }
+  }
+  return { ok: true, accounts, locations };
 }
 
 export function mapGoogleRowToConnection(row: any): GoogleIntegrationConnection | null {
@@ -928,25 +1191,360 @@ export async function handleGoogleIntegrationsRoutes(params: {
 
       // --- GOOGLE ADS API ---
       if (serviceId === 'google-ads') {
-        const devToken = String(sec.developerToken || env.GOOGLE_ADS_DEVELOPER_TOKEN || '').trim();
+        const parseAdsApiError = (errData: any, fallback: string): string => {
+          const detailErr = errData?.error?.details?.[0]?.errors?.[0]?.message;
+          if (detailErr) return String(detailErr);
+          return parseApiError(errData, fallback);
+        };
+
+        const devToken = String(env.GOOGLE_ADS_DEVELOPER_TOKEN || sec.developerToken || '').trim();
         if (!devToken) {
           return sanitizeJsonResponse(
             {
               ok: false,
-              error: 'Google Ads requires a Developer Token. Save it in settings or set GOOGLE_ADS_DEVELOPER_TOKEN in Cloudflare.',
+              error: 'Google Ads integration is waiting on the server GOOGLE_ADS_DEVELOPER_TOKEN setting in Cloudflare.',
             },
             400,
             corsHeaders
           );
         }
+        const prevSummary = safeJsonParse<Record<string, any>>(row?.analytics_json, {});
+        const prevCustomers: any[] = Array.isArray(prevSummary?.customers) ? prevSummary.customers : [];
+        const targetCidHint = String(payload.customerId || cfg.customerId || '').replace(/[^0-9]/g, '');
+        const matchedAccount = prevCustomers.find((c: any) => c.id === targetCidHint);
         const adsHeaders: Record<string, string> = {
           Authorization: `Bearer ${accessToken}`,
           'developer-token': devToken,
           'Content-Type': 'application/json',
         };
-        const loginCustomerId = String(payload.loginCustomerId || cfg.loginCustomerId || '').replace(/[^0-9]/g, '');
-        if (loginCustomerId) {
+        const loginCustomerId = String(
+          payload.loginCustomerId || matchedAccount?.managerId || cfg.loginCustomerId || ''
+        ).replace(/[^0-9]/g, '');
+        if (loginCustomerId && loginCustomerId !== targetCidHint) {
           adsHeaders['login-customer-id'] = loginCustomerId;
+        }
+
+        if (action === 'create_account') {
+          const discoveredManager = prevCustomers.find((c: any) => c.manager)?.id || '';
+          const managerId = String(
+            payload.managerCustomerId ||
+              cfg.loginCustomerId ||
+              discoveredManager ||
+              env.GOOGLE_ADS_MANAGER_CUSTOMER_ID ||
+              ''
+          ).replace(/[^0-9]/g, '');
+          const descriptiveName = String(payload.descriptiveName || '').trim().slice(0, 100);
+          const currencyCode = String(payload.currencyCode || 'USD').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) || 'USD';
+          const timeZone = String(payload.timeZone || 'Africa/Kampala').trim().slice(0, 60) || 'Africa/Kampala';
+          if (!managerId) {
+            return sanitizeJsonResponse(
+              {
+                ok: false,
+                error: 'Your connected Google account does not have a Google Ads Manager account yet. Click "Create on Google Ads" to create an account, then click Refresh Ad Accounts.',
+              },
+              400,
+              corsHeaders
+            );
+          }
+          if (!descriptiveName) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter a name for the new Google Ads account.' }, 400, corsHeaders);
+          }
+          const createHeaders: Record<string, string> = {
+            ...adsHeaders,
+            'login-customer-id': managerId,
+          };
+          const createRes = await fetch(
+            `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(managerId)}:createCustomerClient`,
+            {
+              method: 'POST',
+              headers: createHeaders,
+              body: JSON.stringify({
+                customerClient: {
+                  descriptiveName,
+                  currencyCode,
+                  timeZone,
+                },
+              }),
+            }
+          );
+          const createData: any = await createRes.json().catch(() => ({}));
+          if (!createRes.ok || !createData?.resourceName) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseAdsApiError(createData, `Could not create Google Ads account (HTTP ${createRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          const newCustomerId = String(createData.resourceName).replace(/^customers\//i, '').replace(/[^0-9]/g, '');
+          const nextCustomers = [
+            { id: newCustomerId, descriptiveName, currencyCode, manager: false, managerId },
+            ...prevCustomers.filter((c: any) => c.id !== newCustomerId),
+          ];
+          const nextSummary = {
+            ...prevSummary,
+            customerIds: nextCustomers.map((c: any) => c.id),
+            customers: nextCustomers,
+            customerId: newCustomerId,
+          };
+          await persistSummary(nextSummary, { customerId: newCustomerId, loginCustomerId: managerId });
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                customerId: newCustomerId,
+                descriptiveName,
+                currencyCode,
+                timeZone,
+                managerCustomerId: managerId,
+                customers: nextCustomers,
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'create_boost_campaign') {
+          const customerId = String(payload.customerId || cfg.customerId || '').replace(/[^0-9]/g, '');
+          if (!customerId) {
+            return sanitizeJsonResponse({ ok: false, error: 'Connect or select a 10-digit Google Ads Account ID first.' }, 400, corsHeaders);
+          }
+          const landingUrl = String(payload.landingUrl || '').trim();
+          if (!/^https?:\/\/[^\s]+$/i.test(landingUrl)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter a valid destination URL starting with https:// or http://' }, 400, corsHeaders);
+          }
+          const campaignName = String(payload.campaignName || 'Briivu Product Boost').trim().slice(0, 120);
+          const dailyBudget = Number(payload.dailyBudget || 0);
+          if (!Number.isFinite(dailyBudget) || dailyBudget <= 0) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter a valid daily ad budget greater than 0.' }, 400, corsHeaders);
+          }
+          const targetStatus = payload.status === 'ENABLED' ? 'ENABLED' : 'PAUSED';
+
+          const rawHeadlines: string[] = Array.isArray(payload.headlines)
+            ? payload.headlines.map((h: any) => String(h || '').trim().slice(0, 30)).filter(Boolean)
+            : [];
+          const rawDescriptions: string[] = Array.isArray(payload.descriptions)
+            ? payload.descriptions.map((d: any) => String(d || '').trim().slice(0, 90)).filter(Boolean)
+            : [];
+          if (rawHeadlines.length < 3 || rawDescriptions.length < 2) {
+            return sanitizeJsonResponse(
+              { ok: false, error: 'Provide at least 3 headlines (max 30 chars each) and 2 descriptions (max 90 chars each).' },
+              400,
+              corsHeaders
+            );
+          }
+
+          // Google Ads micros must be aligned to currency minimum unit (safest multiple of 10,000 micros)
+          const budgetMicros = Math.max(100_000, Math.round(dailyBudget * 100) * 10_000);
+          const cpcBidMicros = Math.max(50_000, Math.round((dailyBudget * 0.1) * 100) * 10_000);
+
+          // 1. Create Campaign Budget
+          const budgetRes = await fetch(
+            `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(customerId)}/campaignBudgets:mutate`,
+            {
+              method: 'POST',
+              headers: adsHeaders,
+              body: JSON.stringify({
+                operations: [
+                  {
+                    create: {
+                      name: `${campaignName.slice(0, 80)} Budget ${Date.now().toString().slice(-5)}`,
+                      amountMicros: String(budgetMicros),
+                      deliveryMethod: 'STANDARD',
+                      explicitlyShared: false,
+                    },
+                  },
+                ],
+              }),
+            }
+          );
+          const budgetData: any = await budgetRes.json().catch(() => ({}));
+          const budgetResourceName = budgetData?.results?.[0]?.resourceName;
+          if (!budgetRes.ok || !budgetResourceName) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseAdsApiError(budgetData, `Could not create campaign budget (HTTP ${budgetRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+
+          // 2. Create Search Campaign
+          const campRes = await fetch(
+            `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(customerId)}/campaigns:mutate`,
+            {
+              method: 'POST',
+              headers: adsHeaders,
+              body: JSON.stringify({
+                operations: [
+                  {
+                    create: {
+                      name: `${campaignName.slice(0, 95)} (${Date.now().toString().slice(-4)})`,
+                      status: targetStatus,
+                      advertisingChannelType: 'SEARCH',
+                      campaignBudget: budgetResourceName,
+                      manualCpc: {},
+                      networkSettings: {
+                        targetGoogleSearch: true,
+                        targetSearchNetwork: true,
+                        targetContentNetwork: false,
+                        targetPartnerSearchNetwork: false,
+                      },
+                      containsEuPoliticalAdvertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING',
+                    },
+                  },
+                ],
+              }),
+            }
+          );
+          const campData: any = await campRes.json().catch(() => ({}));
+          const campaignResourceName = campData?.results?.[0]?.resourceName;
+          if (!campRes.ok || !campaignResourceName) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseAdsApiError(campData, `Could not create campaign (HTTP ${campRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          const createdCampaignId = String(campaignResourceName).split('/').pop() || '';
+
+          // 3. Create Ad Group
+          const adGroupRes = await fetch(
+            `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(customerId)}/adGroups:mutate`,
+            {
+              method: 'POST',
+              headers: adsHeaders,
+              body: JSON.stringify({
+                operations: [
+                  {
+                    create: {
+                      name: `${String(payload.productName || 'Product').trim().slice(0, 70)} Ad Group`,
+                      campaign: campaignResourceName,
+                      status: 'ENABLED',
+                      type: 'SEARCH_STANDARD',
+                      cpcBidMicros: String(cpcBidMicros),
+                    },
+                  },
+                ],
+              }),
+            }
+          );
+          const adGroupData: any = await adGroupRes.json().catch(() => ({}));
+          const adGroupResourceName = adGroupData?.results?.[0]?.resourceName;
+          if (!adGroupRes.ok || !adGroupResourceName) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseAdsApiError(adGroupData, `Campaign created, but ad group setup failed (HTTP ${adGroupRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+
+          // 4. Create Responsive Search Ad
+          const adRes = await fetch(
+            `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(customerId)}/adGroupAds:mutate`,
+            {
+              method: 'POST',
+              headers: adsHeaders,
+              body: JSON.stringify({
+                operations: [
+                  {
+                    create: {
+                      status: 'ENABLED',
+                      adGroup: adGroupResourceName,
+                      ad: {
+                        finalUrls: [landingUrl],
+                        responsiveSearchAd: {
+                          headlines: rawHeadlines.slice(0, 5).map((text) => ({ text })),
+                          descriptions: rawDescriptions.slice(0, 4).map((text) => ({ text })),
+                        },
+                      },
+                    },
+                  },
+                ],
+              }),
+            }
+          );
+          const adData: any = await adRes.json().catch(() => ({}));
+          if (!adRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseAdsApiError(adData, `Ad group created, but ad creative failed (HTTP ${adRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+
+          // 5. Add Keywords (best-effort)
+          const keywords: string[] = Array.isArray(payload.keywords)
+            ? payload.keywords.map((k: any) => String(k || '').trim().slice(0, 80)).filter(Boolean).slice(0, 12)
+            : [];
+          if (keywords.length > 0) {
+            await fetch(
+              `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(customerId)}/adGroupCriteria:mutate`,
+              {
+                method: 'POST',
+                headers: adsHeaders,
+                body: JSON.stringify({
+                  operations: keywords.map((kw) => ({
+                    create: {
+                      adGroup: adGroupResourceName,
+                      status: 'ENABLED',
+                      keyword: { text: kw, matchType: 'BROAD' },
+                    },
+                  })),
+                }),
+              }
+            ).catch(() => {});
+          }
+
+          const boostEntry = {
+            campaignId: createdCampaignId,
+            campaignName,
+            source: payload.source === 'external' ? 'external' : 'briivu',
+            productId: payload.productId ? String(payload.productId) : undefined,
+            productName: String(payload.productName || campaignName).slice(0, 120),
+            price: payload.price !== undefined ? Number(payload.price) : undefined,
+            currency: payload.currency ? String(payload.currency) : undefined,
+            landingUrl,
+            dailyBudget,
+            durationDays: Number(payload.durationDays || 7),
+            status: targetStatus,
+            createdAt: nowIso,
+          };
+
+          const existingBoosts = Array.isArray(prevSummary?.boostedProducts) ? prevSummary.boostedProducts : [];
+          const nextBoosts = [boostEntry, ...existingBoosts.filter((b: any) => b.campaignId !== createdCampaignId)].slice(0, 30);
+          const existingCampaigns = Array.isArray(prevSummary?.campaigns) ? prevSummary.campaigns : [];
+          const newCampRow = {
+            id: createdCampaignId,
+            name: campaignName,
+            status: targetStatus,
+            channelType: 'SEARCH',
+            dailyBudget,
+            impressions: 0,
+            clicks: 0,
+            ctr: 0,
+            averageCpc: 0,
+            conversions: 0,
+            cost: 0,
+          };
+          const nextSummary = {
+            ...prevSummary,
+            customerId,
+            boostedProducts: nextBoosts,
+            campaigns: [newCampRow, ...existingCampaigns.filter((c: any) => c.id !== createdCampaignId)],
+          };
+          await persistSummary(nextSummary, { customerId });
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                boost: boostEntry,
+                campaign: newCampRow,
+                boostedProducts: nextBoosts,
+              },
+            },
+            200,
+            corsHeaders
+          );
         }
 
         if (action === 'toggle_campaign') {
@@ -977,7 +1575,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const mutateData: any = await mutateRes.json().catch(() => ({}));
           if (!mutateRes.ok) {
             return sanitizeJsonResponse(
-              { ok: false, error: parseApiError(mutateData, `Could not update campaign (HTTP ${mutateRes.status}).`) },
+              { ok: false, error: parseAdsApiError(mutateData, `Could not update campaign (HTTP ${mutateRes.status}).`) },
               400,
               corsHeaders
             );
@@ -1010,7 +1608,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           );
           const data: any = await res.json().catch(() => ({}));
           if (!res.ok) {
-            return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Google Ads query failed (HTTP ${res.status}).`) }, 400, corsHeaders);
+            return sanitizeJsonResponse({ ok: false, error: parseAdsApiError(data, `Google Ads query failed (HTTP ${res.status}).`) }, 400, corsHeaders);
           }
           const campaigns = (data?.results || []).map((r: any) => ({
             id: String(r.campaign?.id || ''),
@@ -1034,55 +1632,183 @@ export async function handleGoogleIntegrationsRoutes(params: {
             }),
             { impressions: 0, clicks: 0, conversions: 0, cost: 0 }
           );
-          const summary = { customerId, dateRange: range, totals, campaigns };
+          const summary = {
+            ...prevSummary,
+            customerId,
+            dateRange: range,
+            totals,
+            campaigns,
+          };
           await persistSummary(summary, { customerId });
           return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
         }
 
-        const res = await fetch('https://googleads.googleapis.com/v18/customers:listAccessibleCustomers', {
-          headers: adsHeaders,
-        });
-        const data: any = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Could not list Google Ads customers (HTTP ${res.status}).`) }, 400, corsHeaders);
+        const discovered = await discoverGoogleAdsAccounts(accessToken, devToken);
+        if (!discovered.ok) {
+          return sanitizeJsonResponse(
+            { ok: false, error: discovered.error || 'Could not list Google Ads accounts.' },
+            400,
+            corsHeaders
+          );
         }
-        const customerIds: string[] = (data?.resourceNames || []).map((rn: string) => rn.replace(/^customers\//i, ''));
-        const customers = await Promise.all(
-          customerIds.slice(0, 10).map(async (cid) => {
-            try {
-              const infoRes = await fetch(
-                `https://googleads.googleapis.com/v18/customers/${encodeURIComponent(cid)}/googleAds:search`,
-                {
-                  method: 'POST',
-                  headers: adsHeaders,
-                  body: JSON.stringify({
-                    query: 'SELECT customer.id, customer.descriptive_name, customer.currency_code, customer.manager FROM customer LIMIT 1',
-                  }),
-                }
-              );
-              const infoData: any = await infoRes.json().catch(() => ({}));
-              const c = infoData?.results?.[0]?.customer;
-              if (infoRes.ok && c) {
-                return {
-                  id: String(c.id || cid),
-                  descriptiveName: String(c.descriptiveName || `Ad Account ${cid}`),
-                  currencyCode: String(c.currencyCode || ''),
-                  manager: Boolean(c.manager),
-                };
+        const customers = discovered.customers;
+        const customerIds = customers.map((c) => c.id);
+        const preferred = customers.find((c) => !c.manager) || customers[0];
+        const activeCid =
+          cfg.customerId && customerIds.includes(cfg.customerId)
+            ? cfg.customerId
+            : preferred?.id || '';
+        const activeAcct = customers.find((c) => c.id === activeCid) || preferred;
+        const summary = {
+          ...prevSummary,
+          customerIds,
+          customers,
+          customerId: activeCid || undefined,
+        };
+        await persistSummary(
+          summary,
+          activeCid
+            ? {
+                customerId: activeCid,
+                loginCustomerId: activeAcct?.managerId || undefined,
               }
-            } catch {
-              // Fallback to bare ID
-            }
-            return { id: cid, descriptiveName: `Ad Account ${cid}`, currencyCode: '', manager: false };
-          })
+            : undefined
         );
-        const summary = { customerIds, customers };
-        await persistSummary(summary);
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
       }
 
       // --- GOOGLE BUSINESS PROFILE / HOTELS ---
       if (serviceId === 'google-business-profile' || serviceId === 'google-hotels') {
+        if (action === 'search_categories' && serviceId === 'google-business-profile') {
+          const query = String(payload.query || '').trim();
+          const regionCode = String(payload.regionCode || 'UG').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) || 'UG';
+          if (query.length < 2) {
+            return sanitizeJsonResponse({ ok: false, error: 'Type at least 2 characters to search Google categories.' }, 400, corsHeaders);
+          }
+          const catRes = await fetch(
+            `https://mybusinessbusinessinformation.googleapis.com/v1/categories?regionCode=${encodeURIComponent(regionCode)}&languageCode=en&view=BASIC&filter=${encodeURIComponent(query)}&pageSize=20`,
+            { headers: authHeaders }
+          );
+          const catData: any = await catRes.json().catch(() => ({}));
+          if (!catRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(catData, `Category search failed (HTTP ${catRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          const categories = (catData?.categories || []).map((c: any) => ({
+            name: String(c.name || ''),
+            displayName: String(c.displayName || c.name || ''),
+          }));
+          return sanitizeJsonResponse({ ok: true, result: { categories } }, 200, corsHeaders);
+        }
+
+        if (action === 'create_location' && serviceId === 'google-business-profile') {
+          let accountName = String(payload.accountName || '').trim();
+          if (!/^accounts\/[A-Za-z0-9_-]+$/.test(accountName)) {
+            const existing = await discoverGoogleBusinessLocations(accessToken);
+            if (existing.ok && existing.accounts[0]?.name) {
+              accountName = existing.accounts[0].name;
+            }
+          }
+          if (!/^accounts\/[A-Za-z0-9_-]+$/.test(accountName)) {
+            return sanitizeJsonResponse(
+              {
+                ok: false,
+                error: 'No Google Business account was found under this Google login yet. Click "Open Google Business Manager" to activate your profile account first, then Refresh.',
+              },
+              400,
+              corsHeaders
+            );
+          }
+          const title = String(payload.title || '').trim().slice(0, 120);
+          if (!title) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter your business name.' }, 400, corsHeaders);
+          }
+          const regionCode = String(payload.regionCode || 'UG').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) || 'UG';
+          const locality = String(payload.locality || '').trim().slice(0, 100);
+          const addrLine = String(payload.addressLine || '').trim().slice(0, 150);
+          if (!locality && !addrLine) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter your city/town or street address.' }, 400, corsHeaders);
+          }
+          const categoryName = String(payload.primaryCategoryId || '').trim();
+          if (!categoryName) {
+            return sanitizeJsonResponse({ ok: false, error: 'Search and pick a Google Business Category first.' }, 400, corsHeaders);
+          }
+          const locationBody: Record<string, any> = {
+            languageCode: 'en',
+            title,
+            storefrontAddress: {
+              regionCode,
+              addressLines: addrLine ? [addrLine] : [locality],
+              locality: locality || addrLine,
+              ...(payload.administrativeArea ? { administrativeArea: String(payload.administrativeArea).trim().slice(0, 80) } : {}),
+              ...(payload.postalCode ? { postalCode: String(payload.postalCode).trim().slice(0, 20) } : {}),
+            },
+            categories: {
+              primaryCategory: {
+                name: categoryName.startsWith('categories/') ? categoryName : `categories/${categoryName}`,
+              },
+            },
+          };
+          if (payload.primaryPhone && String(payload.primaryPhone).trim()) {
+            locationBody.phoneNumbers = { primaryPhone: String(payload.primaryPhone).trim() };
+          }
+          if (payload.websiteUri && String(payload.websiteUri).trim()) {
+            const site = String(payload.websiteUri).trim();
+            if (!/^https?:\/\//i.test(site)) {
+              return sanitizeJsonResponse({ ok: false, error: 'Website URL must start with https:// or http://' }, 400, corsHeaders);
+            }
+            locationBody.websiteUri = site;
+          }
+          if (payload.description && String(payload.description).trim()) {
+            locationBody.profile = { description: String(payload.description).trim().slice(0, 750) };
+          }
+          if (payload.storeCode && String(payload.storeCode).trim()) {
+            locationBody.storeCode = String(payload.storeCode).trim().slice(0, 60);
+          }
+
+          const requestId = generateSecureToken(12);
+          const createRes = await fetch(
+            `https://mybusinessbusinessinformation.googleapis.com/v1/${accountName}/locations?validateOnly=false&requestId=${encodeURIComponent(requestId)}`,
+            {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify(locationBody),
+            }
+          );
+          const createData: any = await createRes.json().catch(() => ({}));
+          if (!createRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(createData, `Could not create Google Business Profile (HTTP ${createRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          const refreshed = await discoverGoogleBusinessLocations(accessToken);
+          const prevSummary = safeJsonParse<Record<string, any>>(row?.analytics_json, {});
+          const summary = {
+            ...prevSummary,
+            accountsCount: refreshed.ok ? refreshed.accounts.length : (prevSummary.accountsCount || 1),
+            accounts: refreshed.ok ? refreshed.accounts : prevSummary.accounts,
+            locations: refreshed.ok ? refreshed.locations : prevSummary.locations,
+          };
+          await persistSummary(summary);
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                createdLocation: createData,
+                accounts: summary.accounts,
+                locations: summary.locations,
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
         if (action === 'update_location' && serviceId === 'google-business-profile') {
           const rawLocName = String(payload.locationName || '').trim();
           const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
@@ -1091,9 +1817,28 @@ export async function handleGoogleIntegrationsRoutes(params: {
           }
           const updateFields: string[] = [];
           const patchBody: Record<string, any> = {};
-          if (typeof payload.primaryPhone === 'string' && payload.primaryPhone.trim()) {
-            patchBody.phoneNumbers = { primaryPhone: payload.primaryPhone.trim() };
-            updateFields.push('phoneNumbers');
+
+          if (typeof payload.title === 'string' && payload.title.trim()) {
+            patchBody.title = payload.title.trim().slice(0, 120);
+            updateFields.push('title');
+          }
+          if (typeof payload.storeCode === 'string') {
+            patchBody.storeCode = payload.storeCode.trim().slice(0, 60);
+            updateFields.push('storeCode');
+          }
+          if (typeof payload.primaryPhone === 'string' || Array.isArray(payload.additionalPhones)) {
+            const additionalPhones = Array.isArray(payload.additionalPhones)
+              ? payload.additionalPhones.map((p: any) => String(p || '').trim()).filter(Boolean).slice(0, 2)
+              : undefined;
+            patchBody.phoneNumbers = {
+              ...(typeof payload.primaryPhone === 'string' && payload.primaryPhone.trim()
+                ? { primaryPhone: payload.primaryPhone.trim() }
+                : {}),
+              ...(additionalPhones ? { additionalPhones } : {}),
+            };
+            if (patchBody.phoneNumbers.primaryPhone || additionalPhones) {
+              updateFields.push('phoneNumbers');
+            }
           }
           if (typeof payload.websiteUri === 'string' && payload.websiteUri.trim()) {
             const site = payload.websiteUri.trim();
@@ -1107,9 +1852,68 @@ export async function handleGoogleIntegrationsRoutes(params: {
             patchBody.profile = { description: payload.description.trim().slice(0, 750) };
             updateFields.push('profile.description');
           }
-          if (updateFields.length === 0) {
-            return sanitizeJsonResponse({ ok: false, error: 'Enter at least one detail to update.' }, 400, corsHeaders);
+          if (payload.primaryCategoryId && typeof payload.primaryCategoryId === 'string') {
+            const cat = payload.primaryCategoryId.trim();
+            patchBody.categories = {
+              primaryCategory: {
+                name: cat.startsWith('categories/') ? cat : `categories/${cat}`,
+              },
+            };
+            updateFields.push('categories.primaryCategory');
           }
+          if (payload.storefrontAddress && typeof payload.storefrontAddress === 'object') {
+            const sa = payload.storefrontAddress;
+            const regionCode = String(sa.regionCode || 'UG').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) || 'UG';
+            const lines = Array.isArray(sa.addressLines)
+              ? sa.addressLines.map((l: any) => String(l || '').trim()).filter(Boolean).slice(0, 5)
+              : [];
+            patchBody.storefrontAddress = {
+              regionCode,
+              ...(lines.length > 0 ? { addressLines: lines } : {}),
+              ...(sa.locality ? { locality: String(sa.locality).trim().slice(0, 100) } : {}),
+              ...(sa.administrativeArea ? { administrativeArea: String(sa.administrativeArea).trim().slice(0, 100) } : {}),
+              ...(sa.postalCode ? { postalCode: String(sa.postalCode).trim().slice(0, 20) } : {}),
+            };
+            updateFields.push('storefrontAddress');
+          }
+          if (payload.openStatus || payload.openingDate) {
+            const allowedStatuses = new Set(['OPEN', 'CLOSED_TEMPORARILY', 'CLOSED_PERMANENTLY']);
+            const openInfo: Record<string, any> = {};
+            if (payload.openStatus && allowedStatuses.has(String(payload.openStatus))) {
+              openInfo.status = String(payload.openStatus);
+              openInfo.canReopen = openInfo.status !== 'CLOSED_PERMANENTLY';
+            }
+            if (payload.openingDate && typeof payload.openingDate === 'object' && Number(payload.openingDate.year) > 1900) {
+              openInfo.openingDate = {
+                year: Number(payload.openingDate.year),
+                month: Math.min(12, Math.max(1, Number(payload.openingDate.month || 1))),
+                day: Math.min(31, Math.max(1, Number(payload.openingDate.day || 1))),
+              };
+            }
+            if (Object.keys(openInfo).length > 0) {
+              patchBody.openInfo = openInfo;
+              updateFields.push('openInfo');
+            }
+          }
+          if (payload.regularHours && Array.isArray(payload.regularHours.periods)) {
+            patchBody.regularHours = {
+              periods: payload.regularHours.periods.slice(0, 14).map((p: any) => ({
+                openDay: String(p.openDay || 'MONDAY'),
+                openTime: { hours: Number(p.openTime?.hours ?? 8), minutes: Number(p.openTime?.minutes ?? 0) },
+                closeDay: String(p.closeDay || p.openDay || 'MONDAY'),
+                closeTime: { hours: Number(p.closeTime?.hours ?? 18), minutes: Number(p.closeTime?.minutes ?? 0) },
+              })),
+            };
+            updateFields.push('regularHours');
+          }
+          if (Array.isArray(payload.labels)) {
+            patchBody.labels = payload.labels.map((l: any) => String(l || '').trim().slice(0, 50)).filter(Boolean).slice(0, 10);
+            updateFields.push('labels');
+          }
+          if (updateFields.length === 0) {
+            return sanitizeJsonResponse({ ok: false, error: 'Make at least one change before saving.' }, 400, corsHeaders);
+          }
+
           const patchUrl = `https://mybusinessbusinessinformation.googleapis.com/v1/${locationName}?updateMask=${encodeURIComponent(updateFields.join(','))}`;
           const patchRes = await fetch(patchUrl, {
             method: 'PATCH',
@@ -1124,7 +1928,297 @@ export async function handleGoogleIntegrationsRoutes(params: {
               corsHeaders
             );
           }
-          return sanitizeJsonResponse({ ok: true, result: { updatedLocation: patchData, updatedAt: nowIso } }, 200, corsHeaders);
+          // Refresh locations snapshot cleanly
+          const refreshed = await discoverGoogleBusinessLocations(accessToken);
+          const prevSummary = safeJsonParse<Record<string, any>>(row?.analytics_json, {});
+          if (refreshed.ok) {
+            await persistSummary({
+              ...prevSummary,
+              accountsCount: refreshed.accounts.length,
+              accounts: refreshed.accounts,
+              locations: refreshed.locations,
+            });
+          }
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                updatedLocation: patchData,
+                locations: refreshed.ok ? refreshed.locations : undefined,
+                updatedAt: nowIso,
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'posts' && serviceId === 'google-business-profile') {
+          const accountName = String(payload.accountName || '').trim();
+          const rawLocName = String(payload.locationName || '').trim();
+          const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
+          if (!/^accounts\/[A-Za-z0-9_-]+$/.test(accountName) || !/^locations\/[A-Za-z0-9_-]+$/.test(locationName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid Business Profile account and location.' }, 400, corsHeaders);
+          }
+          const postsRes = await fetch(
+            `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/localPosts?pageSize=25`,
+            { headers: authHeaders }
+          );
+          const postsData: any = await postsRes.json().catch(() => ({}));
+          if (!postsRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(postsData, `Could not load Google Posts (HTTP ${postsRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          const posts = (postsData?.localPosts || []).map((p: any) => ({
+            name: String(p.name || ''),
+            topicType: String(p.topicType || 'STANDARD'),
+            summary: String(p.summary || ''),
+            state: String(p.state || 'LIVE'),
+            createTime: String(p.createTime || ''),
+            searchUrl: p.searchUrl ? String(p.searchUrl) : undefined,
+            callToAction: p.callToAction || undefined,
+            event: p.event || undefined,
+            offer: p.offer || undefined,
+            mediaUrl: Array.isArray(p.media) && p.media[0]?.googleUrl ? String(p.media[0].googleUrl) : undefined,
+          }));
+          return sanitizeJsonResponse({ ok: true, result: { posts } }, 200, corsHeaders);
+        }
+
+        if (action === 'create_post' && serviceId === 'google-business-profile') {
+          const accountName = String(payload.accountName || '').trim();
+          const rawLocName = String(payload.locationName || '').trim();
+          const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
+          if (!/^accounts\/[A-Za-z0-9_-]+$/.test(accountName) || !/^locations\/[A-Za-z0-9_-]+$/.test(locationName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid Business Profile account and location.' }, 400, corsHeaders);
+          }
+          const summaryText = String(payload.summary || '').trim().slice(0, 1500);
+          if (!summaryText) {
+            return sanitizeJsonResponse({ ok: false, error: 'Write your post text before publishing.' }, 400, corsHeaders);
+          }
+          const topicType = ['STANDARD', 'OFFER', 'EVENT'].includes(String(payload.topicType))
+            ? String(payload.topicType)
+            : 'STANDARD';
+
+          const postBody: Record<string, any> = {
+            languageCode: 'en',
+            topicType,
+            summary: summaryText,
+          };
+
+          if (payload.ctaType && payload.ctaType !== 'NONE') {
+            const validCtas = new Set(['BOOK', 'ORDER', 'SHOP', 'LEARN_MORE', 'SIGN_UP', 'CALL']);
+            const ctaType = String(payload.ctaType);
+            if (validCtas.has(ctaType)) {
+              if (ctaType === 'CALL') {
+                postBody.callToAction = { actionType: 'CALL' };
+              } else {
+                const ctaUrl = String(payload.ctaUrl || '').trim();
+                if (!/^https?:\/\/[^\s]+$/i.test(ctaUrl)) {
+                  return sanitizeJsonResponse({ ok: false, error: 'Enter a valid button URL starting with https:// or http://' }, 400, corsHeaders);
+                }
+                postBody.callToAction = { actionType: ctaType, url: ctaUrl };
+              }
+            }
+          }
+
+          if (payload.mediaUrl && String(payload.mediaUrl).trim()) {
+            const mUrl = String(payload.mediaUrl).trim();
+            if (!/^https?:\/\/[^\s]+$/i.test(mUrl)) {
+              return sanitizeJsonResponse({ ok: false, error: 'Post photo URL must start with https:// or http://' }, 400, corsHeaders);
+            }
+            postBody.media = [{ mediaFormat: 'PHOTO', sourceUrl: mUrl }];
+          }
+
+          if ((topicType === 'EVENT' || topicType === 'OFFER') && payload.eventTitle) {
+            const parseDateObj = (dateStr?: string) => {
+              const parts = String(dateStr || '').split('-').map((n) => Number(n));
+              if (parts.length === 3 && parts[0] > 2000) {
+                return { year: parts[0], month: parts[1], day: parts[2] };
+              }
+              const d = new Date();
+              return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
+            };
+            postBody.event = {
+              title: String(payload.eventTitle).trim().slice(0, 58),
+              schedule: {
+                startDate: parseDateObj(payload.startDate),
+                startTime: { hours: 8, minutes: 0, seconds: 0, nanos: 0 },
+                endDate: parseDateObj(payload.endDate || payload.startDate),
+                endTime: { hours: 20, minutes: 0, seconds: 0, nanos: 0 },
+              },
+            };
+          }
+
+          if (topicType === 'OFFER') {
+            postBody.offer = {
+              ...(payload.couponCode ? { couponCode: String(payload.couponCode).trim().slice(0, 50) } : {}),
+              ...(payload.redeemUrl && /^https?:\/\/[^\s]+$/i.test(String(payload.redeemUrl).trim())
+                ? { redeemOnlineUrl: String(payload.redeemUrl).trim() }
+                : {}),
+              ...(payload.terms ? { termsConditions: String(payload.terms).trim().slice(0, 500) } : {}),
+            };
+          }
+
+          const createPostRes = await fetch(
+            `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/localPosts`,
+            {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify(postBody),
+            }
+          );
+          const createdPost: any = await createPostRes.json().catch(() => ({}));
+          if (!createPostRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(createdPost, `Could not publish post to Google (HTTP ${createPostRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                post: {
+                  name: String(createdPost.name || ''),
+                  topicType: String(createdPost.topicType || topicType),
+                  summary: String(createdPost.summary || summaryText),
+                  state: String(createdPost.state || 'LIVE'),
+                  createTime: String(createdPost.createTime || nowIso),
+                  searchUrl: createdPost.searchUrl || undefined,
+                  callToAction: createdPost.callToAction || undefined,
+                  event: createdPost.event || undefined,
+                  offer: createdPost.offer || undefined,
+                  mediaUrl: Array.isArray(createdPost.media) && createdPost.media[0]?.googleUrl ? String(createdPost.media[0].googleUrl) : undefined,
+                },
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'delete_post' && serviceId === 'google-business-profile') {
+          const postName = String(payload.postName || '').trim();
+          if (!/^accounts\/[A-Za-z0-9_-]+\/locations\/[A-Za-z0-9_-]+\/localPosts\/[A-Za-z0-9_-]+$/.test(postName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid post reference.' }, 400, corsHeaders);
+          }
+          const delRes = await fetch(`https://mybusiness.googleapis.com/v4/${postName}`, {
+            method: 'DELETE',
+            headers: authHeaders,
+          });
+          if (!delRes.ok) {
+            const delData: any = await delRes.json().catch(() => ({}));
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(delData, `Could not delete post (HTTP ${delRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse({ ok: true, result: { deletedPostName: postName } }, 200, corsHeaders);
+        }
+
+        if (action === 'media' && serviceId === 'google-business-profile') {
+          const accountName = String(payload.accountName || '').trim();
+          const rawLocName = String(payload.locationName || '').trim();
+          const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
+          if (!/^accounts\/[A-Za-z0-9_-]+$/.test(accountName) || !/^locations\/[A-Za-z0-9_-]+$/.test(locationName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid Business Profile account and location.' }, 400, corsHeaders);
+          }
+          const mediaRes = await fetch(
+            `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media?pageSize=30`,
+            { headers: authHeaders }
+          );
+          const mediaData: any = await mediaRes.json().catch(() => ({}));
+          if (!mediaRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(mediaData, `Could not load profile photos (HTTP ${mediaRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          const mediaItems = (mediaData?.mediaItems || []).map((m: any) => ({
+            name: String(m.name || ''),
+            mediaFormat: String(m.mediaFormat || 'PHOTO'),
+            category: String(m.locationAssociation?.category || 'ADDITIONAL'),
+            googleUrl: String(m.googleUrl || m.thumbnailUrl || ''),
+            createTime: String(m.createTime || ''),
+          }));
+          return sanitizeJsonResponse({ ok: true, result: { mediaItems } }, 200, corsHeaders);
+        }
+
+        if (action === 'add_media' && serviceId === 'google-business-profile') {
+          const accountName = String(payload.accountName || '').trim();
+          const rawLocName = String(payload.locationName || '').trim();
+          const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
+          const sourceUrl = String(payload.sourceUrl || '').trim();
+          const allowedCategories = new Set(['COVER', 'LOGO', 'EXTERIOR', 'INTERIOR', 'PRODUCT', 'ADDITIONAL', 'AT_WORK', 'TEAMS']);
+          const category = allowedCategories.has(String(payload.category)) ? String(payload.category) : 'ADDITIONAL';
+          if (!/^accounts\/[A-Za-z0-9_-]+$/.test(accountName) || !/^locations\/[A-Za-z0-9_-]+$/.test(locationName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid Business Profile account and location.' }, 400, corsHeaders);
+          }
+          if (!/^https?:\/\/[^\s]+$/i.test(sourceUrl)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter a valid public photo URL starting with https:// or http://' }, 400, corsHeaders);
+          }
+          const addRes = await fetch(
+            `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media`,
+            {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({
+                mediaFormat: 'PHOTO',
+                locationAssociation: { category },
+                sourceUrl,
+              }),
+            }
+          );
+          const addData: any = await addRes.json().catch(() => ({}));
+          if (!addRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(addData, `Could not add photo to profile (HTTP ${addRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                mediaItem: {
+                  name: String(addData.name || ''),
+                  mediaFormat: String(addData.mediaFormat || 'PHOTO'),
+                  category: String(addData.locationAssociation?.category || category),
+                  googleUrl: String(addData.googleUrl || sourceUrl),
+                  createTime: String(addData.createTime || nowIso),
+                },
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'delete_media' && serviceId === 'google-business-profile') {
+          const mediaName = String(payload.mediaName || '').trim();
+          if (!/^accounts\/[A-Za-z0-9_-]+\/locations\/[A-Za-z0-9_-]+\/media\/[A-Za-z0-9_-]+$/.test(mediaName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid photo reference.' }, 400, corsHeaders);
+          }
+          const delRes = await fetch(`https://mybusiness.googleapis.com/v4/${mediaName}`, {
+            method: 'DELETE',
+            headers: authHeaders,
+          });
+          if (!delRes.ok) {
+            const delData: any = await delRes.json().catch(() => ({}));
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(delData, `Could not remove photo (HTTP ${delRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse({ ok: true, result: { deletedMediaName: mediaName } }, 200, corsHeaders);
         }
 
         if (action === 'reviews' && serviceId === 'google-business-profile') {
@@ -1199,6 +2293,100 @@ export async function handleGoogleIntegrationsRoutes(params: {
           );
         }
 
+        if (action === 'delete_review_reply' && serviceId === 'google-business-profile') {
+          const reviewName = String(payload.reviewName || '').trim();
+          if (!/^accounts\/[A-Za-z0-9_-]+\/locations\/[A-Za-z0-9_-]+\/reviews\/[A-Za-z0-9_-]+$/.test(reviewName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid review reference.' }, 400, corsHeaders);
+          }
+          const delReplyRes = await fetch(`https://mybusiness.googleapis.com/v4/${reviewName}/reply`, {
+            method: 'DELETE',
+            headers: authHeaders,
+          });
+          if (!delReplyRes.ok) {
+            const errData: any = await delReplyRes.json().catch(() => ({}));
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(errData, `Could not remove review reply (HTTP ${delReplyRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse({ ok: true, result: { reviewName } }, 200, corsHeaders);
+        }
+
+        if (action === 'performance' && serviceId === 'google-business-profile') {
+          const rawLocName = String(payload.locationName || '').trim();
+          const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
+          if (!/^locations\/[A-Za-z0-9_-]+$/.test(locationName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid Business Profile location.' }, 400, corsHeaders);
+          }
+          const end = new Date();
+          const start = new Date(end.getTime() - 29 * 24 * 60 * 60 * 1000);
+          const metrics = [
+            'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH',
+            'BUSINESS_IMPRESSIONS_MOBILE_SEARCH',
+            'BUSINESS_IMPRESSIONS_DESKTOP_MAPS',
+            'BUSINESS_IMPRESSIONS_MOBILE_MAPS',
+            'WEBSITE_CLICKS',
+            'CALL_CLICKS',
+            'BUSINESS_DIRECTION_REQUESTS',
+          ];
+          const qs = new URLSearchParams();
+          for (const m of metrics) qs.append('dailyMetrics', m);
+          qs.set('dailyRange.start_date.year', String(start.getUTCFullYear()));
+          qs.set('dailyRange.start_date.month', String(start.getUTCMonth() + 1));
+          qs.set('dailyRange.start_date.day', String(start.getUTCDate()));
+          qs.set('dailyRange.end_date.year', String(end.getUTCFullYear()));
+          qs.set('dailyRange.end_date.month', String(end.getUTCMonth() + 1));
+          qs.set('dailyRange.end_date.day', String(end.getUTCDate()));
+
+          const perfRes = await fetch(
+            `https://businessprofileperformance.googleapis.com/v1/${locationName}:fetchMultiDailyMetricsTimeSeries?${qs.toString()}`,
+            { headers: authHeaders }
+          );
+          const perfData: any = await perfRes.json().catch(() => ({}));
+          if (!perfRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(perfData, `Could not load profile insights (HTTP ${perfRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          const totalsByMetric: Record<string, number> = {};
+          for (const group of perfData?.multiDailyMetricTimeSeries || []) {
+            for (const series of group?.dailyMetricTimeSeries || []) {
+              const metricName = String(series.dailyMetric || '');
+              const total = (series.timeSeries?.datedValues || []).reduce(
+                (acc: number, dv: any) => acc + Number(dv?.value || 0),
+                0
+              );
+              totalsByMetric[metricName] = (totalsByMetric[metricName] || 0) + total;
+            }
+          }
+          const searchViews =
+            (totalsByMetric.BUSINESS_IMPRESSIONS_DESKTOP_SEARCH || 0) +
+            (totalsByMetric.BUSINESS_IMPRESSIONS_MOBILE_SEARCH || 0);
+          const mapsViews =
+            (totalsByMetric.BUSINESS_IMPRESSIONS_DESKTOP_MAPS || 0) +
+            (totalsByMetric.BUSINESS_IMPRESSIONS_MOBILE_MAPS || 0);
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                insights: {
+                  totalViews: searchViews + mapsViews,
+                  searchViews,
+                  mapsViews,
+                  websiteClicks: totalsByMetric.WEBSITE_CLICKS || 0,
+                  callClicks: totalsByMetric.CALL_CLICKS || 0,
+                  directionRequests: totalsByMetric.BUSINESS_DIRECTION_REQUESTS || 0,
+                },
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
         if (action === 'sync_rooms' && serviceId === 'google-hotels') {
           const snapshot = {
             syncedAt: nowIso,
@@ -1217,63 +2405,23 @@ export async function handleGoogleIntegrationsRoutes(params: {
           return sanitizeJsonResponse({ ok: true, result: merged }, 200, corsHeaders);
         }
 
-        const accRes = await fetch('https://mybusinessaccountmanagement.googleapis.com/v1/accounts', {
-          headers: authHeaders,
-        });
-        const accData: any = await accRes.json().catch(() => ({}));
-        if (!accRes.ok) {
+        const discovered = await discoverGoogleBusinessLocations(accessToken);
+        if (!discovered.ok) {
           return sanitizeJsonResponse(
-            { ok: false, error: parseApiError(accData, `Google Business Profile lookup failed (HTTP ${accRes.status}).`) },
+            { ok: false, error: discovered.error || 'Google Business Profile lookup failed.' },
             400,
             corsHeaders
           );
-        }
-        const accounts = Array.isArray(accData?.accounts) ? accData.accounts : [];
-        const locations: Array<Record<string, any>> = [];
-        for (const acc of accounts.slice(0, 3)) {
-          const locRes = await fetch(
-            `https://mybusinessbusinessinformation.googleapis.com/v1/${acc.name}/locations?readMask=name,title,storeCode,websiteUri,phoneNumbers,storefrontAddress,categories,profile,metadata&pageSize=20`,
-            { headers: authHeaders }
-          );
-          if (locRes.ok) {
-            const locData: any = await locRes.json().catch(() => ({}));
-            for (const loc of locData?.locations || []) {
-              const addr = loc.storefrontAddress;
-              const addressText = addr
-                ? [
-                    ...(Array.isArray(addr.addressLines) ? addr.addressLines : []),
-                    addr.locality,
-                    addr.administrativeArea,
-                    addr.regionCode,
-                  ]
-                    .filter(Boolean)
-                    .join(', ')
-                : '';
-              locations.push({
-                accountName: String(acc.name || ''),
-                accountDisplayName: String(acc.accountName || acc.name || ''),
-                name: String(loc.name || ''),
-                title: String(loc.title || loc.name || ''),
-                storeCode: loc.storeCode || undefined,
-                websiteUri: loc.websiteUri || undefined,
-                primaryPhone: loc.phoneNumbers?.primaryPhone || undefined,
-                address: addressText || undefined,
-                primaryCategory: loc.categories?.primaryCategory?.displayName || undefined,
-                description: loc.profile?.description || undefined,
-                mapsUri: loc.metadata?.mapsUri || undefined,
-                newReviewUri: loc.metadata?.newReviewUri || undefined,
-              });
-            }
-          }
         }
         const prevSummary = safeJsonParse<Record<string, any>>(row?.analytics_json, {});
         const summary = {
           ...(serviceId === 'google-hotels' && prevSummary?.hotelSnapshot
             ? { hotelSnapshot: prevSummary.hotelSnapshot }
             : {}),
-          accountsCount: accounts.length,
+          accountsCount: discovered.accounts.length,
+          accounts: discovered.accounts,
           hotelCenterAccountId: cfg.hotelCenterAccountId,
-          locations,
+          locations: discovered.locations,
         };
         await persistSummary(summary);
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
@@ -1281,30 +2429,601 @@ export async function handleGoogleIntegrationsRoutes(params: {
 
       // --- GOOGLE CLASSROOM ---
       if (serviceId === 'google-classroom') {
+        const checkScopeErr = (statusCode: number, errObj?: any): string | undefined => {
+          const msg = String(errObj?.error?.message || '').toLowerCase();
+          if (statusCode === 403 && (msg.includes('insufficient') || msg.includes('scope') || msg.includes('permission'))) {
+            return 'Reconnect Google Classroom once to grant full create, stream, classwork, people & grading permissions.';
+          }
+          return undefined;
+        };
+
+        if (action === 'create_course') {
+          const name = String(payload.name || '').trim().slice(0, 120);
+          if (!name) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter a class name.' }, 400, corsHeaders);
+          }
+          const courseBody: Record<string, any> = {
+            name,
+            ownerId: 'me',
+            courseState: 'ACTIVE',
+          };
+          if (payload.section) courseBody.section = String(payload.section).trim().slice(0, 80);
+          if (payload.descriptionHeading) courseBody.descriptionHeading = String(payload.descriptionHeading).trim().slice(0, 120);
+          if (payload.description) courseBody.description = String(payload.description).trim().slice(0, 1000);
+          if (payload.room) courseBody.room = String(payload.room).trim().slice(0, 60);
+
+          let createRes = await fetch('https://classroom.googleapis.com/v1/courses', {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify(courseBody),
+          });
+          let createData: any = await createRes.json().catch(() => ({}));
+          if (!createRes.ok && courseBody.courseState === 'ACTIVE') {
+            // Some Google Workspace domains require creating as PROVISIONED first
+            courseBody.courseState = 'PROVISIONED';
+            createRes = await fetch('https://classroom.googleapis.com/v1/courses', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify(courseBody),
+            });
+            createData = await createRes.json().catch(() => ({}));
+          }
+          if (!createRes.ok || !createData?.id) {
+            const scopeHint = checkScopeErr(createRes.status, createData);
+            return sanitizeJsonResponse(
+              { ok: false, error: scopeHint || parseApiError(createData, `Could not create class (HTTP ${createRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          const createdCourse = {
+            id: String(createData.id),
+            name: String(createData.name || name),
+            section: createData.section || '',
+            room: createData.room || '',
+            descriptionHeading: createData.descriptionHeading || '',
+            description: createData.description || '',
+            courseState: String(createData.courseState || ''),
+            enrollmentCode: createData.enrollmentCode || '',
+            alternateLink: createData.alternateLink || '',
+            updateTime: createData.updateTime || nowIso,
+          };
+          const prevSummary = safeJsonParse<Record<string, any>>(row?.analytics_json, {});
+          const prevCourses = Array.isArray(prevSummary?.courses) ? prevSummary.courses : [];
+          const nextCourses = [createdCourse, ...prevCourses.filter((c: any) => c.id !== createdCourse.id)];
+          await persistSummary({ ...prevSummary, courses: nextCourses });
+          return sanitizeJsonResponse({ ok: true, result: { course: createdCourse, courses: nextCourses } }, 200, corsHeaders);
+        }
+
+        if (action === 'update_course') {
+          const courseId = String(payload.courseId || '').trim();
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid class first.' }, 400, corsHeaders);
+          }
+          const updateMasks: string[] = [];
+          const patchBody: Record<string, any> = {};
+          if (typeof payload.name === 'string' && payload.name.trim()) {
+            patchBody.name = payload.name.trim().slice(0, 120);
+            updateMasks.push('name');
+          }
+          if (typeof payload.section === 'string') {
+            patchBody.section = payload.section.trim().slice(0, 80);
+            updateMasks.push('section');
+          }
+          if (typeof payload.room === 'string') {
+            patchBody.room = payload.room.trim().slice(0, 60);
+            updateMasks.push('room');
+          }
+          if (typeof payload.description === 'string') {
+            patchBody.description = payload.description.trim().slice(0, 1000);
+            updateMasks.push('description');
+          }
+          if (payload.courseState && ['ACTIVE', 'ARCHIVED', 'PROVISIONED'].includes(String(payload.courseState))) {
+            patchBody.courseState = String(payload.courseState);
+            updateMasks.push('courseState');
+          }
+          if (updateMasks.length === 0) {
+            return sanitizeJsonResponse({ ok: false, error: 'No course changes provided.' }, 400, corsHeaders);
+          }
+          const patchRes = await fetch(
+            `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}?updateMask=${encodeURIComponent(updateMasks.join(','))}`,
+            { method: 'PATCH', headers: authHeaders, body: JSON.stringify(patchBody) }
+          );
+          const patchData: any = await patchRes.json().catch(() => ({}));
+          if (!patchRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(patchData, `Could not update class (HTTP ${patchRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse({ ok: true, result: { course: patchData } }, 200, corsHeaders);
+        }
+
+        if (action === 'accept_invitation') {
+          const invitationId = String(payload.invitationId || '').trim();
+          if (!/^[A-Za-z0-9_-]+$/.test(invitationId)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid invitation ID.' }, 400, corsHeaders);
+          }
+          const accRes = await fetch(
+            `https://classroom.googleapis.com/v1/invitations/${encodeURIComponent(invitationId)}:accept`,
+            { method: 'POST', headers: authHeaders }
+          );
+          if (!accRes.ok) {
+            const errData: any = await accRes.json().catch(() => ({}));
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(errData, `Could not accept invitation (HTTP ${accRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse({ ok: true, result: { acceptedId: invitationId } }, 200, corsHeaders);
+        }
+
+        if (action === 'create_announcement') {
+          const courseId = String(payload.courseId || '').trim();
+          const text = String(payload.text || '').trim().slice(0, 3000);
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !text) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a class and write an announcement.' }, 400, corsHeaders);
+          }
+          const annBody: Record<string, any> = {
+            text,
+            state: payload.state === 'DRAFT' ? 'DRAFT' : 'PUBLISHED',
+          };
+          if (payload.linkUrl && /^https?:\/\/[^\s]+$/i.test(String(payload.linkUrl).trim())) {
+            annBody.materials = [
+              {
+                link: {
+                  url: String(payload.linkUrl).trim(),
+                  ...(payload.linkTitle ? { title: String(payload.linkTitle).trim().slice(0, 100) } : {}),
+                },
+              },
+            ];
+          }
+          const createRes = await fetch(
+            `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/announcements`,
+            { method: 'POST', headers: authHeaders, body: JSON.stringify(annBody) }
+          );
+          const createData: any = await createRes.json().catch(() => ({}));
+          if (!createRes.ok) {
+            const scopeHint = checkScopeErr(createRes.status, createData);
+            return sanitizeJsonResponse(
+              { ok: false, error: scopeHint || parseApiError(createData, `Could not post announcement (HTTP ${createRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                announcement: {
+                  id: String(createData.id || ''),
+                  text: String(createData.text || text),
+                  state: String(createData.state || 'PUBLISHED'),
+                  updateTime: String(createData.updateTime || nowIso),
+                  alternateLink: createData.alternateLink ? String(createData.alternateLink) : undefined,
+                  materials: Array.isArray(createData.materials) ? createData.materials : [],
+                },
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'delete_announcement') {
+          const courseId = String(payload.courseId || '').trim();
+          const announcementId = String(payload.announcementId || '').trim();
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !/^[A-Za-z0-9_-]+$/.test(announcementId)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid announcement reference.' }, 400, corsHeaders);
+          }
+          const delRes = await fetch(
+            `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/announcements/${encodeURIComponent(announcementId)}`,
+            { method: 'DELETE', headers: authHeaders }
+          );
+          if (!delRes.ok) {
+            const errData: any = await delRes.json().catch(() => ({}));
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(errData, `Could not delete announcement (HTTP ${delRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse({ ok: true, result: { deletedId: announcementId } }, 200, corsHeaders);
+        }
+
+        if (action === 'create_topic') {
+          const courseId = String(payload.courseId || '').trim();
+          const name = String(payload.name || '').trim().slice(0, 100);
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !name) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter a topic name.' }, 400, corsHeaders);
+          }
+          const topRes = await fetch(
+            `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/topics`,
+            { method: 'POST', headers: authHeaders, body: JSON.stringify({ name }) }
+          );
+          const topData: any = await topRes.json().catch(() => ({}));
+          if (!topRes.ok) {
+            const scopeHint = checkScopeErr(topRes.status, topData);
+            return sanitizeJsonResponse(
+              { ok: false, error: scopeHint || parseApiError(topData, `Could not create topic (HTTP ${topRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse(
+            { ok: true, result: { topic: { topicId: String(topData.topicId || ''), name: String(topData.name || name) } } },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'create_coursework') {
+          const courseId = String(payload.courseId || '').trim();
+          const title = String(payload.title || '').trim().slice(0, 150);
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !title) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter a title for this classwork item.' }, 400, corsHeaders);
+          }
+          const allowedTypes = new Set(['ASSIGNMENT', 'SHORT_ANSWER_QUESTION', 'MULTIPLE_CHOICE_QUESTION']);
+          const workType = allowedTypes.has(String(payload.workType)) ? String(payload.workType) : 'ASSIGNMENT';
+          const cwBody: Record<string, any> = {
+            title,
+            workType,
+            state: payload.state === 'DRAFT' ? 'DRAFT' : 'PUBLISHED',
+          };
+          if (payload.description) cwBody.description = String(payload.description).trim().slice(0, 3000);
+          if (payload.topicId) cwBody.topicId = String(payload.topicId).trim();
+          if (payload.maxPoints !== undefined && payload.maxPoints !== '') {
+            const pts = Number(payload.maxPoints);
+            if (Number.isFinite(pts) && pts >= 0) cwBody.maxPoints = pts;
+          }
+          if (payload.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(String(payload.dueDate))) {
+            const [y, m, d] = String(payload.dueDate).split('-').map((n) => Number(n));
+            cwBody.dueDate = { year: y, month: m, day: d };
+            cwBody.dueTime = { hours: 23, minutes: 59 };
+          }
+          if (workType === 'MULTIPLE_CHOICE_QUESTION' && Array.isArray(payload.choices)) {
+            const cleanChoices = payload.choices.map((c: any) => String(c || '').trim()).filter(Boolean).slice(0, 10);
+            if (cleanChoices.length >= 2) {
+              cwBody.multipleChoiceQuestion = { choices: cleanChoices };
+            }
+          }
+          if (payload.linkUrl && /^https?:\/\/[^\s]+$/i.test(String(payload.linkUrl).trim())) {
+            cwBody.materials = [
+              {
+                link: {
+                  url: String(payload.linkUrl).trim(),
+                  ...(payload.linkTitle ? { title: String(payload.linkTitle).trim().slice(0, 100) } : {}),
+                },
+              },
+            ];
+          }
+
+          const cwRes = await fetch(
+            `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork`,
+            { method: 'POST', headers: authHeaders, body: JSON.stringify(cwBody) }
+          );
+          const cwData: any = await cwRes.json().catch(() => ({}));
+          if (!cwRes.ok) {
+            const scopeHint = checkScopeErr(cwRes.status, cwData);
+            return sanitizeJsonResponse(
+              { ok: false, error: scopeHint || parseApiError(cwData, `Could not create classwork (HTTP ${cwRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                courseWork: {
+                  id: String(cwData.id || ''),
+                  title: String(cwData.title || title),
+                  description: cwData.description ? String(cwData.description) : undefined,
+                  workType: String(cwData.workType || workType),
+                  state: String(cwData.state || 'PUBLISHED'),
+                  maxPoints: cwData.maxPoints ?? undefined,
+                  topicId: cwData.topicId ? String(cwData.topicId) : undefined,
+                  dueDate: cwData.dueDate || undefined,
+                  alternateLink: cwData.alternateLink ? String(cwData.alternateLink) : undefined,
+                  materials: Array.isArray(cwData.materials) ? cwData.materials : [],
+                },
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'delete_coursework') {
+          const courseId = String(payload.courseId || '').trim();
+          const workId = String(payload.workId || '').trim();
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !/^[A-Za-z0-9_-]+$/.test(workId)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid classwork reference.' }, 400, corsHeaders);
+          }
+          const delRes = await fetch(
+            `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork/${encodeURIComponent(workId)}`,
+            { method: 'DELETE', headers: authHeaders }
+          );
+          if (!delRes.ok) {
+            const errData: any = await delRes.json().catch(() => ({}));
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(errData, `Could not delete classwork (HTTP ${delRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse({ ok: true, result: { deletedWorkId: workId } }, 200, corsHeaders);
+        }
+
+        if (action === 'create_material') {
+          const courseId = String(payload.courseId || '').trim();
+          const title = String(payload.title || '').trim().slice(0, 150);
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !title) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter a title for this study material.' }, 400, corsHeaders);
+          }
+          const matBody: Record<string, any> = {
+            title,
+            state: 'PUBLISHED',
+          };
+          if (payload.description) matBody.description = String(payload.description).trim().slice(0, 3000);
+          if (payload.topicId) matBody.topicId = String(payload.topicId).trim();
+          if (payload.linkUrl && /^https?:\/\/[^\s]+$/i.test(String(payload.linkUrl).trim())) {
+            matBody.materials = [
+              {
+                link: {
+                  url: String(payload.linkUrl).trim(),
+                  ...(payload.linkTitle ? { title: String(payload.linkTitle).trim().slice(0, 100) } : {}),
+                },
+              },
+            ];
+          }
+          const matRes = await fetch(
+            `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWorkMaterials`,
+            { method: 'POST', headers: authHeaders, body: JSON.stringify(matBody) }
+          );
+          const matData: any = await matRes.json().catch(() => ({}));
+          if (!matRes.ok) {
+            const scopeHint = checkScopeErr(matRes.status, matData);
+            return sanitizeJsonResponse(
+              { ok: false, error: scopeHint || parseApiError(matData, `Could not publish study material (HTTP ${matRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                material: {
+                  id: String(matData.id || ''),
+                  title: String(matData.title || title),
+                  description: matData.description ? String(matData.description) : undefined,
+                  topicId: matData.topicId ? String(matData.topicId) : undefined,
+                  alternateLink: matData.alternateLink ? String(matData.alternateLink) : undefined,
+                  materials: Array.isArray(matData.materials) ? matData.materials : [],
+                },
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'delete_material') {
+          const courseId = String(payload.courseId || '').trim();
+          const materialId = String(payload.materialId || '').trim();
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !/^[A-Za-z0-9_-]+$/.test(materialId)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid material reference.' }, 400, corsHeaders);
+          }
+          const delRes = await fetch(
+            `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWorkMaterials/${encodeURIComponent(materialId)}`,
+            { method: 'DELETE', headers: authHeaders }
+          );
+          if (!delRes.ok) {
+            const errData: any = await delRes.json().catch(() => ({}));
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(errData, `Could not delete material (HTTP ${delRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse({ ok: true, result: { deletedMaterialId: materialId } }, 200, corsHeaders);
+        }
+
+        if (action === 'invite_person') {
+          const courseId = String(payload.courseId || '').trim();
+          const email = String(payload.email || '').trim().toLowerCase();
+          const role = payload.role === 'TEACHER' ? 'TEACHER' : 'STUDENT';
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter a valid Google email address.' }, 400, corsHeaders);
+          }
+          const invRes = await fetch('https://classroom.googleapis.com/v1/invitations', {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ userId: email, courseId, role }),
+          });
+          const invData: any = await invRes.json().catch(() => ({}));
+          if (!invRes.ok) {
+            const scopeHint = checkScopeErr(invRes.status, invData);
+            return sanitizeJsonResponse(
+              { ok: false, error: scopeHint || parseApiError(invData, `Could not send invitation (HTTP ${invRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                invitation: {
+                  id: String(invData.id || ''),
+                  userId: String(invData.userId || email),
+                  courseId: String(invData.courseId || courseId),
+                  role: String(invData.role || role),
+                },
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'remove_person') {
+          const courseId = String(payload.courseId || '').trim();
+          const userId = String(payload.userId || '').trim();
+          const role = payload.role === 'TEACHER' ? 'teachers' : 'students';
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !userId) {
+            return sanitizeJsonResponse({ ok: false, error: 'Missing person or class reference.' }, 400, corsHeaders);
+          }
+          const delRes = await fetch(
+            `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/${role}/${encodeURIComponent(userId)}`,
+            { method: 'DELETE', headers: authHeaders }
+          );
+          if (!delRes.ok) {
+            const errData: any = await delRes.json().catch(() => ({}));
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(errData, `Could not remove person from class (HTTP ${delRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse({ ok: true, result: { removedUserId: userId, role } }, 200, corsHeaders);
+        }
+
+        if (action === 'submissions') {
+          const courseId = String(payload.courseId || '').trim();
+          const courseWorkId = String(payload.courseWorkId || '').trim();
+          if (!/^[A-Za-z0-9_-]+$/.test(courseId) || !/^[A-Za-z0-9_-]+$/.test(courseWorkId)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid assignment to load submissions.' }, 400, corsHeaders);
+          }
+          const subRes = await fetch(
+            `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork/${encodeURIComponent(courseWorkId)}/studentSubmissions?pageSize=100`,
+            { headers: authHeaders }
+          );
+          const subData: any = await subRes.json().catch(() => ({}));
+          if (!subRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: parseApiError(subData, `Could not load student submissions (HTTP ${subRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          const submissions = (subData?.studentSubmissions || []).map((s: any) => ({
+            id: String(s.id || ''),
+            userId: String(s.userId || ''),
+            state: String(s.state || 'NEW'),
+            late: Boolean(s.late),
+            draftGrade: s.draftGrade !== undefined ? Number(s.draftGrade) : undefined,
+            assignedGrade: s.assignedGrade !== undefined ? Number(s.assignedGrade) : undefined,
+            alternateLink: s.alternateLink ? String(s.alternateLink) : undefined,
+            shortAnswer: s.shortAnswerSubmission?.answer ? String(s.shortAnswerSubmission.answer) : undefined,
+            choiceAnswer: s.multipleChoiceSubmission?.answer ? String(s.multipleChoiceSubmission.answer) : undefined,
+            attachments: Array.isArray(s.assignmentSubmission?.attachments) ? s.assignmentSubmission.attachments : [],
+          }));
+          return sanitizeJsonResponse({ ok: true, result: { courseWorkId, submissions } }, 200, corsHeaders);
+        }
+
+        if (action === 'grade_submission') {
+          const courseId = String(payload.courseId || '').trim();
+          const courseWorkId = String(payload.courseWorkId || '').trim();
+          const submissionId = String(payload.submissionId || '').trim();
+          if (
+            !/^[A-Za-z0-9_-]+$/.test(courseId) ||
+            !/^[A-Za-z0-9_-]+$/.test(courseWorkId) ||
+            !/^[A-Za-z0-9_-]+$/.test(submissionId)
+          ) {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid submission reference.' }, 400, corsHeaders);
+          }
+          const gradeNum = Number(payload.grade);
+          if (!Number.isFinite(gradeNum) || gradeNum < 0) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter a valid numeric grade (0 or higher).' }, 400, corsHeaders);
+          }
+          const returnToStudent = Boolean(payload.returnToStudent);
+          const patchRes = await fetch(
+            `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork/${encodeURIComponent(courseWorkId)}/studentSubmissions/${encodeURIComponent(submissionId)}?updateMask=draftGrade,assignedGrade`,
+            {
+              method: 'PATCH',
+              headers: authHeaders,
+              body: JSON.stringify({
+                draftGrade: gradeNum,
+                assignedGrade: gradeNum,
+              }),
+            }
+          );
+          const patchData: any = await patchRes.json().catch(() => ({}));
+          if (!patchRes.ok) {
+            const scopeHint = checkScopeErr(patchRes.status, patchData);
+            return sanitizeJsonResponse(
+              { ok: false, error: scopeHint || parseApiError(patchData, `Could not save grade (HTTP ${patchRes.status}).`) },
+              400,
+              corsHeaders
+            );
+          }
+          let finalState = String(patchData.state || 'CREATED');
+          if (returnToStudent) {
+            const retRes = await fetch(
+              `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork/${encodeURIComponent(courseWorkId)}/studentSubmissions/${encodeURIComponent(submissionId)}:return`,
+              { method: 'POST', headers: authHeaders, body: '{}' }
+            );
+            if (retRes.ok) finalState = 'RETURNED';
+          }
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                submissionId,
+                draftGrade: gradeNum,
+                assignedGrade: gradeNum,
+                state: finalState,
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
         if (action === 'course_details') {
           const courseId = String(payload.courseId || '').trim();
           if (!/^[A-Za-z0-9_-]+$/.test(courseId)) {
             return sanitizeJsonResponse({ ok: false, error: 'Select a valid Google Classroom course.' }, 400, corsHeaders);
           }
-          const [studentsRes, workRes, annRes] = await Promise.all([
-            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/students?pageSize=60`, {
+          const [studentsRes, teachersRes, workRes, matRes, topicsRes, annRes, invRes] = await Promise.all([
+            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/students?pageSize=100`, {
               headers: authHeaders,
             }),
-            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork?pageSize=25`, {
+            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/teachers?pageSize=50`, {
               headers: authHeaders,
             }),
-            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/announcements?pageSize=15`, {
+            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork?pageSize=50`, {
+              headers: authHeaders,
+            }),
+            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWorkMaterials?pageSize=50`, {
+              headers: authHeaders,
+            }),
+            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/topics?pageSize=50`, {
+              headers: authHeaders,
+            }),
+            fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/announcements?pageSize=30`, {
+              headers: authHeaders,
+            }),
+            fetch(`https://classroom.googleapis.com/v1/invitations?courseId=${encodeURIComponent(courseId)}&pageSize=30`, {
               headers: authHeaders,
             }),
           ]);
-          const [studentsData, workData, annData]: [any, any, any] = await Promise.all([
+          const [studentsData, teachersData, workData, matData, topicsData, annData, invData]: any[] = await Promise.all([
             studentsRes.json().catch(() => ({})),
+            teachersRes.json().catch(() => ({})),
             workRes.json().catch(() => ({})),
+            matRes.json().catch(() => ({})),
+            topicsRes.json().catch(() => ({})),
             annRes.json().catch(() => ({})),
+            invRes.json().catch(() => ({})),
           ]);
           const scopeWarning =
-            studentsRes.status === 403 || workRes.status === 403
-              ? 'Reconnect Google Classroom once to grant roster and coursework permissions.'
+            studentsRes.status === 403 || workRes.status === 403 || annRes.status === 403
+              ? 'Reconnect Google Classroom once to grant full Stream, Classwork, People & Grading permissions.'
               : undefined;
           const students = studentsRes.ok
             ? (studentsData?.students || []).map((s: any) => ({
@@ -1314,22 +3033,60 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 photoUrl: s.profile?.photoUrl ? String(s.profile.photoUrl) : undefined,
               }))
             : [];
+          const teachers = teachersRes.ok
+            ? (teachersData?.teachers || []).map((t: any) => ({
+                userId: String(t.userId || ''),
+                fullName: String(t.profile?.name?.fullName || 'Teacher'),
+                emailAddress: String(t.profile?.emailAddress || ''),
+                photoUrl: t.profile?.photoUrl ? String(t.profile.photoUrl) : undefined,
+              }))
+            : [];
           const courseWork = workRes.ok
             ? (workData?.courseWork || []).map((w: any) => ({
                 id: String(w.id || ''),
                 title: String(w.title || ''),
                 description: w.description ? String(w.description) : undefined,
+                workType: String(w.workType || 'ASSIGNMENT'),
                 state: String(w.state || ''),
                 maxPoints: w.maxPoints ?? undefined,
+                topicId: w.topicId ? String(w.topicId) : undefined,
+                dueDate: w.dueDate || undefined,
                 alternateLink: w.alternateLink ? String(w.alternateLink) : undefined,
+                materials: Array.isArray(w.materials) ? w.materials : [],
+              }))
+            : [];
+          const materials = matRes.ok
+            ? (matData?.courseWorkMaterial || []).map((m: any) => ({
+                id: String(m.id || ''),
+                title: String(m.title || ''),
+                description: m.description ? String(m.description) : undefined,
+                state: String(m.state || ''),
+                topicId: m.topicId ? String(m.topicId) : undefined,
+                alternateLink: m.alternateLink ? String(m.alternateLink) : undefined,
+                materials: Array.isArray(m.materials) ? m.materials : [],
+              }))
+            : [];
+          const topics = topicsRes.ok
+            ? (topicsData?.topic || []).map((t: any) => ({
+                topicId: String(t.topicId || ''),
+                name: String(t.name || ''),
               }))
             : [];
           const announcements = annRes.ok
             ? (annData?.announcements || []).map((a: any) => ({
                 id: String(a.id || ''),
                 text: String(a.text || ''),
+                state: String(a.state || 'PUBLISHED'),
                 updateTime: String(a.updateTime || ''),
                 alternateLink: a.alternateLink ? String(a.alternateLink) : undefined,
+                materials: Array.isArray(a.materials) ? a.materials : [],
+              }))
+            : [];
+          const invitations = invRes.ok
+            ? (invData?.invitations || []).map((inv: any) => ({
+                id: String(inv.id || ''),
+                userId: String(inv.userId || ''),
+                role: String(inv.role || 'STUDENT'),
               }))
             : [];
           return sanitizeJsonResponse(
@@ -1338,8 +3095,12 @@ export async function handleGoogleIntegrationsRoutes(params: {
               result: {
                 courseId,
                 students,
+                teachers,
                 courseWork,
+                materials,
+                topics,
                 announcements,
+                invitations,
                 scopeWarning,
               },
             },
@@ -1348,22 +3109,33 @@ export async function handleGoogleIntegrationsRoutes(params: {
           );
         }
 
-        const res = await fetch('https://classroom.googleapis.com/v1/courses?pageSize=30', { headers: authHeaders });
+        const [res, myInvRes] = await Promise.all([
+          fetch('https://classroom.googleapis.com/v1/courses?pageSize=40', { headers: authHeaders }),
+          fetch('https://classroom.googleapis.com/v1/invitations?userId=me&pageSize=20', { headers: authHeaders }),
+        ]);
         const data: any = await res.json().catch(() => ({}));
         if (!res.ok) {
           return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Classroom lookup failed (HTTP ${res.status}).`) }, 400, corsHeaders);
         }
+        const myInvData: any = myInvRes.ok ? await myInvRes.json().catch(() => ({})) : {};
+        const pendingInvitations = (myInvData?.invitations || []).map((inv: any) => ({
+          id: String(inv.id || ''),
+          courseId: String(inv.courseId || ''),
+          role: String(inv.role || 'STUDENT'),
+        }));
         const courses = (data?.courses || []).map((c: any) => ({
           id: String(c.id || ''),
           name: String(c.name || ''),
           section: c.section || '',
           room: c.room || '',
           descriptionHeading: c.descriptionHeading || '',
+          description: c.description || '',
           courseState: String(c.courseState || ''),
+          enrollmentCode: c.enrollmentCode || '',
           alternateLink: c.alternateLink || '',
           updateTime: c.updateTime || '',
         }));
-        const summary = { courses };
+        const summary = { courses, pendingInvitations };
         await persistSummary(summary);
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
       }
