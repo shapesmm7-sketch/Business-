@@ -71,6 +71,7 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
   const [category, setCategory] = useState<GmailEmailTemplate['category']>('offer');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
+  const [bgColor, setBgColor] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [ctaLabel, setCtaLabel] = useState('');
   const [ctaUrl, setCtaUrl] = useState('');
@@ -91,6 +92,7 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
       imageUrl: previewTpl.imageUrl,
       ctaLabel: previewTpl.ctaLabel,
       ctaUrl: previewTpl.ctaUrl,
+      backgroundColor: previewTpl.sectionBgColor,
       socialLinks,
       senderEmail,
     });
@@ -102,6 +104,7 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
     setCategory('offer');
     setSubject('');
     setBody('');
+    setBgColor('');
     setImageUrl('');
     setCtaLabel('');
     setCtaUrl('');
@@ -120,6 +123,7 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
     setCategory(tpl.category);
     setSubject(tpl.subject);
     setBody(tpl.body);
+    setBgColor(tpl.sectionBgColor || '');
     setImageUrl(tpl.imageUrl || '');
     setCtaLabel(tpl.ctaLabel || '');
     setCtaUrl(tpl.ctaUrl || '');
@@ -149,6 +153,7 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
       imageUrl: imageUrl || undefined,
       ctaLabel: ctaLabel || undefined,
       ctaUrl: ctaUrl || undefined,
+      sectionBgColor: bgColor || undefined,
     });
     onTemplatesChange(next);
     onBanner('success', editingId ? `Template "${name.trim()}" updated.` : `Template "${name.trim()}" saved.`);
@@ -350,6 +355,8 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
             <EmailRichTextEditor
               value={body}
               onChange={setBody}
+              backgroundColor={bgColor}
+              onBackgroundColorChange={setBgColor}
               minHeight="130px"
               placeholder={'Hello {name},\n\nWrite your reusable email message here...'}
             />

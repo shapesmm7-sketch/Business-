@@ -5,12 +5,14 @@ import {
   Heading3,
   Highlighter,
   Italic,
+  PaintBucket,
   Palette,
   Pilcrow,
   RemoveFormatting,
   Underline,
 } from 'lucide-react';
 import {
+  isDarkHexColor,
   plainOrRichToEditorHtml,
   richTextToPlainText,
   sanitizeEmailRichHtml,
@@ -22,6 +24,8 @@ interface EmailRichTextEditorProps {
   placeholder?: string;
   minHeight?: string;
   className?: string;
+  backgroundColor?: string;
+  onBackgroundColorChange?: (color: string) => void;
 }
 
 const TEXT_COLORS = [
@@ -45,6 +49,23 @@ const HIGHLIGHT_COLORS = [
   { label: 'Soft Purple', value: '#e9d5ff' },
 ];
 
+const SECTION_BG_COLORS = [
+  { label: 'Default (None)', value: '' },
+  { label: 'Pure White', value: '#ffffff' },
+  { label: 'Soft Slate', value: '#f1f5f9' },
+  { label: 'Warm Cream', value: '#fefce8' },
+  { label: 'Soft Amber', value: '#fef3c7' },
+  { label: 'Soft Rose', value: '#ffe4e6' },
+  { label: 'Mint Green', value: '#dcfce7' },
+  { label: 'Sky Blue', value: '#e0f2fe' },
+  { label: 'Soft Lavender', value: '#ede9fe' },
+  { label: 'Soft Peach', value: '#ffedd5' },
+  { label: 'Midnight Navy', value: '#0f172a' },
+  { label: 'Forest Green', value: '#0e6a33' },
+  { label: 'Deep Rose', value: '#be123c' },
+  { label: 'Royal Blue', value: '#1d4ed8' },
+];
+
 const toolbarBtnCls =
   'h-7 min-w-7 px-1.5 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-slate-700 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition shrink-0';
 
@@ -57,13 +78,17 @@ export const EmailRichTextEditor: React.FC<EmailRichTextEditorProps> = ({
   placeholder = 'Write your message...',
   minHeight = '120px',
   className = '',
+  backgroundColor = '',
+  onBackgroundColorChange,
 }) => {
   const editorRef = useRef<HTMLDivElement | null>(null);
   const lastEmittedRef = useRef<string>(value);
   const savedRangeRef = useRef<Range | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const [openMenu, setOpenMenu] = useState<'color' | 'highlight' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'color' | 'highlight' | 'sectionBg' | null>(null);
+  const hasCustomBg = Boolean(backgroundColor && backgroundColor.trim());
+  const isDarkBg = hasCustomBg && isDarkHexColor(backgroundColor);
   const [activeFormats, setActiveFormats] = useState({
     bold: false,
     italic: false,
@@ -407,12 +432,108 @@ export const EmailRichTextEditor: React.FC<EmailRichTextEditorProps> = ({
         >
           <RemoveFormatting className="w-3.5 h-3.5" />
         </button>
+
+        {/* Section Background Color Picker (last button after Clear Formatting / Tx) */}
+        {onBackgroundColorChange && (
+          <div className="relative">
+            <button
+              type="button"
+              title="Section background color"
+              aria-label="Section background color"
+              onMouseDown={keepSelection}
+              onClick={() => setOpenMenu((m) => (m === 'sectionBg' ? null : 'sectionBg'))}
+              className={`${toolbarBtnCls} ${openMenu === 'sectionBg' || hasCustomBg ? activeBtnCls : ''}`}
+            >
+              <span className="relative inline-flex items-center justify-center">
+                <PaintBucket className="w-3.5 h-3.5" />
+                {hasCustomBg && (
+                  <span
+                    className="w-3.5 h-1 rounded-full absolute -bottom-0.5 border border-black/15"
+                    style={{ backgroundColor }}
+                  />
+                )}
+              </span>
+            </button>
+            {openMenu === 'sectionBg' && (
+              <div className="absolute right-0 top-full mt-1 z-30 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl w-52 space-y-2">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className="text-[10px] font-bold uppercase text-slate-400">
+                    Section Background
+                  </span>
+                  {hasCustomBg && (
+                    <button
+                      type="button"
+                      onMouseDown={keepSelection}
+                      onClick={() => {
+                        onBackgroundColorChange('');
+                        setOpenMenu(null);
+                      }}
+                      className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {SECTION_BG_COLORS.map((swatch) => {
+                    const selected =
+                      (swatch.value || '').toLowerCase() === (backgroundColor || '').toLowerCase();
+                    return (
+                      <button
+                        key={swatch.label}
+                        type="button"
+                        title={swatch.label}
+                        aria-label={swatch.label}
+                        onMouseDown={keepSelection}
+                        onClick={() => {
+                          onBackgroundColorChange(swatch.value);
+                          setOpenMenu(null);
+                        }}
+                        className={`w-6 h-6 rounded-full border hover:scale-110 transition cursor-pointer flex items-center justify-center text-[10px] font-black text-slate-500 ${
+                          selected
+                            ? 'ring-2 ring-rose-500 ring-offset-1 border-rose-500'
+                            : 'border-slate-300 dark:border-slate-600'
+                        } ${swatch.value ? '' : 'bg-white dark:bg-slate-800'}`}
+                        style={swatch.value ? { backgroundColor: swatch.value } : undefined}
+                      >
+                        {swatch.value ? '' : '×'}
+                      </button>
+                    );
+                  })}
+                </div>
+                <label className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800 cursor-pointer">
+                  <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                    Custom color
+                  </span>
+                  <input
+                    type="color"
+                    value={/^#[0-9a-fA-F]{6}$/.test(backgroundColor) ? backgroundColor : '#fefce8'}
+                    onChange={(e) => onBackgroundColorChange(e.target.value)}
+                    aria-label="Pick custom section background color"
+                    className="w-7 h-5 rounded border border-slate-300 dark:border-slate-600 cursor-pointer bg-transparent p-0"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Editable Content Area */}
-      <div className="relative">
+      <div
+        className="relative rounded-b-lg transition-colors"
+        style={hasCustomBg ? { backgroundColor } : undefined}
+      >
         {isEmpty && (
-          <div className="pointer-events-none select-none absolute inset-0 px-3 py-2 text-xs text-slate-400 dark:text-slate-500 whitespace-pre-wrap leading-relaxed">
+          <div
+            className={`pointer-events-none select-none absolute inset-0 px-3 py-2 text-xs whitespace-pre-wrap leading-relaxed ${
+              hasCustomBg
+                ? isDarkBg
+                  ? 'text-white/50'
+                  : 'text-slate-500/80'
+                : 'text-slate-400 dark:text-slate-500'
+            }`}
+          >
             {placeholder}
           </div>
         )}
@@ -427,7 +548,13 @@ export const EmailRichTextEditor: React.FC<EmailRichTextEditorProps> = ({
           onPaste={handlePaste}
           onBlur={emitChange}
           style={{ minHeight }}
-          className="px-3 py-2 text-xs text-slate-900 dark:text-white leading-relaxed focus:outline-hidden break-words overflow-wrap-anywhere [&_h2]:text-lg [&_h2]:font-black [&_h2]:leading-snug [&_h2]:my-1.5 [&_h3]:text-sm [&_h3]:font-extrabold [&_h3]:leading-snug [&_h3]:my-1 [&_p]:my-1 [&_mark]:rounded [&_mark]:px-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
+          className={`px-3 py-2 text-xs leading-relaxed focus:outline-hidden break-words overflow-wrap-anywhere [&_h2]:text-lg [&_h2]:font-black [&_h2]:leading-snug [&_h2]:my-1.5 [&_h3]:text-sm [&_h3]:font-extrabold [&_h3]:leading-snug [&_h3]:my-1 [&_p]:my-1 [&_mark]:rounded [&_mark]:px-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 ${
+            hasCustomBg
+              ? isDarkBg
+                ? 'text-slate-50'
+                : 'text-slate-900'
+              : 'text-slate-900 dark:text-white'
+          }`}
         />
       </div>
     </div>

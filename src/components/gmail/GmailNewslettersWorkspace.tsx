@@ -316,6 +316,7 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
       headerStyle: draft.headerStyle,
       headline: draft.headline,
       intro: draft.intro,
+      introBackgroundColor: draft.introBackgroundColor,
       heroImageUrl: draft.heroImageUrl,
       blocks: draft.blocks,
       status: draft.status || 'draft',
@@ -919,6 +920,10 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
               <EmailRichTextEditor
                 value={draft.intro}
                 onChange={(html) => setDraft((p) => ({ ...p, intro: html }))}
+                backgroundColor={draft.introBackgroundColor || ''}
+                onBackgroundColorChange={(color) =>
+                  setDraft((p) => ({ ...p, introBackgroundColor: color || undefined }))
+                }
                 minHeight="96px"
                 placeholder={'Hello {name},\n\nWelcome to this edition of our newsletter...'}
               />
@@ -1060,6 +1065,10 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
                         <EmailRichTextEditor
                           value={block.body || ''}
                           onChange={(html) => updateBlock(block.id, { body: html })}
+                          backgroundColor={block.backgroundColor || ''}
+                          onBackgroundColorChange={(color) =>
+                            updateBlock(block.id, { backgroundColor: color || undefined })
+                          }
                           minHeight="110px"
                           placeholder="Write your section story or update..."
                         />
@@ -1163,6 +1172,10 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
                         <EmailRichTextEditor
                           value={block.body || ''}
                           onChange={(html) => updateBlock(block.id, { body: html })}
+                          backgroundColor={block.backgroundColor || ''}
+                          onBackgroundColorChange={(color) =>
+                            updateBlock(block.id, { backgroundColor: color || undefined })
+                          }
                           minHeight="90px"
                           placeholder="Key details..."
                         />

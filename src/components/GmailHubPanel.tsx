@@ -207,6 +207,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const bulkImageInputRef = useRef<HTMLInputElement | null>(null);
   const [bulkSubject, setBulkSubject] = useState('');
   const [bulkBody, setBulkBody] = useState('');
+  const [bulkBgColor, setBulkBgColor] = useState('');
   const [bulkImageMode, setBulkImageMode] = useState<'upload' | 'url'>('upload');
   const [bulkImageUrl, setBulkImageUrl] = useState('');
   const [bulkUploadedImage, setBulkUploadedImage] = useState<{
@@ -227,6 +228,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const [showDiscountInputFor, setShowDiscountInputFor] = useState<Record<string, boolean>>({});
   const [productUpdateType, setProductUpdateType] = useState<'new' | 'discount' | 'restock' | 'update'>('new');
   const [productNote, setProductNote] = useState('');
+  const [productNoteBgColor, setProductNoteBgColor] = useState('');
   const [productStoreUrl, setProductStoreUrl] = useState(business.website || '');
   const [showProductPreview, setShowProductPreview] = useState(false);
 
@@ -415,6 +417,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       imageUrl?: string;
       ctaLabel?: string;
       ctaUrl?: string;
+      sectionBgColor?: string;
     };
     onSuccess?: () => void;
   }) => {
@@ -505,6 +508,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       imageUrl: effectiveImageUrl,
       ctaUrl: bulkCtaUrl || undefined,
       ctaLabel: bulkCtaLabel || undefined,
+      backgroundColor: bulkBgColor || undefined,
       socialLinks,
       senderEmail: connection?.accountEmail || undefined,
     });
@@ -524,10 +528,12 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             imageUrl: bulkImageMode === 'url' ? bulkImageUrl || undefined : undefined,
             ctaLabel: bulkCtaLabel || undefined,
             ctaUrl: bulkCtaUrl || undefined,
+            sectionBgColor: bulkBgColor || undefined,
           },
           onSuccess: () => {
             setBulkSubject('');
             setBulkBody('');
+            setBulkBgColor('');
             setBulkImageUrl('');
             setBulkUploadedImage(null);
             setBulkCtaUrl('');
@@ -554,6 +560,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       products: prepared.products,
       updateType: productUpdateType,
       customNote: productNote,
+      noteBackgroundColor: productNoteBgColor || undefined,
       storeUrl: productStoreUrl || undefined,
       senderEmail: connection?.accountEmail || undefined,
       productDiscounts,
@@ -824,10 +831,11 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         imageUrl: previewImageSrc,
         ctaUrl: bulkCtaUrl || undefined,
         ctaLabel: bulkCtaLabel || undefined,
+        backgroundColor: bulkBgColor || undefined,
         socialLinks,
         senderEmail: connection?.accountEmail || undefined,
       }),
-    [business, bulkSubject, bulkBody, previewImageSrc, bulkCtaUrl, bulkCtaLabel, socialLinks, connection?.accountEmail]
+    [business, bulkSubject, bulkBody, bulkBgColor, previewImageSrc, bulkCtaUrl, bulkCtaLabel, socialLinks, connection?.accountEmail]
   );
 
   const productPreviewBuilt = useMemo(
@@ -838,11 +846,12 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         products: selectedProducts,
         updateType: productUpdateType,
         customNote: productNote,
+        noteBackgroundColor: productNoteBgColor || undefined,
         storeUrl: productStoreUrl || undefined,
         senderEmail: connection?.accountEmail || undefined,
         productDiscounts,
       }),
-    [business, currency, selectedProducts, productUpdateType, productNote, productStoreUrl, productDiscounts, socialLinks, connection?.accountEmail]
+    [business, currency, selectedProducts, productUpdateType, productNote, productNoteBgColor, productStoreUrl, productDiscounts, socialLinks, connection?.accountEmail]
   );
 
   const totalSentCount = useMemo(
@@ -886,34 +895,6 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                   : 'Connect Gmail to send bulk emails, products, receipts, invoices, quotations & posts'}
               </p>
             </div>
-          </div>
-        </div>
-
-        {/* Summary KPI Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
-            <div className="text-[10px] font-bold uppercase text-slate-400">Saved Emails</div>
-            <div className="text-base font-black text-slate-900 dark:text-white tabular-nums">{contacts.length}</div>
-          </div>
-          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
-            <div className="text-[10px] font-bold uppercase text-slate-400">Email Groups</div>
-            <div className="text-base font-black text-slate-900 dark:text-white tabular-nums">{groups.length}</div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setSection('email');
-              setEmailMode('offers');
-              setTab('history');
-            }}
-            className="text-left p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 hover:border-rose-400 cursor-pointer transition"
-          >
-            <div className="text-[10px] font-bold uppercase text-slate-400">Sent Emails</div>
-            <div className="text-base font-black text-rose-600 dark:text-rose-400 tabular-nums">{totalSentCount}</div>
-          </button>
-          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
-            <div className="text-[10px] font-bold uppercase text-slate-400">Docs Ready</div>
-            <div className="text-base font-black text-slate-900 dark:text-white tabular-nums">{receipts.length}</div>
           </div>
         </div>
       </div>
@@ -1097,6 +1078,36 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                   <span>Connect Gmail Account</span>
                 </button>
               )}
+            </div>
+          </div>
+
+          {/* Gmail Analytics Summary (Account section only) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Saved Emails</div>
+                <div className="text-base font-black text-slate-900 dark:text-white tabular-nums">{contacts.length}</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Email Groups</div>
+                <div className="text-base font-black text-slate-900 dark:text-white tabular-nums">{groups.length}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSection('email');
+                  setEmailMode('offers');
+                  setTab('history');
+                }}
+                className="text-left p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 hover:border-rose-400 cursor-pointer transition"
+              >
+                <div className="text-[10px] font-bold uppercase text-slate-400">Sent Emails</div>
+                <div className="text-base font-black text-rose-600 dark:text-rose-400 tabular-nums">{totalSentCount}</div>
+              </button>
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Docs Ready</div>
+                <div className="text-base font-black text-slate-900 dark:text-white tabular-nums">{receipts.length}</div>
+              </div>
             </div>
           </div>
         </div>
@@ -1319,6 +1330,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                   if (!tpl) return;
                   setBulkSubject(tpl.subject);
                   setBulkBody(tpl.body);
+                  setBulkBgColor(tpl.sectionBgColor || '');
                   applyTemplateImageToBulk(tpl.imageUrl);
                   if (tpl.ctaLabel) setBulkCtaLabel(tpl.ctaLabel);
                   if (tpl.ctaUrl) setBulkCtaUrl(tpl.ctaUrl);
@@ -1355,6 +1367,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                     imageUrl: tplImage,
                     ctaLabel: bulkCtaLabel || undefined,
                     ctaUrl: bulkCtaUrl || undefined,
+                    sectionBgColor: bulkBgColor || undefined,
                   });
                   setTemplates(next);
                   onBanner('success', 'Saved as a reusable email template!');
@@ -1394,6 +1407,8 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               <EmailRichTextEditor
                 value={bulkBody}
                 onChange={setBulkBody}
+                backgroundColor={bulkBgColor}
+                onBackgroundColorChange={setBulkBgColor}
                 minHeight="135px"
                 placeholder={'Hello {name},\n\nWe have exciting news from our store...'}
               />
@@ -1614,6 +1629,8 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             <EmailRichTextEditor
               value={productNote}
               onChange={setProductNote}
+              backgroundColor={productNoteBgColor}
+              onBackgroundColorChange={setProductNoteBgColor}
               minHeight="84px"
               placeholder="Hello {name}, check out these fresh items in our store today!"
             />
@@ -2054,6 +2071,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                 const handleDuplicate = () => {
                   setBulkSubject(entry.subject || '');
                   setBulkBody(entry.rawBody || entry.bodyText || '');
+                  setBulkBgColor(entry.sectionBgColor || '');
                   if (entry.imageUrl) {
                     setBulkImageMode('url');
                     setBulkImageUrl(entry.imageUrl);
@@ -2099,6 +2117,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                             imageUrl: entry.imageUrl,
                             ctaLabel: entry.ctaLabel,
                             ctaUrl: entry.ctaUrl,
+                            backgroundColor: entry.sectionBgColor,
                             socialLinks,
                             senderEmail: connection?.accountEmail || undefined,
                           }).html,
@@ -2107,6 +2126,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                           imageUrl: entry.imageUrl,
                           ctaLabel: entry.ctaLabel,
                           ctaUrl: entry.ctaUrl,
+                          sectionBgColor: entry.sectionBgColor,
                         },
                       }),
                   });
@@ -2223,6 +2243,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           onUseTemplate={(tpl) => {
             setBulkSubject(tpl.subject);
             setBulkBody(tpl.body);
+            setBulkBgColor(tpl.sectionBgColor || '');
             applyTemplateImageToBulk(tpl.imageUrl);
             setBulkCtaLabel(tpl.ctaLabel || '');
             setBulkCtaUrl(tpl.ctaUrl || '');

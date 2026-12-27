@@ -44,6 +44,7 @@ export interface GmailCampaignLog {
   imageUrl?: string;
   ctaLabel?: string;
   ctaUrl?: string;
+  sectionBgColor?: string;
 }
 
 export interface ParsedEmailBatch {
@@ -150,6 +151,7 @@ export interface GmailEmailTemplate {
   imageUrl?: string;
   ctaLabel?: string;
   ctaUrl?: string;
+  sectionBgColor?: string;
   isBuiltIn?: boolean;
   updatedAt: string;
 }
@@ -285,6 +287,7 @@ export interface NewsletterBlock {
   badge?: string;
   buttonLabel?: string;
   buttonUrl?: string;
+  backgroundColor?: string;
   items?: NewsletterGridItem[];
 }
 
@@ -297,6 +300,7 @@ export interface GmailNewsletter {
   headerStyle: NewsletterHeaderStyle;
   headline: string;
   intro: string;
+  introBackgroundColor?: string;
   heroImageUrl?: string;
   blocks: NewsletterBlock[];
   status: 'draft' | 'sent';
@@ -515,6 +519,37 @@ function normalizeSafeColor(raw?: string | null): string | null {
     return null;
   }
   return clean;
+}
+
+export function normalizeSafeSectionBg(raw?: string | null): string {
+  const clean = normalizeSafeColor(raw);
+  if (!clean) return '';
+  if (clean === 'transparent') return '';
+  return clean;
+}
+
+export function isDarkHexColor(raw?: string | null): boolean {
+  const value = String(raw || '').trim();
+  const shortHex = /^#([0-9a-fA-F]{3})$/.exec(value);
+  const fullHex = /^#([0-9a-fA-F]{6})$/.exec(value);
+  let r = 255;
+  let g = 255;
+  let b = 255;
+  if (shortHex) {
+    const h = shortHex[1];
+    r = parseInt(h[0] + h[0], 16);
+    g = parseInt(h[1] + h[1], 16);
+    b = parseInt(h[2] + h[2], 16);
+  } else if (fullHex) {
+    const h = fullHex[1];
+    r = parseInt(h.slice(0, 2), 16);
+    g = parseInt(h.slice(2, 4), 16);
+    b = parseInt(h.slice(4, 6), 16);
+  } else {
+    return false;
+  }
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance < 0.52;
 }
 
 export function hasRichHtml(raw?: string): boolean {
@@ -1214,17 +1249,23 @@ export function buildCustomEmailContent(params: {
   imageUrl?: string;
   ctaUrl?: string;
   ctaLabel?: string;
+  backgroundColor?: string;
   socialLinks?: GmailSocialLink[];
   senderEmail?: string;
 }): { subject: string; text: string; html: string } {
   const safeImg = safeImageSrc(params.imageUrl);
   const safeLink = safeHref(params.ctaUrl);
-  const paragraphs = richHtmlToEmailHtml(params.body || '', {
+  const sectionBg = normalizeSafeSectionBg(params.backgroundColor);
+  const isDarkBg = Boolean(sectionBg && isDarkHexColor(sectionBg));
+  const rawParagraphs = richHtmlToEmailHtml(params.body || '', {
     fontSize: '14px',
-    color: '#1e293b',
+    color: isDarkBg ? '#f8fafc' : '#1e293b',
     lineHeight: '1.6',
     paragraphMargin: '0 0 12px',
   });
+  const paragraphs = sectionBg
+    ? `<div style="background-color:${escapeHtml(sectionBg)};border-radius:12px;padding:16px 18px;margin:0 0 14px;border:1px solid ${isDarkBg ? 'rgba(255,255,255,0.12)' : '#e2e8f0'};color:${isDarkBg ? '#f8fafc' : '#1e293b'};">${rawParagraphs}</div>`
+    : rawParagraphs;
 
   const imgHtml = safeImg
     ? `<div style="margin:0 0 16px;"><img src="${escapeHtml(safeImg)}" alt="" style="max-width:100%;height:auto;border-radius:12px;display:block;" /></div>`
@@ -1271,6 +1312,7 @@ export function buildProductEmailContent(params: {
   products: InventoryProduct[];
   updateType: 'new' | 'discount' | 'restock' | 'update';
   customNote?: string;
+  noteBackgroundColor?: string;
   storeUrl?: string;
   senderEmail?: string;
   productDiscounts?: Record<string, number>;
@@ -1287,14 +1329,19 @@ export function buildProductEmailContent(params: {
     ? `${badgeLabel}: ${single.name} — ${params.business.name || 'Briivu'}`
     : `${badgeLabel}: ${params.products.length} Products from ${params.business.name || 'Briivu'}`;
 
-  const noteHtml = params.customNote?.trim()
+  const noteBg = normalizeSafeSectionBg(params.noteBackgroundColor);
+  const noteIsDark = Boolean(noteBg && isDarkHexColor(noteBg));
+  const rawNoteHtml = params.customNote?.trim()
     ? richHtmlToEmailHtml(params.customNote.trim(), {
         fontSize: '14px',
-        color: '#1e293b',
+        color: noteIsDark ? '#f8fafc' : '#1e293b',
         lineHeight: '1.6',
-        paragraphMargin: '0 0 16px',
+        paragraphMargin: '0 0 12px',
       })
-    : `<p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#1e293b;">Hello {name}, check out the latest ${badgeLabel.toLowerCase()} from ${escapeHtml(params.business.name || 'our store')}!</p>`;
+    : `<p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:${noteIsDark ? '#f8fafc' : '#1e293b'};">Hello {name}, check out the latest ${badgeLabel.toLowerCase()} from ${escapeHtml(params.business.name || 'our store')}!</p>`;
+  const noteHtml = noteBg
+    ? `<div style="background-color:${escapeHtml(noteBg)};border-radius:12px;padding:14px 16px;margin:0 0 16px;border:1px solid ${noteIsDark ? 'rgba(255,255,255,0.12)' : '#e2e8f0'};color:${noteIsDark ? '#f8fafc' : '#1e293b'};">${rawNoteHtml}</div>`
+    : rawNoteHtml;
 
   const getProductDiscount = (p: InventoryProduct): number => {
     const raw = Number(params.productDiscounts?.[p.id] ?? 0);
@@ -1559,6 +1606,7 @@ export function buildNewsletterEmailContent(params: {
     headerStyle?: NewsletterHeaderStyle;
     headline: string;
     intro: string;
+    introBackgroundColor?: string;
     heroImageUrl?: string;
     blocks: NewsletterBlock[];
   };
@@ -1601,14 +1649,20 @@ export function buildNewsletterEmailContent(params: {
     ? `<div style="margin:0 0 18px;"><img src="${escapeHtml(safeHero)}" alt="" style="width:100%;max-width:100%;height:auto;border-radius:12px;display:block;" /></div>`
     : '';
 
-  const introHtml = nl.intro?.trim()
+  const introBg = normalizeSafeSectionBg(nl.introBackgroundColor);
+  const introIsDark = Boolean(introBg && isDarkHexColor(introBg));
+  const rawIntroHtml = nl.intro?.trim()
     ? richHtmlToEmailHtml(nl.intro, {
         fontSize: '14px',
-        color: '#1e293b',
+        color: introIsDark ? '#f8fafc' : '#1e293b',
         lineHeight: '1.65',
         paragraphMargin: '0 0 12px',
       })
     : '';
+  const introHtml =
+    rawIntroHtml && introBg
+      ? `<div style="background-color:${escapeHtml(introBg)};border-radius:12px;padding:16px 18px;margin:0 0 16px;border:1px solid ${introIsDark ? 'rgba(255,255,255,0.12)' : '#e2e8f0'};color:${introIsDark ? '#f8fafc' : '#1e293b'};">${rawIntroHtml}</div>`
+      : rawIntroHtml;
 
   const blocksHtml = (nl.blocks || [])
     .map((block) => {
@@ -1624,15 +1678,17 @@ export function buildNewsletterEmailContent(params: {
       }
       if (block.type === 'highlight') {
         const href = safeHref(block.buttonUrl);
+        const hlBg = normalizeSafeSectionBg(block.backgroundColor) || '#f8fafc';
+        const hlIsDark = isDarkHexColor(hlBg);
         const bodyParas = richHtmlToEmailHtml(String(block.body || ''), {
           fontSize: '13.5px',
-          color: '#1e293b',
+          color: hlIsDark ? '#f1f5f9' : '#1e293b',
           lineHeight: '1.55',
           paragraphMargin: '4px 0 0',
         });
-        return `<div style="margin:18px 0;padding:16px 18px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;border-left:4px solid ${escapeHtml(accent)};">
+        return `<div style="margin:18px 0;padding:16px 18px;border-radius:12px;background-color:${escapeHtml(hlBg)};border:1px solid ${hlIsDark ? 'rgba(255,255,255,0.14)' : '#e2e8f0'};border-left:4px solid ${escapeHtml(accent)};color:${hlIsDark ? '#f8fafc' : '#1e293b'};">
           ${block.badge?.trim() ? `<span style="display:inline-block;padding:3px 9px;border-radius:999px;background:${escapeHtml(accent)};color:#ffffff;font-size:10px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;margin-bottom:8px;">${escapeHtml(block.badge.trim())}</span>` : ''}
-          ${block.heading?.trim() ? `<div style="font-size:16px;font-weight:800;color:#0f172a;margin-bottom:4px;">${escapeHtml(block.heading.trim())}</div>` : ''}
+          ${block.heading?.trim() ? `<div style="font-size:16px;font-weight:800;color:${hlIsDark ? '#ffffff' : '#0f172a'};margin-bottom:4px;">${escapeHtml(block.heading.trim())}</div>` : ''}
           ${bodyParas}
           ${href ? `<div style="margin-top:12px;"><a href="${escapeHtml(href)}" style="display:inline-block;padding:9px 18px;background:${escapeHtml(accent)};color:#ffffff;text-decoration:none;border-radius:8px;font-size:12px;font-weight:700;">${escapeHtml(block.buttonLabel || 'Open Link')}</a></div>` : ''}
         </div>`;
@@ -1659,14 +1715,19 @@ export function buildNewsletterEmailContent(params: {
       // Default: 'section'
       const secImg = safeImageSrc(block.imageUrl);
       const secBtn = safeHref(block.buttonUrl);
+      const secBg = normalizeSafeSectionBg(block.backgroundColor);
+      const secIsDark = Boolean(secBg && isDarkHexColor(secBg));
       const secParas = richHtmlToEmailHtml(String(block.body || ''), {
         fontSize: '14px',
-        color: '#334155',
+        color: secIsDark ? '#f1f5f9' : '#334155',
         lineHeight: '1.65',
         paragraphMargin: '0 0 10px',
       });
-      return `<div style="margin:20px 0;padding-top:16px;border-top:1px solid #f1f5f9;">
-        ${block.heading?.trim() ? `<h2 style="margin:0 0 10px;font-size:17px;font-weight:800;color:#0f172a;line-height:1.35;">${escapeHtml(block.heading.trim())}</h2>` : ''}
+      const secContainerStyle = secBg
+        ? `margin:20px 0;padding:16px 18px;border-radius:12px;background-color:${escapeHtml(secBg)};border:1px solid ${secIsDark ? 'rgba(255,255,255,0.14)' : '#e2e8f0'};color:${secIsDark ? '#f8fafc' : '#334155'};`
+        : 'margin:20px 0;padding-top:16px;border-top:1px solid #f1f5f9;';
+      return `<div style="${secContainerStyle}">
+        ${block.heading?.trim() ? `<h2 style="margin:0 0 10px;font-size:17px;font-weight:800;color:${secIsDark ? '#ffffff' : '#0f172a'};line-height:1.35;">${escapeHtml(block.heading.trim())}</h2>` : ''}
         ${secImg ? `<div style="margin:0 0 12px;"><img src="${escapeHtml(secImg)}" alt="" style="max-width:100%;height:auto;border-radius:10px;display:block;" /></div>` : ''}
         ${secParas}
         ${secBtn ? `<div style="margin-top:12px;"><a href="${escapeHtml(secBtn)}" style="display:inline-block;padding:10px 20px;background:${escapeHtml(accent)};color:#ffffff;text-decoration:none;border-radius:9px;font-size:12.5px;font-weight:700;">${escapeHtml(block.buttonLabel || 'Read More')}</a></div>` : ''}
@@ -2047,6 +2108,7 @@ export const GmailMarketingService = {
       imageUrl?: string;
       ctaLabel?: string;
       ctaUrl?: string;
+      sectionBgColor?: string;
     };
     onProgress?: (sent: number, total: number) => void;
   }): Promise<GmailBulkSendResult> {
@@ -2114,6 +2176,7 @@ export const GmailMarketingService = {
       imageUrl: params.meta?.imageUrl,
       ctaLabel: params.meta?.ctaLabel,
       ctaUrl: params.meta?.ctaUrl,
+      sectionBgColor: params.meta?.sectionBgColor,
     });
 
     return {
@@ -2406,6 +2469,7 @@ export const GmailMarketingService = {
         imageUrl: input.imageUrl?.trim() || undefined,
         ctaLabel: input.ctaLabel?.trim() || undefined,
         ctaUrl: input.ctaUrl?.trim() || undefined,
+        sectionBgColor: normalizeSafeSectionBg(input.sectionBgColor) || undefined,
         isBuiltIn,
         updatedAt: nowIso,
       };
@@ -2427,6 +2491,7 @@ export const GmailMarketingService = {
         imageUrl: input.imageUrl?.trim() || undefined,
         ctaLabel: input.ctaLabel?.trim() || undefined,
         ctaUrl: input.ctaUrl?.trim() || undefined,
+        sectionBgColor: normalizeSafeSectionBg(input.sectionBgColor) || undefined,
         isBuiltIn: false,
         updatedAt: nowIso,
       },
