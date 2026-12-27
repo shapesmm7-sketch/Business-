@@ -52,6 +52,7 @@ import { ConfirmActionModal } from '../ConfirmActionModal';
 import { GmailPreviewModal } from './GmailPreviewModal';
 import { GmailSocialFooterEditor } from './GmailSocialFooterEditor';
 import { GmailGroupsTab } from './GmailGroupsTab';
+import { EmailRichTextEditor } from './EmailRichTextEditor';
 
 type NewsletterPage = 'list' | 'builder' | 'layouts' | 'subscribers' | 'sent';
 
@@ -158,6 +159,8 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
     null
   );
   const [pendingDelete, setPendingDelete] = useState<GmailNewsletter | null>(null);
+  const [pendingDeleteSent, setPendingDeleteSent] = useState<GmailCampaignLog | null>(null);
+  const [confirmClearAllSent, setConfirmClearAllSent] = useState(false);
   const [pendingSend, setPendingSend] = useState<{
     title: string;
     message: string;
@@ -913,12 +916,11 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
               <label className={labelCls}>
                 Opening Intro (Optional · use <code className="text-rose-600">{'{name}'}</code>)
               </label>
-              <textarea
-                rows={3}
+              <EmailRichTextEditor
                 value={draft.intro}
-                onChange={(e) => setDraft((p) => ({ ...p, intro: e.target.value }))}
-                placeholder="Hello {name},&#10;&#10;Welcome to this edition of our newsletter..."
-                className={inputCls}
+                onChange={(html) => setDraft((p) => ({ ...p, intro: html }))}
+                minHeight="96px"
+                placeholder={'Hello {name},\n\nWelcome to this edition of our newsletter...'}
               />
             </div>
 
@@ -1055,12 +1057,11 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
                       </div>
                       <div>
                         <label className={labelCls}>Section Content</label>
-                        <textarea
-                          rows={4}
+                        <EmailRichTextEditor
                           value={block.body || ''}
-                          onChange={(e) => updateBlock(block.id, { body: e.target.value })}
+                          onChange={(html) => updateBlock(block.id, { body: html })}
+                          minHeight="110px"
                           placeholder="Write your section story or update..."
-                          className={inputCls}
                         />
                       </div>
                       <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
@@ -1159,12 +1160,11 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
                       </div>
                       <div>
                         <label className={labelCls}>Highlight Text</label>
-                        <textarea
-                          rows={3}
+                        <EmailRichTextEditor
                           value={block.body || ''}
-                          onChange={(e) => updateBlock(block.id, { body: e.target.value })}
+                          onChange={(html) => updateBlock(block.id, { body: html })}
+                          minHeight="90px"
                           placeholder="Key details..."
-                          className={inputCls}
                         />
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1620,13 +1620,25 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
       {/* PAGE 5: SENT NEWSLETTERS */}
       {page === 'sent' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-          <div>
-            <h3 className="text-sm font-black text-slate-900 dark:text-white">
-              Sent Newsletters
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              View sent newsletter history, preview past editions, or resend to subscribers.
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                Sent Newsletters
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                View sent newsletter history, preview past editions, duplicate to edit, resend, or delete.
+              </p>
+            </div>
+            {newsletterSentLog.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setConfirmClearAllSent(true)}
+                className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear All</span>
+              </button>
+            )}
           </div>
           {newsletterSentLog.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 p-6 text-center text-xs text-slate-500">
@@ -1639,6 +1651,65 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
                   entry.recipients && entry.recipients.length > 0
                     ? entry.recipients
                     : entry.previewRecipients.map((email) => ({ email }));
+                const handleDuplicateSent = () => {
+                  const matched = newsletters.find(
+                    (n) =>
+                      n.subject.trim().toLowerCase() === entry.subject.trim().toLowerCase() ||
+                      n.name.trim().toLowerCase() === entry.subject.trim().toLowerCase()
+                  );
+                  if (matched) {
+                    setDraft({
+                      ...matched,
+                      id: '',
+                      name: `${matched.name} (Copy)`,
+                      status: 'draft',
+                      lastSentAt: undefined,
+                      updatedAt: new Date().toISOString(),
+                      blocks: cloneBlocks(matched.blocks),
+                    });
+                  } else {
+                    const fallbackBody = entry.rawBody || entry.bodyText || '';
+                    const blocks: NewsletterBlock[] = [];
+                    if (entry.ctaLabel || entry.ctaUrl) {
+                      blocks.push({
+                        id: makeBlockId('cta'),
+                        type: 'cta',
+                        heading: entry.subject,
+                        body: fallbackBody || undefined,
+                        buttonLabel: entry.ctaLabel || 'Learn More',
+                        buttonUrl: entry.ctaUrl || undefined,
+                      });
+                    } else if (fallbackBody) {
+                      blocks.push({
+                        id: makeBlockId('section'),
+                        type: 'section',
+                        heading: 'Featured Update',
+                        body: fallbackBody,
+                      });
+                    }
+                    setDraft({
+                      id: '',
+                      name: `${entry.subject} (Copy)`,
+                      subject: entry.subject,
+                      preheader: '',
+                      themeColor: NEWSLETTER_THEME_COLORS[0].hex,
+                      headerStyle: 'banner',
+                      headline: entry.subject,
+                      intro: fallbackBody,
+                      heroImageUrl: entry.imageUrl || undefined,
+                      blocks,
+                      status: 'draft',
+                      updatedAt: new Date().toISOString(),
+                    });
+                  }
+                  if (entryRecipients.length > 0) {
+                    setRecipientMode('custom');
+                    setSelectedGroups([]);
+                    setExtraEmailsRaw(entryRecipients.map((r) => r.email).join(', '));
+                  }
+                  setPage('builder');
+                  onBanner('info', `Duplicated "${entry.subject}" into Builder.`);
+                };
                 return (
                   <div
                     key={entry.id}
@@ -1683,6 +1754,14 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
                           <span>Preview</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={handleDuplicateSent}
+                        className={secondaryBtnCls}
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Duplicate</span>
+                      </button>
                       {entryRecipients.length > 0 && entry.htmlBody && (
                         <button
                           type="button"
@@ -1728,6 +1807,14 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
                           <span>Resend</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteSent(entry)}
+                        className="px-2.5 py-2 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
                     </div>
                   </div>
                 );
@@ -1760,6 +1847,35 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
           }
           setPendingDelete(null);
           onBanner('info', 'Newsletter deleted.');
+        }}
+      />
+
+      <ConfirmActionModal
+        open={Boolean(pendingDeleteSent)}
+        title={`Delete sent newsletter "${pendingDeleteSent?.subject || ''}"?`}
+        message="This removes this sent newsletter from your Briivu history on this device. Emails already delivered in Gmail are not affected."
+        confirmLabel="Delete"
+        onCancel={() => setPendingDeleteSent(null)}
+        onConfirm={() => {
+          if (!pendingDeleteSent) return;
+          GmailMarketingService.deleteSentLogEntry(pendingDeleteSent.id);
+          onSentLogRefresh();
+          setPendingDeleteSent(null);
+          onBanner('info', 'Sent newsletter deleted.');
+        }}
+      />
+
+      <ConfirmActionModal
+        open={confirmClearAllSent}
+        title={`Clear all ${newsletterSentLog.length} sent newsletter${newsletterSentLog.length === 1 ? '' : 's'}?`}
+        message="This clears all sent newsletter history from this device. Your other sent emails and delivered Gmail messages are not affected."
+        confirmLabel="Clear All"
+        onCancel={() => setConfirmClearAllSent(false)}
+        onConfirm={() => {
+          GmailMarketingService.clearSentLog('newsletter');
+          onSentLogRefresh();
+          setConfirmClearAllSent(false);
+          onBanner('info', 'All sent newsletters cleared.');
         }}
       />
 

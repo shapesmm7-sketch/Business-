@@ -5,9 +5,7 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
-  ClipboardPaste,
   Copy,
-  Download,
   Edit3,
   Eye,
   FileText,
@@ -31,7 +29,6 @@ import {
   Sparkles,
   Trash2,
   Unlink,
-  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -51,11 +48,9 @@ import {
   buildDocumentEmailContent,
   buildProductEmailContent,
   compressImageFileForEmail,
-  downloadTextFile,
-  exportContactsCsv,
   isValidEmail,
   parseBulkEmails,
-  parseContactsCsv,
+  prepareProductInlineImages,
 } from '../services/gmailMarketingService';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { GmailGroupsTab } from './gmail/GmailGroupsTab';
@@ -65,6 +60,7 @@ import { GmailSocialFooterEditor } from './gmail/GmailSocialFooterEditor';
 import { GmailPreviewModal } from './gmail/GmailPreviewModal';
 import { GmailMessageComposer } from './gmail/GmailMessageComposer';
 import { GmailNewslettersWorkspace } from './gmail/GmailNewslettersWorkspace';
+import { EmailRichTextEditor } from './gmail/EmailRichTextEditor';
 
 type GmailSection = 'account' | 'email';
 type EmailSectionMode = 'home' | 'message' | 'offers' | 'newsletters';
@@ -73,7 +69,6 @@ type GmailTab =
   | 'groups'
   | 'templates'
   | 'schedules'
-  | 'contacts'
   | 'products'
   | 'documents'
   | 'history';
@@ -197,24 +192,8 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     );
   }, [contacts, groupsMeta]);
 
-  // Contacts tab state
-  const csvInputRef = useRef<HTMLInputElement | null>(null);
-  const [contactSearch, setContactSearch] = useState('');
-  const [contactGroupFilter, setContactGroupFilter] = useState('ALL');
-  const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
-  const [singleEmail, setSingleEmail] = useState('');
-  const [singleName, setSingleName] = useState('');
-  const [singleGroup, setSingleGroup] = useState('General');
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [pasteRaw, setPasteRaw] = useState('');
-  const [pasteGroup, setPasteGroup] = useState('General');
-  const [editingContactId, setEditingContactId] = useState<string | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editEmail, setEditEmail] = useState('');
-  const [editGroup, setEditGroup] = useState('');
-
   // Shared recipient selector helper (used by Bulk Email & Products)
-  const [recipientMode, setRecipientMode] = useState<'all' | 'group' | 'selected' | 'custom'>('all');
+  const [recipientMode, setRecipientMode] = useState<'all' | 'group' | 'custom'>('all');
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [extraEmailsRaw, setExtraEmailsRaw] = useState('');
 
@@ -244,6 +223,8 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const [showProductPreview, setShowProductPreview] = useState(false);
 
   // Documents (Receipts / Invoices / Quotations) tab state
+  const docSendPanelRef = useRef<HTMLDivElement | null>(null);
+  const docRecipientInputRef = useRef<HTMLInputElement | null>(null);
   const [docTypeFilter, setDocTypeFilter] = useState<'all' | 'receipt' | 'invoice' | 'quotation'>('all');
   const [docSearch, setDocSearch] = useState('');
   const [activeDoc, setActiveDoc] = useState<Receipt | null>(null);
@@ -262,6 +243,8 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     text: string;
   } | null>(null);
   const [previewSentEntry, setPreviewSentEntry] = useState<GmailCampaignLog | null>(null);
+  const [pendingDeleteSent, setPendingDeleteSent] = useState<GmailCampaignLog | null>(null);
+  const [confirmClearAllSent, setConfirmClearAllSent] = useState(false);
   const [confirmSend, setConfirmSend] = useState<{
     title: string;
     message: string;
@@ -285,20 +268,33 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     }
   };
 
-  const filteredContacts = useMemo(() => {
-    const q = contactSearch.trim().toLowerCase();
-    return contacts.filter((c) => {
-      if (contactGroupFilter !== 'ALL' && (c.group || 'General') !== contactGroupFilter) return false;
-      if (!q) return true;
-      return `${c.email} ${c.name || ''} ${c.group || ''}`.toLowerCase().includes(q);
-    });
-  }, [contacts, contactSearch, contactGroupFilter]);
-
   const parsedExtraEmails = useMemo(() => parseBulkEmails(extraEmailsRaw), [extraEmailsRaw]);
-  const parsedPastePreview = useMemo(
-    () => parseBulkEmails(pasteRaw, new Set(contacts.map((c) => c.email))),
-    [pasteRaw, contacts]
-  );
+
+  const applyTemplateImageToBulk = (imgUrl?: string) => {
+    const clean = String(imgUrl || '').trim();
+    if (!clean) {
+      setBulkUploadedImage(null);
+      setBulkImageUrl('');
+      return;
+    }
+    const match = clean.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+    if (match) {
+      const mimeType = match[1];
+      const ext = mimeType.split('/')[1] || 'jpg';
+      setBulkUploadedImage({
+        filename: `template-image.${ext === 'jpeg' ? 'jpg' : ext}`,
+        mimeType,
+        contentBase64: match[2],
+        dataUrl: clean,
+      });
+      setBulkImageUrl('');
+      setBulkImageMode('upload');
+    } else {
+      setBulkUploadedImage(null);
+      setBulkImageUrl(clean);
+      setBulkImageMode('url');
+    }
+  };
 
   const resolveRecipients = (): Array<{ email: string; name?: string }> => {
     const map = new Map<string, { email: string; name?: string }>();
@@ -316,9 +312,6 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           .filter((c) => groupSet.has((c.group || 'General').trim().toLowerCase()))
           .forEach((c) => add(c.email, c.name));
       }
-    } else if (recipientMode === 'selected') {
-      const idSet = new Set(selectedContactIds);
-      contacts.filter((c) => idSet.has(c.id)).forEach((c) => add(c.email, c.name));
     }
     parsedExtraEmails.valid.forEach((p) => add(p.email, p.name));
     return Array.from(map.values());
@@ -328,7 +321,6 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     recipientMode,
     contacts,
     selectedGroups,
-    selectedContactIds,
     parsedExtraEmails,
   ]);
 
@@ -375,120 +367,6 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     } else {
       onBanner('error', 'Could not disconnect Gmail.');
     }
-  };
-
-  // Contact actions
-  const handleAddSingleContact = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isValidEmail(singleEmail)) {
-      onBanner('error', 'Enter a valid email address.');
-      return;
-    }
-    const { contacts: next, added, duplicates } = GmailMarketingService.addContacts([
-      { email: singleEmail, name: singleName, group: singleGroup || 'General', source: 'manual' },
-    ]);
-    setContacts(next);
-    setSingleEmail('');
-    setSingleName('');
-    onBanner(
-      added > 0 ? 'success' : 'info',
-      added > 0 ? `Added ${singleEmail.trim().toLowerCase()}.` : `Already saved (${duplicates} duplicate).`
-    );
-  };
-
-  const handleImportPasted = () => {
-    if (parsedPastePreview.valid.length === 0) {
-      onBanner('error', 'No new valid email addresses found in the pasted text.');
-      return;
-    }
-    const { contacts: next, added } = GmailMarketingService.addContacts(
-      parsedPastePreview.valid.map((p) => ({
-        email: p.email,
-        name: p.name,
-        group: pasteGroup.trim() || 'General',
-        source: 'paste',
-      }))
-    );
-    setContacts(next);
-    setPasteRaw('');
-    setPasteOpen(false);
-    onBanner(
-      'success',
-      `Added ${added} email${added === 1 ? '' : 's'}${
-        parsedPastePreview.duplicates > 0 ? ` (${parsedPastePreview.duplicates} duplicate skipped)` : ''
-      }${parsedPastePreview.invalid.length > 0 ? ` · ${parsedPastePreview.invalid.length} invalid skipped` : ''}.`
-    );
-  };
-
-  const handleCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const text = await file.text();
-    const parsed = parseContactsCsv(
-      text,
-      pasteGroup.trim() || 'General',
-      new Set(contacts.map((c) => c.email))
-    );
-    if (parsed.valid.length === 0) {
-      onBanner(
-        'error',
-        parsed.duplicates > 0
-          ? `All ${parsed.duplicates} email(s) in this CSV are already saved.`
-          : 'No valid email addresses found in the CSV file.'
-      );
-      return;
-    }
-    const { contacts: next, added } = GmailMarketingService.addContacts(
-      parsed.valid.map((p) => ({ ...p, source: 'csv' }))
-    );
-    setContacts(next);
-    onBanner(
-      'success',
-      `Imported ${added} email${added === 1 ? '' : 's'} from CSV${
-        parsed.duplicates > 0 ? ` (${parsed.duplicates} duplicate skipped)` : ''
-      }${parsed.invalid.length > 0 ? ` · ${parsed.invalid.length} invalid skipped` : ''}.`
-    );
-  };
-
-  const handleDownloadCsv = (onlyFiltered: boolean) => {
-    const list = onlyFiltered ? filteredContacts : contacts;
-    if (list.length === 0) {
-      onBanner('error', 'No saved email contacts to download yet.');
-      return;
-    }
-    const csv = exportContactsCsv(list);
-    const stamp = new Date().toISOString().slice(0, 10);
-    downloadTextFile(`briivu-email-contacts-${stamp}.csv`, csv);
-    onBanner('success', `Downloaded ${list.length} email contact${list.length === 1 ? '' : 's'} as CSV.`);
-  };
-
-  const handleImportCustomers = () => {
-    const { contacts: next, added, duplicates } = GmailMarketingService.importFromCustomers(customers);
-    setContacts(next);
-    onBanner(
-      added > 0 ? 'success' : 'info',
-      added > 0
-        ? `Imported ${added} customer email${added === 1 ? '' : 's'}${duplicates > 0 ? ` (${duplicates} already saved)` : ''}.`
-        : duplicates > 0
-        ? 'All customer emails are already saved.'
-        : 'No customers have an email address saved yet.'
-    );
-  };
-
-  const handleSaveEditContact = (id: string) => {
-    if (!isValidEmail(editEmail)) {
-      onBanner('error', 'Enter a valid email address.');
-      return;
-    }
-    const next = GmailMarketingService.updateContact(id, {
-      email: editEmail,
-      name: editName,
-      group: editGroup || 'General',
-    });
-    setContacts(next);
-    setEditingContactId(null);
-    onBanner('success', 'Contact updated.');
   };
 
   // Sending handlers (always confirm first!)
@@ -661,10 +539,11 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       onBanner('error', 'Choose saved contacts or paste at least one recipient email.');
       return;
     }
+    const prepared = prepareProductInlineImages(selectedProducts);
     const built = buildProductEmailContent({
       business,
       currency,
-      products: selectedProducts,
+      products: prepared.products,
       updateType: productUpdateType,
       customNote: productNote,
       storeUrl: productStoreUrl || undefined,
@@ -680,6 +559,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           subject: built.subject,
           text: built.text,
           html: built.html,
+          attachments: prepared.attachments.length > 0 ? prepared.attachments : undefined,
         }),
     });
   };
@@ -789,23 +669,6 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         >
           Paste Only
         </button>
-
-        {selectedContactIds.length > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              setRecipientMode('selected');
-              setSelectedGroups([]);
-            }}
-            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
-              recipientMode === 'selected'
-                ? 'bg-rose-600 border-rose-600 text-white'
-                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            Selected ({selectedContactIds.length})
-          </button>
-        )}
       </div>
 
       {/* Multi-select Group Buttons */}
@@ -1245,44 +1108,56 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             </div>
           ) : (
             <>
-              {/* Active Section Switcher Bar */}
-              <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2">
-                <button
-                  type="button"
-                  onClick={() => setEmailMode('home')}
-                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer transition"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Sections</span>
-                </button>
-                <div className="flex flex-wrap items-center gap-1.5 flex-1">
-                  {(
-                    [
-                      { id: 'message', label: 'Message', icon: Mail },
-                      { id: 'offers', label: 'Offers & Promo', icon: Sparkles },
-                      { id: 'newsletters', label: 'Newsletters', icon: Newspaper },
-                    ] as const
-                  ).map((m) => {
-                    const Icon = m.icon;
-                    const active = emailMode === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setEmailMode(m.id)}
-                        className={`px-3.5 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition ${
-                          active
-                            ? 'bg-rose-600 text-white shadow-xs'
-                            : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <Icon className="w-3.5 h-3.5" />
-                        <span>{m.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              {/* Active Section Header (isolated view with Back button) */}
+              {(() => {
+                const sectionMeta =
+                  emailMode === 'message'
+                    ? {
+                        label: 'Message',
+                        subtitle: 'Send a direct email',
+                        icon: Mail,
+                        iconCls: 'bg-sky-100 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400',
+                      }
+                    : emailMode === 'offers'
+                    ? {
+                        label: 'Offers & Promo',
+                        subtitle: 'Bulk promotions, groups, templates, schedules, products & receipts',
+                        icon: Sparkles,
+                        iconCls: 'bg-rose-100 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400',
+                      }
+                    : {
+                        label: 'Newsletters',
+                        subtitle: 'Multi-section newsletter builder & subscribers',
+                        icon: Newspaper,
+                        iconCls: 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400',
+                      };
+                const SectionIcon = sectionMeta.icon;
+                return (
+                  <div className="flex items-center gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setEmailMode('home')}
+                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer transition shrink-0"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back</span>
+                    </button>
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${sectionMeta.iconCls}`}>
+                        <SectionIcon className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-black text-slate-900 dark:text-white leading-tight truncate">
+                          {sectionMeta.label}
+                        </h3>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {sectionMeta.subtitle}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {!isConnected && (
                 <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
@@ -1345,7 +1220,6 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                         { id: 'groups', label: `Groups (${groups.length})`, icon: FolderPlus },
                         { id: 'templates', label: `Templates (${allEffectiveTemplates.length})`, icon: LayoutTemplate },
                         { id: 'schedules', label: `Auto & Schedule (${schedules.filter((s) => s.enabled).length})`, icon: CalendarClock },
-                        { id: 'contacts', label: `Contacts & CSV (${contacts.length})`, icon: Users },
                         { id: 'products', label: 'Products', icon: Package },
                         { id: 'documents', label: 'Receipts & Invoices', icon: FileText },
                         { id: 'history', label: `Sent (${sentLog.length})`, icon: History },
@@ -1391,10 +1265,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                   if (!tpl) return;
                   setBulkSubject(tpl.subject);
                   setBulkBody(tpl.body);
-                  if (tpl.imageUrl) {
-                    setBulkImageMode('url');
-                    setBulkImageUrl(tpl.imageUrl);
-                  }
+                  applyTemplateImageToBulk(tpl.imageUrl);
                   if (tpl.ctaLabel) setBulkCtaLabel(tpl.ctaLabel);
                   if (tpl.ctaUrl) setBulkCtaUrl(tpl.ctaUrl);
                   onBanner('info', `Loaded template "${tpl.name}".`);
@@ -1416,12 +1287,18 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                     onBanner('error', 'Write a subject and message first to save it as a template.');
                     return;
                   }
+                  const tplImage =
+                    bulkImageMode === 'upload' && bulkUploadedImage
+                      ? bulkUploadedImage.dataUrl
+                      : bulkImageMode === 'url'
+                      ? bulkImageUrl || undefined
+                      : undefined;
                   const next = GmailMarketingService.upsertTemplate({
                     name: bulkSubject.trim().slice(0, 40),
                     category: 'custom',
                     subject: bulkSubject.trim(),
                     body: bulkBody,
-                    imageUrl: bulkImageMode === 'url' ? bulkImageUrl || undefined : undefined,
+                    imageUrl: tplImage,
                     ctaLabel: bulkCtaLabel || undefined,
                     ctaUrl: bulkCtaUrl || undefined,
                   });
@@ -1460,12 +1337,11 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
 
             <div>
               <label className={labelCls}>Message *</label>
-              <textarea
-                rows={5}
+              <EmailRichTextEditor
                 value={bulkBody}
-                onChange={(e) => setBulkBody(e.target.value)}
-                placeholder="Hello {name},&#10;&#10;We have exciting news from our store..."
-                className={inputCls}
+                onChange={setBulkBody}
+                minHeight="135px"
+                placeholder={'Hello {name},\n\nWe have exciting news from our store...'}
               />
             </div>
 
@@ -1634,340 +1510,6 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         </div>
       )}
 
-      {/* TAB 2: CONTACTS & CSV */}
-      {tab === 'contacts' && (
-        <div className="space-y-3">
-          {/* Quick Action Row */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-black text-slate-900 dark:text-white">Manage Email Addresses</h3>
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setPasteOpen((v) => !v)}
-                  className={secondaryBtnCls}
-                >
-                  <ClipboardPaste className="w-3.5 h-3.5 text-rose-600" />
-                  <span>Paste Many Emails</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => csvInputRef.current?.click()}
-                  className={secondaryBtnCls}
-                >
-                  <Upload className="w-3.5 h-3.5 text-sky-600" />
-                  <span>Upload CSV</span>
-                </button>
-                <input
-                  ref={csvInputRef}
-                  type="file"
-                  accept=".csv,text/csv,text/plain"
-                  onChange={handleCsvFileChange}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleDownloadCsv(false)}
-                  className={secondaryBtnCls}
-                >
-                  <Download className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Download CSV</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleImportCustomers}
-                  className={secondaryBtnCls}
-                >
-                  <Users className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>Pull from Customers</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Add One by One */}
-            <form onSubmit={handleAddSingleContact} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="sm:col-span-4">
-                <label className={labelCls}>Email Address *</label>
-                <input
-                  type="email"
-                  required
-                  value={singleEmail}
-                  onChange={(e) => setSingleEmail(e.target.value)}
-                  placeholder="customer@example.com"
-                  className={inputCls}
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <label className={labelCls}>Name (Optional)</label>
-                <input
-                  type="text"
-                  value={singleName}
-                  onChange={(e) => setSingleName(e.target.value)}
-                  placeholder="Jane Doe"
-                  className={inputCls}
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <label className={labelCls}>Group / Tag</label>
-                <input
-                  type="text"
-                  list="gmail-contact-groups"
-                  value={singleGroup}
-                  onChange={(e) => setSingleGroup(e.target.value)}
-                  placeholder="General"
-                  className={inputCls}
-                />
-                <datalist id="gmail-contact-groups">
-                  {groups.map((g) => (
-                    <option key={g} value={g} />
-                  ))}
-                </datalist>
-              </div>
-              <div className="sm:col-span-2">
-                <button type="submit" className={`${primaryBtnCls} w-full`}>
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Email</span>
-                </button>
-              </div>
-            </form>
-
-            {/* Paste Many Panel */}
-            {pasteOpen && (
-              <div className="p-3.5 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold text-rose-900 dark:text-rose-200">
-                    Paste Many Email Addresses
-                  </span>
-                  <button type="button" onClick={() => setPasteOpen(false)} className="cursor-pointer">
-                    <X className="w-4 h-4 text-rose-700 dark:text-rose-300" />
-                  </button>
-                </div>
-                <textarea
-                  rows={4}
-                  value={pasteRaw}
-                  onChange={(e) => setPasteRaw(e.target.value)}
-                  placeholder={'Paste one per line, comma-separated, or "Name <email@domain.com>"...\nalice@example.com\nBob Smith <bob@example.com>'}
-                  className={inputCls}
-                />
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
-                  <div>
-                    <label className={labelCls}>Save into Group / Tag</label>
-                    <input
-                      type="text"
-                      list="gmail-contact-groups"
-                      value={pasteGroup}
-                      onChange={(e) => setPasteGroup(e.target.value)}
-                      placeholder="General"
-                      className={inputCls}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between sm:justify-end gap-2">
-                    <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
-                      {parsedPastePreview.valid.length} new · {parsedPastePreview.duplicates} dup · {parsedPastePreview.invalid.length} invalid
-                    </span>
-                    <button type="button" onClick={handleImportPasted} className={primaryBtnCls}>
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Save Emails</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Search, Filter & Saved List */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 min-w-[180px]">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={contactSearch}
-                  onChange={(e) => setContactSearch(e.target.value)}
-                  placeholder="Search saved emails, names, or groups..."
-                  className={`${inputCls} pl-8`}
-                />
-              </div>
-              <select
-                value={contactGroupFilter}
-                onChange={(e) => setContactGroupFilter(e.target.value)}
-                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
-              >
-                <option value="ALL">All Groups ({contacts.length})</option>
-                {groups.map((g) => (
-                  <option key={g} value={g}>
-                    {g} ({contacts.filter((c) => (c.group || 'General') === g).length})
-                  </option>
-                ))}
-              </select>
-              {selectedContactIds.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRecipientMode('selected');
-                      setTab('compose');
-                    }}
-                    className={primaryBtnCls}
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Email Selected ({selectedContactIds.length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = GmailMarketingService.deleteContacts(selectedContactIds);
-                      setContacts(next);
-                      setSelectedContactIds([]);
-                      onBanner('info', 'Removed selected contacts.');
-                    }}
-                    className="px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 text-xs font-bold cursor-pointer"
-                  >
-                    Delete Selected
-                  </button>
-                </>
-              )}
-            </div>
-
-            {filteredContacts.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 p-6 text-center text-xs text-slate-500">
-                No email contacts yet. Add emails one by one, paste a list, upload a CSV, or pull from your Briivu customers above.
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between px-2 text-[11px] font-bold text-slate-500">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={
-                        filteredContacts.length > 0 &&
-                        filteredContacts.every((c) => selectedContactIds.includes(c.id))
-                      }
-                      onChange={(e) => {
-                        if (e.target.checked) {
-                          setSelectedContactIds(
-                            Array.from(new Set([...selectedContactIds, ...filteredContacts.map((c) => c.id)]))
-                          );
-                        } else {
-                          const removeSet = new Set(filteredContacts.map((c) => c.id));
-                          setSelectedContactIds(selectedContactIds.filter((id) => !removeSet.has(id)));
-                        }
-                      }}
-                    />
-                    <span>Select All Shown ({filteredContacts.length})</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadCsv(true)}
-                    className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                  >
-                    Export Shown CSV
-                  </button>
-                </div>
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-[50vh] overflow-y-auto">
-                  {filteredContacts.map((c) => {
-                    const isEditing = editingContactId === c.id;
-                    const checked = selectedContactIds.includes(c.id);
-                    return (
-                      <div key={c.id} className="p-2.5 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        {isEditing ? (
-                          <div className="flex-1 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-                            <input
-                              type="email"
-                              value={editEmail}
-                              onChange={(e) => setEditEmail(e.target.value)}
-                              className={`${inputCls} sm:col-span-4`}
-                            />
-                            <input
-                              type="text"
-                              value={editName}
-                              onChange={(e) => setEditName(e.target.value)}
-                              placeholder="Name"
-                              className={`${inputCls} sm:col-span-3`}
-                            />
-                            <input
-                              type="text"
-                              value={editGroup}
-                              onChange={(e) => setEditGroup(e.target.value)}
-                              placeholder="Group"
-                              className={`${inputCls} sm:col-span-3`}
-                            />
-                            <div className="sm:col-span-2 flex gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleSaveEditContact(c.id)}
-                                className={`${primaryBtnCls} flex-1`}
-                              >
-                                Save
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingContactId(null)}
-                                className={secondaryBtnCls}
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            <label className="flex items-center gap-2.5 min-w-0 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) =>
-                                  setSelectedContactIds((prev) =>
-                                    e.target.checked ? [...prev, c.id] : prev.filter((id) => id !== c.id)
-                                  )
-                                }
-                              />
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                                  {c.name ? `${c.name} · ` : ''}
-                                  <span className="font-semibold text-slate-600 dark:text-slate-300">{c.email}</span>
-                                </div>
-                                <div className="text-[10.5px] text-slate-400">
-                                  {c.group || 'General'} · Added via {c.source || 'manual'}
-                                </div>
-                              </div>
-                            </label>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingContactId(c.id);
-                                  setEditEmail(c.email);
-                                  setEditName(c.name || '');
-                                  setEditGroup(c.group || 'General');
-                                }}
-                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
-                                aria-label="Edit contact"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setContacts(GmailMarketingService.deleteContacts([c.id]));
-                                  setSelectedContactIds((prev) => prev.filter((id) => id !== c.id));
-                                }}
-                                className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 cursor-pointer"
-                                aria-label="Delete contact"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* TAB 3: SEND PRODUCTS & PRODUCT UPDATES */}
       {tab === 'products' && (
@@ -2015,12 +1557,11 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
 
           <div>
             <label className={labelCls}>Custom Note (Optional)</label>
-            <textarea
-              rows={2}
+            <EmailRichTextEditor
               value={productNote}
-              onChange={(e) => setProductNote(e.target.value)}
+              onChange={setProductNote}
+              minHeight="84px"
               placeholder="Hello {name}, check out these fresh items in our store today!"
-              className={inputCls}
             />
           </div>
 
@@ -2046,9 +1587,10 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                 No products found in your Briivu inventory yet.
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-0.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-0.5">
                 {filteredProducts.map((p) => {
                   const selected = selectedProductIds.includes(p.id);
+                  const photoSrc = (p.image || '').trim();
                   return (
                     <button
                       key={p.id}
@@ -2058,16 +1600,29 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                           prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id]
                         )
                       }
-                      className={`p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition ${
+                      className={`p-2.5 rounded-xl border text-left flex items-center justify-between gap-2.5 cursor-pointer transition ${
                         selected
                           ? 'bg-emerald-50 dark:bg-emerald-950/35 border-[#0E6A33] ring-1 ring-emerald-500/30'
                           : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{p.name}</div>
-                        <div className="text-[11px] text-slate-500 tabular-nums">
-                          {currency} {Number(p.sellingPrice || 0).toLocaleString()} · Qty {p.quantity}
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        {photoSrc ? (
+                          <img
+                            src={photoSrc}
+                            alt={p.name}
+                            className="w-12 h-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 shrink-0">
+                            <Package className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{p.name}</div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">
+                            {currency} {Number(p.sellingPrice || 0).toLocaleString()} · Qty {p.quantity}
+                          </div>
                         </div>
                       </div>
                       <span
@@ -2159,63 +1714,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             ))}
           </div>
 
-          {filteredDocs.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 p-6 text-center text-xs text-slate-500">
-              No saved receipts, invoices, or quotations match your filter.
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-80 overflow-y-auto">
-              {filteredDocs.map((doc) => {
-                const dt = doc.documentType || 'receipt';
-                const badgeCls =
-                  dt === 'invoice'
-                    ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                    : dt === 'quotation'
-                    ? 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
-                    : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300';
-                return (
-                  <div
-                    key={doc.id}
-                    className="p-3 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${badgeCls}`}>
-                          {dt}
-                        </span>
-                        <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                          #{doc.receiptNumber}
-                        </span>
-                        <span className="text-xs text-slate-500 truncate">
-                          {doc.customerName || 'Walk-in Customer'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
-                        {doc.currency || currency} {Number(doc.total || 0).toLocaleString()} · {doc.paymentStatus} ·{' '}
-                        {doc.createdAt ? new Date(doc.createdAt).toLocaleDateString() : ''}
-                        {doc.customerEmail ? ` · ${doc.customerEmail}` : ''}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveDoc(doc);
-                        setDocRecipient(doc.customerEmail || '');
-                        setDocNote('');
-                        setShowDocPreview(false);
-                      }}
-                      className={primaryBtnCls}
-                    >
-                      <Mail className="w-3.5 h-3.5" />
-                      <span>Send via Gmail</span>
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Selected Document Send Panel */}
+          {/* Selected Document Send Panel (positioned right above the list for instant visibility) */}
           {activeDoc && (() => {
             const built = buildDocumentEmailContent({
               business,
@@ -2224,7 +1723,10 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               senderEmail: connection?.accountEmail || undefined,
             });
             return (
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+              <div
+                ref={docSendPanelRef}
+                className="p-4 rounded-xl bg-rose-50/40 dark:bg-slate-800/80 border-2 border-rose-500/50 space-y-3 scroll-mt-4"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-black text-slate-900 dark:text-white">
                     Sending {built.docLabel} #{activeDoc.receiptNumber}
@@ -2252,6 +1754,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                   <div>
                     <label className={labelCls}>Recipient Email(s) *</label>
                     <input
+                      ref={docRecipientInputRef}
                       type="text"
                       value={docRecipient}
                       onChange={(e) => setDocRecipient(e.target.value)}
@@ -2296,17 +1799,94 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               </div>
             );
           })()}
+
+          {filteredDocs.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 p-6 text-center text-xs text-slate-500">
+              No saved receipts, invoices, or quotations match your filter.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-80 overflow-y-auto">
+              {filteredDocs.map((doc) => {
+                const dt = doc.documentType || 'receipt';
+                const isSelectedDoc = activeDoc?.id === doc.id;
+                const badgeCls =
+                  dt === 'invoice'
+                    ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                    : dt === 'quotation'
+                    ? 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                    : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300';
+                return (
+                  <div
+                    key={doc.id}
+                    className={`p-3 flex flex-wrap items-center justify-between gap-2 ${
+                      isSelectedDoc
+                        ? 'bg-rose-50/70 dark:bg-rose-950/25'
+                        : 'bg-white dark:bg-slate-900'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${badgeCls}`}>
+                          {dt}
+                        </span>
+                        <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                          #{doc.receiptNumber}
+                        </span>
+                        <span className="text-xs text-slate-500 truncate">
+                          {doc.customerName || 'Walk-in Customer'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                        {doc.currency || currency} {Number(doc.total || 0).toLocaleString()} · {doc.paymentStatus} ·{' '}
+                        {doc.createdAt ? new Date(doc.createdAt).toLocaleDateString() : ''}
+                        {doc.customerEmail ? ` · ${doc.customerEmail}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveDoc(doc);
+                        setDocRecipient(doc.customerEmail || '');
+                        setDocNote('');
+                        setShowDocPreview(false);
+                        window.setTimeout(() => {
+                          docSendPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          docRecipientInputRef.current?.focus();
+                        }, 60);
+                      }}
+                      className={primaryBtnCls}
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>Send via Gmail</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
       {/* TAB 5: SENT EMAILS (Preview, Duplicate & Resend) */}
       {tab === 'history' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-          <div>
-            <h3 className="text-sm font-black text-slate-900 dark:text-white">Sent Emails</h3>
-            <p className="text-[11px] text-slate-500">
-              Emails sent from Briivu only. Preview, duplicate to edit, or resend any message right from here.
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-black text-slate-900 dark:text-white">Sent Emails</h3>
+              <p className="text-[11px] text-slate-500">
+                Emails sent from Briivu only. Preview, duplicate to edit, resend, or delete any message, offer, or newsletter right from here.
+              </p>
+            </div>
+            {sentLog.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setConfirmClearAllSent(true)}
+                className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear All</span>
+              </button>
+            )}
           </div>
           {sentLog.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 p-6 text-center text-xs text-slate-500">
@@ -2448,6 +2028,14 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>Resend</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteSent(entry)}
+                        className="px-2.5 py-2 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
                     </div>
                   </div>
                 );
@@ -2486,10 +2074,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           onUseTemplate={(tpl) => {
             setBulkSubject(tpl.subject);
             setBulkBody(tpl.body);
-            if (tpl.imageUrl) {
-              setBulkImageMode('url');
-              setBulkImageUrl(tpl.imageUrl);
-            }
+            applyTemplateImageToBulk(tpl.imageUrl);
             setBulkCtaLabel(tpl.ctaLabel || '');
             setBulkCtaUrl(tpl.ctaUrl || '');
             setTab('compose');
@@ -2552,6 +2137,37 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         onConfirm={() => {
           setPendingDisconnect(false);
           void handleDisconnect();
+        }}
+      />
+      <ConfirmActionModal
+        open={Boolean(pendingDeleteSent)}
+        title={`Delete "${pendingDeleteSent?.subject || 'sent email'}"?`}
+        message="This removes this sent entry from your Briivu history on this device. Emails already delivered in Gmail are not affected."
+        confirmLabel="Delete"
+        onCancel={() => setPendingDeleteSent(null)}
+        onConfirm={() => {
+          if (!pendingDeleteSent) return;
+          const next = GmailMarketingService.deleteSentLogEntry(pendingDeleteSent.id);
+          setSentLog(next);
+          if (previewSentEntry?.id === pendingDeleteSent.id) {
+            setPreviewSentEntry(null);
+          }
+          setPendingDeleteSent(null);
+          onBanner('info', 'Sent email deleted from history.');
+        }}
+      />
+      <ConfirmActionModal
+        open={confirmClearAllSent}
+        title={`Clear all ${sentLog.length} sent email${sentLog.length === 1 ? '' : 's'}?`}
+        message="This clears all sent messages, offers & promos, and newsletters from your Briivu history on this device. Delivered emails in Gmail are not affected."
+        confirmLabel="Clear All"
+        onCancel={() => setConfirmClearAllSent(false)}
+        onConfirm={() => {
+          const next = GmailMarketingService.clearSentLog();
+          setSentLog(next);
+          setPreviewSentEntry(null);
+          setConfirmClearAllSent(false);
+          onBanner('info', 'All sent email history cleared.');
         }}
       />
 

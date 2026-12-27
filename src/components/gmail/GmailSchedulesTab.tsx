@@ -28,6 +28,7 @@ import {
 } from '../../services/gmailMarketingService';
 import { ConfirmActionModal } from '../ConfirmActionModal';
 import { GmailPreviewModal } from './GmailPreviewModal';
+import { EmailHeaderImagePicker } from './EmailHeaderImagePicker';
 
 interface GmailSchedulesTabProps {
   business: BusinessProfile;
@@ -537,17 +538,14 @@ export const GmailSchedulesTab: React.FC<GmailSchedulesTabProps> = ({
               className={inputCls}
             />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div>
-              <label className={labelCls}>Header Image URL (Optional)</label>
-              <input
-                type="url"
-                value={imageUrl}
-                onChange={(e) => setImageUrl(e.target.value)}
-                placeholder="https://..."
-                className={inputCls}
-              />
-            </div>
+          <EmailHeaderImagePicker
+            label="Header Image (Optional)"
+            value={imageUrl}
+            onChange={setImageUrl}
+            onBanner={onBanner}
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label className={labelCls}>Button Text (Optional)</label>
               <input

@@ -484,6 +484,206 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const RICH_HTML_TAG_RE = /<\/?(?:b|strong|i|em|u|h2|h3|h4|p|div|span|font|mark|br|ul|ol|li)\b[^>]*>/i;
+
+const SAFE_CSS_COLOR_RE =
+  /^(?:#[0-9a-fA-F]{3,6}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/;
+
+function normalizeSafeColor(raw?: string | null): string | null {
+  const clean = String(raw || '').trim();
+  if (!clean) return null;
+  if (!SAFE_CSS_COLOR_RE.test(clean)) return null;
+  if (/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0(?:\.0+)?\s*\)$/i.test(clean)) {
+    return null;
+  }
+  return clean;
+}
+
+export function hasRichHtml(raw?: string): boolean {
+  return RICH_HTML_TAG_RE.test(String(raw || ''));
+}
+
+export function sanitizeEmailRichHtml(raw: string): string {
+  const input = String(raw || '');
+  if (!input.trim()) return '';
+  if (typeof DOMParser === 'undefined') {
+    return escapeHtml(input).replace(/\n/g, '<br>');
+  }
+
+  const doc = new DOMParser().parseFromString(`<div>${input}</div>`, 'text/html');
+  const root = doc.body.firstElementChild;
+  if (!root) return '';
+
+  const walk = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return escapeHtml(node.textContent || '');
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object' || tag === 'embed') {
+      return '';
+    }
+    if (tag === 'br') return '<br>';
+
+    const childrenHtml = Array.from(el.childNodes).map(walk).join('');
+
+    const styleParts: string[] = [];
+    const safeColor = normalizeSafeColor(el.style?.color || (tag === 'font' ? el.getAttribute('color') : null));
+    const safeBg = normalizeSafeColor(el.style?.backgroundColor);
+    if (safeColor) styleParts.push(`color:${safeColor}`);
+    if (safeBg) styleParts.push(`background-color:${safeBg}`);
+    const fontWeight = (el.style?.fontWeight || '').trim().toLowerCase();
+    if (fontWeight === 'bold' || fontWeight === '700' || fontWeight === '800' || fontWeight === '900') {
+      styleParts.push(`font-weight:${fontWeight}`);
+    }
+    if ((el.style?.fontStyle || '').trim().toLowerCase() === 'italic') {
+      styleParts.push('font-style:italic');
+    }
+    if ((el.style?.textDecoration || '').toLowerCase().includes('underline')) {
+      styleParts.push('text-decoration:underline');
+    }
+    const styleAttr = styleParts.length > 0 ? ` style="${escapeHtml(styleParts.join(';'))}"` : '';
+
+    if (tag === 'b' || tag === 'strong') return `<strong${styleAttr}>${childrenHtml}</strong>`;
+    if (tag === 'i' || tag === 'em') return `<em${styleAttr}>${childrenHtml}</em>`;
+    if (tag === 'u') return `<u${styleAttr}>${childrenHtml}</u>`;
+    if (tag === 'mark') {
+      const bg = safeBg || '#fef08a';
+      const markStyles = [`background-color:${bg}`, 'padding:1px 4px', 'border-radius:3px'];
+      if (safeColor) markStyles.push(`color:${safeColor}`);
+      return `<mark style="${escapeHtml(markStyles.join(';'))}">${childrenHtml}</mark>`;
+    }
+    if (tag === 'h2') return `<h2${styleAttr}>${childrenHtml}</h2>`;
+    if (tag === 'h3' || tag === 'h4') return `<h3${styleAttr}>${childrenHtml}</h3>`;
+    if (tag === 'p') return `<p${styleAttr}>${childrenHtml}</p>`;
+    if (tag === 'div') return `<div${styleAttr}>${childrenHtml}</div>`;
+    if (tag === 'ul') return `<ul>${childrenHtml}</ul>`;
+    if (tag === 'ol') return `<ol>${childrenHtml}</ol>`;
+    if (tag === 'li') return `<li${styleAttr}>${childrenHtml}</li>`;
+    if (tag === 'span' || tag === 'font') {
+      return styleAttr ? `<span${styleAttr}>${childrenHtml}</span>` : childrenHtml;
+    }
+    return childrenHtml;
+  };
+
+  return Array.from(root.childNodes).map(walk).join('');
+}
+
+export function richTextToPlainText(raw?: string): string {
+  const input = String(raw || '');
+  if (!input.trim()) return '';
+  if (!hasRichHtml(input)) return input.trim();
+
+  const withBreaks = input
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|h2|h3|h4|li)>/gi, '\n');
+
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(`<div>${withBreaks}</div>`, 'text/html');
+    const text = doc.body.textContent || '';
+    return text.replace(/\n{3,}/g, '\n\n').trim();
+  }
+  return withBreaks.replace(/<[^>]+>/g, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export function plainOrRichToEditorHtml(raw?: string): string {
+  const input = String(raw || '');
+  if (!input) return '';
+  if (hasRichHtml(input)) return sanitizeEmailRichHtml(input);
+  return escapeHtml(input).replace(/\n/g, '<br>');
+}
+
+export function richHtmlToEmailHtml(
+  raw: string,
+  baseStyle?: { fontSize?: string; color?: string; lineHeight?: string; paragraphMargin?: string }
+): string {
+  const input = String(raw || '');
+  if (!input.trim()) return '';
+
+  const fontSize = baseStyle?.fontSize || '14px';
+  const color = baseStyle?.color || '#1e293b';
+  const lineHeight = baseStyle?.lineHeight || '1.65';
+  const pMargin = baseStyle?.paragraphMargin || '0 0 12px';
+
+  if (!hasRichHtml(input)) {
+    return input
+      .trim()
+      .split(/\n{2,}/)
+      .map(
+        (p) =>
+          `<p style="margin:${pMargin};font-size:${fontSize};line-height:${lineHeight};color:${color};">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`
+      )
+      .join('');
+  }
+
+  const clean = sanitizeEmailRichHtml(input);
+  if (typeof DOMParser === 'undefined') {
+    return `<div style="margin:${pMargin};font-size:${fontSize};line-height:${lineHeight};color:${color};">${clean}</div>`;
+  }
+
+  const doc = new DOMParser().parseFromString(`<div>${clean}</div>`, 'text/html');
+  const root = doc.body.firstElementChild;
+  if (!root) return '';
+
+  const appendStyle = (existing: string | null, defaults: string) =>
+    existing && existing.trim() ? `${defaults};${existing.trim()}` : defaults;
+
+  const styleElement = (el: Element) => {
+    const tag = el.tagName.toLowerCase();
+    const existing = el.getAttribute('style');
+    if (tag === 'h2') {
+      el.setAttribute(
+        'style',
+        appendStyle(
+          existing,
+          'margin:14px 0 6px;font-size:20px;font-weight:800;line-height:1.3;color:#0f172a'
+        )
+      );
+    } else if (tag === 'h3') {
+      el.setAttribute(
+        'style',
+        appendStyle(
+          existing,
+          'margin:12px 0 5px;font-size:16px;font-weight:700;line-height:1.35;color:#1e293b'
+        )
+      );
+    } else if (tag === 'p') {
+      el.setAttribute(
+        'style',
+        appendStyle(existing, `margin:0 0 10px;font-size:${fontSize};line-height:${lineHeight};color:${color}`)
+      );
+    } else if (tag === 'div') {
+      el.setAttribute(
+        'style',
+        appendStyle(existing, `margin:0 0 4px;font-size:${fontSize};line-height:${lineHeight};color:${color}`)
+      );
+    } else if (tag === 'mark') {
+      const span = doc.createElement('span');
+      span.setAttribute(
+        'style',
+        appendStyle(existing, 'background-color:#fef08a;padding:1px 4px;border-radius:3px')
+      );
+      while (el.firstChild) span.appendChild(el.firstChild);
+      el.replaceWith(span);
+      Array.from(span.children).forEach(styleElement);
+      return;
+    } else if (tag === 'ul' || tag === 'ol') {
+      el.setAttribute(
+        'style',
+        appendStyle(existing, `margin:6px 0 12px;padding-left:20px;font-size:${fontSize};line-height:${lineHeight};color:${color}`)
+      );
+    } else if (tag === 'li') {
+      el.setAttribute('style', appendStyle(existing, 'margin:0 0 4px'));
+    }
+    Array.from(el.children).forEach(styleElement);
+  };
+
+  Array.from(root.children).forEach(styleElement);
+  return `<div style="margin:${pMargin};font-size:${fontSize};line-height:${lineHeight};color:${color};">${root.innerHTML}</div>`;
+}
+
 function safeHref(url?: string): string | null {
   const clean = String(url || '').trim();
   if (!clean) return null;
@@ -1001,10 +1201,12 @@ export function buildCustomEmailContent(params: {
 }): { subject: string; text: string; html: string } {
   const safeImg = safeImageSrc(params.imageUrl);
   const safeLink = safeHref(params.ctaUrl);
-  const paragraphs = String(params.body || '')
-    .split(/\n{2,}/)
-    .map((p) => `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#1e293b;">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`)
-    .join('');
+  const paragraphs = richHtmlToEmailHtml(params.body || '', {
+    fontSize: '14px',
+    color: '#1e293b',
+    lineHeight: '1.6',
+    paragraphMargin: '0 0 12px',
+  });
 
   const imgHtml = safeImg
     ? `<div style="margin:0 0 16px;"><img src="${escapeHtml(safeImg)}" alt="" style="max-width:100%;height:auto;border-radius:12px;display:block;" /></div>`
@@ -1014,7 +1216,7 @@ export function buildCustomEmailContent(params: {
     ? `<div style="margin:18px 0 6px;text-align:center;"><a href="${escapeHtml(safeLink)}" style="display:inline-block;padding:11px 24px;background:#0E6A33;color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:700;">${escapeHtml(params.ctaLabel || 'Learn More')}</a></div>`
     : '';
 
-  const textParts = [params.body.trim()];
+  const textParts = [richTextToPlainText(params.body)];
   if (safeLink) textParts.push(`\n${params.ctaLabel || 'Link'}: ${safeLink}`);
   if (params.business.name) textParts.push(`\n— ${params.business.name}`);
   const socialText = buildSocialFooterText(params.socialLinks);
@@ -1056,7 +1258,12 @@ export function buildProductEmailContent(params: {
     : `${badgeLabel}: ${params.products.length} Products from ${params.business.name || 'Briivu'}`;
 
   const noteHtml = params.customNote?.trim()
-    ? `<p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#1e293b;">${escapeHtml(params.customNote.trim()).replace(/\n/g, '<br>')}</p>`
+    ? richHtmlToEmailHtml(params.customNote.trim(), {
+        fontSize: '14px',
+        color: '#1e293b',
+        lineHeight: '1.6',
+        paragraphMargin: '0 0 16px',
+      })
     : `<p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#1e293b;">Hello {name}, check out the latest ${badgeLabel.toLowerCase()} from ${escapeHtml(params.business.name || 'our store')}!</p>`;
 
   const cardsHtml = params.products
@@ -1064,7 +1271,7 @@ export function buildProductEmailContent(params: {
       const price = formatMoney(Number(p.sellingPrice || 0), params.currency);
       const stockText =
         typeof p.quantity === 'number' && p.quantity > 0 ? `${p.quantity} in stock` : 'Available on order';
-      const imgUrl = safeHref(p.image);
+      const imgUrl = safeImageSrc(p.image);
       const imgBlock = imgUrl
         ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(p.name)}" style="width:100%;max-height:220px;object-fit:cover;border-radius:10px;margin-bottom:10px;display:block;" />`
         : '';
@@ -1085,7 +1292,7 @@ export function buildProductEmailContent(params: {
     : '';
 
   const textLines: string[] = [
-    params.customNote?.trim() || `Hello {name}, check out the latest ${badgeLabel.toLowerCase()} from ${params.business.name || 'our store'}:`,
+    richTextToPlainText(params.customNote) || `Hello {name}, check out the latest ${badgeLabel.toLowerCase()} from ${params.business.name || 'our store'}:`,
     '',
     ...params.products.map(
       (p) =>
@@ -1380,14 +1587,12 @@ export function buildNewsletterEmailContent(params: {
     : '';
 
   const introHtml = nl.intro?.trim()
-    ? nl.intro
-        .trim()
-        .split(/\n{2,}/)
-        .map(
-          (p) =>
-            `<p style="margin:0 0 12px;font-size:14px;line-height:1.65;color:#1e293b;">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`
-        )
-        .join('')
+    ? richHtmlToEmailHtml(nl.intro, {
+        fontSize: '14px',
+        color: '#1e293b',
+        lineHeight: '1.65',
+        paragraphMargin: '0 0 12px',
+      })
     : '';
 
   const blocksHtml = (nl.blocks || [])
@@ -1404,10 +1609,12 @@ export function buildNewsletterEmailContent(params: {
       }
       if (block.type === 'highlight') {
         const href = safeHref(block.buttonUrl);
-        const bodyParas = String(block.body || '')
-          .split(/\n/)
-          .map((l) => `<div style="margin-top:4px;font-size:13.5px;line-height:1.55;color:#1e293b;">${escapeHtml(l)}</div>`)
-          .join('');
+        const bodyParas = richHtmlToEmailHtml(String(block.body || ''), {
+          fontSize: '13.5px',
+          color: '#1e293b',
+          lineHeight: '1.55',
+          paragraphMargin: '4px 0 0',
+        });
         return `<div style="margin:18px 0;padding:16px 18px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;border-left:4px solid ${escapeHtml(accent)};">
           ${block.badge?.trim() ? `<span style="display:inline-block;padding:3px 9px;border-radius:999px;background:${escapeHtml(accent)};color:#ffffff;font-size:10px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;margin-bottom:8px;">${escapeHtml(block.badge.trim())}</span>` : ''}
           ${block.heading?.trim() ? `<div style="font-size:16px;font-weight:800;color:#0f172a;margin-bottom:4px;">${escapeHtml(block.heading.trim())}</div>` : ''}
@@ -1437,13 +1644,12 @@ export function buildNewsletterEmailContent(params: {
       // Default: 'section'
       const secImg = safeImageSrc(block.imageUrl);
       const secBtn = safeHref(block.buttonUrl);
-      const secParas = String(block.body || '')
-        .split(/\n{2,}/)
-        .map(
-          (p) =>
-            `<p style="margin:0 0 10px;font-size:14px;line-height:1.65;color:#334155;">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`
-        )
-        .join('');
+      const secParas = richHtmlToEmailHtml(String(block.body || ''), {
+        fontSize: '14px',
+        color: '#334155',
+        lineHeight: '1.65',
+        paragraphMargin: '0 0 10px',
+      });
       return `<div style="margin:20px 0;padding-top:16px;border-top:1px solid #f1f5f9;">
         ${block.heading?.trim() ? `<h2 style="margin:0 0 10px;font-size:17px;font-weight:800;color:#0f172a;line-height:1.35;">${escapeHtml(block.heading.trim())}</h2>` : ''}
         ${secImg ? `<div style="margin:0 0 12px;"><img src="${escapeHtml(secImg)}" alt="" style="max-width:100%;height:auto;border-radius:10px;display:block;" /></div>` : ''}
@@ -1498,7 +1704,7 @@ export function buildNewsletterEmailContent(params: {
   const textParts: string[] = [
     `${nl.headline || subject}`,
     '',
-    nl.intro?.trim() || '',
+    richTextToPlainText(nl.intro),
   ];
   for (const b of nl.blocks || []) {
     if (b.type === 'divider') {
@@ -1512,7 +1718,7 @@ export function buildNewsletterEmailContent(params: {
       if (b.buttonUrl) textParts.push(`\n${b.buttonLabel || 'Link'}: ${b.buttonUrl}`);
     } else {
       if (b.heading) textParts.push(`\n## ${b.heading}`);
-      if (b.body) textParts.push(b.body);
+      if (b.body) textParts.push(richTextToPlainText(b.body));
       if (b.buttonUrl) textParts.push(`${b.buttonLabel || 'Link'}: ${b.buttonUrl}`);
     }
   }
@@ -1558,6 +1764,50 @@ export function prepareNewsletterInlineImages(newsletter: {
       : b
   );
   return { heroImageUrl, blocks, attachments };
+}
+
+export function prepareSingleInlineImage(
+  imageUrl?: string,
+  prefix = 'img'
+): { imageUrl?: string; attachment?: GmailAttachmentPayload } {
+  if (!imageUrl) return { imageUrl: undefined };
+  const m = imageUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+  if (!m) return { imageUrl };
+  const mimeType = m[1];
+  const ext = mimeType.split('/')[1] || 'jpg';
+  const contentId = `${prefix}_${Date.now().toString(36)}@briivu.com`;
+  return {
+    imageUrl: `cid:${contentId}`,
+    attachment: {
+      filename: `${prefix}.${ext === 'jpeg' ? 'jpg' : ext}`,
+      mimeType,
+      contentBase64: m[2],
+      contentId,
+    },
+  };
+}
+
+export function prepareProductInlineImages(products: InventoryProduct[]): {
+  products: InventoryProduct[];
+  attachments: GmailAttachmentPayload[];
+} {
+  const attachments: GmailAttachmentPayload[] = [];
+  const nextProducts = products.map((p, idx) => {
+    if (!p.image || attachments.length >= 4) return p;
+    const m = p.image.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+    if (!m) return p;
+    const mimeType = m[1];
+    const ext = mimeType.split('/')[1] || 'jpg';
+    const contentId = `prod_${idx + 1}_${Date.now().toString(36)}@briivu.com`;
+    attachments.push({
+      filename: `product-${idx + 1}.${ext === 'jpeg' ? 'jpg' : ext}`,
+      mimeType,
+      contentBase64: m[2],
+      contentId,
+    });
+    return { ...p, image: `cid:${contentId}` };
+  });
+  return { products: nextProducts, attachments };
 }
 
 export async function readFileAsEmailAttachment(
@@ -1736,6 +1986,34 @@ export const GmailMarketingService = {
       }
     }
     return next;
+  },
+
+  saveSentLog(list: GmailCampaignLog[]): GmailCampaignLog[] {
+    try {
+      localStorage.setItem(SENT_LOG_STORAGE_KEY, JSON.stringify(list));
+    } catch {
+      try {
+        const slim = list.map((item) => ({ ...item, htmlBody: undefined }));
+        localStorage.setItem(SENT_LOG_STORAGE_KEY, JSON.stringify(slim));
+      } catch {
+        // Ignore quota errors
+      }
+    }
+    return list;
+  },
+
+  deleteSentLogEntry(id: string): GmailCampaignLog[] {
+    const next = this.loadSentLog().filter((entry) => entry.id !== id);
+    return this.saveSentLog(next);
+  },
+
+  clearSentLog(typeFilter?: GmailCampaignType | GmailCampaignType[]): GmailCampaignLog[] {
+    if (!typeFilter) {
+      return this.saveSentLog([]);
+    }
+    const excludeSet = new Set(Array.isArray(typeFilter) ? typeFilter : [typeFilter]);
+    const next = this.loadSentLog().filter((entry) => !excludeSet.has(entry.type));
+    return this.saveSentLog(next);
   },
 
   async sendBulkWithProgress(params: {
@@ -2230,11 +2508,12 @@ export const GmailMarketingService = {
       };
     }
 
+    const inlineImg = prepareSingleInlineImage(schedule.imageUrl || undefined, 'sched');
     const built = buildCustomEmailContent({
       business,
       subject: schedule.subject,
       body: schedule.body,
-      imageUrl: schedule.imageUrl || undefined,
+      imageUrl: inlineImg.imageUrl,
       ctaLabel: schedule.ctaLabel || undefined,
       ctaUrl: schedule.ctaUrl || undefined,
       senderEmail: replyTo || undefined,
@@ -2246,6 +2525,7 @@ export const GmailMarketingService = {
       subject: built.subject,
       body: built.text,
       htmlBody: built.html,
+      attachments: inlineImg.attachment ? [inlineImg.attachment] : undefined,
       replyTo: replyTo || undefined,
       onProgress,
     });

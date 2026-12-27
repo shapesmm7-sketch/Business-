@@ -19,9 +19,12 @@ import {
   GmailMarketingService,
   GmailSocialLink,
   buildCustomEmailContent,
+  richTextToPlainText,
 } from '../../services/gmailMarketingService';
 import { ConfirmActionModal } from '../ConfirmActionModal';
 import { GmailPreviewModal } from './GmailPreviewModal';
+import { EmailRichTextEditor } from './EmailRichTextEditor';
+import { EmailHeaderImagePicker } from './EmailHeaderImagePicker';
 
 interface GmailTemplatesTabProps {
   business: BusinessProfile;
@@ -186,7 +189,7 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
           </div>
         </div>
         <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 whitespace-pre-line">
-          {tpl.body}
+          {richTextToPlainText(tpl.body)}
         </p>
       </div>
 
@@ -344,26 +347,22 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
             <label className={labelCls}>
               Message Body * <span className="font-normal text-slate-400">(Use {'{name}'} to personalize)</span>
             </label>
-            <textarea
-              rows={5}
+            <EmailRichTextEditor
               value={body}
-              onChange={(e) => setBody(e.target.value)}
-              placeholder="Hello {name},&#10;&#10;Write your reusable email message here..."
-              className={inputCls}
+              onChange={setBody}
+              minHeight="130px"
+              placeholder={'Hello {name},\n\nWrite your reusable email message here...'}
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div>
-              <label className={labelCls}>Header Image URL (Optional)</label>
-              <input
-                type="url"
-                value={imageUrl}
-                onChange={(e) => setImageUrl(e.target.value)}
-                placeholder="https://..."
-                className={inputCls}
-              />
-            </div>
+          <EmailHeaderImagePicker
+            label="Header Image (Optional)"
+            value={imageUrl}
+            onChange={setImageUrl}
+            onBanner={onBanner}
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label className={labelCls}>Button Text (Optional)</label>
               <input
