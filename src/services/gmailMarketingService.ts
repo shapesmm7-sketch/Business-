@@ -104,6 +104,24 @@ export interface GmailAttachmentPayload {
   mimeType: string;
   contentBase64: string;
   contentId?: string;
+  sizeBytes?: number;
+}
+
+export const GMAIL_MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+export function estimateAttachmentBytes(att: GmailAttachmentPayload): number {
+  if (typeof att.sizeBytes === 'number' && att.sizeBytes >= 0) return att.sizeBytes;
+  const b64 = String(att.contentBase64 || '').replace(/=+$/, '');
+  return Math.floor((b64.length * 3) / 4);
+}
+
+export function formatAttachmentSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024);
+    return `${mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 export interface GmailBulkSendResult {
@@ -1236,6 +1254,17 @@ export function buildCustomEmailContent(params: {
   };
 }
 
+export function computeDiscountedPrice(originalPrice: number, discountPct: number, currency: string): number {
+  const base = Number(originalPrice || 0);
+  const pct = Math.min(99, Math.max(0, Number(discountPct || 0)));
+  if (base <= 0 || pct <= 0) return base;
+  const raw = base * (1 - pct / 100);
+  const noDecimalCurrencies = ['UGX', 'TZS', 'RWF', 'JPY', 'KRW'];
+  return noDecimalCurrencies.includes(String(currency || '').toUpperCase())
+    ? Math.round(raw)
+    : Math.round(raw * 100) / 100;
+}
+
 export function buildProductEmailContent(params: {
   business: BusinessProfile;
   currency: string;
@@ -1244,6 +1273,7 @@ export function buildProductEmailContent(params: {
   customNote?: string;
   storeUrl?: string;
   senderEmail?: string;
+  productDiscounts?: Record<string, number>;
 }): { subject: string; text: string; html: string } {
   const labelMap = {
     new: 'New Arrival',
@@ -1266,22 +1296,36 @@ export function buildProductEmailContent(params: {
       })
     : `<p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#1e293b;">Hello {name}, check out the latest ${badgeLabel.toLowerCase()} from ${escapeHtml(params.business.name || 'our store')}!</p>`;
 
+  const getProductDiscount = (p: InventoryProduct): number => {
+    const raw = Number(params.productDiscounts?.[p.id] ?? 0);
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    return Math.min(99, Math.round(raw * 100) / 100);
+  };
+
   const cardsHtml = params.products
     .map((p) => {
-      const price = formatMoney(Number(p.sellingPrice || 0), params.currency);
-      const stockText =
-        typeof p.quantity === 'number' && p.quantity > 0 ? `${p.quantity} in stock` : 'Available on order';
+      const originalNum = Number(p.sellingPrice || 0);
+      const discountPct = getProductDiscount(p);
+      const hasDiscount = discountPct > 0 && originalNum > 0;
+      const originalPriceStr = formatMoney(originalNum, params.currency);
+      const newPriceStr = hasDiscount
+        ? formatMoney(computeDiscountedPrice(originalNum, discountPct, params.currency), params.currency)
+        : originalPriceStr;
       const imgUrl = safeImageSrc(p.image);
       const imgBlock = imgUrl
-        ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(p.name)}" style="width:100%;max-height:220px;object-fit:cover;border-radius:10px;margin-bottom:10px;display:block;" />`
+        ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(p.name)}" style="width:100%;max-height:240px;object-fit:cover;border-radius:10px;margin-bottom:10px;display:block;" />`
         : '';
+      const priceBlock = hasDiscount
+        ? `<div style="margin-top:6px;">
+            <span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#fee2e2;color:#b91c1c;font-size:11px;font-weight:800;margin-right:8px;vertical-align:middle;">-${escapeHtml(String(discountPct))}% OFF</span>
+            <s style="font-size:13px;font-weight:600;color:#64748b;text-decoration:line-through;margin-right:8px;vertical-align:middle;">${escapeHtml(originalPriceStr)}</s>
+            <span style="font-size:18px;font-weight:800;color:#0E6A33;vertical-align:middle;">${escapeHtml(newPriceStr)}</span>
+          </div>`
+        : `<div style="font-size:17px;font-weight:800;color:#0E6A33;margin-top:6px;">${escapeHtml(originalPriceStr)}</div>`;
       return `<div style="border:1px solid #e2e8f0;border-radius:12px;padding:14px;margin-bottom:12px;background:#f8fafc;">
         ${imgBlock}
         <div style="font-size:15px;font-weight:800;color:#0f172a;">${escapeHtml(p.name)}</div>
-        ${p.category ? `<div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;margin-top:2px;">${escapeHtml(p.category)}</div>` : ''}
-        <div style="font-size:16px;font-weight:800;color:#0E6A33;margin-top:6px;">${escapeHtml(price)}</div>
-        <div style="font-size:12px;color:#475569;margin-top:2px;">${escapeHtml(stockText)}</div>
-        ${p.description ? `<div style="font-size:12px;color:#334155;margin-top:6px;line-height:1.5;">${escapeHtml(p.description)}</div>` : ''}
+        ${priceBlock}
       </div>`;
     })
     .join('');
@@ -1294,10 +1338,15 @@ export function buildProductEmailContent(params: {
   const textLines: string[] = [
     richTextToPlainText(params.customNote) || `Hello {name}, check out the latest ${badgeLabel.toLowerCase()} from ${params.business.name || 'our store'}:`,
     '',
-    ...params.products.map(
-      (p) =>
-        `• ${p.name} — ${formatMoney(Number(p.sellingPrice || 0), params.currency)}${p.category ? ` (${p.category})` : ''}`
-    ),
+    ...params.products.map((p) => {
+      const originalNum = Number(p.sellingPrice || 0);
+      const discountPct = getProductDiscount(p);
+      if (discountPct > 0 && originalNum > 0) {
+        const newPrice = formatMoney(computeDiscountedPrice(originalNum, discountPct, params.currency), params.currency);
+        return `• ${p.name} — Was ${formatMoney(originalNum, params.currency)}, Now ${newPrice} (${discountPct}% OFF)`;
+      }
+      return `• ${p.name} — ${formatMoney(originalNum, params.currency)}`;
+    }),
   ];
   if (safeStore) textLines.push('', `Order / View Store: ${safeStore}`);
   if (params.business.phone) textLines.push(`Call/WhatsApp: ${params.business.phone}`);
@@ -1323,13 +1372,15 @@ export function buildDocumentEmailContent(params: {
   receipt: Receipt;
   customNote?: string;
   senderEmail?: string;
-}): { subject: string; text: string; html: string; docLabel: string } {
+}): { subject: string; text: string; html: string; docLabel: string; filename: string } {
   const { business, receipt } = params;
   const docType = receipt.documentType || 'receipt';
   const docLabel =
     docType === 'invoice' ? 'Invoice' : docType === 'quotation' ? 'Quotation' : 'Receipt';
   const currency = receipt.currency || business.currency || 'USD';
   const docNum = receipt.receiptNumber || receipt.id.slice(-6).toUpperCase();
+  const cleanNum = String(docNum).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const filename = `${docLabel}_${cleanNum}.pdf`;
   const dateStr = receipt.createdAt
     ? new Date(receipt.createdAt).toLocaleDateString('en-GB', {
         day: '2-digit',
@@ -1337,124 +1388,88 @@ export function buildDocumentEmailContent(params: {
         year: 'numeric',
       })
     : '';
-  const accent =
-    docType === 'invoice' ? '#4338ca' : docType === 'quotation' ? '#0369a1' : '#0E6A33';
-
-  const subject = `${docLabel} #${docNum} from ${business.name || 'Briivu'}`;
-
-  const intro = params.customNote?.trim()
-    ? `<p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#1e293b;">${escapeHtml(params.customNote.trim()).replace(/\n/g, '<br>')}</p>`
-    : `<p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#1e293b;">Hello ${escapeHtml(receipt.customerName || 'Valued Customer')}, please find your ${docLabel.toLowerCase()} details below.</p>`;
-
-  const metaHtml = `<table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:16px;font-size:12px;color:#334155;">
-    <tr>
-      <td style="padding:3px 0;"><strong>${docLabel} #:</strong> ${escapeHtml(docNum)}</td>
-      <td align="right" style="padding:3px 0;"><strong>Date:</strong> ${escapeHtml(dateStr)}</td>
-    </tr>
-    <tr>
-      <td style="padding:3px 0;"><strong>Customer:</strong> ${escapeHtml(receipt.customerName || 'Walk-in Customer')}</td>
-      <td align="right" style="padding:3px 0;"><strong>Status:</strong> ${escapeHtml(receipt.paymentStatus || 'PAID')}</td>
-    </tr>
-    ${
-      receipt.dueDate
-        ? `<tr><td colspan="2" style="padding:3px 0;"><strong>Due Date:</strong> ${escapeHtml(receipt.dueDate)}</td></tr>`
-        : ''
-    }
-  </table>`;
-
-  const rowsHtml = (receipt.items || [])
-    .map(
-      (item) => `<tr>
-        <td style="padding:8px 6px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#0f172a;">${escapeHtml(item.name)}</td>
-        <td align="center" style="padding:8px 6px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#334155;">${item.quantity}</td>
-        <td align="right" style="padding:8px 6px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#334155;">${escapeHtml(formatMoney(item.unitPrice, currency))}</td>
-        <td align="right" style="padding:8px 6px;border-bottom:1px solid #e2e8f0;font-size:13px;font-weight:700;color:#0f172a;">${escapeHtml(formatMoney(item.subtotal, currency))}</td>
-      </tr>`
-    )
-    .join('');
-
   const balanceDue = Number(receipt.balance || 0) < 0 ? Math.abs(Number(receipt.balance || 0)) : 0;
 
-  const totalsHtml = `<table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:12px;font-size:13px;color:#334155;">
-    <tr><td style="padding:3px 0;">Subtotal</td><td align="right" style="padding:3px 0;">${escapeHtml(formatMoney(receipt.subtotal, currency))}</td></tr>
-    ${
-      receipt.discountAmount > 0
-        ? `<tr><td style="padding:3px 0;">Discount</td><td align="right" style="padding:3px 0;">-${escapeHtml(formatMoney(receipt.discountAmount, currency))}</td></tr>`
-        : ''
-    }
-    ${
-      Number(receipt.taxAmount || 0) > 0
-        ? `<tr><td style="padding:3px 0;">Tax (${receipt.taxRate || 0}%)</td><td align="right" style="padding:3px 0;">${escapeHtml(formatMoney(Number(receipt.taxAmount || 0), currency))}</td></tr>`
-        : ''
-    }
-    ${
-      Number(receipt.shippingFee || 0) > 0
-        ? `<tr><td style="padding:3px 0;">Delivery / Fee</td><td align="right" style="padding:3px 0;">${escapeHtml(formatMoney(Number(receipt.shippingFee || 0), currency))}</td></tr>`
-        : ''
-    }
-    <tr>
-      <td style="padding:8px 0 4px;border-top:2px solid #cbd5e1;font-size:15px;font-weight:800;color:#0f172a;">Total</td>
-      <td align="right" style="padding:8px 0 4px;border-top:2px solid #cbd5e1;font-size:15px;font-weight:800;color:${escapeHtml(accent)};">${escapeHtml(formatMoney(receipt.total, currency))}</td>
-    </tr>
-    <tr><td style="padding:3px 0;">Amount Paid</td><td align="right" style="padding:3px 0;">${escapeHtml(formatMoney(receipt.amountPaid, currency))}</td></tr>
-    ${
-      balanceDue > 0
-        ? `<tr><td style="padding:3px 0;font-weight:700;color:#b91c1c;">Balance Due</td><td align="right" style="padding:3px 0;font-weight:700;color:#b91c1c;">${escapeHtml(formatMoney(balanceDue, currency))}</td></tr>`
-        : ''
-    }
-  </table>`;
+  const subject = `${docLabel} #${docNum} from ${business.name || 'Briivu'}`;
+  const greetingName = receipt.customerName?.trim() || 'Valued Customer';
+  const customMessage = params.customNote?.trim();
 
-  const extraHtml = [
-    receipt.bankDetails
-      ? `<div style="margin-top:14px;padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#334155;"><strong>Payment Details:</strong><br>${escapeHtml(receipt.bankDetails).replace(/\n/g, '<br>')}</div>`
-      : '',
-    receipt.notes
-      ? `<div style="margin-top:10px;font-size:12px;color:#64748b;"><strong>Notes:</strong> ${escapeHtml(receipt.notes)}</div>`
-      : '',
-  ].join('');
+  const summaryParts = [
+    `${docLabel} #: ${docNum}`,
+    dateStr ? `Date: ${dateStr}` : '',
+    `Total: ${formatMoney(receipt.total, currency)}`,
+    receipt.paymentStatus ? `Status: ${receipt.paymentStatus}` : '',
+    balanceDue > 0 ? `Balance Due: ${formatMoney(balanceDue, currency)}` : '',
+    receipt.dueDate ? `Due Date: ${receipt.dueDate}` : '',
+  ].filter(Boolean);
 
-  const itemsTable = `<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
-    <thead>
-      <tr style="background:#f8fafc;font-size:11px;text-transform:uppercase;color:#64748b;">
-        <th align="left" style="padding:8px 6px;border-bottom:1px solid #e2e8f0;">Item</th>
-        <th align="center" style="padding:8px 6px;border-bottom:1px solid #e2e8f0;">Qty</th>
-        <th align="right" style="padding:8px 6px;border-bottom:1px solid #e2e8f0;">Price</th>
-        <th align="right" style="padding:8px 6px;border-bottom:1px solid #e2e8f0;">Total</th>
-      </tr>
-    </thead>
-    <tbody>${rowsHtml}</tbody>
-  </table>`;
+  const sigLines = [
+    business.name,
+    [business.phone, params.senderEmail || business.email].filter(Boolean).join(' · '),
+    business.address,
+  ].filter(Boolean);
 
   const textLines: string[] = [
-    params.customNote?.trim() || `Hello ${receipt.customerName || 'Valued Customer'}, here is your ${docLabel.toLowerCase()} from ${business.name || 'Briivu'}.`,
+    `Hello ${greetingName},`,
     '',
-    `${docLabel} #${docNum} | Date: ${dateStr} | Status: ${receipt.paymentStatus}`,
+    customMessage
+      ? `${customMessage}\n\nPlease find your ${docLabel.toLowerCase()} (#${docNum}) attached as a PDF (${filename}).`
+      : `Please find your ${docLabel.toLowerCase()} (#${docNum}) attached to this email as a PDF document (${filename}).`,
     '',
-    ...(receipt.items || []).map(
-      (i) => `• ${i.name} x${i.quantity} @ ${formatMoney(i.unitPrice, currency)} = ${formatMoney(i.subtotal, currency)}`
-    ),
-    '',
-    `Total: ${formatMoney(receipt.total, currency)}`,
-    `Amount Paid: ${formatMoney(receipt.amountPaid, currency)}`,
+    ...summaryParts,
   ];
-  if (balanceDue > 0) textLines.push(`Balance Due: ${formatMoney(balanceDue, currency)}`);
-  if (receipt.bankDetails) textLines.push('', `Payment Details:\n${receipt.bankDetails}`);
-  if (receipt.notes) textLines.push('', `Notes: ${receipt.notes}`);
-  const socialText = buildSocialFooterText();
-  if (socialText) textLines.push(socialText);
+  if (receipt.bankDetails) {
+    textLines.push('', `Payment Details:\n${receipt.bankDetails}`);
+  }
+  if (sigLines.length > 0) {
+    textLines.push('', '--', ...sigLines);
+  }
+
+  const introHtml = customMessage
+    ? `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#0f172a;">${escapeHtml(customMessage).replace(/\n/g, '<br>')}</p>
+       <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#0f172a;">Please find your ${escapeHtml(docLabel.toLowerCase())} (<strong>#${escapeHtml(docNum)}</strong>) attached as a PDF document (<strong>${escapeHtml(filename)}</strong>).</p>`
+    : `<p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#0f172a;">Please find your ${escapeHtml(docLabel.toLowerCase())} (<strong>#${escapeHtml(docNum)}</strong>) attached to this email as a PDF document (<strong>${escapeHtml(filename)}</strong>).</p>`;
+
+  const summaryHtml = `<div style="margin:12px 0;padding:12px 14px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;font-size:13px;line-height:1.65;color:#334155;">
+    ${summaryParts.map((line) => `<div>${escapeHtml(line)}</div>`).join('')}
+  </div>`;
+
+  const bankHtml = receipt.bankDetails
+    ? `<div style="margin:12px 0;font-size:13px;line-height:1.55;color:#334155;"><strong>Payment Details:</strong><br>${escapeHtml(receipt.bankDetails).replace(/\n/g, '<br>')}</div>`
+    : '';
+
+  const sigHtml =
+    sigLines.length > 0
+      ? `<div style="margin-top:20px;padding-top:12px;border-top:1px solid #e2e8f0;font-size:12px;color:#475569;line-height:1.5;">${sigLines
+          .map((line, i) =>
+            i === 0
+              ? `<div style="font-weight:700;color:#0f172a;">${escapeHtml(String(line))}</div>`
+              : `<div>${escapeHtml(String(line))}</div>`
+          )
+          .join('')}</div>`
+      : '';
+
+  const html = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:16px;background-color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;">
+    <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#0f172a;">Hello ${escapeHtml(greetingName)},</p>
+    ${introHtml}
+    ${summaryHtml}
+    ${bankHtml}
+    <p style="margin:14px 0 0;font-size:13px;line-height:1.6;color:#475569;">If you have any questions about this ${escapeHtml(docLabel.toLowerCase())}, please reply directly to this email.</p>
+    ${sigHtml}
+  </div>
+</body>
+</html>`;
 
   return {
     docLabel,
+    filename,
     subject,
     text: textLines.join('\n'),
-    html: wrapBrandedEmailHtml(
-      business,
-      `${docLabel} #${docNum}`,
-      `${intro}${metaHtml}${itemsTable}${totalsHtml}${extraHtml}`,
-      accent,
-      undefined,
-      params.senderEmail
-    ),
+    html,
   };
 }
 
@@ -1812,10 +1827,12 @@ export function prepareProductInlineImages(products: InventoryProduct[]): {
 
 export async function readFileAsEmailAttachment(
   file: File,
-  maxBytes = 4 * 1024 * 1024
+  maxBytes = GMAIL_MAX_TOTAL_ATTACHMENT_BYTES
 ): Promise<GmailAttachmentPayload> {
   if (file.size > maxBytes) {
-    throw new Error(`"${file.name}" is larger than 4 MB. Choose a smaller file.`);
+    throw new Error(
+      `"${file.name}" (${formatAttachmentSize(file.size)}) exceeds Gmail's ${formatAttachmentSize(maxBytes)} attachment limit.`
+    );
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1831,6 +1848,7 @@ export async function readFileAsEmailAttachment(
         filename: file.name,
         mimeType: file.type || 'application/octet-stream',
         contentBase64: b64,
+        sizeBytes: file.size,
       });
     };
     reader.onerror = () => reject(new Error(`Could not read "${file.name}".`));

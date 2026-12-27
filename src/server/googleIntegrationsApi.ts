@@ -168,9 +168,7 @@ function buildMimeMessage(params: {
 
   const hasHtml = Boolean(params.htmlBody && params.htmlBody.trim());
   const validAttachments = Array.isArray(params.attachments)
-    ? params.attachments
-        .filter((a) => a && a.filename && a.contentBase64)
-        .slice(0, 5)
+    ? params.attachments.filter((a) => a && a.filename && a.contentBase64)
     : [];
 
   const inlineAttachments = validAttachments.filter((a) => Boolean(a.contentId && a.contentId.trim()));

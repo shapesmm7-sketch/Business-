@@ -18,6 +18,8 @@ import {
   Mail,
   Newspaper,
   Package,
+  Paperclip,
+  Percent,
   Plug,
   Plus,
   RotateCcw,
@@ -36,6 +38,7 @@ import { BusinessProfile, GoogleIntegrationConnection, Receipt } from '../types'
 import { StorageService } from '../services/storage';
 import { IntegrationsService } from '../services/integrationsService';
 import {
+  GMAIL_MAX_TOTAL_ATTACHMENT_BYTES,
   GmailAttachmentPayload,
   GmailCampaignLog,
   GmailContact,
@@ -48,10 +51,13 @@ import {
   buildDocumentEmailContent,
   buildProductEmailContent,
   compressImageFileForEmail,
+  computeDiscountedPrice,
+  formatAttachmentSize,
   isValidEmail,
   parseBulkEmails,
   prepareProductInlineImages,
 } from '../services/gmailMarketingService';
+import { PdfGenerator } from '../services/pdfGenerator';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { GmailGroupsTab } from './gmail/GmailGroupsTab';
 import { GmailTemplatesTab } from './gmail/GmailTemplatesTab';
@@ -217,6 +223,8 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   // Products tab state
   const [productSearch, setProductSearch] = useState('');
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
+  const [productDiscounts, setProductDiscounts] = useState<Record<string, number>>({});
+  const [showDiscountInputFor, setShowDiscountInputFor] = useState<Record<string, boolean>>({});
   const [productUpdateType, setProductUpdateType] = useState<'new' | 'discount' | 'restock' | 'update'>('new');
   const [productNote, setProductNote] = useState('');
   const [productStoreUrl, setProductStoreUrl] = useState(business.website || '');
@@ -548,6 +556,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       customNote: productNote,
       storeUrl: productStoreUrl || undefined,
       senderEmail: connection?.accountEmail || undefined,
+      productDiscounts,
     });
     setConfirmSend({
       title: `Send ${selectedProducts.length} product${selectedProducts.length === 1 ? '' : 's'} to ${resolvedRecipients.length} email${resolvedRecipients.length === 1 ? '' : 's'}?`,
@@ -564,6 +573,36 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     });
   };
 
+  const blobToPdfAttachment = (blob: Blob, filename: string): Promise<GmailAttachmentPayload> =>
+    new Promise((resolve, reject) => {
+      if (blob.size > GMAIL_MAX_TOTAL_ATTACHMENT_BYTES) {
+        reject(
+          new Error(
+            `Generated PDF "${filename}" (${formatAttachmentSize(blob.size)}) exceeds Gmail's 25 MB attachment limit.`
+          )
+        );
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const comma = result.indexOf(',');
+        const contentBase64 = comma >= 0 ? result.slice(comma + 1) : result;
+        if (!contentBase64) {
+          reject(new Error(`Could not prepare PDF "${filename}".`));
+          return;
+        }
+        resolve({
+          filename,
+          mimeType: 'application/pdf',
+          contentBase64,
+          sizeBytes: blob.size,
+        });
+      };
+      reader.onerror = () => reject(new Error(`Could not read generated PDF "${filename}".`));
+      reader.readAsDataURL(blob);
+    });
+
   const handleRequestSendDocument = () => {
     if (!requireConnected() || !activeDoc) return;
     const parsed = parseBulkEmails(docRecipient);
@@ -578,26 +617,30 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       senderEmail: connection?.accountEmail || undefined,
     });
     const docType = activeDoc.documentType || 'receipt';
+    const docSnapshot = activeDoc;
     setConfirmSend({
-      title: `Send ${built.docLabel} #${activeDoc.receiptNumber}?`,
-      message: `Send this ${built.docLabel.toLowerCase()} to ${parsed.valid.map((r) => r.email).join(', ')} from your connected Gmail account?`,
+      title: `Send ${built.docLabel} #${docSnapshot.receiptNumber} as PDF?`,
+      message: `This ${built.docLabel.toLowerCase()} will be sent as an attached PDF (${built.filename}) to ${parsed.valid.map((r) => r.email).join(', ')} from your connected Gmail account.`,
       run: async () => {
         setIsSending(true);
         setSendProgress({ sent: 0, total: parsed.valid.length });
         setLastSendNotice(null);
         try {
+          const pdfBlob = await PdfGenerator.generatePdfBlob(docSnapshot);
+          const pdfAttachment = await blobToPdfAttachment(pdfBlob, built.filename);
           const res = await GmailMarketingService.sendBulkWithProgress({
             type: docType,
             recipients: parsed.valid,
             subject: built.subject,
             body: built.text,
             htmlBody: built.html,
+            attachments: [pdfAttachment],
             replyTo: connection?.accountEmail || undefined,
             onProgress: (sent, total) => setSendProgress({ sent, total }),
           });
           setSentLog(GmailMarketingService.loadSentLog());
           if (res.ok) {
-            const msg = `${built.docLabel} #${activeDoc.receiptNumber} sent to ${res.sentCount} recipient${res.sentCount === 1 ? '' : 's'}.`;
+            const msg = `${built.docLabel} #${docSnapshot.receiptNumber} sent as PDF (${built.filename}) to ${res.sentCount} recipient${res.sentCount === 1 ? '' : 's'}.`;
             setLastSendNotice({ ok: true, text: msg });
             setSendResultModal({
               ok: true,
@@ -619,6 +662,16 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             onBanner('error', msg);
             scrollToTopNotice();
           }
+        } catch (err: any) {
+          const msg = err?.message || `Could not prepare ${built.docLabel.toLowerCase()} PDF.`;
+          setLastSendNotice({ ok: false, text: msg });
+          setSendResultModal({
+            ok: false,
+            title: `Could Not Send ${built.docLabel}`,
+            text: msg,
+          });
+          onBanner('error', msg);
+          scrollToTopNotice();
         } finally {
           setIsSending(false);
           setSendProgress(null);
@@ -787,8 +840,9 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         customNote: productNote,
         storeUrl: productStoreUrl || undefined,
         senderEmail: connection?.accountEmail || undefined,
+        productDiscounts,
       }),
-    [business, currency, selectedProducts, productUpdateType, productNote, productStoreUrl, socialLinks, connection?.accountEmail]
+    [business, currency, selectedProducts, productUpdateType, productNote, productStoreUrl, productDiscounts, socialLinks, connection?.accountEmail]
   );
 
   const totalSentCount = useMemo(
@@ -1587,54 +1641,144 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                 No products found in your Briivu inventory yet.
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-0.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-96 overflow-y-auto pr-0.5">
                 {filteredProducts.map((p) => {
                   const selected = selectedProductIds.includes(p.id);
                   const photoSrc = (p.image || '').trim();
+                  const discountPct = Number(productDiscounts[p.id] || 0);
+                  const hasDiscount = discountPct > 0 && Number(p.sellingPrice || 0) > 0;
+                  const newPrice = hasDiscount
+                    ? computeDiscountedPrice(Number(p.sellingPrice || 0), discountPct, currency)
+                    : Number(p.sellingPrice || 0);
+                  const isDiscountOpen = Boolean(showDiscountInputFor[p.id]) || hasDiscount;
                   return (
-                    <button
+                    <div
                       key={p.id}
-                      type="button"
-                      onClick={() =>
-                        setSelectedProductIds((prev) =>
-                          prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id]
-                        )
-                      }
-                      className={`p-2.5 rounded-xl border text-left flex items-center justify-between gap-2.5 cursor-pointer transition ${
+                      className={`p-2.5 rounded-xl border transition space-y-2 ${
                         selected
                           ? 'bg-emerald-50 dark:bg-emerald-950/35 border-[#0E6A33] ring-1 ring-emerald-500/30'
                           : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        {photoSrc ? (
-                          <img
-                            src={photoSrc}
-                            alt={p.name}
-                            className="w-12 h-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shrink-0"
-                          />
-                        ) : (
-                          <div className="w-12 h-12 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 shrink-0">
-                            <Package className="w-5 h-5" />
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{p.name}</div>
-                          <div className="text-[11px] text-slate-500 tabular-nums">
-                            {currency} {Number(p.sellingPrice || 0).toLocaleString()} · Qty {p.quantity}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedProductIds((prev) =>
+                            prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id]
+                          )
+                        }
+                        className="w-full text-left flex items-center justify-between gap-2.5 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          {photoSrc ? (
+                            <img
+                              src={photoSrc}
+                              alt={p.name}
+                              className="w-12 h-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-12 h-12 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 shrink-0">
+                              <Package className="w-5 h-5" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{p.name}</div>
+                            {hasDiscount ? (
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums mt-0.5">
+                                <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 text-[10px] font-extrabold">
+                                  -{discountPct}%
+                                </span>
+                                <span className="line-through text-slate-400">
+                                  {currency} {Number(p.sellingPrice || 0).toLocaleString()}
+                                </span>
+                                <span className="font-extrabold text-[#0E6A33] dark:text-emerald-400">
+                                  {currency} {newPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="text-[11px] font-semibold text-[#0E6A33] dark:text-emerald-400 tabular-nums mt-0.5">
+                                {currency} {Number(p.sellingPrice || 0).toLocaleString()}
+                              </div>
+                            )}
                           </div>
                         </div>
-                      </div>
-                      <span
-                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
-                          selected
-                            ? 'bg-[#0E6A33] border-[#0E6A33] text-white'
-                            : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600'
-                        }`}
-                      >
-                        {selected && <Check className="w-3.5 h-3.5" />}
-                      </span>
-                    </button>
+                        <span
+                          className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                            selected
+                              ? 'bg-[#0E6A33] border-[#0E6A33] text-white'
+                              : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600'
+                          }`}
+                        >
+                          {selected && <Check className="w-3.5 h-3.5" />}
+                        </span>
+                      </button>
+
+                      {selected && (
+                        <div className="pt-1.5 border-t border-emerald-200/70 dark:border-emerald-800/60 flex flex-wrap items-center gap-2">
+                          {!isDiscountOpen ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShowDiscountInputFor((prev) => ({ ...prev, [p.id]: true }))
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-[11px] font-bold text-[#0E6A33] dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
+                            >
+                              <Percent className="w-3 h-3" />
+                              <span>Add Offer % (Optional)</span>
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-1.5 w-full">
+                              <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 shrink-0">
+                                Offer %:
+                              </span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={99}
+                                step="any"
+                                value={productDiscounts[p.id] ?? ''}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  if (raw === '') {
+                                    setProductDiscounts((prev) => {
+                                      const next = { ...prev };
+                                      delete next[p.id];
+                                      return next;
+                                    });
+                                    return;
+                                  }
+                                  const num = Math.min(99, Math.max(0, Number(raw)));
+                                  if (Number.isFinite(num)) {
+                                    setProductDiscounts((prev) => ({ ...prev, [p.id]: num }));
+                                  }
+                                }}
+                                placeholder="e.g. 15"
+                                className="w-20 px-2 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setProductDiscounts((prev) => {
+                                    const next = { ...prev };
+                                    delete next[p.id];
+                                    return next;
+                                  });
+                                  setShowDiscountInputFor((prev) => {
+                                    const next = { ...prev };
+                                    delete next[p.id];
+                                    return next;
+                                  });
+                                }}
+                                className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                                <span>Remove</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -1676,7 +1820,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               Send Receipts, Invoices &amp; Quotations
             </h3>
             <p className="text-[11px] text-slate-500">
-              Pick any document saved in Briivu and send it cleanly straight from your Gmail address.
+              Pick any document saved in Briivu to send it as a clean email with the official PDF attached.
             </p>
           </div>
 
@@ -1772,6 +1916,11 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                       className={inputCls}
                     />
                   </div>
+                </div>
+
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                  <Paperclip className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                  <span>PDF attachment: {built.filename}</span>
                 </div>
 
                 <GmailPreviewModal
