@@ -2881,8 +2881,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
             const cleanPublicUrl = rawSourceUrl ? normalizeGbpHttpUrl(rawSourceUrl) : null;
             const isPublicNonWebp =
               Boolean(cleanPublicUrl) &&
-              !/\.webp(?:[?#]|$)/i.test(cleanPublicUrl || '') &&
-              !String(cleanPublicUrl || '').startsWith(url.origin);
+              !/\.webp(?:[?#]|$)/i.test(cleanPublicUrl || '');
             postMediaSourceUrl = isPublicNonWebp
               ? (cleanPublicUrl as string)
               : up.mediaItem?.googleUrl || up.fallbackSourceUrl;
@@ -2924,12 +2923,26 @@ export async function handleGoogleIntegrationsRoutes(params: {
               `Could not publish product to Google (HTTP ${createPostRes.status}).`,
               createPostRes.status
             );
+            const gStatus = createdPost?.error?.status ? ` [${createdPost.error.status}]` : '';
+            const gReason = Array.isArray(createdPost?.error?.details)
+              ? createdPost.error.details
+                  .map((d: any) => d?.reason || d?.message || d?.errorCode || '')
+                  .filter(Boolean)
+                  .join('; ')
+              : '';
+            const usedGoogleUrlNote =
+              postMediaSourceUrl && /googleusercontent\.com/i.test(postMediaSourceUrl)
+                ? ' Note: Google may reject reusing its own googleusercontent.com link inside a Post—try uploading or pasting a direct public JPG/PNG link.'
+                : '';
             const permNote =
               createPostRes.status === 403 || /does not have permission|permission_denied/i.test(rawErr)
-                ? ' (Google blocked creating a Post on this listing—confirm the listing is verified, you are an Owner/Manager, and Posts are allowed for this business category. Your product photo upload succeeded.)'
+                ? ' (Your product photo upload succeeded, and Briivu is not blocked—Google specifically rejected creating the Post on this listing.)'
                 : '';
             return sanitizeJsonResponse(
-              { ok: false, error: `Product post failed: ${rawErr}${permNote}` },
+              {
+                ok: false,
+                error: `Product post failed${gStatus}: ${rawErr}${gReason ? ` (${gReason})` : ''}${permNote}${usedGoogleUrlNote}`,
+              },
               400,
               corsHeaders
             );
