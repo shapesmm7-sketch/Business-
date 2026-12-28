@@ -2314,7 +2314,7 @@ export const GmailMarketingService = {
       };
     }
 
-    const CHUNK_SIZE = 20;
+    const CHUNK_SIZE = 25;
     let totalSent = 0;
     const allSentEmails: string[] = [];
     const allSkippedUnsubscribed: string[] = [];

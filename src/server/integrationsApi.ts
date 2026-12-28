@@ -307,13 +307,9 @@ export async function ensureIntegrationsD1Tables(
     `ALTER TABLE efris_product_mappings ADD COLUMN stock_qty REAL`,
     `ALTER TABLE efris_product_mappings ADD COLUMN ura_goods_id TEXT`,
   ];
-  for (const sql of additiveMigrations) {
-    try {
-      await db.prepare(sql).run();
-    } catch {
-      // Column already exists
-    }
-  }
+  await Promise.allSettled(
+    additiveMigrations.map((sql) => db.prepare(sql).run().catch(() => {}))
+  );
   await ensureAtprotoD1Tables(db);
   })();
   integrationsTablesReadyCache.set(db, initPromise);
@@ -4037,7 +4033,10 @@ export async function handleIntegrationsRoutes(params: {
     return jsonResponse({ ok: true }, 200, corsHeaders);
   }
 
-  if (db) {
+  const isHotActionRoute =
+    url.pathname === '/api/integrations/google/action' ||
+    url.pathname === '/api/integrations/newsletter/unsubscribe';
+  if (db && !isHotActionRoute) {
     await ensureIntegrationsD1Tables(db, executeD1Batch);
   }
 
@@ -4774,15 +4773,30 @@ export async function handleIntegrationsRoutes(params: {
       });
     }
 
-    const row: any = await db
-      .prepare(
-        `SELECT token, owner_email, subscriber_email, newsletter_id, newsletter_name, status, unsubscribed_at
-         FROM newsletter_unsubscribes
-         WHERE token = ?
-         LIMIT 1`
-      )
-      .bind(token)
-      .first();
+    let row: any = null;
+    try {
+      row = await db
+        .prepare(
+          `SELECT token, owner_email, subscriber_email, newsletter_id, newsletter_name, status, unsubscribed_at
+           FROM newsletter_unsubscribes
+           WHERE token = ?
+           LIMIT 1`
+        )
+        .bind(token)
+        .first();
+    } catch {
+      await ensureIntegrationsD1Tables(db, executeD1Batch);
+      row = await db
+        .prepare(
+          `SELECT token, owner_email, subscriber_email, newsletter_id, newsletter_name, status, unsubscribed_at
+           FROM newsletter_unsubscribes
+           WHERE token = ?
+           LIMIT 1`
+        )
+        .bind(token)
+        .first()
+        .catch(() => null);
+    }
 
     if (!row) {
       if (wantsJson) {
@@ -7846,6 +7860,7 @@ export async function handleIntegrationsRoutes(params: {
       url,
       env,
       db,
+      ctx,
       userEmail,
       corsHeaders,
       generateSecureToken,

@@ -189,7 +189,7 @@ function buildMimeMessage(params: {
   htmlBody?: string;
   replyTo?: string;
   listUnsubscribeUrl?: string;
-  attachments?: Array<{ filename: string; mimeType: string; contentBase64: string; contentId?: string }>;
+  attachments?: Array<{ filename: string; mimeType: string; contentBase64: string; contentId?: string; preFolded?: boolean }>;
 }): string {
   const safeTo = params.to.replace(/[\r\n]+/g, '').trim();
   const safeCc = String(params.cc || '').replace(/[\r\n]+/g, '').trim();
@@ -254,7 +254,9 @@ function buildMimeMessage(params: {
       const safeName = String(att.filename).replace(/["\r\n]+/g, '_').slice(0, 120);
       const safeMime = String(att.mimeType || 'image/jpeg').replace(/[\r\n]+/g, '');
       const safeCid = String(att.contentId || '').replace(/[^a-zA-Z0-9._@-]/g, '').slice(0, 80);
-      const cleanB64 = String(att.contentBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+      const foldedB64 = att.preFolded
+        ? String(att.contentBase64)
+        : foldBase64(String(att.contentBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, ''));
       relParts.push(
         `--${relBoundary}`,
         `Content-Type: ${safeMime}; name="${safeName}"`,
@@ -262,7 +264,7 @@ function buildMimeMessage(params: {
         `Content-ID: <${safeCid}>`,
         `Content-Disposition: inline; filename="${safeName}"`,
         '',
-        foldBase64(cleanB64)
+        foldedB64
       );
     }
     relParts.push(`--${relBoundary}--`);
@@ -283,14 +285,16 @@ function buildMimeMessage(params: {
   for (const att of fileAttachments) {
     const safeName = String(att.filename).replace(/["\r\n]+/g, '_').slice(0, 120);
     const safeMime = String(att.mimeType || 'application/octet-stream').replace(/[\r\n]+/g, '');
-    const cleanB64 = String(att.contentBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+    const foldedB64 = att.preFolded
+      ? String(att.contentBase64)
+      : foldBase64(String(att.contentBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, ''));
     parts.push(
       `--${mixBoundary}`,
       `Content-Type: ${safeMime}; name="${safeName}"`,
       'Content-Transfer-Encoding: base64',
       `Content-Disposition: attachment; filename="${safeName}"`,
       '',
-      foldBase64(cleanB64)
+      foldedB64
     );
   }
   parts.push(`--${mixBoundary}--`);
@@ -1026,13 +1030,14 @@ export async function handleGoogleIntegrationsRoutes(params: {
   url: URL;
   env: GoogleIntegrationsEnv;
   db: any;
+  ctx?: any;
   userEmail: string;
   corsHeaders: Record<string, string>;
   generateSecureToken: (bytes?: number) => string;
   isAllowedOpenerOrigin: (origin: string, env: any, selfOrigin: string) => boolean;
   sha256Hex: (input: string) => Promise<string>;
 }): Promise<Response | null> {
-  const { request, url, env, db, userEmail, corsHeaders, generateSecureToken, isAllowedOpenerOrigin, sha256Hex } = params;
+  const { request, url, env, db, ctx, userEmail, corsHeaders, generateSecureToken, isAllowedOpenerOrigin, sha256Hex } = params;
 
   if (!url.pathname.startsWith('/api/integrations/google/')) {
     return null;
@@ -3992,6 +3997,44 @@ export async function handleGoogleIntegrationsRoutes(params: {
       if (serviceId === 'gmail-api') {
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
         const rawAttachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+        const preFoldAttachments = (atts: any[]) =>
+          atts
+            .filter((a) => a && a.filename && a.contentBase64)
+            .map((a) => ({
+              filename: String(a.filename),
+              mimeType: String(a.mimeType || (a.contentId ? 'image/jpeg' : 'application/octet-stream')),
+              contentId: a.contentId ? String(a.contentId) : undefined,
+              contentBase64: foldBase64(
+                String(a.contentBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '')
+              ),
+              preFolded: true,
+            }));
+
+        const scheduleBackgroundTask = async (work: Promise<unknown>) => {
+          if (ctx?.waitUntil) {
+            ctx.waitUntil(work.catch((err) => console.warn('Background Gmail D1 write note:', err)));
+          } else {
+            await work.catch((err) => console.warn('Gmail D1 write note:', err));
+          }
+        };
+
+        let latestAccessToken = accessToken;
+        let refreshInFlight: Promise<string> | null = null;
+        const getRefreshedAccessToken = async (): Promise<string> => {
+          if (!row) return latestAccessToken;
+          if (!refreshInFlight) {
+            refreshInFlight = refreshGoogleAccessTokenIfNeeded(db, row, env, true)
+              .then((refreshed) => {
+                const tok = String(refreshed?.accessToken || '').trim();
+                if (tok) latestAccessToken = tok;
+                return latestAccessToken;
+              })
+              .finally(() => {
+                refreshInFlight = null;
+              });
+          }
+          return refreshInFlight;
+        };
 
         const sendRawMimeWithAuth = async (rawEncoded: string, timeoutMs: number): Promise<{ res: Response; data: any }> => {
           const doSend = (token: string) =>
@@ -4009,11 +4052,11 @@ export async function handleGoogleIntegrationsRoutes(params: {
               timeoutMs
             );
 
-          let res = await doSend(accessToken);
+          const initialToken = latestAccessToken;
+          let res = await doSend(initialToken);
           if (res.status === 401 && row) {
-            const refreshed = await refreshGoogleAccessTokenIfNeeded(db, row, env, true);
-            const freshToken = String(refreshed.accessToken || '').trim();
-            if (freshToken && freshToken !== accessToken) {
+            const freshToken = await getRefreshedAccessToken();
+            if (freshToken && freshToken !== initialToken) {
               res = await doSend(freshToken);
             }
           }
@@ -4022,16 +4065,23 @@ export async function handleGoogleIntegrationsRoutes(params: {
         };
 
         if (action === 'list_unsubscribes') {
-          await ensureNewsletterUnsubTableOnce(db);
-          const res: any = await db
-            .prepare(
-              `SELECT subscriber_email, newsletter_id, newsletter_name, unsubscribed_at
-               FROM newsletter_unsubscribes
-               WHERE owner_email = ? AND status = 'unsubscribed'
-               ORDER BY unsubscribed_at DESC`
-            )
-            .bind(userEmail.toLowerCase())
-            .all();
+          const queryUnsubs = () =>
+            db
+              .prepare(
+                `SELECT subscriber_email, newsletter_id, newsletter_name, unsubscribed_at
+                 FROM newsletter_unsubscribes
+                 WHERE owner_email = ? AND status = 'unsubscribed'
+                 ORDER BY unsubscribed_at DESC`
+              )
+              .bind(userEmail.toLowerCase())
+              .all();
+          let res: any;
+          try {
+            res = await queryUnsubs();
+          } catch {
+            await ensureNewsletterUnsubTableOnce(db);
+            res = await queryUnsubs();
+          }
           const rows = Array.isArray(res?.results) ? res.results : [];
           return sanitizeJsonResponse(
             {
@@ -4066,6 +4116,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
             return sanitizeJsonResponse({ ok: false, error: 'Add at least one valid recipient email address.' }, 400, corsHeaders);
           }
           const batch = recipients.slice(0, 50);
+          const preparedAttachments = preFoldAttachments(rawAttachments);
           const subjectTpl = String(payload.subject || 'Update from Briivu').trim();
           const textTpl = String(
             payload.body || 'Sent from Briivu using your connected Gmail account.'
@@ -4086,17 +4137,26 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const existingTokenByEmail = new Map<string, { token: string; status: string }>();
           if (supportsUnsubscribe && db) {
             try {
-              await ensureNewsletterUnsubTableOnce(db);
               const batchEmails = batch.map((r) => r.email);
               const placeholders = batchEmails.map(() => '?').join(', ');
-              const unsubRowsRes: any = await db
-                .prepare(
-                  `SELECT token, subscriber_email, status
-                   FROM newsletter_unsubscribes
-                   WHERE owner_email = ? AND subscriber_email IN (${placeholders})`
-                )
-                .bind(ownerEmailLower, ...batchEmails)
-                .all();
+              const runLookup = async () => {
+                const sql = `SELECT token, subscriber_email, status
+                             FROM newsletter_unsubscribes
+                             WHERE owner_email = ? AND subscriber_email IN (${placeholders})`;
+                try {
+                  return await db.prepare(sql).bind(ownerEmailLower, ...batchEmails).all();
+                } catch (err: any) {
+                  if (String(err?.message || '').toLowerCase().includes('no such table')) {
+                    await ensureNewsletterUnsubTableOnce(db);
+                    return await db.prepare(sql).bind(ownerEmailLower, ...batchEmails).all();
+                  }
+                  throw err;
+                }
+              };
+              const unsubRowsRes: any = await Promise.race([
+                runLookup(),
+                new Promise((resolve) => setTimeout(() => resolve(null), 2500)),
+              ]);
               for (const rowItem of Array.isArray(unsubRowsRes?.results) ? unsubRowsRes.results : []) {
                 const e = String(rowItem.subscriber_email || '').trim().toLowerCase();
                 if (e) {
@@ -4114,7 +4174,11 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const sentEmails: string[] = [];
           const skippedUnsubscribed: string[] = [];
           const failed: Array<{ email: string; error: string }> = [];
-          const pendingUnsubWrites: any[] = [];
+          const pendingUnsubWrites: Array<{
+            kind: 'insert' | 'update';
+            token: string;
+            email: string;
+          }> = [];
           const honorifics = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'rev', 'hon', 'sir', 'madam']);
           const extractFirstNameServer = (raw?: string): string => {
             const cleaned = String(raw || '').replace(/^["'\s,]+|["'\s,]+$/g, '').trim();
@@ -4141,89 +4205,66 @@ export async function handleGoogleIntegrationsRoutes(params: {
             return out;
           };
 
-          for (const rec of batch) {
-            try {
-              let recUnsubUrl: string | undefined;
-              let newTokenToInsert: string | null = null;
-              let existingTokenToUpdate: string | null = null;
-              if (supportsUnsubscribe) {
-                const existing = existingTokenByEmail.get(rec.email);
-                if (existing?.status === 'unsubscribed') {
-                  skippedUnsubscribed.push(rec.email);
-                  continue;
-                }
-                let tok = existing?.token || '';
-                if (!tok) {
-                  tok = generateSecureToken(24);
-                  newTokenToInsert = tok;
-                  existingTokenByEmail.set(rec.email, { token: tok, status: 'active' });
-                } else if (newsletterId || newsletterName) {
-                  existingTokenToUpdate = tok;
-                }
-                recUnsubUrl = `${unsubOrigin}/api/integrations/newsletter/unsubscribe?token=${encodeURIComponent(tok)}`;
-              }
+          const SEND_CONCURRENCY = 6;
+          for (let i = 0; i < batch.length; i += SEND_CONCURRENCY) {
+            const wave = batch.slice(i, i + SEND_CONCURRENCY);
+            await Promise.all(
+              wave.map(async (rec) => {
+                try {
+                  let recUnsubUrl: string | undefined;
+                  let newTokenToInsert: string | null = null;
+                  let existingTokenToUpdate: string | null = null;
+                  if (supportsUnsubscribe) {
+                    const existing = existingTokenByEmail.get(rec.email);
+                    if (existing?.status === 'unsubscribed') {
+                      skippedUnsubscribed.push(rec.email);
+                      return;
+                    }
+                    let tok = existing?.token || '';
+                    if (!tok) {
+                      tok = generateSecureToken(24);
+                      newTokenToInsert = tok;
+                      existingTokenByEmail.set(rec.email, { token: tok, status: 'active' });
+                    } else if (newsletterId || newsletterName) {
+                      existingTokenToUpdate = tok;
+                    }
+                    recUnsubUrl = `${unsubOrigin}/api/integrations/newsletter/unsubscribe?token=${encodeURIComponent(tok)}`;
+                  }
 
-              const mime = buildMimeMessage({
-                to: rec.email,
-                subject: applyTokens(subjectTpl, rec.name),
-                textBody: applyTokens(textTpl, rec.name, recUnsubUrl),
-                htmlBody: htmlTpl ? applyTokens(htmlTpl, rec.name, recUnsubUrl) : undefined,
-                replyTo,
-                listUnsubscribeUrl: recUnsubUrl,
-                attachments: rawAttachments,
-              });
-              const { res, data } = await sendRawMimeWithAuth(encodeBase64UrlStr(mime), 15000);
-              if (!res.ok) {
-                failed.push({
-                  email: rec.email,
-                  error: parseApiError(data, `HTTP ${res.status}`),
-                });
-              } else {
-                sentEmails.push(rec.email);
-                if (db && newTokenToInsert) {
-                  pendingUnsubWrites.push(
-                    db
-                      .prepare(
-                        `INSERT OR IGNORE INTO newsletter_unsubscribes
-                         (token, owner_email, subscriber_email, newsletter_id, newsletter_name, status, created_at)
-                         VALUES (?, ?, ?, ?, ?, 'active', ?)`
-                      )
-                      .bind(newTokenToInsert, ownerEmailLower, rec.email, newsletterId, newsletterName, nowIso)
-                  );
-                } else if (db && existingTokenToUpdate && newsletterId) {
-                  pendingUnsubWrites.push(
-                    db
-                      .prepare(
-                        `UPDATE newsletter_unsubscribes
-                         SET newsletter_id = COALESCE(?, newsletter_id),
-                             newsletter_name = COALESCE(?, newsletter_name)
-                         WHERE token = ?`
-                      )
-                      .bind(newsletterId, newsletterName, existingTokenToUpdate)
-                  );
+                  const mime = buildMimeMessage({
+                    to: rec.email,
+                    subject: applyTokens(subjectTpl, rec.name),
+                    textBody: applyTokens(textTpl, rec.name, recUnsubUrl),
+                    htmlBody: htmlTpl ? applyTokens(htmlTpl, rec.name, recUnsubUrl) : undefined,
+                    replyTo,
+                    listUnsubscribeUrl: recUnsubUrl,
+                    attachments: preparedAttachments,
+                  });
+                  const { res, data } = await sendRawMimeWithAuth(encodeBase64UrlStr(mime), 15000);
+                  if (!res.ok) {
+                    failed.push({
+                      email: rec.email,
+                      error: parseApiError(data, `HTTP ${res.status}`),
+                    });
+                  } else {
+                    sentEmails.push(rec.email);
+                    if (db && newTokenToInsert) {
+                      pendingUnsubWrites.push({ kind: 'insert', token: newTokenToInsert, email: rec.email });
+                    } else if (db && existingTokenToUpdate && newsletterId) {
+                      pendingUnsubWrites.push({ kind: 'update', token: existingTokenToUpdate, email: rec.email });
+                    }
+                  }
+                } catch (err: any) {
+                  const isTimeout = err?.name === 'AbortError';
+                  failed.push({
+                    email: rec.email,
+                    error: isTimeout
+                      ? 'Gmail request timed out. Please retry.'
+                      : String(err?.message || 'Network error'),
+                  });
                 }
-              }
-            } catch (err: any) {
-              const isTimeout = err?.name === 'AbortError';
-              failed.push({
-                email: rec.email,
-                error: isTimeout
-                  ? 'Gmail request timed out. Please retry.'
-                  : String(err?.message || 'Network error'),
-              });
-            }
-          }
-
-          if (pendingUnsubWrites.length > 0 && db) {
-            try {
-              if (typeof db.batch === 'function') {
-                await db.batch(pendingUnsubWrites);
-              } else {
-                await Promise.all(pendingUnsubWrites.map((stmt: any) => stmt.run()));
-              }
-            } catch (writeErr) {
-              console.warn('Unsubscribe token persist note:', writeErr);
-            }
+              })
+            );
           }
 
           const summary = {
@@ -4235,13 +4276,59 @@ export async function handleGoogleIntegrationsRoutes(params: {
             lastSentTo: sentEmails[sentEmails.length - 1] || '',
             sentAt: nowIso,
           };
-          if (sentEmails.length > 0) {
-            await persistSummary({
-              lastSentTo: summary.lastSentTo,
-              lastBulkCount: sentEmails.length,
-              sentAt: nowIso,
-            });
+
+          if ((pendingUnsubWrites.length > 0 || sentEmails.length > 0) && db) {
+            const flushPostSendWrites = async () => {
+              if (pendingUnsubWrites.length > 0) {
+                const buildStmts = () =>
+                  pendingUnsubWrites.map((item) =>
+                    item.kind === 'insert'
+                      ? db
+                          .prepare(
+                            `INSERT OR IGNORE INTO newsletter_unsubscribes
+                             (token, owner_email, subscriber_email, newsletter_id, newsletter_name, status, created_at)
+                             VALUES (?, ?, ?, ?, ?, 'active', ?)`
+                          )
+                          .bind(item.token, ownerEmailLower, item.email, newsletterId, newsletterName, nowIso)
+                      : db
+                          .prepare(
+                            `UPDATE newsletter_unsubscribes
+                             SET newsletter_id = COALESCE(?, newsletter_id),
+                                 newsletter_name = COALESCE(?, newsletter_name)
+                             WHERE token = ?`
+                          )
+                          .bind(newsletterId, newsletterName, item.token)
+                  );
+                const runBatch = async () => {
+                  const stmts = buildStmts();
+                  if (typeof db.batch === 'function') {
+                    await db.batch(stmts);
+                  } else {
+                    await Promise.all(stmts.map((s: any) => s.run()));
+                  }
+                };
+                try {
+                  await runBatch();
+                } catch (writeErr: any) {
+                  if (String(writeErr?.message || '').toLowerCase().includes('no such table')) {
+                    await ensureNewsletterUnsubTableOnce(db);
+                    await runBatch().catch(() => {});
+                  } else {
+                    console.warn('Unsubscribe token persist note:', writeErr);
+                  }
+                }
+              }
+              if (sentEmails.length > 0) {
+                await persistSummary({
+                  lastSentTo: summary.lastSentTo,
+                  lastBulkCount: sentEmails.length,
+                  sentAt: nowIso,
+                });
+              }
+            };
+            await scheduleBackgroundTask(flushPostSendWrites());
           }
+
           return sanitizeJsonResponse(
             {
               ok: sentEmails.length > 0 || failed.length === 0,
@@ -4324,7 +4411,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
             messageId: String(data.id || ''),
             sentAt: nowIso,
           };
-          await persistSummary(summary);
+          await scheduleBackgroundTask(persistSummary(summary));
           return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
         }
 

@@ -162,19 +162,19 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         autoRunInFlightRef.current = false;
       }
     };
-    void checkDue();
+    const initialTimer = window.setTimeout(() => void checkDue(), 2500);
     const timer = window.setInterval(() => void checkDue(), 60_000);
     return () => {
       cancelled = true;
+      window.clearTimeout(initialTimer);
       window.clearInterval(timer);
     };
   }, [isConnected, business, connection?.accountEmail]);
 
-  // Sync unsubscribes on connect or when opening Email Groups / Newsletters
+  // Sync unsubscribes when opening Email Groups / Newsletters
   const isGroupsOrNewslettersView = tab === 'groups' || emailMode === 'newsletters';
   useEffect(() => {
-    if (!isConnected) return;
-    if (!isGroupsOrNewslettersView && emailMode !== 'home') return;
+    if (!isConnected || !isGroupsOrNewslettersView) return;
     let cancelled = false;
     const sync = async () => {
       const { contacts: nextContacts, removedEmails } =

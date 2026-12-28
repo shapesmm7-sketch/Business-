@@ -169,13 +169,11 @@ export async function ensureAtprotoD1Tables(db: any): Promise<void> {
     'pds_url TEXT',
     'login_hint TEXT',
   ];
-  for (const col of additiveCols) {
-    try {
-      await db.prepare(`ALTER TABLE oauth_pending_states ADD COLUMN ${col}`).run();
-    } catch {
-      // Already exists
-    }
-  }
+  await Promise.allSettled(
+    additiveCols.map((col) =>
+      db.prepare(`ALTER TABLE oauth_pending_states ADD COLUMN ${col}`).run().catch(() => {})
+    )
+  );
 }
 
 export async function generateEs256KeyPair(): Promise<{

@@ -464,7 +464,7 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
             setNewsletters(updated);
             const refreshed = updated.find((n) => n.id === savedDraft.id) || updated[0];
             if (refreshed) setDraft(refreshed);
-            await onRefreshStatus();
+            void onRefreshStatus();
             const skippedNote =
               res.skippedUnsubscribed && res.skippedUnsubscribed.length > 0
                 ? ` (${res.skippedUnsubscribed.length} unsubscribed address${
@@ -485,6 +485,12 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
               res.error || 'Failed to send newsletter via Gmail.'
             );
           }
+        } catch (err: any) {
+          onSentComplete(
+            false,
+            'Could Not Send Newsletter',
+            String(err?.message || 'Failed to send newsletter via Gmail.')
+          );
         } finally {
           setIsSending(false);
           setSendProgress(null);

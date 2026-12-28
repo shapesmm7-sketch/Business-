@@ -1209,17 +1209,23 @@ async function resolveAuthenticatedSession(
   const rawToken = extractBrivuSessionToken(request);
   if (!rawToken) return null;
   try {
-    await ensureD1Tables(db);
     const tokenHash = await sha256Hex(rawToken);
-    const sessionRow: any = await db
-      .prepare(
-        `SELECT id, user_id, user_email, google_sub, device_label, created_at, expires_at, last_seen_at, revoked_at,
-                worker_id, business_owner_email, branch_id, is_worker_session, is_assigned_admin, admin_member_id
-         FROM brivu_sessions WHERE token_hash = ? LIMIT 1`
-      )
-      .bind(tokenHash)
-      .first()
-      .catch(() => null);
+    const sessionQuery = () =>
+      db
+        .prepare(
+          `SELECT id, user_id, user_email, google_sub, device_label, created_at, expires_at, last_seen_at, revoked_at,
+                  worker_id, business_owner_email, branch_id, is_worker_session, is_assigned_admin, admin_member_id
+           FROM brivu_sessions WHERE token_hash = ? LIMIT 1`
+        )
+        .bind(tokenHash)
+        .first();
+    let sessionRow: any = null;
+    try {
+      sessionRow = await sessionQuery();
+    } catch {
+      await ensureD1Tables(db);
+      sessionRow = await sessionQuery().catch(() => null);
+    }
     if (!sessionRow) return null;
 
     const nowMs = Date.now();
@@ -2556,88 +2562,52 @@ export async function ensureD1Tables(db: any): Promise<void> {
       ];
 
       await executeD1Batch(db, ddlStatements, 35);
-      // Safe schema migration for existing live D1 users table
-      try {
-        await db.prepare(`ALTER TABLE users ADD COLUMN google_sub TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE users ADD COLUMN password_hash TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE users ADD COLUMN password_salt TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE users ADD COLUMN trial_started_at TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE users ADD COLUMN subscription_status TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE users ADD COLUMN subscription_tier TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE users ADD COLUMN subscription_expires_at TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE users ADD COLUMN grace_purged_at TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE users ADD COLUMN welcome_email_sent_at TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`
-          CREATE TABLE IF NOT EXISTS brevo_notification_log (
-            id TEXT PRIMARY KEY,
-            user_email TEXT NOT NULL,
-            notification_type TEXT NOT NULL,
-            dedupe_key TEXT UNIQUE NOT NULL,
-            sent_at TEXT NOT NULL
-          )
-        `).run();
-        await db.prepare(`CREATE INDEX IF NOT EXISTS idx_brevo_log_user ON brevo_notification_log(user_email)`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`
-          CREATE TABLE IF NOT EXISTS password_reset_codes (
-            email TEXT PRIMARY KEY,
-            code_hash TEXT NOT NULL,
-            expires_at INTEGER NOT NULL,
-            created_at TEXT NOT NULL
-          )
-        `).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`CREATE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE brivu_sessions ADD COLUMN device_label TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE brivu_sessions ADD COLUMN worker_id TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE brivu_sessions ADD COLUMN business_owner_email TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE brivu_sessions ADD COLUMN branch_id TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE brivu_sessions ADD COLUMN is_worker_session INTEGER DEFAULT 0`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE brivu_sessions ADD COLUMN is_assigned_admin INTEGER DEFAULT 0`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`ALTER TABLE brivu_sessions ADD COLUMN admin_member_id TEXT`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`CREATE INDEX IF NOT EXISTS idx_brivu_sessions_expires_at ON brivu_sessions(expires_at)`).run();
-      } catch (_) {}
-      try {
-        await db.prepare(`CREATE INDEX IF NOT EXISTS idx_brivu_sessions_last_seen ON brivu_sessions(last_seen_at)`).run();
-      } catch (_) {}
-      await ensureHospitalityD1Tables(db, executeD1Batch);
-      await ensureIntegrationsD1Tables(db, executeD1Batch);
+      // Safe parallel schema migrations for existing live D1 tables
+      const additiveStatements = [
+        `ALTER TABLE users ADD COLUMN google_sub TEXT`,
+        `ALTER TABLE users ADD COLUMN password_hash TEXT`,
+        `ALTER TABLE users ADD COLUMN password_salt TEXT`,
+        `ALTER TABLE users ADD COLUMN trial_started_at TEXT`,
+        `ALTER TABLE users ADD COLUMN subscription_status TEXT`,
+        `ALTER TABLE users ADD COLUMN subscription_tier TEXT`,
+        `ALTER TABLE users ADD COLUMN subscription_expires_at TEXT`,
+        `ALTER TABLE users ADD COLUMN grace_purged_at TEXT`,
+        `ALTER TABLE users ADD COLUMN welcome_email_sent_at TEXT`,
+        `CREATE TABLE IF NOT EXISTS brevo_notification_log (
+          id TEXT PRIMARY KEY,
+          user_email TEXT NOT NULL,
+          notification_type TEXT NOT NULL,
+          dedupe_key TEXT UNIQUE NOT NULL,
+          sent_at TEXT NOT NULL
+        )`,
+        `CREATE TABLE IF NOT EXISTS password_reset_codes (
+          email TEXT PRIMARY KEY,
+          code_hash TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)`,
+        `ALTER TABLE brivu_sessions ADD COLUMN device_label TEXT`,
+        `ALTER TABLE brivu_sessions ADD COLUMN worker_id TEXT`,
+        `ALTER TABLE brivu_sessions ADD COLUMN business_owner_email TEXT`,
+        `ALTER TABLE brivu_sessions ADD COLUMN branch_id TEXT`,
+        `ALTER TABLE brivu_sessions ADD COLUMN is_worker_session INTEGER DEFAULT 0`,
+        `ALTER TABLE brivu_sessions ADD COLUMN is_assigned_admin INTEGER DEFAULT 0`,
+        `ALTER TABLE brivu_sessions ADD COLUMN admin_member_id TEXT`,
+        `CREATE INDEX IF NOT EXISTS idx_brivu_sessions_expires_at ON brivu_sessions(expires_at)`,
+        `CREATE INDEX IF NOT EXISTS idx_brivu_sessions_last_seen ON brivu_sessions(last_seen_at)`,
+      ];
+      await Promise.allSettled(
+        additiveStatements.map((sql) => db.prepare(sql).run().catch(() => {}))
+      );
+      await db
+        .prepare(`CREATE INDEX IF NOT EXISTS idx_brevo_log_user ON brevo_notification_log(user_email)`)
+        .run()
+        .catch(() => {});
+      await Promise.all([
+        ensureHospitalityD1Tables(db, executeD1Batch),
+        ensureIntegrationsD1Tables(db, executeD1Batch),
+      ]);
       d1SchemaReady = true;
     } catch (_) {
       // Fallback safely on next call if batch failed transiently
