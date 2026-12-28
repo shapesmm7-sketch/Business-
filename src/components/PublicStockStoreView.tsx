@@ -1,0 +1,1262 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ShoppingBag,
+  ShoppingCart,
+  Search,
+  Plus,
+  Minus,
+  Trash2,
+  X,
+  MessageCircle,
+  Package,
+  MapPin,
+  Phone,
+  Check,
+  Copy,
+  ArrowLeft,
+  Truck,
+  Store,
+  AlertCircle,
+  ChevronRight,
+} from 'lucide-react';
+import { PublicStockProduct, PublicStockProductVariant, QRCodeHostedPage } from '../types';
+import { formatCurrency } from '../utils/currencies';
+
+interface PublicStockStoreViewProps {
+  page: QRCodeHostedPage;
+  isMerchantPreview?: boolean;
+  onExitPreview?: () => void;
+}
+
+interface CartItem {
+  key: string;
+  productId: string;
+  variantId?: string;
+  name: string;
+  variantName?: string;
+  unit?: string;
+  unitPrice: number;
+  image?: string;
+  quantity: number;
+  maxQuantity?: number;
+  allowNegativeStock?: boolean;
+}
+
+function normalizeWhatsAppDigits(raw?: string): string {
+  return String(raw || '').replace(/[^0-9]/g, '');
+}
+
+function safeDisplayUrl(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const s = raw.trim();
+  if (!s) return undefined;
+  if (/^https?:\/\//i.test(s) || s.startsWith('/') || /^data:image\//i.test(s)) return s;
+  return undefined;
+}
+
+function ProductThumb({
+  src,
+  alt,
+  className = 'w-full h-full object-cover',
+}: {
+  src?: string;
+  alt: string;
+  className?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  const cleanSrc = safeDisplayUrl(src);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [cleanSrc]);
+
+  if (!cleanSrc || failed) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center bg-slate-100 dark:bg-slate-800/80 text-slate-400 dark:text-slate-500">
+        <Package className="w-8 h-8 stroke-[1.5]" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={cleanSrc}
+      alt={alt}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}
+
+function getStockStatus(quantity: number, allowNegativeStock?: boolean): {
+  label: string;
+  tone: string;
+  inStock: boolean;
+} {
+  if (allowNegativeStock) {
+    return { label: 'Available', tone: 'text-emerald-700 dark:text-emerald-400', inStock: true };
+  }
+  if (quantity <= 0) {
+    return { label: 'Out of stock', tone: 'text-rose-600 dark:text-rose-400', inStock: false };
+  }
+  if (quantity <= 5) {
+    return { label: `Low stock (${quantity})`, tone: 'text-amber-700 dark:text-amber-400', inStock: true };
+  }
+  return { label: `In stock (${quantity})`, tone: 'text-emerald-700 dark:text-emerald-400', inStock: true };
+}
+
+function getPriceSummary(product: PublicStockProduct, currency: string): {
+  display: string;
+  minPrice: number;
+} {
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  if (variants.length > 0) {
+    const prices = variants
+      .map((v) => Number(v.sellingPrice ?? product.sellingPrice ?? 0))
+      .filter((n) => Number.isFinite(n) && n >= 0);
+    if (prices.length > 0) {
+      const min = Math.min(...prices);
+      const max = Math.max(...prices);
+      if (max > min) {
+        return { display: `From ${formatCurrency(min, currency)}`, minPrice: min };
+      }
+      return { display: formatCurrency(min, currency), minPrice: min };
+    }
+  }
+  const base = Number(product.sellingPrice || 0);
+  return { display: formatCurrency(base, currency), minPrice: base };
+}
+
+export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
+  page,
+  isMerchantPreview = false,
+  onExitPreview,
+}) => {
+  const currency = page.currency || 'UGX';
+  const storeName = (page.title || 'Online Stock Store').trim();
+  const waDigits = useMemo(
+    () => normalizeWhatsAppDigits(page.whatsapp || page.phone),
+    [page.whatsapp, page.phone]
+  );
+  const cartStorageKey = useMemo(
+    () => `briivu_stock_cart_${(page.userEmail || page.email || page.id || 'store').toLowerCase().replace(/[^a-z0-9@._-]/g, '_')}`,
+    [page.userEmail, page.email, page.id]
+  );
+
+  const products = useMemo<PublicStockProduct[]>(() => {
+    const raw = Array.isArray(page.stockItems) ? page.stockItems : [];
+    return raw.filter((item) => item && typeof item.name === 'string' && item.name.trim().length > 0);
+  }, [page.stockItems]);
+
+  const categories = useMemo<string[]>(() => {
+    const set = new Set<string>();
+    for (const p of products) {
+      const cat = (p.category || 'General').trim();
+      if (cat && cat.toLowerCase() !== 'all') set.add(cat);
+    }
+    return ['All', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+  }, [products]);
+
+  const inStockCount = useMemo(
+    () => products.filter((p) => p.allowNegativeStock || Number(p.quantity || 0) > 0).length,
+    [products]
+  );
+
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'name-asc'>('featured');
+  const [selectedProduct, setSelectedProduct] = useState<PublicStockProduct | null>(null);
+  const [selectedVariant, setSelectedVariant] = useState<PublicStockProductVariant | null>(null);
+  const [modalQty, setModalQty] = useState<number>(1);
+  const [isCartOpen, setIsCartOpen] = useState<boolean>(false);
+  const [orderSubmittedRef, setOrderSubmittedRef] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string>('');
+  const [toastMsg, setToastMsg] = useState<string>('');
+
+  const [customerName, setCustomerName] = useState<string>('');
+  const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [fulfillment, setFulfillment] = useState<'delivery' | 'pickup'>('delivery');
+  const [deliveryAddress, setDeliveryAddress] = useState<string>('');
+  const [orderNotes, setOrderNotes] = useState<string>('');
+
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(cartStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(cartStorageKey, JSON.stringify(cart));
+    } catch {}
+  }, [cart, cartStorageKey]);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((prev) => (prev === msg ? '' : prev));
+    }, 2400);
+  };
+
+  useEffect(() => {
+    if (!selectedCategory || !categories.includes(selectedCategory)) {
+      setSelectedCategory('All');
+    }
+  }, [categories, selectedCategory]);
+
+  const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    let list = products.filter((p) => {
+      if (selectedCategory !== 'All' && (p.category || 'General').trim() !== selectedCategory) return false;
+      if (!q) return true;
+      const inName = p.name.toLowerCase().includes(q);
+      const inCat = (p.category || '').toLowerCase().includes(q);
+      const inDesc = (p.description || '').toLowerCase().includes(q);
+      const inVariants = Array.isArray(p.variants) && p.variants.some((v) => v.name.toLowerCase().includes(q));
+      return inName || inCat || inDesc || inVariants;
+    });
+
+    if (sortBy === 'price-asc') {
+      list = [...list].sort((a, b) => getPriceSummary(a, currency).minPrice - getPriceSummary(b, currency).minPrice);
+    } else if (sortBy === 'price-desc') {
+      list = [...list].sort((a, b) => getPriceSummary(b, currency).minPrice - getPriceSummary(a, currency).minPrice);
+    } else if (sortBy === 'name-asc') {
+      list = [...list].sort((a, b) => a.name.localeCompare(b.name));
+    }
+    return list;
+  }, [products, selectedCategory, searchQuery, sortBy, currency]);
+
+  const cartCount = useMemo(() => cart.reduce((sum, item) => sum + item.quantity, 0), [cart]);
+  const cartSubtotal = useMemo(() => cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0), [cart]);
+
+  const getProductCartQty = (productId: string, variantId?: string): number => {
+    const key = variantId ? `${productId}::${variantId}` : productId;
+    return cart.find((c) => c.key === key)?.quantity || 0;
+  };
+
+  const getProductTotalInCart = (productId: string): number => {
+    return cart
+      .filter((c) => c.productId === productId)
+      .reduce((sum, c) => sum + c.quantity, 0);
+  };
+
+  const addToCart = (
+    product: PublicStockProduct,
+    variant?: PublicStockProductVariant | null,
+    qtyToAdd = 1
+  ) => {
+    const v = variant || null;
+    const key = v ? `${product.id}::${v.id}` : product.id;
+    const maxQty = v ? Number(v.quantity ?? 0) : Number(product.quantity ?? 0);
+    const allowNeg = Boolean(v?.allowNegativeStock || product.allowNegativeStock);
+    const unitPrice = Number(v ? (v.sellingPrice ?? product.sellingPrice ?? 0) : (product.sellingPrice ?? 0));
+
+    if (!allowNeg && maxQty <= 0) {
+      showToast('This item is currently out of stock.');
+      return;
+    }
+
+    setOrderSubmittedRef(null);
+    setCart((prev) => {
+      const existing = prev.find((c) => c.key === key);
+      if (existing) {
+        const nextQty = allowNeg ? existing.quantity + qtyToAdd : Math.min(maxQty, existing.quantity + qtyToAdd);
+        return prev.map((c) => (c.key === key ? { ...c, quantity: nextQty, unitPrice, maxQuantity: maxQty } : c));
+      }
+      const initialQty = allowNeg ? qtyToAdd : Math.min(maxQty, Math.max(1, qtyToAdd));
+      return [
+        ...prev,
+        {
+          key,
+          productId: product.id,
+          variantId: v?.id,
+          name: product.name,
+          variantName: v?.name,
+          unit: v?.unit || product.unit,
+          unitPrice,
+          image: v?.image || product.image,
+          quantity: initialQty,
+          maxQuantity: maxQty,
+          allowNegativeStock: allowNeg,
+        },
+      ];
+    });
+    showToast(`Added ${v ? `${product.name} (${v.name})` : product.name} to cart`);
+  };
+
+  const updateCartItemQty = (key: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((item) => {
+          if (item.key !== key) return item;
+          const next = item.quantity + delta;
+          if (next <= 0) return null;
+          if (!item.allowNegativeStock && typeof item.maxQuantity === 'number' && item.maxQuantity > 0 && next > item.maxQuantity) {
+            showToast(`Only ${item.maxQuantity} available in stock.`);
+            return item;
+          }
+          return { ...item, quantity: next };
+        })
+        .filter((x): x is CartItem => x !== null)
+    );
+  };
+
+  const removeCartItem = (key: string) => {
+    setCart((prev) => prev.filter((item) => item.key !== key));
+  };
+
+  const openProductModal = (product: PublicStockProduct) => {
+    setSelectedProduct(product);
+    const variants = Array.isArray(product.variants) ? product.variants : [];
+    const firstInStock = variants.find((v) => v.allowNegativeStock || Number(v.quantity || 0) > 0) || variants[0] || null;
+    setSelectedVariant(firstInStock);
+    setModalQty(1);
+  };
+
+  const orderRefCode = useMemo(() => {
+    if (orderSubmittedRef) return orderSubmittedRef;
+    const seed = `${cart.map((c) => `${c.productId}:${c.quantity}`).join('|')}-${cartSubtotal}`;
+    let hash = 0;
+    for (let i = 0; i < seed.length; i++) {
+      hash = (hash * 31 + seed.charCodeAt(i)) % 9000;
+    }
+    return `ORD-${String(1000 + Math.abs(hash)).slice(0, 4)}`;
+  }, [cart, cartSubtotal, orderSubmittedRef]);
+
+  const buildOrderMessage = (refCode: string) => {
+    const lines: string[] = [
+      `Hello ${storeName}, I would like to place an online order.`,
+      '',
+      `Order Ref: ${refCode}`,
+      `Customer: ${customerName.trim() || 'Not provided'}`,
+      `Phone: ${customerPhone.trim() || 'Not provided'}`,
+      `Fulfillment: ${fulfillment === 'delivery' ? 'Delivery' : 'Pickup'}`,
+    ];
+    if (fulfillment === 'delivery' && deliveryAddress.trim()) {
+      lines.push(`Delivery Address: ${deliveryAddress.trim()}`);
+    }
+    lines.push('', 'Items:');
+    cart.forEach((item, idx) => {
+      const label = item.variantName ? `${item.name} (${item.variantName})` : item.name;
+      const unitTxt = item.unit ? ` ${item.unit}` : '';
+      const lineTotal = item.unitPrice * item.quantity;
+      lines.push(
+        `${idx + 1}. ${label} — ${item.quantity}${unitTxt} x ${formatCurrency(item.unitPrice, currency)} = ${formatCurrency(lineTotal, currency)}`
+      );
+    });
+    lines.push('', `Subtotal: ${formatCurrency(cartSubtotal, currency)}`);
+    if (orderNotes.trim()) {
+      lines.push(`Note: ${orderNotes.trim()}`);
+    }
+    return lines.join('\n');
+  };
+
+  const isOrderFormValid =
+    customerName.trim().length >= 2 &&
+    customerPhone.trim().replace(/[^0-9]/g, '').length >= 6 &&
+    (fulfillment === 'pickup' || deliveryAddress.trim().length >= 3);
+
+  const whatsappOrderHref = useMemo(() => {
+    if (!waDigits || cart.length === 0) return '';
+    return `https://wa.me/${waDigits}?text=${encodeURIComponent(buildOrderMessage(orderRefCode))}`;
+  }, [waDigits, cart, orderRefCode, customerName, customerPhone, fulfillment, deliveryAddress, orderNotes, storeName, currency]);
+
+  const handleCopyOrderSummary = async () => {
+    const msg = buildOrderMessage(orderRefCode);
+    try {
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(msg);
+        setCopiedSummary(true);
+        setTimeout(() => setCopiedSummary(false), 2000);
+        showToast('Order summary copied!');
+      }
+    } catch {
+      showToast('Could not copy order summary.');
+    }
+  };
+
+  const handleStartNewOrder = () => {
+    setCart([]);
+    setOrderSubmittedRef(null);
+    setOrderNotes('');
+    setFormError('');
+    setIsCartOpen(false);
+  };
+
+  const navCategories = useMemo(() => categories.slice(0, 5), [categories]);
+  const logoSrc = safeDisplayUrl(page.logo);
+
+  return (
+    <div className="min-h-screen bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      {/* Merchant Preview Bar (only shown when previewing from QR setup) */}
+      {isMerchantPreview && (
+        <div className="bg-slate-900 dark:bg-slate-800 text-white text-xs px-4 py-2">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
+            <span className="font-medium truncate">Previewing your live online stock store</span>
+            {onExitPreview && (
+              <button
+                type="button"
+                onClick={onExitPreview}
+                className="inline-flex items-center gap-1.5 font-semibold text-emerald-300 hover:text-emerald-200 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to QR Code</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Single-Row Sticky Header */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedCategory('All');
+              setSearchQuery('');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="flex items-center gap-2.5 min-w-0 cursor-pointer text-left"
+          >
+            {logoSrc ? (
+              <img
+                src={logoSrc}
+                alt={storeName}
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+              />
+            ) : (
+              <div className="w-9 h-9 rounded-lg bg-[#0E6A33] text-white flex items-center justify-center shrink-0">
+                <Store className="w-4.5 h-4.5" />
+              </div>
+            )}
+            <span className="font-bold text-sm sm:text-base tracking-tight truncate">{storeName}</span>
+          </button>
+
+          {/* Desktop concise category links */}
+          {categories.length > 2 && (
+            <nav className="hidden lg:flex items-center gap-5 shrink-0" aria-label="Product categories">
+              {navCategories.map((cat) => {
+                const active = selectedCategory === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`text-sm font-medium whitespace-nowrap shrink-0 transition cursor-pointer ${
+                      active
+                        ? 'text-[#0E6A33] dark:text-emerald-400 underline underline-offset-8 decoration-2'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                );
+              })}
+            </nav>
+          )}
+
+          {/* Cart Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setFormError('');
+              setIsCartOpen(true);
+            }}
+            className="inline-flex items-center gap-2 px-3.5 sm:px-4 h-10 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-sm font-semibold whitespace-nowrap shrink-0 transition active:scale-[0.98] cursor-pointer"
+          >
+            <ShoppingCart className="w-4 h-4" />
+            <span>Cart</span>
+            <span className="tabular-nums opacity-90">({cartCount})</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Store Header Band */}
+      <section className="bg-slate-50/80 dark:bg-slate-900/50 border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <div className="space-y-1.5 min-w-0">
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+                {storeName}
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+                {page.tagline || 'Browse our available stock items, add to cart, and send your order straight to WhatsApp.'}
+              </p>
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400 pt-1">
+                <span className="font-medium text-slate-700 dark:text-slate-300 tabular-nums">
+                  {products.length} {products.length === 1 ? 'product' : 'products'}
+                </span>
+                <span>·</span>
+                <span className="tabular-nums">{inStockCount} in stock</span>
+                {page.address && (
+                  <>
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 shrink-0" />
+                      <span>{page.address}</span>
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {waDigits && (
+              <a
+                href={`https://wa.me/${waDigits}?text=${encodeURIComponent(`Hello ${storeName}, I have a question about your products.`)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-2 px-4 h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0 transition"
+              >
+                <MessageCircle className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400" />
+                <span>Chat on WhatsApp</span>
+              </a>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Main Catalog */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-28 sm:pb-12 space-y-6">
+        {/* Search, Categories & Sort */}
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search products..."
+                aria-label="Search products"
+                className="w-full h-10 pl-10 pr-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0E6A33]/30 focus:border-[#0E6A33]"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <label htmlFor="stock-sort" className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                Sort
+              </label>
+              <select
+                id="stock-sort"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as any)}
+                className="h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0E6A33]/30"
+              >
+                <option value="featured">Featured</option>
+                <option value="price-asc">Price: Low to High</option>
+                <option value="price-desc">Price: High to Low</option>
+                <option value="name-asc">Name A–Z</option>
+              </select>
+            </div>
+          </div>
+
+          {categories.length > 1 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0">
+              {categories.map((cat) => {
+                const active = selectedCategory === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`h-8 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                      active
+                        ? 'bg-[#0E6A33] text-white'
+                        : 'bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Product Grid */}
+        {products.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 py-16 px-6 text-center space-y-2">
+            <ShoppingBag className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+            <h2 className="text-base font-semibold text-slate-800 dark:text-slate-200">No products listed yet</h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              {storeName} is still adding stock items to this online catalog. Please check back shortly
+              {waDigits ? ' or message them directly on WhatsApp.' : '.'}
+            </p>
+          </div>
+        ) : filteredProducts.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 py-14 px-6 text-center space-y-3">
+            <Search className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+            <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+              No products match your search or selected category.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setSelectedCategory('All');
+              }}
+              className="text-sm font-semibold text-[#0E6A33] dark:text-emerald-400 hover:underline cursor-pointer"
+            >
+              Show all products
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
+            {filteredProducts.map((product) => {
+              const hasVariants = Array.isArray(product.variants) && product.variants.length > 0;
+              const stockInfo = getStockStatus(Number(product.quantity || 0), product.allowNegativeStock);
+              const priceInfo = getPriceSummary(product, currency);
+              const qtyInCart = hasVariants
+                ? getProductTotalInCart(product.id)
+                : getProductCartQty(product.id);
+
+              return (
+                <article
+                  key={product.id}
+                  className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col transition hover:shadow-md hover:border-slate-300 dark:hover:border-slate-700"
+                >
+                  <button
+                    type="button"
+                    onClick={() => openProductModal(product)}
+                    className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-slate-800 cursor-pointer text-left"
+                  >
+                    <ProductThumb
+                      src={product.image || product.variants?.[0]?.image}
+                      alt={product.name}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                    />
+                  </button>
+
+                  <div className="p-3 sm:p-4 flex flex-col flex-1 gap-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px] leading-none">
+                      <span className="text-slate-500 dark:text-slate-400 truncate">
+                        {product.category || 'General'}
+                      </span>
+                      <span className={`font-medium whitespace-nowrap shrink-0 ${stockInfo.tone}`}>
+                        {stockInfo.label}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openProductModal(product)}
+                      className="text-left cursor-pointer"
+                    >
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white line-clamp-2 leading-snug min-h-[2.45rem] group-hover:text-[#0E6A33] dark:group-hover:text-emerald-400 transition-colors">
+                        {product.name}
+                      </h2>
+                    </button>
+
+                    <div className="mt-auto pt-1 space-y-2.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tabular-nums">
+                          {priceInfo.display}
+                        </span>
+                        {product.unit && (
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            / {product.unit}
+                          </span>
+                        )}
+                      </div>
+
+                      {!stockInfo.inStock ? (
+                        <button
+                          type="button"
+                          disabled
+                          className="w-full h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 text-xs font-semibold cursor-not-allowed"
+                        >
+                          Out of stock
+                        </button>
+                      ) : hasVariants ? (
+                        <button
+                          type="button"
+                          onClick={() => openProductModal(product)}
+                          className="w-full h-9 px-3 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                        >
+                          <span>{qtyInCart > 0 ? `Options (${qtyInCart})` : 'Select option'}</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      ) : qtyInCart > 0 ? (
+                        <div className="w-full h-9 rounded-lg border border-[#0E6A33] dark:border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 flex items-center justify-between overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => updateCartItemQty(product.id, -1)}
+                            aria-label={`Remove one ${product.name}`}
+                            className="w-9 h-full flex items-center justify-center text-[#0E6A33] dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="text-xs font-bold text-slate-900 dark:text-white tabular-nums">
+                            {qtyInCart}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => addToCart(product, null, 1)}
+                            aria-label={`Add one more ${product.name}`}
+                            className="w-9 h-full flex items-center justify-center text-[#0E6A33] dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => addToCart(product, null, 1)}
+                          className="w-full h-9 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98] cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add to cart</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </main>
+
+      {/* Footer */}
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 py-6 px-4 sm:px-6">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-1">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">{storeName}</span>
+            {page.phone && (
+              <>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1">
+                  <Phone className="w-3 h-3" />
+                  <span>{page.phone}</span>
+                </span>
+              </>
+            )}
+            {page.address && (
+              <>
+                <span>·</span>
+                <span>{page.address}</span>
+              </>
+            )}
+          </div>
+          <span>Online orders sent directly to WhatsApp</span>
+        </div>
+      </footer>
+
+      {/* Mobile Floating Cart Bar */}
+      {cartCount > 0 && !isCartOpen && (
+        <div className="fixed bottom-4 inset-x-4 sm:hidden z-30">
+          <button
+            type="button"
+            onClick={() => setIsCartOpen(true)}
+            className="w-full h-12 px-4 rounded-xl bg-[#0E6A33] text-white shadow-lg flex items-center justify-between text-sm font-semibold active:scale-[0.99] transition cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <ShoppingCart className="w-4 h-4" />
+              <span className="tabular-nums">{cartCount} {cartCount === 1 ? 'item' : 'items'}</span>
+            </span>
+            <span className="tabular-nums">View cart · {formatCurrency(cartSubtotal, currency)}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Toast Feedback */}
+      {toastMsg && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold shadow-lg pointer-events-none whitespace-nowrap">
+          {toastMsg}
+        </div>
+      )}
+
+      {/* Product Detail Modal */}
+      {selectedProduct && (() => {
+        const variants = Array.isArray(selectedProduct.variants) ? selectedProduct.variants : [];
+        const activeUnitPrice = selectedVariant
+          ? Number(selectedVariant.sellingPrice ?? selectedProduct.sellingPrice ?? 0)
+          : Number(selectedProduct.sellingPrice ?? 0);
+        const activeQty = selectedVariant
+          ? Number(selectedVariant.quantity ?? 0)
+          : Number(selectedProduct.quantity ?? 0);
+        const activeAllowNeg = Boolean(selectedVariant?.allowNegativeStock || selectedProduct.allowNegativeStock);
+        const activeStatus = getStockStatus(activeQty, activeAllowNeg);
+        const activeUnit = selectedVariant?.unit || selectedProduct.unit;
+        const activeImg = selectedVariant?.image || selectedProduct.image || variants[0]?.image;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-0 sm:p-4"
+            onClick={() => setSelectedProduct(null)}
+          >
+            <div
+              className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <ProductThumb src={activeImg} alt={selectedProduct.name} />
+                <button
+                  type="button"
+                  onClick={() => setSelectedProduct(null)}
+                  aria-label="Close product details"
+                  className="absolute top-3 right-3 w-9 h-9 rounded-full bg-white/90 dark:bg-slate-900/90 text-slate-700 dark:text-slate-200 flex items-center justify-center shadow hover:bg-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-500 dark:text-slate-400">{selectedProduct.category || 'General'}</span>
+                    <span className={`font-semibold ${activeStatus.tone}`}>{activeStatus.label}</span>
+                  </div>
+                  <h2 className="text-xl font-bold text-slate-900 dark:text-white">{selectedProduct.name}</h2>
+                  <div className="flex items-baseline gap-1.5 pt-0.5">
+                    <span className="text-xl font-bold text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                      {formatCurrency(activeUnitPrice, currency)}
+                    </span>
+                    {activeUnit && (
+                      <span className="text-xs text-slate-500 dark:text-slate-400">/ {activeUnit}</span>
+                    )}
+                  </div>
+                </div>
+
+                {(selectedVariant?.description || selectedProduct.description) && (
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                    {selectedVariant?.description || selectedProduct.description}
+                  </p>
+                )}
+
+                {selectedProduct.sizes && selectedProduct.sizes.length > 0 && !variants.length && (
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Sizes: <span className="text-slate-700 dark:text-slate-200 font-medium">{selectedProduct.sizes.join(', ')}</span>
+                  </div>
+                )}
+
+                {selectedProduct.color && !selectedVariant?.color && (
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Color: <span className="text-slate-700 dark:text-slate-200 font-medium">{selectedProduct.color}</span>
+                  </div>
+                )}
+
+                {variants.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">Select option</p>
+                    <div className="flex flex-wrap gap-2">
+                      {variants.map((variant) => {
+                        const isSelected = selectedVariant?.id === variant.id;
+                        const vAvailable = variant.allowNegativeStock || Number(variant.quantity || 0) > 0;
+                        return (
+                          <button
+                            key={variant.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedVariant(variant);
+                              setModalQty(1);
+                            }}
+                            className={`px-3 py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                              isSelected
+                                ? 'border-[#0E6A33] bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300'
+                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-slate-300'
+                            } ${!vAvailable ? 'opacity-50' : ''}`}
+                          >
+                            <span>{variant.name}</span>
+                            <span className="ml-1.5 tabular-nums opacity-80">
+                              {formatCurrency(Number(variant.sellingPrice ?? selectedProduct.sellingPrice ?? 0), currency)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3 pt-2">
+                  <div className="h-11 rounded-lg border border-slate-300 dark:border-slate-700 flex items-center shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setModalQty((q) => Math.max(1, q - 1))}
+                      aria-label="Decrease quantity"
+                      className="w-10 h-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <span className="w-10 text-center text-sm font-bold tabular-nums">{modalQty}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!activeAllowNeg && activeQty > 0 && modalQty >= activeQty) {
+                          showToast(`Only ${activeQty} available in stock.`);
+                          return;
+                        }
+                        setModalQty((q) => q + 1);
+                      }}
+                      aria-label="Increase quantity"
+                      className="w-10 h-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!activeStatus.inStock}
+                    onClick={() => {
+                      addToCart(selectedProduct, selectedVariant, modalQty);
+                      setSelectedProduct(null);
+                    }}
+                    className="flex-1 h-11 px-4 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 text-white text-sm font-semibold transition cursor-pointer disabled:cursor-not-allowed tabular-nums"
+                  >
+                    {activeStatus.inStock
+                      ? `Add to cart · ${formatCurrency(activeUnitPrice * modalQty, currency)}`
+                      : 'Out of stock'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Slide-over Cart & WhatsApp Order Drawer */}
+      {isCartOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-[2px]"
+          onClick={() => setIsCartOpen(false)}
+        >
+          <aside
+            className="w-full max-w-md h-full bg-white dark:bg-slate-900 shadow-2xl flex flex-col border-l border-slate-200 dark:border-slate-800"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drawer Header */}
+            <div className="px-5 h-16 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <ShoppingCart className="w-5 h-5 text-[#0E6A33] dark:text-emerald-400" />
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Your Cart <span className="text-slate-500 font-medium tabular-nums">({cartCount})</span>
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCartOpen(false)}
+                aria-label="Close cart"
+                className="w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                <X className="w-4.5 h-4.5" />
+              </button>
+            </div>
+
+            {/* Drawer Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-6">
+              {orderSubmittedRef ? (
+                <div className="py-8 text-center space-y-4">
+                  <div className="w-14 h-14 rounded-full bg-emerald-100 dark:bg-emerald-950 text-[#0E6A33] dark:text-emerald-400 flex items-center justify-center mx-auto">
+                    <Check className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-lg font-bold text-slate-900 dark:text-white">Order ready on WhatsApp</h3>
+                    <p className="text-sm text-slate-600 dark:text-slate-400">
+                      Reference <span className="font-semibold text-slate-900 dark:text-white tabular-nums">{orderSubmittedRef}</span>. Please tap Send in WhatsApp to confirm your order with {storeName}.
+                    </p>
+                  </div>
+                  <div className="space-y-2 pt-2">
+                    {whatsappOrderHref && (
+                      <a
+                        href={whatsappOrderHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full h-11 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        <span>Send Again on WhatsApp</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleCopyOrderSummary}
+                      className="w-full h-10 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {copiedSummary ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                      <span>{copiedSummary ? 'Copied Summary' : 'Copy Order Summary'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStartNewOrder}
+                      className="w-full h-10 rounded-lg text-sm font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    >
+                      Start New Order
+                    </button>
+                  </div>
+                </div>
+              ) : cart.length === 0 ? (
+                <div className="py-16 text-center space-y-3">
+                  <ShoppingBag className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+                  <p className="text-sm font-medium text-slate-600 dark:text-slate-400">Your cart is empty.</p>
+                  <button
+                    type="button"
+                    onClick={() => setIsCartOpen(false)}
+                    className="text-sm font-semibold text-[#0E6A33] dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    Browse products
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* Cart Items */}
+                  <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {cart.map((item) => (
+                      <li key={item.key} className="py-3.5 first:pt-0 flex gap-3">
+                        <div className="w-16 h-16 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0 border border-slate-200 dark:border-slate-700">
+                          <ProductThumb src={item.image} alt={item.name} />
+                        </div>
+                        <div className="flex-1 min-w-0 space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{item.name}</p>
+                              {item.variantName && (
+                                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{item.variantName}</p>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeCartItem(item.key)}
+                              aria-label={`Remove ${item.name}`}
+                              className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="h-8 rounded-lg border border-slate-300 dark:border-slate-700 inline-flex items-center">
+                              <button
+                                type="button"
+                                onClick={() => updateCartItemQty(item.key, -1)}
+                                aria-label="Decrease quantity"
+                                className="w-7 h-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <span className="px-2 text-xs font-bold tabular-nums">{item.quantity}</span>
+                              <button
+                                type="button"
+                                onClick={() => updateCartItemQty(item.key, 1)}
+                                aria-label="Increase quantity"
+                                className="w-7 h-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <span className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                              {formatCurrency(item.unitPrice * item.quantity, currency)}
+                            </span>
+                          </div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+
+                  {/* Order Details Form */}
+                  <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">Your order details</h3>
+
+                    <div className="space-y-1">
+                      <label htmlFor="order-name" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Full name *
+                      </label>
+                      <input
+                        id="order-name"
+                        type="text"
+                        value={customerName}
+                        onChange={(e) => {
+                          setCustomerName(e.target.value);
+                          setFormError('');
+                        }}
+                        placeholder="e.g. Sarah Namukasa"
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-[#0E6A33]/30 focus:border-[#0E6A33]"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="order-phone" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Phone number *
+                      </label>
+                      <input
+                        id="order-phone"
+                        type="tel"
+                        value={customerPhone}
+                        onChange={(e) => {
+                          setCustomerPhone(e.target.value);
+                          setFormError('');
+                        }}
+                        placeholder="e.g. 0772 123 456"
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-[#0E6A33]/30 focus:border-[#0E6A33]"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Fulfillment</span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setFulfillment('delivery')}
+                          className={`h-10 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                            fulfillment === 'delivery'
+                              ? 'border-[#0E6A33] bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300'
+                              : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          <Truck className="w-3.5 h-3.5" />
+                          <span>Delivery</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFulfillment('pickup');
+                            setFormError('');
+                          }}
+                          className={`h-10 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                            fulfillment === 'pickup'
+                              ? 'border-[#0E6A33] bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300'
+                              : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          <Store className="w-3.5 h-3.5" />
+                          <span>Pickup</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {fulfillment === 'delivery' && (
+                      <div className="space-y-1">
+                        <label htmlFor="order-address" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                          Delivery address / landmark *
+                        </label>
+                        <input
+                          id="order-address"
+                          type="text"
+                          value={deliveryAddress}
+                          onChange={(e) => {
+                            setDeliveryAddress(e.target.value);
+                            setFormError('');
+                          }}
+                          placeholder="Area, street, or building"
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-[#0E6A33]/30 focus:border-[#0E6A33]"
+                        />
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <label htmlFor="order-note" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Order note (optional)
+                      </label>
+                      <textarea
+                        id="order-note"
+                        rows={2}
+                        value={orderNotes}
+                        onChange={(e) => setOrderNotes(e.target.value)}
+                        placeholder="Preferred color, delivery time, or extra instructions"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-[#0E6A33]/30 focus:border-[#0E6A33] resize-none"
+                      />
+                    </div>
+
+                    {!waDigits && (
+                      <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>
+                          This store has not added a WhatsApp number yet. Copy your order summary below and share it with them directly.
+                        </span>
+                      </div>
+                    )}
+
+                    {formError && (
+                      <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-medium text-rose-700 dark:text-rose-300">
+                        {formError}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Drawer Footer */}
+            {cart.length > 0 && !orderSubmittedRef && (
+              <div className="p-5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 space-y-3 shrink-0">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="font-medium text-slate-600 dark:text-slate-400">Subtotal</span>
+                  <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums">
+                    {formatCurrency(cartSubtotal, currency)}
+                  </span>
+                </div>
+
+                {waDigits ? (
+                  isOrderFormValid ? (
+                    <a
+                      href={whatsappOrderHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => {
+                        setOrderSubmittedRef(orderRefCode);
+                      }}
+                      className="w-full h-11 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition active:scale-[0.99]"
+                    >
+                      <MessageCircle className="w-4.5 h-4.5" />
+                      <span>Send Order on WhatsApp</span>
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (customerName.trim().length < 2) {
+                          setFormError('Please enter your full name.');
+                        } else if (customerPhone.trim().replace(/[^0-9]/g, '').length < 6) {
+                          setFormError('Please enter a valid phone number.');
+                        } else {
+                          setFormError('Please enter your delivery address or switch to Pickup.');
+                        }
+                      }}
+                      className="w-full h-11 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                    >
+                      <MessageCircle className="w-4.5 h-4.5" />
+                      <span>Send Order on WhatsApp</span>
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleCopyOrderSummary}
+                    className="w-full h-11 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    {copiedSummary ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                    <span>{copiedSummary ? 'Order Summary Copied' : 'Copy Order Summary'}</span>
+                  </button>
+                )}
+
+                <p className="text-[11px] text-center text-slate-500 dark:text-slate-400">
+                  Orders go directly to {storeName}&apos;s WhatsApp. No online card payment required.
+                </p>
+              </div>
+            )}
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+};

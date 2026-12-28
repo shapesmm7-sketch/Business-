@@ -45,6 +45,7 @@ import {
   buildNewsletterEmailContent,
   compressImageFileForEmail,
   isValidEmail,
+  normalizeEmailHref,
   parseBulkEmails,
   prepareNewsletterInlineImages,
 } from '../../services/gmailMarketingService';
@@ -407,6 +408,19 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
     if (!draft.subject.trim() && !draft.headline.trim()) {
       onBanner('error', 'Enter a subject line or headline before sending.');
       return;
+    }
+
+    for (const block of draft.blocks) {
+      if (block.buttonUrl?.trim() && !normalizeEmailHref(block.buttonUrl)) {
+        onBanner('error', 'Please enter a valid button link URL (for example: https://briivu.com).');
+        return;
+      }
+      for (const item of block.items || []) {
+        if (item.linkUrl?.trim() && !normalizeEmailHref(item.linkUrl)) {
+          onBanner('error', 'Please enter a valid card link URL (for example: https://briivu.com).');
+          return;
+        }
+      }
     }
 
     const savedDraft = handleSaveDraft(true);

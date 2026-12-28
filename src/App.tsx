@@ -16,6 +16,7 @@ import { QRCodeHostingScreen } from './components/QRCodeHostingScreen';
 import { HotelMenuScreen } from './components/HotelMenuScreen';
 import { BusinessSectorWorkspaceScreen } from './components/BusinessSectorWorkspaceScreen';
 import { QRCustomerViewScreen } from './components/QRCustomerViewScreen';
+import { PublicStockStoreView } from './components/PublicStockStoreView';
 import { getBusinessTypeConfig } from './utils/businessTypeConfig';
 import { ReceiptsInvoicesScreen } from './components/ReceiptsInvoicesScreen';
 import { UpgradeScreen } from './components/UpgradeScreen';
@@ -93,7 +94,9 @@ export function getQrPageIdFromUrl(): string | null {
     (params.get('socials') ? 'socials-hub-all' : null) ||
     params.get('room') ||
     params.get('roomId') ||
-    (params.get('rooms') ? 'rooms-hub-all' : null);
+    (params.get('rooms') ? 'rooms-hub-all' : null) ||
+    params.get('stock') ||
+    (params.get('stockCatalog') ? 'stock-all' : null);
   if (fromQuery) return fromQuery;
 
   if (params.get('tab') === 'websites' || params.get('tab') === 'website') {
@@ -110,6 +113,10 @@ export function getQrPageIdFromUrl(): string | null {
 
   if (params.get('tab') === 'rooms' || params.get('tab') === 'room') {
     return 'rooms-hub-all';
+  }
+
+  if (params.get('tab') === 'stock' || params.get('tab') === 'stock-catalog') {
+    return 'stock-all';
   }
 
   // 2. Check pathname: /qr/:pageId
@@ -154,7 +161,9 @@ export function isCustomerPathFromUrl(): boolean {
     params.get('socials') ||
     params.get('room') ||
     params.get('roomId') ||
-    params.get('rooms')
+    params.get('rooms') ||
+    params.get('stock') ||
+    params.get('stockCatalog')
   ) {
     return true;
   }
@@ -169,6 +178,7 @@ export function hasMeaningfulQrData(p: any): boolean {
   if (Array.isArray(p.eventsQrItems) && p.eventsQrItems.length > 0) return true;
   if (Array.isArray(p.roomsQrItems) && p.roomsQrItems.length > 0) return true;
   if (Array.isArray(p.menuItems) && p.menuItems.length > 0) return true;
+  if (Array.isArray(p.stockItems) && p.stockItems.length > 0) return true;
   if (Array.isArray(p.photos) && p.photos.length > 0) return true;
   if (Array.isArray(p.customSocialLinks) && p.customSocialLinks.length > 0) return true;
   if (p.socialLinks && typeof p.socialLinks === 'object' && Object.values(p.socialLinks).some((v: any) => typeof v === 'string' && v.trim().length > 0)) return true;
@@ -731,7 +741,20 @@ export function App() {
         const isSocials = !isCustomerOrders && !isWebsites && normFetchId.includes('social');
         const isEvents = !isCustomerOrders && !isWebsites && !isSocials && normFetchId.includes('event');
         const isRooms = !isCustomerOrders && !isWebsites && !isSocials && !isEvents && (normFetchId.includes('room') || tabParam === 'rooms' || tabParam === 'room');
-        const isBiz = !isCustomerOrders && !isWebsites && !isSocials && !isEvents && !isRooms;
+        const isStock =
+          !isCustomerOrders &&
+          !isWebsites &&
+          !isSocials &&
+          !isEvents &&
+          !isRooms &&
+          (normFetchId.startsWith('stock-') ||
+            normFetchId === 'stock' ||
+            normFetchId === 'stock_catalog' ||
+            normFetchId === 'stock-catalog' ||
+            tabParam === 'stock' ||
+            tabParam === 'stock-catalog' ||
+            params.has('stock'));
+        const isBiz = !isCustomerOrders && !isWebsites && !isSocials && !isEvents && !isRooms && !isStock;
 
         const initialSsrPage = (window as any).__INITIAL_QR_PAGE__;
         const initialSsrEmail = (initialSsrPage?.userEmail || initialSsrPage?.email || '').toLowerCase().trim();
@@ -755,10 +778,16 @@ export function App() {
           const nowIso = new Date().toISOString();
           return {
             id: fetchId,
-            title: isCustomerOrders ? 'Customer Orders' : isRooms ? 'Rooms & Prices' : 'Briivu Business',
-            tagline: isCustomerOrders ? 'Order menu items, book rooms & request services' : 'Welcome to our official business page',
+            title: isStock ? 'Online Stock Store' : isCustomerOrders ? 'Customer Orders' : isRooms ? 'Rooms & Prices' : 'Briivu Business',
+            tagline: isStock
+              ? 'Browse our products online and order via WhatsApp'
+              : isCustomerOrders
+              ? 'Order menu items, book rooms & request services'
+              : 'Welcome to our official business page',
             description: '',
-            pageType: isCustomerOrders
+            pageType: isStock
+              ? 'stock_catalog'
+              : isCustomerOrders
               ? 'customer_orders'
               : isRooms
               ? 'rooms_hub'
@@ -769,7 +798,7 @@ export function App() {
               : isWebsites
               ? 'websites_hub'
               : 'menu',
-            accentColor: '#059669',
+            accentColor: isStock ? '#0E6A33' : '#059669',
             theme: 'emerald',
             phone: '',
             whatsapp: '',
@@ -781,6 +810,7 @@ export function App() {
             photos: [],
             menuCategories: ['All'],
             menuItems: [],
+            stockItems: isStock ? [] : undefined,
             websitesQrItems: [],
             socialsQrItems: [],
             eventsQrItems: [],
@@ -848,6 +878,10 @@ export function App() {
                   setActiveCustomerPage(QRHostingService.convertRoomsHubToHostedPage(rooms, profile));
                   return true;
                 }
+              } else if (isStock) {
+                const stockPage = QRHostingService.convertStockCatalogToHostedPage(profile, found);
+                setActiveCustomerPage(stockPage);
+                return true;
               } else if (isCustomerOrders) {
                 const baseBiz = found || StorageService.getHostedQRPages()[0];
                 const rooms = StorageService.getRoomsQrItems();
@@ -988,6 +1022,16 @@ export function App() {
                         finishWithPage(QRHostingService.convertRoomsHubToHostedPage(rooms, profile));
                         return;
                       }
+                    } else if (isStock) {
+                      const catMap = new Map<string, string>();
+                      for (const c of (Array.isArray(bData.productCategories) ? bData.productCategories : [])) {
+                        if (c?.id && c?.name) catMap.set(String(c.id), String(c.name));
+                      }
+                      const invProducts = Array.isArray(bData.inventoryProducts) ? bData.inventoryProducts : [];
+                      finishWithPage(
+                        QRHostingService.convertStockCatalogToHostedPage(profile, undefined, invProducts, catMap)
+                      );
+                      return;
                     } else if (isCustomerOrders) {
                       const bizPage = QRHostingService.convertBackupToHostedPage(bData);
                       const rooms = Array.isArray(bData.roomsQrItems) ? bData.roomsQrItems : [];
@@ -2776,6 +2820,7 @@ export function App() {
               setActiveScreen('qr-customer-view');
             }}
             onOpenQrScanner={() => setIsQrScannerOpen(true)}
+            onOpenBusinessProfile={() => handleNavigate('profile')}
           />
         )}
 
@@ -2792,28 +2837,44 @@ export function App() {
                 <div className="h-16 bg-slate-200/70 dark:bg-slate-800/60 rounded-2xl"></div>
               </div>
             </div>
-          ) : (
-            <QRCustomerViewScreen
-              page={activeCustomerPage || StorageService.getHostedQRPages()[0]}
-              initialTab={customerInitialTab}
-              initialItemId={customerInitialItemId}
-              initialPhotoId={customerInitialPhotoId}
-              onBackToApp={() => {
-                if (isCustomerViewMode) {
-                  if (typeof window !== 'undefined' && window.history) {
-                    window.history.replaceState({}, document.title, window.location.pathname);
-                  }
-                  setIsCustomerViewMode(false);
-                  handleNavigate('home');
-                } else if (previousScreen === 'hotel-menu') {
-                  handleNavigate('hotel-menu');
-                } else {
-                  handleNavigate('qr-hosting');
+          ) : (() => {
+            const resolvedCustomerPage = activeCustomerPage || StorageService.getHostedQRPages()[0];
+            const isStockPage =
+              resolvedCustomerPage?.pageType === 'stock_catalog' ||
+              String(resolvedCustomerPage?.id || '').toLowerCase().startsWith('stock-');
+            const handleExitCustomerView = () => {
+              if (isCustomerViewMode) {
+                if (typeof window !== 'undefined' && window.history) {
+                  window.history.replaceState({}, document.title, window.location.pathname);
                 }
-              }}
-              isMerchantPreview={!isCustomerViewMode}
-            />
-          )
+                setIsCustomerViewMode(false);
+                handleNavigate('home');
+              } else if (previousScreen === 'hotel-menu') {
+                handleNavigate('hotel-menu');
+              } else {
+                handleNavigate('qr-hosting');
+              }
+            };
+            if (isStockPage && resolvedCustomerPage) {
+              return (
+                <PublicStockStoreView
+                  page={resolvedCustomerPage}
+                  isMerchantPreview={!isCustomerViewMode}
+                  onExitPreview={handleExitCustomerView}
+                />
+              );
+            }
+            return (
+              <QRCustomerViewScreen
+                page={resolvedCustomerPage}
+                initialTab={customerInitialTab}
+                initialItemId={customerInitialItemId}
+                initialPhotoId={customerInitialPhotoId}
+                onBackToApp={handleExitCustomerView}
+                isMerchantPreview={!isCustomerViewMode}
+              />
+            );
+          })()
         )}
 
         {activeScreen === 'upgrade' && (

@@ -352,7 +352,7 @@ export const BUILT_IN_NEWSLETTER_LAYOUTS: NewsletterStarterLayout[] = [
         heading: '1. Featured Update & New Highlights',
         body: 'Share your main news or story here. Tell customers what has changed, what just launched, or how you can help them this month.',
         buttonLabel: 'Read More',
-        buttonUrl: 'https://',
+        buttonUrl: '',
       },
       {
         id: 'sec-2',
@@ -391,14 +391,14 @@ export const BUILT_IN_NEWSLETTER_LAYOUTS: NewsletterStarterLayout[] = [
             title: 'Fresh Arrivals Now Ready',
             description: 'Explore newly restocked items available in store and online today.',
             linkLabel: 'View New Stock',
-            linkUrl: 'https://',
+            linkUrl: '',
           },
           {
             id: 'item-2',
             title: 'Weekend Hours & Support',
             description: 'Open all weekend with fast delivery and WhatsApp order support.',
             linkLabel: 'Contact Us',
-            linkUrl: 'https://',
+            linkUrl: '',
           },
           {
             id: 'item-3',
@@ -411,7 +411,7 @@ export const BUILT_IN_NEWSLETTER_LAYOUTS: NewsletterStarterLayout[] = [
         id: 'sec-cta-1',
         type: 'cta',
         buttonLabel: 'Browse All Updates',
-        buttonUrl: 'https://',
+        buttonUrl: '',
       },
     ],
   },
@@ -433,7 +433,7 @@ export const BUILT_IN_NEWSLETTER_LAYOUTS: NewsletterStarterLayout[] = [
         heading: 'Featured Release of the Week',
         body: 'Describe your hero product, service upgrade, or seasonal package and why customers love it.',
         buttonLabel: 'Order Now',
-        buttonUrl: 'https://',
+        buttonUrl: '',
       },
       {
         id: 'sec-spot-2',
@@ -469,7 +469,7 @@ export const BUILT_IN_NEWSLETTER_LAYOUTS: NewsletterStarterLayout[] = [
         heading: 'What to Expect',
         body: 'Walk readers through the schedule, special guests, offers, or key takeaways from your announcement.',
         buttonLabel: 'Confirm Your Spot',
-        buttonUrl: 'https://',
+        buttonUrl: '',
       },
     ],
   },
@@ -739,12 +739,49 @@ export function richHtmlToEmailHtml(
   return `<div style="margin:${pMargin};font-size:${fontSize};line-height:${lineHeight};color:${color};">${root.innerHTML}</div>`;
 }
 
-function safeHref(url?: string): string | null {
-  const clean = String(url || '').trim();
+/**
+ * Strictly normalizes and validates HTTP/HTTPS URLs for email links & buttons.
+ * Repairs common mobile typos (e.g. "http://:briivu.com", "https//:briivu.com",
+ * "https:///briivu.com", "http:briivu.com", "briivu.com") and rejects bare schemes.
+ */
+export function normalizeEmailHref(url?: string): string | null {
+  let clean = String(url || '').trim();
   if (!clean) return null;
-  if (/^https?:\/\//i.test(clean)) return clean;
-  if (/^[a-z0-9.-]+\.[a-z]{2,}/i.test(clean)) return `https://${clean}`;
-  return null;
+
+  // Reject bare schemes / placeholders
+  if (/^https?:?\/{0,3}:?$/i.test(clean)) return null;
+
+  // Repair common mobile-keyboard typos in scheme separator
+  clean = clean.replace(/^(https?)\/\/:\/*/i, '$1://');
+  clean = clean.replace(/^(https?):\/+:+\/*/i, '$1://');
+  clean = clean.replace(/^(https?):\/{3,}/i, '$1://');
+  clean = clean.replace(/^(https?):\/?(?!\/)/i, '$1://');
+  clean = clean.replace(/^:+/, '');
+
+  // Prepend https:// for bare domains (e.g. "briivu.com" or "www.briivu.com/shop")
+  if (!/^https?:\/\//i.test(clean)) {
+    if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#:].*)?$/i.test(clean)) {
+      clean = `https://${clean}`;
+    } else {
+      return null;
+    }
+  }
+
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname;
+    if (!host || /\s/.test(host) || (host !== 'localhost' && !host.includes('.'))) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function safeHref(url?: string): string | null {
+  return normalizeEmailHref(url);
 }
 
 function safeImageSrc(src?: string): string | null {
@@ -1819,9 +1856,9 @@ export function buildNewsletterEmailContent(params: {
       }
       if (block.type === 'cta') {
         const href = safeHref(block.buttonUrl);
-        if (!href && !block.buttonLabel?.trim()) return '';
+        if (!href) return '';
         return `<div style="margin:20px 0;text-align:center;">
-          <a href="${escapeHtml(href || '#')}" style="display:inline-block;padding:12px 26px;background:${escapeHtml(accent)};color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:800;">${escapeHtml(block.buttonLabel || 'Learn More')}</a>
+          <a href="${escapeHtml(href)}" style="display:inline-block;padding:12px 26px;background:${escapeHtml(accent)};color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:800;">${escapeHtml(block.buttonLabel || 'Learn More')}</a>
         </div>`;
       }
       if (block.type === 'highlight') {

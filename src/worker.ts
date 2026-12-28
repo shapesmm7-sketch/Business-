@@ -1832,6 +1832,7 @@ export function hasRealQrPageContent(page: any): boolean {
   if (Array.isArray(page.websitesQrItems) && page.websitesQrItems.length > 0) return true;
   if (Array.isArray(page.socialsQrItems) && page.socialsQrItems.length > 0) return true;
   if (Array.isArray(page.menuItems) && page.menuItems.length > 0) return true;
+  if (Array.isArray(page.stockItems) && page.stockItems.length > 0) return true;
   if (
     Array.isArray(page.photos) &&
     page.photos.some((p: any) => (typeof p === 'string' ? p.trim() !== '' : Boolean(p && p.url)))
@@ -3217,7 +3218,7 @@ export async function purgeUserQrAndCloudData(
 function buildExpiredQrPage(
   pageId: string,
   userEmail: string,
-  category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' | 'customer_orders'
+  category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' | 'customer_orders' | 'stock_catalog'
 ): any {
   return {
     id: pageId || 'expired',
@@ -3225,7 +3226,9 @@ function buildExpiredQrPage(
     tagline: 'Free trial and grace period ended',
     description: '',
     pageType:
-      category === 'rooms'
+      category === 'stock_catalog'
+        ? 'stock_catalog'
+        : category === 'rooms'
         ? 'rooms_hub'
         : category === 'events'
         ? 'events_hub'
@@ -3241,6 +3244,7 @@ function buildExpiredQrPage(
     currency: 'UGX',
     menuCategories: ['All'],
     menuItems: [],
+    stockItems: category === 'stock_catalog' ? [] : undefined,
     photos: [],
     menuImages: [],
     websitesQrItems: [],
@@ -3577,11 +3581,156 @@ export async function getUserStorageUsageBytes(userEmail: string, env: Env): Pro
  * Whitelists ONLY public business/menu/event/social details.
  * Strips all private banking, TIN/tax numbers, mobile money numbers, cost prices, internal notes.
  */
+function sanitizeSafeStockImageUrl(raw: any): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const s = raw.trim();
+  if (!s) return undefined;
+  if (/^https?:\/\//i.test(s) || s.startsWith('/') || /^data:image\//i.test(s)) return s;
+  return undefined;
+}
+
+export function sanitizePublicStockItems(rawItems: any): any[] {
+  if (!Array.isArray(rawItems)) return [];
+  return rawItems
+    .filter((item: any) => item && typeof item.name === 'string' && item.name.trim().length > 0 && !item.deleted && !item.archived && item.isActive !== false)
+    .map((item: any) => {
+      const rawVariants = Array.isArray(item.variants) ? item.variants : [];
+      const cleanVariants = rawVariants
+        .filter((v: any) => v && typeof v.name === 'string' && v.name.trim().length > 0)
+        .map((v: any, idx: number) => ({
+          id: String(v.id || `${item.id || 'item'}-var-${idx}`),
+          name: String(v.name).trim(),
+          itemId: v.itemId ? String(v.itemId) : undefined,
+          color: v.color ? String(v.color) : undefined,
+          description: v.description ? String(v.description).slice(0, 300) : undefined,
+          quantity: Number.isFinite(Number(v.quantity ?? v.stockQuantity ?? 0)) ? Math.max(0, Number(v.quantity ?? v.stockQuantity ?? 0)) : 0,
+          unit: v.unit || v.baseUnit || item.unit || item.baseUnit || undefined,
+          sellingPrice: Number.isFinite(Number(v.sellingPrice ?? v.price ?? item.sellingPrice ?? 0)) ? Math.max(0, Number(v.sellingPrice ?? v.price ?? item.sellingPrice ?? 0)) : 0,
+          image: sanitizeSafeStockImageUrl(v.image || v.photoUrl),
+          allowNegativeStock: Boolean(v.allowNegativeStock || item.allowNegativeStock),
+        }));
+      const variantTotal = cleanVariants.length > 0
+        ? cleanVariants.reduce((sum: number, v: any) => sum + Math.max(0, Number(v.quantity || 0)), 0)
+        : null;
+      const baseQtyRaw = Number(item.quantity ?? item.stockQuantity ?? item.stock_quantity ?? 0);
+      const baseQty = Number.isFinite(baseQtyRaw) ? baseQtyRaw : 0;
+      const totalQty = variantTotal !== null ? Math.max(baseQty, variantTotal) : baseQty;
+      const sellingPriceRaw = Number(item.sellingPrice ?? item.selling_price ?? item.price ?? 0);
+      return {
+        id: String(item.id || `stock-${Math.random().toString(36).slice(2, 8)}`),
+        itemId: item.itemId ? String(item.itemId) : (item.barcode ? String(item.barcode) : undefined),
+        name: String(item.name).trim(),
+        category: String(item.category || 'General').trim() || 'General',
+        description: item.description ? String(item.description).slice(0, 600) : undefined,
+        image: sanitizeSafeStockImageUrl(item.image || item.photoUrl),
+        sizes: Array.isArray(item.sizes) && item.sizes.length > 0 ? item.sizes.map(String) : undefined,
+        color: item.color ? String(item.color) : undefined,
+        quantity: totalQty,
+        unit: item.baseUnit || item.unit || undefined,
+        sellingPrice: Number.isFinite(sellingPriceRaw) ? Math.max(0, sellingPriceRaw) : 0,
+        allowNegativeStock: Boolean(item.allowNegativeStock),
+        variants: cleanVariants.length > 0 ? cleanVariants : undefined,
+      };
+    });
+}
+
+function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallbackStockItems?: any[]): any[] {
+  const catNameById = new Map<string, string>();
+  const rawCats = Array.isArray(bData?.productCategories) ? bData.productCategories : [];
+  for (const c of rawCats) {
+    if (c?.id && c?.name) catNameById.set(String(c.id), String(c.name).trim());
+  }
+  const backupProducts = Array.isArray(bData?.inventoryProducts) ? bData.inventoryProducts : [];
+  const backupById = new Map<string, any>();
+  const backupByName = new Map<string, any>();
+  for (const p of backupProducts) {
+    if (!p || !p.name) continue;
+    if (p.id) backupById.set(String(p.id), p);
+    backupByName.set(String(p.name).trim().toLowerCase(), p);
+  }
+  const savedById = new Map<string, any>();
+  if (Array.isArray(fallbackStockItems)) {
+    for (const s of fallbackStockItems) {
+      if (s?.id) savedById.set(String(s.id), s);
+    }
+  }
+
+  const merged: any[] = [];
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+
+  for (const row of d1Rows || []) {
+    if (!row || !row.name) continue;
+    const rid = String(row.id || '');
+    const rnameKey = String(row.name).trim().toLowerCase();
+    const rich = backupById.get(rid) || backupByName.get(rnameKey) || savedById.get(rid) || null;
+    if (rich && (rich.deleted || rich.archived || rich.isActive === false)) continue;
+    const resolvedCat =
+      (row.category && String(row.category).trim()) ||
+      (rich?.category && String(rich.category).trim()) ||
+      (rich?.categoryId ? catNameById.get(String(rich.categoryId)) : '') ||
+      'General';
+    merged.push({
+      id: rid || String(rich?.id || `stock-${rnameKey}`),
+      itemId: rich?.itemId || row.barcode || undefined,
+      name: String(row.name).trim(),
+      category: resolvedCat,
+      description: rich?.description || undefined,
+      image: sanitizeSafeStockImageUrl(row.image) || sanitizeSafeStockImageUrl(rich?.image),
+      sizes: rich?.sizes,
+      color: rich?.color,
+      quantity: row.stock_quantity !== undefined && row.stock_quantity !== null ? Number(row.stock_quantity) : Number(rich?.quantity ?? rich?.stockQuantity ?? 0),
+      unit: rich?.baseUnit || rich?.unit || undefined,
+      sellingPrice: row.selling_price !== undefined && row.selling_price !== null ? Number(row.selling_price) : Number(rich?.sellingPrice ?? 0),
+      allowNegativeStock: Boolean(rich?.allowNegativeStock),
+      variants: rich?.variants,
+    });
+    if (rid) seenIds.add(rid);
+    seenNames.add(rnameKey);
+  }
+
+  for (const p of backupProducts) {
+    if (!p || !p.name || p.deleted || p.archived || p.isActive === false) continue;
+    const pid = String(p.id || '');
+    const pnameKey = String(p.name).trim().toLowerCase();
+    if ((pid && seenIds.has(pid)) || seenNames.has(pnameKey)) continue;
+    const resolvedCat =
+      (p.category && String(p.category).trim()) ||
+      (p.categoryId ? catNameById.get(String(p.categoryId)) : '') ||
+      'General';
+    merged.push({
+      id: pid || `stock-${pnameKey}`,
+      itemId: p.itemId || p.barcode || undefined,
+      name: String(p.name).trim(),
+      category: resolvedCat,
+      description: p.description || undefined,
+      image: sanitizeSafeStockImageUrl(p.image),
+      sizes: p.sizes,
+      color: p.color,
+      quantity: Number(p.quantity ?? p.stockQuantity ?? 0),
+      unit: p.baseUnit || p.unit || undefined,
+      sellingPrice: Number(p.sellingPrice ?? 0),
+      allowNegativeStock: Boolean(p.allowNegativeStock),
+      variants: p.variants,
+    });
+    if (pid) seenIds.add(pid);
+    seenNames.add(pnameKey);
+  }
+
+  if (merged.length === 0 && Array.isArray(fallbackStockItems) && fallbackStockItems.length > 0) {
+    return sanitizePublicStockItems(fallbackStockItems);
+  }
+  return sanitizePublicStockItems(merged);
+}
+
 export function sanitizePublicQrPage(rawPage: any): any {
   if (!rawPage || typeof rawPage !== 'object') return null;
 
+  const isStockCatalogType =
+    rawPage.pageType === 'stock_catalog' ||
+    String(rawPage.id || '').toLowerCase().startsWith('stock-');
   // Clean menu items - strip cost prices, internal margins, suppliers, AND never include stock inventory (`prod-...`) items
-  const rawItems = Array.isArray(rawPage.menuItems) ? rawPage.menuItems : [];
+  const rawItems = isStockCatalogType ? [] : (Array.isArray(rawPage.menuItems) ? rawPage.menuItems : []);
   const filteredRawItems = rawItems.filter((item: any) => item && !String(item?.id || '').startsWith('prod-'));
   const hadStockItemsStripped = filteredRawItems.length !== rawItems.length;
   const cleanMenuItems = filteredRawItems.map((item: any) => ({
@@ -3795,11 +3944,12 @@ export function sanitizePublicQrPage(rawPage: any): any {
         : baseCats;
       return cleaned.length > 0 ? cleaned : ['All'];
     })(),
-    menuItems: enrichedMenuItems,
-    websitesQrItems: Array.isArray(rawPage.websitesQrItems) ? rawPage.websitesQrItems : [],
-    socialsQrItems: Array.isArray(rawPage.socialsQrItems) ? rawPage.socialsQrItems : [],
-    eventsQrItems: rawEvents,
-    roomsQrItems: rawRooms,
+    menuItems: isStockCatalogType ? [] : enrichedMenuItems,
+    stockItems: isStockCatalogType ? sanitizePublicStockItems(rawPage.stockItems) : undefined,
+    websitesQrItems: isStockCatalogType ? [] : (Array.isArray(rawPage.websitesQrItems) ? rawPage.websitesQrItems : []),
+    socialsQrItems: isStockCatalogType ? [] : (Array.isArray(rawPage.socialsQrItems) ? rawPage.socialsQrItems : []),
+    eventsQrItems: isStockCatalogType ? [] : rawEvents,
+    roomsQrItems: isStockCatalogType ? [] : rawRooms,
     qrDarkColor: rawPage.qrDarkColor || undefined,
     qrLightColor: rawPage.qrLightColor || undefined,
     qrEyeColor: rawPage.qrEyeColor || undefined,
@@ -4112,7 +4262,10 @@ export async function resolveHostedQrPage(
   const isSingleEvent = isEvents && !normId.includes('events-hub') && !normId.includes('event-hub') && normId !== 'events' && normId !== 'events_hub';
   const isRooms = !isExplicitBiz && !isCustomerOrders && !isWebsites && !isSocials && !isEvents && (normId.includes('room') || normId === 'rooms_hub' || normId === 'rooms');
   const isSingleRoom = isRooms && !normId.includes('rooms-hub') && !normId.includes('room-hub') && normId !== 'rooms' && normId !== 'rooms_hub';
-  const category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' | 'customer_orders' = isCustomerOrders
+  const isStock = !isExplicitBiz && !isCustomerOrders && !isWebsites && !isSocials && !isEvents && !isRooms && (normId.startsWith('stock-') || normId === 'stock' || normId === 'stock_catalog' || normId === 'stock-catalog');
+  const category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' | 'customer_orders' | 'stock_catalog' = isStock
+    ? 'stock_catalog'
+    : isCustomerOrders
     ? 'customer_orders'
     : isWebsites
     ? 'websites'
@@ -4135,7 +4288,7 @@ export async function resolveHostedQrPage(
         try {
           const parsedDirect = JSON.parse(row.page_json);
           userEmail = (row.user_email || parsedDirect?.userEmail || parsedDirect?.email || '').toLowerCase().trim();
-          if (parsedDirect && !isSingleEvent && !isSingleRoom && hasRealQrPageContent(parsedDirect)) {
+          if (parsedDirect && !isSingleEvent && !isSingleRoom && !isStock && hasRealQrPageContent(parsedDirect)) {
             directCandidate = sanitizePublicQrPage(parsedDirect);
           }
         } catch (_) {
@@ -4358,6 +4511,109 @@ export async function resolveHostedQrPage(
             return assembled;
           }
         }
+      } else if (category === 'stock_catalog') {
+        // Standalone live Stock Products storefront: always combine latest D1 products, backup inventory/categories, and account WhatsApp number
+        const stockKey = `user_${userEmail}_stock_catalog`;
+        const bizKey = `user_${userEmail}_business`;
+        let stockParsed: any = null;
+        let bizParsed: any = null;
+        let d1Products: any[] = [];
+        let bData: any = null;
+
+        try {
+          const rowsRes: any = await runWithMissingTableRetry(db, () =>
+            db.prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?)').bind(stockKey, bizKey).all()
+          );
+          for (const r of (rowsRes?.results || []) as any[]) {
+            if (!r?.page_json) continue;
+            try {
+              const p = JSON.parse(r.page_json);
+              if (r.id === stockKey) stockParsed = p;
+              else if (r.id === bizKey) bizParsed = p;
+            } catch (_) {}
+          }
+        } catch (_) {}
+
+        try {
+          const prodRes: any = await runWithMissingTableRetry(db, () =>
+            db
+              .prepare('SELECT id, name, barcode, category, selling_price, stock_quantity, image, updated_at FROM products WHERE LOWER(shop_id) = ?')
+              .bind(userEmail)
+              .all()
+          );
+          if (Array.isArray(prodRes?.results)) d1Products = prodRes.results;
+        } catch (_) {}
+
+        try {
+          let bRow: any = await db
+            .prepare('SELECT backup_data FROM backups WHERE id = ? OR user_email = ? LIMIT 1')
+            .bind(`user_${userEmail}`, userEmail)
+            .first()
+            .catch(() => null);
+          if (!bRow?.backup_data) {
+            bRow = await db
+              .prepare('SELECT backup_data FROM backups WHERE LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+              .bind(userEmail)
+              .first()
+              .catch(() => null);
+          }
+          if (bRow?.backup_data) {
+            bData = JSON.parse(bRow.backup_data);
+          }
+        } catch (_) {}
+
+        if (!bData && bucket) {
+          try {
+            const userKey = encodeURIComponent(userEmail);
+            let backupObj = await bucket.get(`users/${userKey}/latest_backup.json`);
+            if (!backupObj) backupObj = await bucket.get(`users/${userKey}/backup.json`);
+            if (backupObj) bData = JSON.parse(await backupObj.text());
+          } catch (_) {}
+        }
+
+        const profile = bData?.profile || {};
+        // Always prioritize the business owner's current account WhatsApp number first
+        const resolvedWa = String(profile.whatsapp || stockParsed?.whatsapp || bizParsed?.whatsapp || profile.phone || stockParsed?.phone || bizParsed?.phone || '').replace(/[^0-9]/g, '');
+        const stockItems = buildPublicStockProductsFromSources(bData, d1Products, stockParsed?.stockItems);
+        const catSet = new Set<string>(['All']);
+        for (const it of stockItems) {
+          if (it?.category && String(it.category).trim()) catSet.add(String(it.category).trim());
+        }
+
+        if (stockItems.length > 0 || stockParsed || profile.name || bizParsed?.title) {
+          const assembled = sanitizePublicQrPage({
+            id: stockParsed?.id || pageId || stockKey,
+            userEmail,
+            email: profile.email || stockParsed?.email || bizParsed?.email || userEmail,
+            pageType: 'stock_catalog',
+            title: profile.name || stockParsed?.title || bizParsed?.title || (userEmail ? `${userEmail.split('@')[0]}'s Store` : 'Online Stock Store'),
+            tagline: stockParsed?.tagline || 'Browse our products online and order via WhatsApp',
+            description: stockParsed?.description || `Shop stock items directly from ${profile.name || stockParsed?.title || 'our store'}. Add items to cart and send your order to WhatsApp.`,
+            accentColor: stockParsed?.accentColor || '#0E6A33',
+            theme: stockParsed?.theme || 'emerald',
+            logo: profile.logo || stockParsed?.logo || bizParsed?.logo,
+            coverImage: undefined,
+            phone: profile.phone || stockParsed?.phone || bizParsed?.phone || '',
+            whatsapp: resolvedWa,
+            address: profile.address || stockParsed?.address || bizParsed?.address || '',
+            currency: profile.currency || stockParsed?.currency || bizParsed?.currency || 'UGX',
+            allowWhatsAppOrdering: true,
+            allowCustomerOrdering: true,
+            photos: [],
+            menuCategories: Array.from(catSet),
+            menuItems: [],
+            stockItems,
+            qrDarkColor: stockParsed?.qrDarkColor || '#0E6A33',
+            qrLightColor: stockParsed?.qrLightColor || '#ffffff',
+            qrEyeColor: stockParsed?.qrEyeColor || '#0B592B',
+            qrBoxBgColor: stockParsed?.qrBoxBgColor || '#ffffff',
+            qrBoxBorderColor: stockParsed?.qrBoxBorderColor || '#cbd5e1',
+          });
+          if (assembled) {
+            setCachedQuery(cacheKey, assembled, 10);
+            return assembled;
+          }
+        }
       } else if (!isSingleEvent && !isSingleRoom) {
         const row: any = await runWithMissingTableRetry(db, () =>
           db.prepare('SELECT page_json FROM qr_pages WHERE id = ? LIMIT 1').bind(canonicalId).first()
@@ -4402,12 +4658,12 @@ export async function resolveHostedQrPage(
                 return result;
               }
             } else if (
-              (category === 'customer_orders' && (pType === 'customer_orders' || r.id.includes('customer_orders') || (!pType.includes('website') && !pType.includes('social') && !pType.includes('event') && !pType.includes('room')))) ||
+              (category === 'customer_orders' && (pType === 'customer_orders' || r.id.includes('customer_orders') || (!pType.includes('website') && !pType.includes('social') && !pType.includes('event') && !pType.includes('room') && pType !== 'stock_catalog'))) ||
               (category === 'websites' && (pType === 'websites_hub' || r.id.includes('websites'))) ||
               (category === 'socials' && (pType === 'socials_hub' || r.id.includes('socials'))) ||
               (category === 'events' && !isSingleEvent && (pType === 'events_hub' || r.id.includes('events'))) ||
               (category === 'rooms' && !isSingleRoom && (pType === 'rooms_hub' || r.id.includes('rooms'))) ||
-              (category === 'business' && pType !== 'customer_orders' && !pType.includes('website') && !pType.includes('social') && !pType.includes('event') && !pType.includes('room'))
+              (category === 'business' && pType !== 'customer_orders' && pType !== 'stock_catalog' && !String(parsed.id || '').startsWith('stock-') && !pType.includes('website') && !pType.includes('social') && !pType.includes('event') && !pType.includes('room'))
             ) {
               const result = sanitizePublicQrPage(category === 'customer_orders' ? { ...parsed, pageType: 'customer_orders' } : parsed);
               setCachedQuery(cacheKey, result, 10);
@@ -4737,10 +4993,46 @@ export async function resolveHostedQrPage(
           }
         }
 
+        if (category === 'stock_catalog') {
+          const stockHosted = hostedPages.find((p: any) => p && (p.pageType === 'stock_catalog' || String(p.id || '').startsWith('stock-')));
+          const stockItems = buildPublicStockProductsFromSources(bData, [], stockHosted?.stockItems);
+          const catSet = new Set<string>(['All']);
+          for (const it of stockItems) {
+            if (it?.category && String(it.category).trim()) catSet.add(String(it.category).trim());
+          }
+          const resolvedWa = String(profile.whatsapp || stockHosted?.whatsapp || profile.phone || '').replace(/[^0-9]/g, '');
+          if (stockItems.length > 0 || stockHosted || profile.name) {
+            return sanitizePublicQrPage({
+              id: stockHosted?.id || pageId || `user_${userEmail}_stock_catalog`,
+              userEmail,
+              email: profile.email || stockHosted?.email || userEmail,
+              pageType: 'stock_catalog',
+              title: profile.name || stockHosted?.title || 'Online Stock Store',
+              tagline: stockHosted?.tagline || 'Browse our products online and order via WhatsApp',
+              description: stockHosted?.description || `Shop stock items directly from ${profile.name || 'our store'}. Add items to cart and send your order to WhatsApp.`,
+              accentColor: stockHosted?.accentColor || '#0E6A33',
+              theme: stockHosted?.theme || 'emerald',
+              logo: profile.logo || stockHosted?.logo,
+              coverImage: undefined,
+              phone: profile.phone || stockHosted?.phone || '',
+              whatsapp: resolvedWa,
+              address: profile.address || stockHosted?.address || '',
+              currency: profile.currency || stockHosted?.currency || 'UGX',
+              allowWhatsAppOrdering: true,
+              allowCustomerOrdering: true,
+              photos: [],
+              menuCategories: Array.from(catSet),
+              menuItems: [],
+              stockItems,
+            });
+          }
+        }
+
         // Business Showcase / Menu Page (prefer exact match or populated qrHostedPages business entry, fall back to backup inventory/photos)
         const bizCandidates = hostedPages.filter((p: any) =>
           p &&
           p.pageType !== 'customer_orders' &&
+          p.pageType !== 'stock_catalog' &&
           p.pageType !== 'websites_hub' &&
           p.pageType !== 'socials_hub' &&
           p.pageType !== 'events_hub' &&
@@ -4748,6 +5040,7 @@ export async function resolveHostedQrPage(
           p.pageType !== 'rooms_hub' &&
           p.pageType !== 'room' &&
           !String(p.id || '').startsWith('customer-orders') &&
+          !String(p.id || '').startsWith('stock-') &&
           !String(p.id || '').startsWith('event-') &&
           !String(p.id || '').startsWith('events-hub') &&
           !String(p.id || '').startsWith('room-') &&
@@ -4847,12 +5140,13 @@ export async function resolveHostedQrPage(
       id: pageId || 'business',
       title: userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business',
       tagline: 'Welcome to our official business page',
-      pageType: isSingleRoom ? 'room' : isRooms ? 'rooms_hub' : isSingleEvent ? 'event' : isEvents ? 'events_hub' : isWebsites ? 'websites_hub' : isSocials ? 'socials_hub' : 'menu',
+      pageType: isStock ? 'stock_catalog' : isSingleRoom ? 'room' : isRooms ? 'rooms_hub' : isSingleEvent ? 'event' : isEvents ? 'events_hub' : isWebsites ? 'websites_hub' : isSocials ? 'socials_hub' : 'menu',
       email: userEmail,
       userEmail,
       currency: 'UGX',
       menuCategories: ['All'],
       menuItems: [],
+      stockItems: isStock ? [] : undefined,
       photos: [],
     }),
     isEmptyFallback: true,
@@ -9040,11 +9334,13 @@ export default {
           }
         }
 
-        // Determine category: canonical types (business, events, rooms, socials, websites, customer_orders) + single events/rooms
+        // Determine category: canonical types (business, events, rooms, socials, websites, customer_orders, stock_catalog) + single events/rooms
         const rawType = (page?.pageType || '').toLowerCase();
         const rawPageId = (page?.id || '').toLowerCase();
-        let category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' | 'customer_orders' = 'business';
-        if (rawType === 'customer_orders' || rawPageId.includes('customer-orders') || rawPageId.includes('customer_orders')) {
+        let category: 'business' | 'events' | 'rooms' | 'socials' | 'websites' | 'customer_orders' | 'stock_catalog' = 'business';
+        if (rawType === 'stock_catalog' || rawPageId.startsWith('stock-') || rawPageId === 'stock_catalog' || rawPageId === 'stock-catalog') {
+          category = 'stock_catalog';
+        } else if (rawType === 'customer_orders' || rawPageId.includes('customer-orders') || rawPageId.includes('customer_orders')) {
           category = 'customer_orders';
         } else if (rawType.includes('website') || rawPageId.includes('website') || rawType === 'websites_hub') {
           category = 'websites';
@@ -9154,6 +9450,7 @@ export default {
             socialsQrItems: Array.isArray(pageToSanitize.socialsQrItems) && pageToSanitize.socialsQrItems.length > 0 ? pageToSanitize.socialsQrItems : (existingParsedPage.socialsQrItems || []),
             eventsQrItems: Array.isArray(pageToSanitize.eventsQrItems) && pageToSanitize.eventsQrItems.length > 0 ? pageToSanitize.eventsQrItems : (existingParsedPage.eventsQrItems || []),
             roomsQrItems: Array.isArray(pageToSanitize.roomsQrItems) && pageToSanitize.roomsQrItems.length > 0 ? pageToSanitize.roomsQrItems : (existingParsedPage.roomsQrItems || []),
+            stockItems: Array.isArray(pageToSanitize.stockItems) && pageToSanitize.stockItems.length > 0 ? pageToSanitize.stockItems : (existingParsedPage.stockItems || []),
           };
         }
 
@@ -10853,6 +11150,7 @@ export default {
           const bizCandidates = incomingPages.filter((p: any) =>
             p &&
             p.pageType !== 'customer_orders' &&
+            p.pageType !== 'stock_catalog' &&
             p.pageType !== 'websites_hub' &&
             p.pageType !== 'socials_hub' &&
             p.pageType !== 'events_hub' &&
@@ -10860,6 +11158,7 @@ export default {
             p.pageType !== 'rooms_hub' &&
             p.pageType !== 'room' &&
             !String(p.id || '').startsWith('customer-orders') &&
+            !String(p.id || '').startsWith('stock-') &&
             !String(p.id || '').startsWith('event-') &&
             !String(p.id || '').startsWith('events-hub') &&
             !String(p.id || '').startsWith('room-') &&
@@ -12123,7 +12422,8 @@ export default {
       url.searchParams.has('websites') ||
       url.searchParams.has('social') ||
       url.searchParams.has('socialId') ||
-      url.searchParams.has('socials');
+      url.searchParams.has('socials') ||
+      url.searchParams.has('stock');
     const normalizedRoutePath = (url.pathname || '').toLowerCase().replace(/\/+$/, '');
     const isLegalHtmlRoute =
       normalizedRoutePath === '/privacypolicy' || normalizedRoutePath === '/termsofuse';
@@ -12198,7 +12498,8 @@ export default {
           pageIdParam = decodeURIComponent(url.pathname.split('/qr/')[1]?.split('?')[0]?.split('/')[0] || '').trim();
         }
         if (!pageIdParam) {
-          if (tabParam === 'customer-orders' || url.searchParams.get('order') === '1') pageIdParam = 'customer-orders-all';
+          if (tabParam === 'stock' || tabParam === 'stock-catalog' || url.searchParams.has('stock')) pageIdParam = 'stock-all';
+          else if (tabParam === 'customer-orders' || url.searchParams.get('order') === '1') pageIdParam = 'customer-orders-all';
           else if (tabParam === 'websites' || tabParam === 'website') pageIdParam = 'websites-hub-all';
           else if (tabParam === 'socials' || tabParam === 'social') pageIdParam = 'socials-hub-all';
           else if (tabParam === 'events' || tabParam === 'event') pageIdParam = 'events-hub-all';
@@ -12235,7 +12536,7 @@ export default {
       if (
         isQrRoute &&
         preloadedPage &&
-        (preloadedPage.qrExpired || (!preloadedPage.isEmptyFallback && hasRealQrPageContent(preloadedPage)))
+        (preloadedPage.qrExpired || preloadedPage.pageType === 'stock_catalog' || (!preloadedPage.isEmptyFallback && hasRealQrPageContent(preloadedPage)))
       ) {
         const resolvedEmail = emailParam || preloadedPage.userEmail || preloadedPage.email || '';
         const scriptTag = `<script id="__INITIAL_QR_DATA__">window.__INITIAL_QR_PAGE__=${safeScriptJson(preloadedPage)};window.__OWNER_EMAIL__=${safeScriptJson(resolvedEmail)};</script>`;

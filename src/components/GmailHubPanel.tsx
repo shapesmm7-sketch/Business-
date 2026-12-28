@@ -54,6 +54,7 @@ import {
   computeDiscountedPrice,
   formatAttachmentSize,
   isValidEmail,
+  normalizeEmailHref,
   parseBulkEmails,
   prepareProductInlineImages,
 } from '../services/gmailMarketingService';
@@ -254,7 +255,9 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const [productUpdateType, setProductUpdateType] = useState<'new' | 'discount' | 'restock' | 'update'>('new');
   const [productNote, setProductNote] = useState('');
   const [productNoteBgColor, setProductNoteBgColor] = useState('');
-  const [productStoreUrl, setProductStoreUrl] = useState(business.website || '');
+  const [productStoreUrl, setProductStoreUrl] = useState(
+    () => normalizeEmailHref(business.website) || business.website || ''
+  );
   const [showProductPreview, setShowProductPreview] = useState(false);
 
   // Documents (Receipts / Invoices / Quotations) tab state
@@ -549,12 +552,23 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           ]
         : undefined;
 
+    let cleanBulkCtaUrl: string | undefined;
+    if (bulkCtaUrl.trim()) {
+      const normalized = normalizeEmailHref(bulkCtaUrl);
+      if (!normalized) {
+        onBanner('error', 'Please enter a valid Button Link (for example: https://briivu.com).');
+        return;
+      }
+      cleanBulkCtaUrl = normalized;
+      if (normalized !== bulkCtaUrl) setBulkCtaUrl(normalized);
+    }
+
     const built = buildCustomEmailContent({
       business,
       subject: bulkSubject,
       body: bulkBody,
       imageUrl: effectiveImageUrl,
-      ctaUrl: bulkCtaUrl || undefined,
+      ctaUrl: cleanBulkCtaUrl,
       ctaLabel: bulkCtaLabel || undefined,
       backgroundColor: bulkBgColor || undefined,
       socialLinks,
@@ -576,7 +590,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             rawBody: bulkBody,
             imageUrl: bulkImageMode === 'url' ? bulkImageUrl || undefined : undefined,
             ctaLabel: bulkCtaLabel || undefined,
-            ctaUrl: bulkCtaUrl || undefined,
+            ctaUrl: cleanBulkCtaUrl,
             sectionBgColor: bulkBgColor || undefined,
             newsletterName: business.name || bulkSubject || 'Offers & Promotions',
           },
@@ -603,6 +617,17 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       onBanner('error', 'Choose saved contacts or paste at least one recipient email.');
       return;
     }
+    let cleanStoreUrl: string | undefined;
+    if (productStoreUrl.trim()) {
+      const normalized = normalizeEmailHref(productStoreUrl);
+      if (!normalized) {
+        onBanner('error', 'Please enter a valid Store / Order Link (for example: https://briivu.com).');
+        return;
+      }
+      cleanStoreUrl = normalized;
+      if (normalized !== productStoreUrl) setProductStoreUrl(normalized);
+    }
+
     const prepared = prepareProductInlineImages(selectedProducts);
     const built = buildProductEmailContent({
       business,
@@ -611,7 +636,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       updateType: productUpdateType,
       customNote: productNote,
       noteBackgroundColor: productNoteBgColor || undefined,
-      storeUrl: productStoreUrl || undefined,
+      storeUrl: cleanStoreUrl,
       senderEmail: connection?.accountEmail || undefined,
       productDiscounts,
       unsubscribeUrl: '{{UNSUBSCRIBE_URL}}',
@@ -1588,12 +1613,22 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               <div>
                 <label className={labelCls}>Button Link (Optional)</label>
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={bulkCtaUrl}
                   onChange={(e) => setBulkCtaUrl(e.target.value)}
-                  placeholder="https://..."
+                  onBlur={() => {
+                    const norm = normalizeEmailHref(bulkCtaUrl);
+                    if (norm && norm !== bulkCtaUrl) setBulkCtaUrl(norm);
+                  }}
+                  placeholder="https://briivu.com"
                   className={inputCls}
                 />
+                {bulkCtaUrl.trim() && !normalizeEmailHref(bulkCtaUrl) && (
+                  <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    Enter a valid link like https://briivu.com
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1670,12 +1705,22 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             <div>
               <label className={labelCls}>Store / Order Link (Optional)</label>
               <input
-                type="url"
+                type="text"
+                inputMode="url"
                 value={productStoreUrl}
                 onChange={(e) => setProductStoreUrl(e.target.value)}
-                placeholder="https://briivu.com/..."
+                onBlur={() => {
+                  const norm = normalizeEmailHref(productStoreUrl);
+                  if (norm && norm !== productStoreUrl) setProductStoreUrl(norm);
+                }}
+                placeholder="https://briivu.com"
                 className={inputCls}
               />
+              {productStoreUrl.trim() && !normalizeEmailHref(productStoreUrl) && (
+                <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  Enter a valid link like https://briivu.com
+                </p>
+              )}
             </div>
           </div>
 

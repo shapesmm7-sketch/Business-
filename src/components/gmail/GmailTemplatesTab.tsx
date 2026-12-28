@@ -19,6 +19,7 @@ import {
   GmailMarketingService,
   GmailSocialLink,
   buildCustomEmailContent,
+  normalizeEmailHref,
   richTextToPlainText,
 } from '../../services/gmailMarketingService';
 import { ConfirmActionModal } from '../ConfirmActionModal';
@@ -144,6 +145,16 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
       onBanner('error', 'Template name, subject, and message are required.');
       return;
     }
+    let cleanCtaUrl: string | undefined;
+    if (ctaUrl.trim()) {
+      const norm = normalizeEmailHref(ctaUrl);
+      if (!norm) {
+        onBanner('error', 'Please enter a valid Button Link (for example: https://briivu.com).');
+        return;
+      }
+      cleanCtaUrl = norm;
+      if (norm !== ctaUrl) setCtaUrl(norm);
+    }
     const next = GmailMarketingService.upsertTemplate({
       id: editingId || undefined,
       name,
@@ -152,7 +163,7 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
       body,
       imageUrl: imageUrl || undefined,
       ctaLabel: ctaLabel || undefined,
-      ctaUrl: ctaUrl || undefined,
+      ctaUrl: cleanCtaUrl,
       sectionBgColor: bgColor || undefined,
     });
     onTemplatesChange(next);

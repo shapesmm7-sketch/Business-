@@ -24,6 +24,7 @@ import {
   buildCustomEmailContent,
   describeSchedule,
   isScheduleDue,
+  normalizeEmailHref,
   resolveScheduleRecipients,
 } from '../../services/gmailMarketingService';
 import { ConfirmActionModal } from '../ConfirmActionModal';
@@ -210,6 +211,17 @@ export const GmailSchedulesTab: React.FC<GmailSchedulesTabProps> = ({
       return;
     }
 
+    let cleanCtaUrl: string | undefined;
+    if (ctaUrl.trim()) {
+      const norm = normalizeEmailHref(ctaUrl);
+      if (!norm) {
+        onBanner('error', 'Please enter a valid Button Link (for example: https://briivu.com).');
+        return;
+      }
+      cleanCtaUrl = norm;
+      if (norm !== ctaUrl) setCtaUrl(norm);
+    }
+
     const next = GmailMarketingService.upsertSchedule({
       id: editingId || undefined,
       name: name.trim(),
@@ -228,7 +240,7 @@ export const GmailSchedulesTab: React.FC<GmailSchedulesTabProps> = ({
       body,
       imageUrl: imageUrl.trim() || undefined,
       ctaLabel: ctaLabel.trim() || undefined,
-      ctaUrl: ctaUrl.trim() || undefined,
+      ctaUrl: cleanCtaUrl,
     });
     onSchedulesChange(next);
     onBanner('success', editingId ? `Schedule "${name.trim()}" updated.` : `Auto-email "${name.trim()}" scheduled.`);

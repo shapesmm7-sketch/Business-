@@ -1,6 +1,18 @@
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
-import { QRCodeHostedPage, QRMenuItem, QRBusinessPhoto, EventQrItem, RoomQrItem, WebsiteAppQrItem, SocialQrItem, BusinessProfile } from '../types';
+import {
+  QRCodeHostedPage,
+  QRMenuItem,
+  QRBusinessPhoto,
+  EventQrItem,
+  RoomQrItem,
+  WebsiteAppQrItem,
+  SocialQrItem,
+  BusinessProfile,
+  InventoryProduct,
+  PublicStockProduct,
+  PublicStockProductVariant,
+} from '../types';
 import { saveJsPdf, SaveFileResult } from './fileSaver';
 import { CloudflareService } from './cloudflareService';
 import { StorageService } from './storage';
@@ -262,6 +274,25 @@ export class QRHostingService {
   }
 
   /**
+   * Generates direct Cloudflare-hosted URL for the standalone Stock / Products Online Store page
+   */
+  static getStockQrUrl(businessName?: string, emailOverride?: string, label?: string): string {
+    const base = this.getWorkerBaseUrl();
+    const cleanName = (businessName || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
+    const pageId = `stock-${cleanName}`;
+    const email = this.resolveOwnerEmail(emailOverride);
+    const params: string[] = [];
+    if (label && label.trim()) {
+      params.push(`label=${encodeURIComponent(label.trim())}`);
+    }
+    if (email) {
+      params.push(`email=${encodeURIComponent(email)}`);
+    }
+    const query = params.length > 0 ? `?${params.join('&')}` : '';
+    return `${base}/qr/${encodeURIComponent(pageId)}${query}`;
+  }
+
+  /**
    * Converts user cloud backup data into a complete QRCodeHostedPage
    */
   static convertBackupToHostedPage(bData: any): QRCodeHostedPage {
@@ -269,6 +300,7 @@ export class QRHostingService {
     const bizPages = pages.filter((p: any) =>
       p &&
       p.pageType !== 'customer_orders' &&
+      p.pageType !== 'stock_catalog' &&
       p.pageType !== 'websites_hub' &&
       p.pageType !== 'socials_hub' &&
       p.pageType !== 'events_hub' &&
@@ -276,6 +308,7 @@ export class QRHostingService {
       p.pageType !== 'rooms_hub' &&
       p.pageType !== 'room' &&
       !String(p.id || '').startsWith('customer-orders') &&
+      !String(p.id || '').startsWith('stock-') &&
       !String(p.id || '').startsWith('event-') &&
       !String(p.id || '').startsWith('events-hub') &&
       !String(p.id || '').startsWith('room-') &&
@@ -1061,6 +1094,167 @@ export class QRHostingService {
       createdAt: basePage?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
+  }
+
+  /**
+   * Converts inventory stock products into strictly public-safe storefront items
+   * (strips cost prices, supplier details, and internal margins).
+   */
+  static convertInventoryProductsToPublicStock(
+    products: InventoryProduct[],
+    categoryNameById?: Map<string, string>
+  ): PublicStockProduct[] {
+    if (!Array.isArray(products)) return [];
+    const catMap = categoryNameById || (() => {
+      const m = new Map<string, string>();
+      try {
+        for (const c of StorageService.getProductCategories()) {
+          if (c?.id && c?.name) m.set(String(c.id), String(c.name));
+        }
+      } catch {}
+      return m;
+    })();
+
+    return products
+      .filter((p) => p && typeof p.name === 'string' && p.name.trim().length > 0)
+      .map((p): PublicStockProduct => {
+        const resolvedCat =
+          (p.category && String(p.category).trim()) ||
+          (p.categoryId ? catMap.get(String(p.categoryId)) : '') ||
+          'General';
+        const rawImg = typeof p.image === 'string' ? p.image.trim() : '';
+        const cleanVariants: PublicStockProductVariant[] | undefined =
+          Array.isArray(p.variants) && p.variants.length > 0
+            ? p.variants
+                .filter((v) => v && v.name)
+                .map((v) => ({
+                  id: String(v.id || `${p.id}-var`),
+                  name: String(v.name).trim(),
+                  itemId: v.itemId ? String(v.itemId) : undefined,
+                  color: v.color ? String(v.color) : undefined,
+                  description: v.description ? String(v.description).slice(0, 300) : undefined,
+                  quantity: Number(v.quantity ?? 0),
+                  unit: v.unit || v.baseUnit || p.unit || p.baseUnit || undefined,
+                  sellingPrice: Number(v.sellingPrice ?? p.sellingPrice ?? 0),
+                  image: typeof v.image === 'string' && v.image.trim() ? v.image.trim() : undefined,
+                  allowNegativeStock: Boolean(v.allowNegativeStock || p.allowNegativeStock),
+                }))
+            : undefined;
+        const variantTotal = cleanVariants
+          ? cleanVariants.reduce((sum, v) => sum + Math.max(0, Number(v.quantity || 0)), 0)
+          : null;
+        const baseQty = Number(p.quantity ?? p.stockQuantity ?? 0);
+        const totalQty = variantTotal !== null ? Math.max(baseQty, variantTotal) : baseQty;
+
+        return {
+          id: String(p.id),
+          itemId: p.itemId ? String(p.itemId) : undefined,
+          name: String(p.name).trim(),
+          category: resolvedCat,
+          description: p.description ? String(p.description).slice(0, 600) : undefined,
+          image: rawImg || undefined,
+          sizes: Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes.map(String) : undefined,
+          color: p.color ? String(p.color) : undefined,
+          quantity: totalQty,
+          unit: p.baseUnit || p.unit || undefined,
+          sellingPrice: Number(p.sellingPrice ?? 0),
+          allowNegativeStock: Boolean(p.allowNegativeStock),
+          variants: cleanVariants,
+        };
+      });
+  }
+
+  /**
+   * Builds a standalone online Stock Products QRCodeHostedPage (only stock items, orders via owner WhatsApp)
+   */
+  static convertStockCatalogToHostedPage(
+    business: BusinessProfile,
+    basePage?: QRCodeHostedPage | null,
+    productsOverride?: InventoryProduct[],
+    categoryNameById?: Map<string, string>
+  ): QRCodeHostedPage {
+    const cleanName = (business.name || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
+    const pageId = `stock-${cleanName}`;
+    const ownerEmail = this.resolveOwnerEmail(business.email || basePage?.email);
+    const currency = business.currency || basePage?.currency || 'UGX';
+    // Always prefer the WhatsApp number saved on the business owner's account profile
+    const rawWa = (business.whatsapp || basePage?.whatsapp || business.phone || basePage?.phone || '').replace(/[^0-9+]/g, '');
+    const cleanWa = rawWa.replace(/[^0-9]/g, '');
+    const sourceProducts = Array.isArray(productsOverride)
+      ? productsOverride
+      : StorageService.getInventoryProducts();
+    const stockItems = this.convertInventoryProductsToPublicStock(sourceProducts, categoryNameById);
+    const catSet = new Set<string>(['All']);
+    for (const item of stockItems) {
+      if (item.category && item.category.trim()) catSet.add(item.category.trim());
+    }
+
+    return {
+      id: pageId,
+      title: business.name || basePage?.title || 'Online Stock Store',
+      tagline: basePage?.tagline || 'Browse our products online and order via WhatsApp',
+      description: basePage?.description || `Shop stock items directly from ${business.name || 'our store'}. Add items to cart and send your order to WhatsApp.`,
+      pageType: 'stock_catalog',
+      accentColor: basePage?.accentColor || '#0E6A33',
+      theme: basePage?.theme || 'emerald',
+      logo: business.logo || basePage?.logo,
+      coverImage: undefined,
+      phone: business.phone || basePage?.phone || '',
+      whatsapp: cleanWa,
+      email: ownerEmail || business.email || '',
+      userEmail: ownerEmail || business.email || '',
+      address: business.address || basePage?.address || '',
+      currency,
+      allowWhatsAppOrdering: true,
+      allowCustomerOrdering: true,
+      photos: [],
+      menuCategories: Array.from(catSet),
+      menuItems: [],
+      stockItems,
+      qrDarkColor: basePage?.qrDarkColor || '#0E6A33',
+      qrLightColor: basePage?.qrLightColor || '#ffffff',
+      qrEyeColor: basePage?.qrEyeColor || '#0B592B',
+      qrBoxBgColor: basePage?.qrBoxBgColor || '#ffffff',
+      qrBoxBorderColor: basePage?.qrBoxBorderColor || '#cbd5e1',
+      createdAt: basePage?.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Syncs the standalone Stock Products QR page to Cloudflare D1 (cloud-safe: strips inline data URLs)
+   */
+  static async syncStockCatalogPage(
+    business: BusinessProfile,
+    basePage?: QRCodeHostedPage | null
+  ): Promise<{ success: boolean; message: string; page: QRCodeHostedPage }> {
+    const stockPage = this.convertStockCatalogToHostedPage(business, basePage);
+    const cloudSafePage: QRCodeHostedPage = {
+      ...stockPage,
+      stockItems: (stockPage.stockItems || []).map((item) => ({
+        ...item,
+        image: item.image && item.image.startsWith('data:') ? undefined : item.image,
+        variants: item.variants?.map((v) => ({
+          ...v,
+          image: v.image && v.image.startsWith('data:') ? undefined : v.image,
+        })),
+      })),
+    };
+    try {
+      const ownerEmail = this.resolveOwnerEmail(business.email || basePage?.email);
+      const res = await CloudflareService.saveSingleQrPage(cloudSafePage, ownerEmail, { immediate: true });
+      return {
+        success: Boolean(res?.success),
+        message: res?.message || (res?.success ? 'Stock QR store synced online!' : 'Failed to sync Stock QR store'),
+        page: stockPage,
+      };
+    } catch (err) {
+      return {
+        success: false,
+        message: err instanceof Error ? err.message : 'Failed to sync Stock QR store',
+        page: stockPage,
+      };
+    }
   }
 
   /**

@@ -2117,12 +2117,41 @@ export interface QRBusinessSocialLink {
   url: string;
 }
 
+export interface PublicStockProductVariant {
+  id: string;
+  name: string;
+  itemId?: string;
+  color?: string;
+  description?: string;
+  quantity: number;
+  unit?: string;
+  sellingPrice: number;
+  image?: string;
+  allowNegativeStock?: boolean;
+}
+
+export interface PublicStockProduct {
+  id: string;
+  itemId?: string;
+  name: string;
+  category: string;
+  description?: string;
+  image?: string;
+  sizes?: string[];
+  color?: string;
+  quantity: number;
+  unit?: string;
+  sellingPrice: number;
+  allowNegativeStock?: boolean;
+  variants?: PublicStockProductVariant[];
+}
+
 export interface QRCodeHostedPage {
   id: string;
   title: string;
   tagline?: string;
   description?: string;
-  pageType: 'menu' | 'business_showcase' | 'hotel_resort' | 'catalog' | 'event' | 'events_hub' | 'room' | 'rooms_hub' | 'website' | 'websites_hub' | 'social' | 'socials_hub' | 'customer_orders' | string;
+  pageType: 'menu' | 'business_showcase' | 'hotel_resort' | 'catalog' | 'event' | 'events_hub' | 'room' | 'rooms_hub' | 'website' | 'websites_hub' | 'social' | 'socials_hub' | 'customer_orders' | 'stock_catalog' | string;
   logo?: string;
   coverImage?: string;
   accentColor?: string;
@@ -2152,6 +2181,7 @@ export interface QRCodeHostedPage {
   socialsQrItems?: SocialQrItem[];
   eventsQrItems?: EventQrItem[];
   roomsQrItems?: RoomQrItem[];
+  stockItems?: PublicStockProduct[];
   currency: string;
   language?: string;
   announcement?: string;
@@ -2305,6 +2335,7 @@ export type ActiveScreen =
 
 export type QrCategoryId =
   | 'business'
+  | 'stock'
   | 'websites'
   | 'socials'
   | 'events'

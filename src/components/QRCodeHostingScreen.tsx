@@ -63,6 +63,7 @@ import { SocialsQrSection } from './SocialsQrSection';
 import { EventsQrSection } from './EventsQrSection';
 import { RoomsQrSection } from './RoomsQrSection';
 import { CustomerOrdersQrSection } from './CustomerOrdersQrSection';
+import { StockQrSection } from './StockQrSection';
 import { QrQuickSections } from './QrQuickSections';
 import { QrDeleteConfirmModal } from './QrDeleteConfirmModal';
 import { FlyerQrPosterModal } from './FlyerQrPosterModal';
@@ -85,6 +86,7 @@ interface QRCodeHostingScreenProps {
     initialPhotoId?: string
   ) => void;
   onOpenQrScanner?: () => void;
+  onOpenBusinessProfile?: () => void;
 }
 
 export type QRScope = 'all' | 'menu' | 'about' | 'photos';
@@ -191,6 +193,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   onNavigateUpgrade,
   onOpenCustomerView,
   onOpenQrScanner,
+  onOpenBusinessProfile,
 }) => {
   const typeConfig = getBusinessTypeConfig(business?.businessType);
   const isSchoolMode = business?.businessType === 'school';
@@ -212,6 +215,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     setQrCategory(sanitizeQrCategory(initialCategory));
   }, [initialCategory, typeConfig.showHotelMenu]);
   const [roomsCount, setRoomsCount] = useState<number>(() => StorageService.getRoomsQrItems().length);
+  const [stockCount, setStockCount] = useState<number>(() => StorageService.getInventoryProducts().length);
 
   const [pages, setPages] = useState<QRCodeHostedPage[]>(() => StorageService.getHostedQRPages());
   const [activePageId, setActivePageId] = useState<string>(() => {
@@ -243,6 +247,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   const canDeleteQr = qrPerms.del;
   useEffect(() => {
     setRoomsCount(StorageService.getRoomsQrItems().length);
+    setStockCount(StorageService.getInventoryProducts().length);
   }, [qrCategory]);
 
   useEffect(() => {
@@ -256,6 +261,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
         del: StorageService.hasCurrentActorQrPermission('deleteQrPhotosAndItems'),
       });
       setRoomsCount(StorageService.getRoomsQrItems().length);
+      setStockCount(StorageService.getInventoryProducts().length);
     };
     syncAuthAndSub();
     if (StorageService.getTrialStatus().isExpired && !StorageService.isSubscribed() && PlayBillingService.isAndroid()) {
@@ -268,12 +274,14 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     window.addEventListener('brivu_auth_changed', syncAuthAndSub);
     window.addEventListener('brivu_subscription_changed', syncAuthAndSub);
     window.addEventListener('brivu_data_refreshed', syncAuthAndSub);
+    window.addEventListener('brivu_inventory_changed', syncAuthAndSub);
     window.addEventListener('brivu_grace_expired_purged', syncAuthAndSub);
     window.addEventListener('storage', syncAuthAndSub);
     return () => {
       window.removeEventListener('brivu_auth_changed', syncAuthAndSub);
       window.removeEventListener('brivu_subscription_changed', syncAuthAndSub);
       window.removeEventListener('brivu_data_refreshed', syncAuthAndSub);
+      window.removeEventListener('brivu_inventory_changed', syncAuthAndSub);
       window.removeEventListener('brivu_grace_expired_purged', syncAuthAndSub);
       window.removeEventListener('storage', syncAuthAndSub);
     };
@@ -2168,6 +2176,8 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                       ? 'Rooms'
                       : qrCategory === 'customer-orders'
                       ? 'Customer Orders'
+                      : qrCategory === 'stock'
+                      ? 'Stock QR'
                       : qrCategory === 'menu'
                       ? (typeConfig.showHotelMenu ? 'Menu' : 'Image')
                       : qrCategory === 'wifi'
@@ -2236,6 +2246,8 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                     await QRHostingService.syncAllRoomsPages(StorageService.getRoomsQrItems(), business);
                   } else if (qrCategory === 'customer-orders') {
                     pageRes = await QRHostingService.syncCustomerOrdersPage(business, latestPage);
+                  } else if (qrCategory === 'stock') {
+                    pageRes = await QRHostingService.syncStockCatalogPage(business, latestPage);
                   } else if (latestPage) {
                     pageRes = await CloudflareService.saveSingleQrPage(latestPage, resolvedSyncEmail, { immediate: true });
                   }
@@ -2457,7 +2469,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
           {/* SMALL COMPACT BUTTONS MATCHING HOME STOCK & SALES CARDS */}
           <div
             className={`grid gap-2.5 sm:gap-3 pt-0.5 ${
-              typeConfig.showHotelMenu ? 'grid-cols-3 sm:grid-cols-5' : 'grid-cols-3'
+              typeConfig.showHotelMenu ? 'grid-cols-3 sm:grid-cols-6' : 'grid-cols-2 sm:grid-cols-4'
             }`}
           >
             <button
@@ -2489,6 +2501,22 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               />
               <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
                 {t('socials', business?.language) || 'Socials'}
+              </span>
+            </button>
+
+            <button
+              id="btn-main-qr-stock"
+              type="button"
+              onClick={() => setQrCategory('stock')}
+              className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <CategoryPhotoIcon
+                kind="stock"
+                className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                alt="Stock QR"
+              />
+              <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
+                Stock QR{stockCount > 0 ? ` (${stockCount})` : ''}
               </span>
             </button>
 
@@ -2654,6 +2682,18 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
           hostedPageId={activePageId || activePage?.id}
           showToast={showToast}
           onOpenCustomerView={(page) => onOpenCustomerView(page)}
+        />
+      )}
+
+      {/* STOCK QR STORE SECTION (AVAILABLE TO ALL BUSINESSES) */}
+      {qrCategory === 'stock' && (
+        <StockQrSection
+          business={business}
+          activePage={activePage}
+          onUpdatePage={handleUpdateActivePage}
+          showToast={showToast}
+          onOpenCustomerView={(page) => onOpenCustomerView(page)}
+          onOpenBusinessProfile={onOpenBusinessProfile}
         />
       )}
 
