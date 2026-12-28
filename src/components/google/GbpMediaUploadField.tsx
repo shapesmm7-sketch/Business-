@@ -7,21 +7,27 @@ interface GbpMediaUploadFieldProps {
   value: string;
   onChange: (url: string) => void;
   onUploaded?: (url: string) => void;
+  onFileReady?: (file: { dataUrl: string; mimeType: 'image/jpeg' | 'image/png' }) => void;
   placeholder?: string;
   helperText?: string;
   onError?: (msg: string) => void;
   aspectClass?: string;
+  preferPng?: boolean;
 }
 
-async function compressImageForGbp(file: File): Promise<{
+async function compressImageForGbp(
+  file: File,
+  preferPng = false
+): Promise<{
   dataUrl: string;
-  mimeType: string;
+  mimeType: 'image/jpeg' | 'image/png';
   filename: string;
 }> {
   const safeBase = (file.name || 'business_photo')
     .replace(/\.[^.]+$/, '')
+    .replace(/logo/gi, 'brand')
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
-    .slice(0, 60);
+    .slice(0, 48) || 'media';
 
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -30,40 +36,80 @@ async function compressImageForGbp(file: File): Promise<{
       const rawUrl = String(reader.result || '');
       const img = new Image();
       img.onerror = () => {
+        const fallbackMime: 'image/jpeg' | 'image/png' =
+          file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        if (file.type === 'image/webp' || (file.type && file.type !== 'image/jpeg' && file.type !== 'image/png')) {
+          reject(new Error('Please choose a JPG or PNG image for Google Business Profile.'));
+          return;
+        }
         resolve({
           dataUrl: rawUrl,
-          mimeType: file.type || 'image/jpeg',
-          filename: `${safeBase}.jpg`,
+          mimeType: fallbackMime,
+          filename: `gbp_media_${Date.now()}_${safeBase}.${fallbackMime === 'image/png' ? 'png' : 'jpg'}`,
         });
       };
       img.onload = () => {
         const maxDim = 1600;
+        const minDim = 260; // Google Business Profile requires at least 250x250 px
         let w = img.naturalWidth || img.width;
         let h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          reject(new Error('Selected image has invalid dimensions.'));
+          return;
+        }
         if (w > maxDim || h > maxDim) {
           const ratio = Math.min(maxDim / w, maxDim / h);
           w = Math.max(1, Math.round(w * ratio));
           h = Math.max(1, Math.round(h * ratio));
+        }
+        if (Math.min(w, h) < minDim) {
+          const upRatio = minDim / Math.min(w, h);
+          w = Math.min(maxDim, Math.round(w * upRatio));
+          h = Math.min(maxDim, Math.round(h * upRatio));
         }
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve({
-            dataUrl: rawUrl,
-            mimeType: file.type || 'image/jpeg',
-            filename: `${safeBase}.jpg`,
-          });
+          reject(new Error('Could not prepare the selected image in this browser.'));
           return;
         }
+
+        const outMime: 'image/jpeg' | 'image/png' =
+          preferPng || file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        if (outMime === 'image/jpeg') {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, w, h);
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, w, h);
-        const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-        const dataUrl = canvas.toDataURL(outMime, outMime === 'image/jpeg' ? 0.86 : undefined);
+
+        let finalMime: 'image/jpeg' | 'image/png' = outMime;
+        let dataUrl = canvas.toDataURL(finalMime, finalMime === 'image/jpeg' ? 0.92 : undefined);
+
+        // Google Business Profile requires photo bytes >= 10 KB (~13,500 base64 chars).
+        // If JPEG comes out very tiny (e.g. a simple solid logo), encode cleanly as PNG.
+        const b64Len = dataUrl.includes(',') ? dataUrl.split(',')[1].length : dataUrl.length;
+        if (finalMime === 'image/jpeg' && b64Len < 16000) {
+          finalMime = 'image/png';
+          dataUrl = canvas.toDataURL('image/png');
+        }
+        // Keep well under Google's 5 MB photo cap
+        const finalB64Len = dataUrl.includes(',') ? dataUrl.split(',')[1].length : dataUrl.length;
+        if (finalMime === 'image/png' && finalB64Len > 5 * 1024 * 1024) {
+          finalMime = 'image/jpeg';
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        }
+
         resolve({
           dataUrl,
-          mimeType: outMime,
-          filename: `${safeBase}.${outMime === 'image/png' ? 'png' : 'jpg'}`,
+          mimeType: finalMime,
+          filename: `gbp_media_${Date.now()}_${safeBase}.${finalMime === 'image/png' ? 'png' : 'jpg'}`,
         });
       };
       img.src = rawUrl;
@@ -77,10 +123,12 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
   value,
   onChange,
   onUploaded,
+  onFileReady,
   placeholder = 'https://yourstore.com/photo.jpg',
   helperText,
   onError,
   aspectClass = 'h-36',
+  preferPng = false,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -99,19 +147,21 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
     }
     setUploading(true);
     try {
-      const compressed = await compressImageForGbp(file);
+      const compressed = await compressImageForGbp(file, preferPng);
+      onFileReady?.({ dataUrl: compressed.dataUrl, mimeType: compressed.mimeType });
       const res = await CloudflareService.uploadFile({
         filename: compressed.filename,
         data: compressed.dataUrl,
         mimeType: compressed.mimeType,
         folder: 'photos',
         force: true,
+        skipOptimization: true,
       });
       if (res.success && res.url && /^https?:\/\//i.test(res.url)) {
         onChange(res.url);
         onUploaded?.(res.url);
       } else {
-        onError?.(res.message || 'Could not upload photo to Briivu Cloud. You can also paste a public image URL.');
+        onError?.(res.message || 'Could not upload photo to Briivu Cloud. You can also paste a public JPG/PNG image URL.');
       }
     } catch (err: any) {
       onError?.(err?.message || 'Could not process the selected image.');

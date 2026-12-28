@@ -1019,10 +1019,67 @@ function sanitizeJsonResponse(
 }
 
 function parseApiError(data: any, fallback: string): string {
-  if (data?.error?.message) return String(data.error.message);
-  if (typeof data?.error === 'string') return data.error;
-  if (Array.isArray(data) && data[0]?.error?.message) return String(data[0].error.message);
-  return fallback;
+  const errObj = data?.error && typeof data.error === 'object' ? data.error : Array.isArray(data) ? data[0]?.error : null;
+  const baseMsg = errObj?.message
+    ? String(errObj.message)
+    : typeof data?.error === 'string'
+      ? data.error
+      : fallback;
+  const details: string[] = [];
+  if (Array.isArray(errObj?.details)) {
+    for (const d of errObj.details) {
+      if (Array.isArray(d?.errorDetails)) {
+        for (const ed of d.errorDetails) {
+          const field = ed?.field ? String(ed.field) : '';
+          const msg = ed?.message ? String(ed.message) : '';
+          if (field && msg) details.push(`${field}: ${msg}`);
+          else if (msg) details.push(msg);
+          else if (field) details.push(field);
+        }
+      }
+      if (Array.isArray(d?.fieldViolations)) {
+        for (const fv of d.fieldViolations) {
+          const field = fv?.field ? String(fv.field) : '';
+          const desc = fv?.description ? String(fv.description) : '';
+          if (field && desc) details.push(`${field}: ${desc}`);
+          else if (desc) details.push(desc);
+        }
+      }
+    }
+  }
+  if (details.length > 0) {
+    return `${baseMsg} (${details.slice(0, 3).join('; ')})`;
+  }
+  return baseMsg;
+}
+
+function normalizeGbpHttpUrl(raw?: string): string | null {
+  let clean = String(raw || '').trim();
+  if (!clean) return null;
+  if (/^https?:?\/{0,3}:?$/i.test(clean)) return null;
+  clean = clean
+    .replace(/^(https?)\/\/:*/i, '$1://')
+    .replace(/^(https?):\/\/:+/i, '$1://')
+    .replace(/^(https?):\/\/\/+/i, '$1://')
+    .replace(/^(https?):(?![\/])/i, '$1://')
+    .replace(/^:+/, '');
+  if (!/^https?:\/\//i.test(clean)) {
+    if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([\/?#].*)?$/i.test(clean)) {
+      clean = `https://${clean}`;
+    } else {
+      return null;
+    }
+  }
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname || /\s/.test(parsed.hostname) || (!parsed.hostname.includes('.') && parsed.hostname !== 'localhost')) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 export async function handleGoogleIntegrationsRoutes(params: {
@@ -1973,9 +2030,9 @@ export async function handleGoogleIntegrationsRoutes(params: {
             locationBody.phoneNumbers = { primaryPhone: String(payload.primaryPhone).trim() };
           }
           if (payload.websiteUri && String(payload.websiteUri).trim()) {
-            const site = String(payload.websiteUri).trim();
-            if (!/^https?:\/\//i.test(site)) {
-              return sanitizeJsonResponse({ ok: false, error: 'Website URL must start with https:// or http://' }, 400, corsHeaders);
+            const site = normalizeGbpHttpUrl(String(payload.websiteUri));
+            if (!site) {
+              return sanitizeJsonResponse({ ok: false, error: 'Enter a valid website URL (for example: https://briivu.com).' }, 400, corsHeaders);
             }
             locationBody.websiteUri = site;
           }
@@ -2058,9 +2115,9 @@ export async function handleGoogleIntegrationsRoutes(params: {
             }
           }
           if (typeof payload.websiteUri === 'string' && payload.websiteUri.trim()) {
-            const site = payload.websiteUri.trim();
-            if (!/^https?:\/\//i.test(site)) {
-              return sanitizeJsonResponse({ ok: false, error: 'Website URL must start with https:// or http://' }, 400, corsHeaders);
+            const site = normalizeGbpHttpUrl(payload.websiteUri);
+            if (!site) {
+              return sanitizeJsonResponse({ ok: false, error: 'Enter a valid website URL (for example: https://briivu.com).' }, 400, corsHeaders);
             }
             patchBody.websiteUri = site;
             updateFields.push('websiteUri');
@@ -2099,27 +2156,30 @@ export async function handleGoogleIntegrationsRoutes(params: {
             const lines = Array.isArray(sa.addressLines)
               ? sa.addressLines.map((l: any) => String(l || '').trim()).filter(Boolean).slice(0, 5)
               : [];
-            patchBody.storefrontAddress = {
-              regionCode,
-              ...(lines.length > 0 ? { addressLines: lines } : {}),
-              ...(sa.locality ? { locality: String(sa.locality).trim().slice(0, 100) } : {}),
-              ...(sa.administrativeArea ? { administrativeArea: String(sa.administrativeArea).trim().slice(0, 100) } : {}),
-              ...(sa.postalCode ? { postalCode: String(sa.postalCode).trim().slice(0, 20) } : {}),
-            };
-            updateFields.push('storefrontAddress');
+            const locality = sa.locality ? String(sa.locality).trim().slice(0, 100) : '';
+            const safeLines = lines.length > 0 ? lines : locality ? [locality] : [];
+            if (safeLines.length > 0) {
+              patchBody.storefrontAddress = {
+                regionCode,
+                addressLines: safeLines,
+                ...(locality ? { locality } : {}),
+                ...(sa.administrativeArea ? { administrativeArea: String(sa.administrativeArea).trim().slice(0, 100) } : {}),
+                ...(sa.postalCode ? { postalCode: String(sa.postalCode).trim().slice(0, 20) } : {}),
+              };
+              updateFields.push('storefrontAddress');
+            }
           }
           if (payload.openStatus || payload.openingDate) {
             const allowedStatuses = new Set(['OPEN', 'CLOSED_TEMPORARILY', 'CLOSED_PERMANENTLY']);
             const openInfo: Record<string, any> = {};
             if (payload.openStatus && allowedStatuses.has(String(payload.openStatus))) {
               openInfo.status = String(payload.openStatus);
-              openInfo.canReopen = openInfo.status !== 'CLOSED_PERMANENTLY';
             }
             if (payload.openingDate && typeof payload.openingDate === 'object' && Number(payload.openingDate.year) > 1900) {
               openInfo.openingDate = {
-                year: Number(payload.openingDate.year),
-                month: Math.min(12, Math.max(1, Number(payload.openingDate.month || 1))),
-                day: Math.min(31, Math.max(1, Number(payload.openingDate.day || 1))),
+                year: Math.floor(Number(payload.openingDate.year)),
+                month: Math.min(12, Math.max(1, Math.floor(Number(payload.openingDate.month || 1)))),
+                day: Math.min(31, Math.max(1, Math.floor(Number(payload.openingDate.day || 1)))),
               };
             }
             if (Object.keys(openInfo).length > 0) {
@@ -2127,14 +2187,29 @@ export async function handleGoogleIntegrationsRoutes(params: {
               updateFields.push('openInfo');
             }
           }
+          const WEEK_DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+          const clampGbpTime = (t: any, fallbackHour: number) => {
+            const rawH = Number(t?.hours ?? fallbackHour);
+            const rawM = Number(t?.minutes ?? 0);
+            const hours = Number.isFinite(rawH) ? Math.min(24, Math.max(0, Math.floor(rawH))) : fallbackHour;
+            const minutes = hours === 24 ? 0 : Number.isFinite(rawM) ? Math.min(59, Math.max(0, Math.floor(rawM))) : 0;
+            return { hours, minutes };
+          };
           if (payload.regularHours && Array.isArray(payload.regularHours.periods)) {
             patchBody.regularHours = {
-              periods: payload.regularHours.periods.slice(0, 14).map((p: any) => ({
-                openDay: String(p.openDay || 'MONDAY'),
-                openTime: { hours: Number(p.openTime?.hours ?? 8), minutes: Number(p.openTime?.minutes ?? 0) },
-                closeDay: String(p.closeDay || p.openDay || 'MONDAY'),
-                closeTime: { hours: Number(p.closeTime?.hours ?? 18), minutes: Number(p.closeTime?.minutes ?? 0) },
-              })),
+              periods: payload.regularHours.periods.slice(0, 14).map((p: any) => {
+                const openDay = WEEK_DAYS.includes(String(p.openDay)) ? String(p.openDay) : 'MONDAY';
+                const openTime = clampGbpTime(p.openTime, 8);
+                const closeTime = clampGbpTime(p.closeTime, 18);
+                let closeDay = WEEK_DAYS.includes(String(p.closeDay)) ? String(p.closeDay) : openDay;
+                if (
+                  closeDay === openDay &&
+                  closeTime.hours * 60 + closeTime.minutes <= openTime.hours * 60 + openTime.minutes
+                ) {
+                  closeDay = WEEK_DAYS[(WEEK_DAYS.indexOf(openDay) + 1) % 7];
+                }
+                return { openDay, openTime, closeDay, closeTime };
+              }),
             };
             updateFields.push('regularHours');
           }
@@ -2145,9 +2220,9 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 .filter((sp: any) => sp?.startDate?.year && sp?.startDate?.month && sp?.startDate?.day)
                 .map((sp: any) => {
                   const startDate = {
-                    year: Number(sp.startDate.year),
-                    month: Math.min(12, Math.max(1, Number(sp.startDate.month))),
-                    day: Math.min(31, Math.max(1, Number(sp.startDate.day))),
+                    year: Math.floor(Number(sp.startDate.year)),
+                    month: Math.min(12, Math.max(1, Math.floor(Number(sp.startDate.month)))),
+                    day: Math.min(31, Math.max(1, Math.floor(Number(sp.startDate.day)))),
                   };
                   if (sp.closed) {
                     return { startDate, endDate: startDate, closed: true };
@@ -2156,8 +2231,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
                     startDate,
                     endDate: startDate,
                     closed: false,
-                    openTime: { hours: Number(sp.openTime?.hours ?? 8), minutes: Number(sp.openTime?.minutes ?? 0) },
-                    closeTime: { hours: Number(sp.closeTime?.hours ?? 18), minutes: Number(sp.closeTime?.minutes ?? 0) },
+                    openTime: clampGbpTime(sp.openTime, 8),
+                    closeTime: clampGbpTime(sp.closeTime, 18),
                   };
                 }),
             };
@@ -2168,18 +2243,30 @@ export async function handleGoogleIntegrationsRoutes(params: {
             updateFields.push('labels');
           }
           if (Array.isArray(payload.serviceAreaPlaces)) {
-            const cleanedPlaces = payload.serviceAreaPlaces
-              .map((p: any) => String(p || '').trim().slice(0, 120))
-              .filter(Boolean)
+            // Google Business Information API v1 requires placeId inside serviceArea.places.placeInfos.
+            const validPlaceInfos = payload.serviceAreaPlaces
+              .filter((p: any) => p && typeof p === 'object' && typeof p.placeId === 'string' && p.placeId.trim())
+              .map((p: any) => ({
+                placeId: String(p.placeId).trim(),
+                ...(p.placeName ? { placeName: String(p.placeName).trim().slice(0, 120) } : {}),
+              }))
               .slice(0, 20);
-            if (cleanedPlaces.length > 0) {
+            if (validPlaceInfos.length > 0) {
               patchBody.serviceArea = {
                 businessType: payload.showStorefrontAddress ? 'CUSTOMER_AND_BUSINESS_LOCATION' : 'CUSTOMER_LOCATION_ONLY',
-                places: {
-                  placeInfos: cleanedPlaces.map((placeName: string) => ({ placeName })),
-                },
+                places: { placeInfos: validPlaceInfos },
               };
               updateFields.push('serviceArea');
+            } else if (updateFields.length === 0 && payload.serviceAreaPlaces.length > 0) {
+              return sanitizeJsonResponse(
+                {
+                  ok: false,
+                  error:
+                    'Google requires verified Place IDs to change Service Areas through the API. You can update Service Areas directly in Google Business Manager, or save your storefront address here.',
+                },
+                400,
+                corsHeaders
+              );
             }
           }
           if (Array.isArray(payload.serviceItems)) {
@@ -2414,9 +2501,9 @@ export async function handleGoogleIntegrationsRoutes(params: {
               if (ctaType === 'CALL') {
                 postBody.callToAction = { actionType: 'CALL' };
               } else {
-                const ctaUrl = String(payload.ctaUrl || '').trim();
-                if (!/^https?:\/\/[^\s]+$/i.test(ctaUrl)) {
-                  return sanitizeJsonResponse({ ok: false, error: 'Enter a valid button URL starting with https:// or http://' }, 400, corsHeaders);
+                const ctaUrl = normalizeGbpHttpUrl(String(payload.ctaUrl || ''));
+                if (!ctaUrl) {
+                  return sanitizeJsonResponse({ ok: false, error: 'Enter a valid button URL (for example: https://briivu.com).' }, 400, corsHeaders);
                 }
                 postBody.callToAction = { actionType: ctaType, url: ctaUrl };
               }
@@ -2424,41 +2511,68 @@ export async function handleGoogleIntegrationsRoutes(params: {
           }
 
           if (payload.mediaUrl && String(payload.mediaUrl).trim()) {
-            const mUrl = String(payload.mediaUrl).trim();
-            if (!/^https?:\/\/[^\s]+$/i.test(mUrl)) {
-              return sanitizeJsonResponse({ ok: false, error: 'Post photo URL must start with https:// or http://' }, 400, corsHeaders);
+            const mUrl = normalizeGbpHttpUrl(String(payload.mediaUrl));
+            if (!mUrl) {
+              return sanitizeJsonResponse({ ok: false, error: 'Post photo URL must be a valid public https:// or http:// link.' }, 400, corsHeaders);
+            }
+            if (/\.webp(?:[?#]|$)/i.test(mUrl)) {
+              return sanitizeJsonResponse(
+                { ok: false, error: 'Google Business Profile does not support WebP images. Please upload a JPG or PNG photo.' },
+                400,
+                corsHeaders
+              );
             }
             postBody.media = [{ mediaFormat: 'PHOTO', sourceUrl: mUrl }];
           }
 
-          if ((topicType === 'EVENT' || topicType === 'OFFER') && payload.eventTitle) {
+          if (topicType === 'EVENT' || topicType === 'OFFER') {
+            const evTitle = String(payload.eventTitle || '').trim().slice(0, 58);
+            if (!evTitle) {
+              return sanitizeJsonResponse(
+                { ok: false, error: topicType === 'OFFER' ? 'Enter an offer title before publishing.' : 'Enter an event title before publishing.' },
+                400,
+                corsHeaders
+              );
+            }
             const parseDateObj = (dateStr?: string) => {
               const parts = String(dateStr || '').split('-').map((n) => Number(n));
-              if (parts.length === 3 && parts[0] > 2000) {
-                return { year: parts[0], month: parts[1], day: parts[2] };
+              if (parts.length === 3 && parts[0] > 2000 && parts[1] >= 1 && parts[1] <= 12 && parts[2] >= 1 && parts[2] <= 31) {
+                return { year: Math.floor(parts[0]), month: Math.floor(parts[1]), day: Math.floor(parts[2]) };
               }
               const d = new Date();
               return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
             };
+            const startDate = parseDateObj(payload.startDate);
+            const endDate = parseDateObj(payload.endDate || payload.startDate);
+            const startKey = startDate.year * 10000 + startDate.month * 100 + startDate.day;
+            const endKey = endDate.year * 10000 + endDate.month * 100 + endDate.day;
+            if (endKey < startKey) {
+              return sanitizeJsonResponse({ ok: false, error: 'End date must be on or after the start date.' }, 400, corsHeaders);
+            }
             postBody.event = {
-              title: String(payload.eventTitle).trim().slice(0, 58),
-              schedule: {
-                startDate: parseDateObj(payload.startDate),
-                startTime: { hours: 8, minutes: 0, seconds: 0, nanos: 0 },
-                endDate: parseDateObj(payload.endDate || payload.startDate),
-                endTime: { hours: 20, minutes: 0, seconds: 0, nanos: 0 },
-              },
+              title: evTitle,
+              schedule:
+                topicType === 'OFFER'
+                  ? { startDate, endDate }
+                  : {
+                      startDate,
+                      startTime: { hours: 8, minutes: 0, seconds: 0, nanos: 0 },
+                      endDate,
+                      endTime: { hours: 20, minutes: 0, seconds: 0, nanos: 0 },
+                    },
             };
           }
 
           if (topicType === 'OFFER') {
-            postBody.offer = {
+            const redeemUrl = payload.redeemUrl ? normalizeGbpHttpUrl(String(payload.redeemUrl)) : null;
+            const offerObj: Record<string, any> = {
               ...(payload.couponCode ? { couponCode: String(payload.couponCode).trim().slice(0, 50) } : {}),
-              ...(payload.redeemUrl && /^https?:\/\/[^\s]+$/i.test(String(payload.redeemUrl).trim())
-                ? { redeemOnlineUrl: String(payload.redeemUrl).trim() }
-                : {}),
+              ...(redeemUrl ? { redeemOnlineUrl: redeemUrl } : {}),
               ...(payload.terms ? { termsConditions: String(payload.terms).trim().slice(0, 500) } : {}),
             };
+            if (Object.keys(offerObj).length > 0) {
+              postBody.offer = offerObj;
+            }
           }
 
           const createPostRes = await fetch(
@@ -2553,31 +2667,169 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const accountName = String(payload.accountName || '').trim();
           const rawLocName = String(payload.locationName || '').trim();
           const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
-          const sourceUrl = String(payload.sourceUrl || '').trim();
+          const rawSourceUrl = String(payload.sourceUrl || '').trim();
+          const imageDataUrl = typeof payload.imageDataUrl === 'string' ? payload.imageDataUrl.trim() : '';
           const allowedCategories = new Set(['COVER', 'LOGO', 'EXTERIOR', 'INTERIOR', 'PRODUCT', 'ADDITIONAL', 'AT_WORK', 'TEAMS']);
           const category = allowedCategories.has(String(payload.category)) ? String(payload.category) : 'ADDITIONAL';
           if (!/^accounts\/[A-Za-z0-9_-]+$/.test(accountName) || !/^locations\/[A-Za-z0-9_-]+$/.test(locationName)) {
             return sanitizeJsonResponse({ ok: false, error: 'Select a valid Business Profile account and location.' }, 400, corsHeaders);
           }
-          if (!/^https?:\/\/[^\s]+$/i.test(sourceUrl)) {
-            return sanitizeJsonResponse({ ok: false, error: 'Enter a valid public photo URL starting with https:// or http://' }, 400, corsHeaders);
-          }
-          const addRes = await fetch(
-            `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media`,
-            {
-              method: 'POST',
-              headers: authHeaders,
-              body: JSON.stringify({
-                mediaFormat: 'PHOTO',
-                locationAssociation: { category },
-                sourceUrl,
-              }),
+
+          // Resolve raw JPG/PNG bytes when provided directly or hosted on our own origin /api/files/
+          let uploadBytes: Uint8Array | null = null;
+          let uploadMime: 'image/jpeg' | 'image/png' = 'image/jpeg';
+
+          if (imageDataUrl) {
+            const m = imageDataUrl.match(/^data:(image\/(?:jpeg|jpg|png));base64,(.+)$/i);
+            if (!m) {
+              return sanitizeJsonResponse(
+                { ok: false, error: 'Google Business Profile only accepts JPG or PNG images. Please choose a JPG or PNG photo.' },
+                400,
+                corsHeaders
+              );
             }
-          );
-          const addData: any = await addRes.json().catch(() => ({}));
-          if (!addRes.ok) {
+            uploadMime = /png/i.test(m[1]) ? 'image/png' : 'image/jpeg';
+            try {
+              const bin = atob(m[2].replace(/\s+/g, ''));
+              if (bin.length < 1024 || bin.length > 5 * 1024 * 1024) {
+                return sanitizeJsonResponse(
+                  { ok: false, error: 'Photo file must be between 10 KB and 5 MB for Google Business Profile.' },
+                  400,
+                  corsHeaders
+                );
+              }
+              const arr = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+              uploadBytes = arr;
+            } catch {
+              return sanitizeJsonResponse({ ok: false, error: 'Could not read the selected image data.' }, 400, corsHeaders);
+            }
+          }
+
+          const cleanSourceUrl = rawSourceUrl ? normalizeGbpHttpUrl(rawSourceUrl) : null;
+          if (!uploadBytes && !cleanSourceUrl) {
             return sanitizeJsonResponse(
-              { ok: false, error: formatGbpActionError(addData, `Could not add photo to profile (HTTP ${addRes.status}).`, addRes.status) },
+              { ok: false, error: 'Upload a JPG/PNG photo from your device or enter a valid public image URL.' },
+              400,
+              corsHeaders
+            );
+          }
+
+          if (!uploadBytes && cleanSourceUrl && /\.webp(?:[?#]|$)/i.test(cleanSourceUrl)) {
+            return sanitizeJsonResponse(
+              { ok: false, error: 'Google Business Profile does not support WebP images. Please upload a JPG or PNG photo.' },
+              400,
+              corsHeaders
+            );
+          }
+
+          // If sourceUrl points to our own /api/files/ storage, try reading its bytes to upload directly via startUpload
+          if (!uploadBytes && cleanSourceUrl) {
+            try {
+              const parsedSrc = new URL(cleanSourceUrl);
+              if (parsedSrc.origin === url.origin && parsedSrc.pathname.startsWith('/api/files/')) {
+                const fileRes = await fetch(cleanSourceUrl);
+                if (fileRes.ok) {
+                  const ct = String(fileRes.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+                  if (ct === 'image/webp') {
+                    return sanitizeJsonResponse(
+                      { ok: false, error: 'Google Business Profile does not support WebP images. Please re-upload your photo as JPG or PNG.' },
+                      400,
+                      corsHeaders
+                    );
+                  }
+                  if (ct === 'image/jpeg' || ct === 'image/jpg' || ct === 'image/png') {
+                    const buf = await fileRes.arrayBuffer();
+                    if (buf.byteLength >= 1024 && buf.byteLength <= 5 * 1024 * 1024) {
+                      uploadBytes = new Uint8Array(buf);
+                      uploadMime = ct === 'image/png' ? 'image/png' : 'image/jpeg';
+                    }
+                  }
+                }
+              }
+            } catch {
+              // Fall back to sourceUrl below
+            }
+          }
+
+          let addRes: Response | null = null;
+          let addData: any = {};
+
+          // Preferred official flow: media:startUpload -> upload raw bytes -> media.create with dataRef
+          if (uploadBytes) {
+            const startRes = await fetch(
+              `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media:startUpload`,
+              {
+                method: 'POST',
+                headers: authHeaders,
+                body: '{}',
+              }
+            );
+            const startData: any = await startRes.json().catch(() => ({}));
+            if (startRes.ok && startData?.resourceName) {
+              const resourceName = String(startData.resourceName);
+              const bytesRes = await fetch(
+                `https://mybusiness.googleapis.com/upload/v1/media/${resourceName}?upload_type=media`,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': uploadMime,
+                  },
+                  body: uploadBytes,
+                }
+              );
+              if (bytesRes.ok) {
+                addRes = await fetch(
+                  `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media`,
+                  {
+                    method: 'POST',
+                    headers: authHeaders,
+                    body: JSON.stringify({
+                      mediaFormat: 'PHOTO',
+                      locationAssociation: { category },
+                      dataRef: { resourceName },
+                    }),
+                  }
+                );
+                addData = await addRes.json().catch(() => ({}));
+              } else if (!cleanSourceUrl) {
+                const errText = await bytesRes.text().catch(() => '');
+                return sanitizeJsonResponse(
+                  { ok: false, error: `Could not upload image bytes to Google (HTTP ${bytesRes.status}): ${errText.slice(0, 180) || 'Upload rejected.'}` },
+                  400,
+                  corsHeaders
+                );
+              }
+            } else if (!cleanSourceUrl) {
+              return sanitizeJsonResponse(
+                { ok: false, error: formatGbpActionError(startData, `Could not start Google photo upload (HTTP ${startRes.status}).`, startRes.status) },
+                400,
+                corsHeaders
+              );
+            }
+          }
+
+          // Fallback (or manual external URL): create media via public JPG/PNG sourceUrl
+          if (!addRes && cleanSourceUrl) {
+            addRes = await fetch(
+              `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media`,
+              {
+                method: 'POST',
+                headers: authHeaders,
+                body: JSON.stringify({
+                  mediaFormat: 'PHOTO',
+                  locationAssociation: { category },
+                  sourceUrl: cleanSourceUrl,
+                }),
+              }
+            );
+            addData = await addRes.json().catch(() => ({}));
+          }
+
+          if (!addRes || !addRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: formatGbpActionError(addData, `Could not add photo to profile (HTTP ${addRes?.status || 400}).`, addRes?.status || 400) },
               400,
               corsHeaders
             );
@@ -2590,7 +2842,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
                   name: String(addData.name || ''),
                   mediaFormat: String(addData.mediaFormat || 'PHOTO'),
                   category: String(addData.locationAssociation?.category || category),
-                  googleUrl: String(addData.googleUrl || sourceUrl),
+                  googleUrl: String(addData.googleUrl || cleanSourceUrl || ''),
                   createTime: String(addData.createTime || nowIso),
                 },
               },

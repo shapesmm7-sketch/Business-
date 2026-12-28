@@ -488,9 +488,12 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [mediaItems, setMediaItems] = useState<GbpMediaItem[]>([]);
   const [photoFilter, setPhotoFilter] = useState<string>('ALL');
   const [newMediaUrl, setNewMediaUrl] = useState('');
+  const [newMediaDataUrl, setNewMediaDataUrl] = useState('');
   const [newMediaCategory, setNewMediaCategory] = useState('EXTERIOR');
   const [logoUploadUrl, setLogoUploadUrl] = useState('');
+  const [logoUploadDataUrl, setLogoUploadDataUrl] = useState('');
   const [coverUploadUrl, setCoverUploadUrl] = useState('');
+  const [coverUploadDataUrl, setCoverUploadDataUrl] = useState('');
 
   // Reviews & Insights state
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
@@ -1268,10 +1271,17 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     }
   };
 
-  const handlePublishMedia = async (category: string, url: string, done?: () => void) => {
+  const handlePublishMedia = async (
+    category: string,
+    url: string,
+    done?: () => void,
+    imageDataUrl?: string
+  ) => {
     if (!selectedLoc?.accountName || !selectedLoc?.name) return;
-    if (!isSafeHttpUrl(url)) {
-      setErrorMsg('Upload a photo from your device or enter a valid public URL starting with https://');
+    const cleanDataUrl = (imageDataUrl || '').trim();
+    const cleanUrl = (url || '').trim();
+    if (!cleanDataUrl && !isSafeHttpUrl(cleanUrl)) {
+      setErrorMsg('Upload a JPG or PNG photo from your device or enter a valid public URL starting with https://');
       return;
     }
     setBusy(`add-media:${category}`);
@@ -1280,7 +1290,8 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
       accountName: selectedLoc.accountName,
       locationName: selectedLoc.name,
       category,
-      sourceUrl: url.trim(),
+      ...(cleanUrl && isSafeHttpUrl(cleanUrl) ? { sourceUrl: cleanUrl } : {}),
+      ...(cleanDataUrl ? { imageDataUrl: cleanDataUrl } : {}),
     });
     setBusy(null);
     if (res.ok && res.result?.mediaItem) {
@@ -1502,7 +1513,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
             onChange={setPostPhotoUrl}
             onError={setErrorMsg}
             placeholder="https://yourstore.com/product-photo.jpg"
-            helperText="Upload directly from your phone/computer or paste a public image URL."
+            helperText="Upload directly from your phone/computer (saved as JPG/PNG for Google) or paste a public JPG/PNG URL."
             aspectClass="h-44"
           />
 
@@ -3363,16 +3374,29 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
               <GbpMediaUploadField
                 label="Choose new logo"
                 value={logoUploadUrl}
-                onChange={setLogoUploadUrl}
+                onChange={(val) => {
+                  setLogoUploadUrl(val);
+                  if (!val) setLogoUploadDataUrl('');
+                }}
+                onFileReady={({ dataUrl }) => setLogoUploadDataUrl(dataUrl)}
+                preferPng
                 onError={setErrorMsg}
                 aspectClass="h-40"
-                helperText="Upload from your device or enter a public HTTPS image URL."
+                helperText="Upload from your device (auto-prepared as PNG/JPG for Google) or enter a public JPG/PNG URL."
               />
               <button
                 type="button"
-                disabled={busy !== null || !logoUploadUrl.trim()}
+                disabled={busy !== null || (!logoUploadUrl.trim() && !logoUploadDataUrl)}
                 onClick={() =>
-                  handlePublishMedia('LOGO', logoUploadUrl, () => setLogoUploadUrl(''))
+                  handlePublishMedia(
+                    'LOGO',
+                    logoUploadUrl,
+                    () => {
+                      setLogoUploadUrl('');
+                      setLogoUploadDataUrl('');
+                    },
+                    logoUploadDataUrl
+                  )
                 }
                 className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
@@ -3424,16 +3448,28 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
               <GbpMediaUploadField
                 label="Choose new cover photo"
                 value={coverUploadUrl}
-                onChange={setCoverUploadUrl}
+                onChange={(val) => {
+                  setCoverUploadUrl(val);
+                  if (!val) setCoverUploadDataUrl('');
+                }}
+                onFileReady={({ dataUrl }) => setCoverUploadDataUrl(dataUrl)}
                 onError={setErrorMsg}
                 aspectClass="h-44"
-                helperText="Upload from your device or enter a public HTTPS image URL."
+                helperText="Upload from your device (auto-prepared as JPG/PNG for Google) or enter a public JPG/PNG URL."
               />
               <button
                 type="button"
-                disabled={busy !== null || !coverUploadUrl.trim()}
+                disabled={busy !== null || (!coverUploadUrl.trim() && !coverUploadDataUrl)}
                 onClick={() =>
-                  handlePublishMedia('COVER', coverUploadUrl, () => setCoverUploadUrl(''))
+                  handlePublishMedia(
+                    'COVER',
+                    coverUploadUrl,
+                    () => {
+                      setCoverUploadUrl('');
+                      setCoverUploadDataUrl('');
+                    },
+                    coverUploadDataUrl
+                  )
                 }
                 className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
@@ -3487,15 +3523,29 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
               <GbpMediaUploadField
                 label="Select photo"
                 value={newMediaUrl}
-                onChange={setNewMediaUrl}
+                onChange={(val) => {
+                  setNewMediaUrl(val);
+                  if (!val) setNewMediaDataUrl('');
+                }}
+                onFileReady={({ dataUrl }) => setNewMediaDataUrl(dataUrl)}
+                preferPng={newMediaCategory === 'LOGO'}
                 onError={setErrorMsg}
                 aspectClass="h-40"
+                helperText="Upload from your device (auto-prepared as JPG/PNG for Google) or paste a public JPG/PNG URL."
               />
               <button
                 type="button"
-                disabled={busy !== null || !newMediaUrl.trim()}
+                disabled={busy !== null || (!newMediaUrl.trim() && !newMediaDataUrl)}
                 onClick={() =>
-                  handlePublishMedia(newMediaCategory, newMediaUrl, () => setNewMediaUrl(''))
+                  handlePublishMedia(
+                    newMediaCategory,
+                    newMediaUrl,
+                    () => {
+                      setNewMediaUrl('');
+                      setNewMediaDataUrl('');
+                    },
+                    newMediaDataUrl
+                  )
                 }
                 className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >

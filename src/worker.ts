@@ -8512,7 +8512,11 @@ export default {
 
         // Fixed key for logo, signature, and replaceable menu photos to preserve a single permanent link
         const isSignature = lowerFolder === 'signatures' || lowerFilename.includes('signature');
-        const isLogo = lowerFolder === 'photos' && !lowerFilename.includes('qr_logo') && (lowerFilename.includes('logo') || lowerFilename === 'logo.webp');
+        const isLogo =
+          lowerFolder === 'photos' &&
+          !lowerFilename.includes('qr_logo') &&
+          !lowerFilename.startsWith('gbp_') &&
+          (lowerFilename.includes('logo') || lowerFilename === 'logo.webp');
 
         let cleanFilename = (filename || `file_${Date.now()}`).replace(/[^a-zA-Z0-9_.-]/g, '_');
         let fileType = 'file';
