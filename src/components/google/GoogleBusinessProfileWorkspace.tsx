@@ -39,6 +39,8 @@ import {
 } from 'lucide-react';
 import { StorageService } from '../../services/storage';
 import { IntegrationsService } from '../../services/integrationsService';
+import { QRHostingService } from '../../services/qrHostingService';
+import { normalizeEmailHref } from '../../services/gmailMarketingService';
 import { GoogleWorkspaceHeader, GoogleWorkspaceProps } from './GoogleWorkspaceHeader';
 import { GbpMediaUploadField } from './GbpMediaUploadField';
 
@@ -323,6 +325,70 @@ function isSafeHttpUrl(raw?: string): boolean {
   return Boolean(raw && /^https?:\/\/[^\s]+$/i.test(raw.trim()));
 }
 
+async function convertImageSrcToGbpDataUrl(src: string): Promise<string | null> {
+  const cleanSrc = String(src || '').trim();
+  if (!cleanSrc) return null;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    if (/^https?:\/\//i.test(cleanSrc)) {
+      img.crossOrigin = 'anonymous';
+    }
+    const timer = window.setTimeout(() => resolve(null), 10000);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      try {
+        const maxDim = 1280;
+        const minDim = 260;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(null);
+          return;
+        }
+        if (w > maxDim || h > maxDim) {
+          const r = Math.min(maxDim / w, maxDim / h);
+          w = Math.max(1, Math.round(w * r));
+          h = Math.max(1, Math.round(h * r));
+        }
+        if (Math.min(w, h) < minDim) {
+          const ur = minDim / Math.min(w, h);
+          w = Math.min(maxDim, Math.round(w * ur));
+          h = Math.min(maxDim, Math.round(h * ur));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, w, h);
+
+        let du = canvas.toDataURL('image/jpeg', 0.88);
+        const b64Len = du.includes(',') ? du.split(',')[1].length : du.length;
+        if (b64Len < 16000) {
+          du = canvas.toDataURL('image/png');
+        }
+        resolve(du);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = cleanSrc;
+  });
+}
+
 function formatServiceTypeLabel(id?: string): string {
   if (!id) return 'Service';
   return id
@@ -470,10 +536,26 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
   // Posts & Composer state
   const inventoryProducts = useMemo(() => StorageService.getInventoryProducts(), []);
+  const productCategories = useMemo(() => StorageService.getProductCategories(), []);
   const [posts, setPosts] = useState<GbpPostItem[]>([]);
   const [postTopic, setPostTopic] = useState<'STANDARD' | 'OFFER' | 'EVENT'>('STANDARD');
   const [postSummary, setPostSummary] = useState('');
   const [postPhotoUrl, setPostPhotoUrl] = useState('');
+
+  // Add Product composer state
+  const [addProdSearch, setAddProdSearch] = useState('');
+  const [selectedStockProductId, setSelectedStockProductId] = useState('');
+  const [addProdPhotoUrl, setAddProdPhotoUrl] = useState('');
+  const [addProdPhotoPreview, setAddProdPhotoPreview] = useState('');
+  const [addProdPhotoDataUrl, setAddProdPhotoDataUrl] = useState('');
+  const [addProdName, setAddProdName] = useState('');
+  const [addProdCategory, setAddProdCategory] = useState('');
+  const [addProdCustomCategory, setAddProdCustomCategory] = useState('');
+  const [addProdPrice, setAddProdPrice] = useState('');
+  const [addProdDescription, setAddProdDescription] = useState('');
+  const [addProdLandingUrl, setAddProdLandingUrl] = useState('');
+  const [customGbpCategories, setCustomGbpCategories] = useState<string[]>([]);
+  const stockPhotoJobRef = useRef(0);
   const [postCtaType, setPostCtaType] = useState<string>('LEARN_MORE');
   const [postCtaUrl, setPostCtaUrl] = useState<string>(business.website || '');
   const [postEventTitle, setPostEventTitle] = useState('');
@@ -1389,6 +1471,191 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     }
   };
 
+  const stockCatalogUrl = useMemo(() => {
+    const ownerEmail = StorageService.getAuthUser()?.email || business.email;
+    const url = QRHostingService.getStockQrUrl(business.name || selectedLoc?.title, ownerEmail);
+    return normalizeEmailHref(url) || '';
+  }, [business.name, business.email, selectedLoc?.title]);
+
+  const gbpProductCategoryOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of productCategories) {
+      if (c?.name?.trim()) set.add(c.name.trim());
+    }
+    for (const p of inventoryProducts) {
+      if (p?.category?.trim()) set.add(p.category.trim());
+    }
+    for (const c of customGbpCategories) {
+      if (c.trim()) set.add(c.trim());
+    }
+    if (selectedLoc?.primaryCategory?.trim()) {
+      set.add(selectedLoc.primaryCategory.trim());
+    }
+    const defaults = [
+      'Featured Products',
+      'New Arrivals',
+      'Electronics & Accessories',
+      'Fashion & Apparel',
+      'Food & Beverages',
+      'Health & Beauty',
+      'Home & Living',
+      'General Merchandise',
+    ];
+    for (const d of defaults) set.add(d);
+    return Array.from(set);
+  }, [productCategories, inventoryProducts, customGbpCategories, selectedLoc?.primaryCategory]);
+
+  const filteredStockProducts = useMemo(() => {
+    const q = addProdSearch.trim().toLowerCase();
+    if (!q) return inventoryProducts;
+    return inventoryProducts.filter((p) => {
+      const catObj = p.categoryId ? productCategories.find((c) => c.id === p.categoryId) : undefined;
+      const catName = (p.category || catObj?.name || '').toLowerCase();
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.description || '').toLowerCase().includes(q) ||
+        catName.includes(q)
+      );
+    });
+  }, [inventoryProducts, productCategories, addProdSearch]);
+
+  const handleSelectStockProductForGbp = (prodId: string) => {
+    const prod = inventoryProducts.find((p) => p.id === prodId);
+    if (!prod) return;
+
+    const jobId = ++stockPhotoJobRef.current;
+    setErrorMsg('');
+    setSelectedStockProductId(prod.id);
+    setAddProdName((prod.name || '').trim().slice(0, 58));
+
+    const matchedCatObj = prod.categoryId
+      ? productCategories.find((c) => c.id === prod.categoryId)
+      : undefined;
+    const resolvedCategory = (prod.category || matchedCatObj?.name || '').trim();
+    if (resolvedCategory) {
+      setCustomGbpCategories((prev) =>
+        prev.includes(resolvedCategory) ? prev : [resolvedCategory, ...prev]
+      );
+      setAddProdCategory(resolvedCategory);
+      setAddProdCustomCategory('');
+    } else if (!addProdCategory) {
+      setAddProdCategory('Featured Products');
+    }
+
+    setAddProdPrice(
+      prod.sellingPrice && Number(prod.sellingPrice) > 0 ? String(prod.sellingPrice) : ''
+    );
+    setAddProdDescription((prod.description || '').trim().slice(0, 1000));
+
+    if (!addProdLandingUrl.trim()) {
+      const defaultUrl =
+        stockCatalogUrl ||
+        normalizeEmailHref(selectedLoc?.websiteUri) ||
+        normalizeEmailHref(business.website) ||
+        '';
+      if (defaultUrl) setAddProdLandingUrl(defaultUrl);
+    }
+
+    const rawImg = (prod.image || '').trim();
+    if (rawImg) {
+      setAddProdPhotoPreview(rawImg);
+      setAddProdPhotoUrl(isSafeHttpUrl(rawImg) && !/\.webp(?:[?#]|$)/i.test(rawImg) ? rawImg : '');
+      setAddProdPhotoDataUrl('');
+      void convertImageSrcToGbpDataUrl(rawImg).then((preparedDataUrl) => {
+        if (stockPhotoJobRef.current !== jobId) return;
+        if (preparedDataUrl) {
+          setAddProdPhotoDataUrl(preparedDataUrl);
+        }
+      });
+    } else {
+      setAddProdPhotoPreview('');
+      setAddProdPhotoUrl('');
+      setAddProdPhotoDataUrl('');
+    }
+  };
+
+  const resetAddProductForm = () => {
+    stockPhotoJobRef.current += 1;
+    setSelectedStockProductId('');
+    setAddProdPhotoUrl('');
+    setAddProdPhotoPreview('');
+    setAddProdPhotoDataUrl('');
+    setAddProdName('');
+    setAddProdCategory('');
+    setAddProdCustomCategory('');
+    setAddProdPrice('');
+    setAddProdDescription('');
+    setAddProdLandingUrl('');
+  };
+
+  const handlePublishGbpProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedLoc?.accountName || !selectedLoc?.name) return;
+
+    const cleanName = addProdName.trim().slice(0, 58);
+    if (!cleanName) {
+      setErrorMsg('Enter a Product name.');
+      return;
+    }
+
+    const resolvedCat =
+      addProdCategory === '__CUSTOM__'
+        ? addProdCustomCategory.trim()
+        : addProdCategory.trim();
+    if (!resolvedCat) {
+      setErrorMsg('Select a category for your product.');
+      return;
+    }
+
+    let cleanLandingUrl = '';
+    if (addProdLandingUrl.trim()) {
+      const norm = normalizeEmailHref(addProdLandingUrl.trim());
+      if (!norm) {
+        setErrorMsg('Enter a valid Product landing page URL (for example: https://briivu.com).');
+        return;
+      }
+      cleanLandingUrl = norm;
+      if (norm !== addProdLandingUrl) setAddProdLandingUrl(norm);
+    }
+
+    setBusy('publish-product');
+    setErrorMsg('');
+    const res = await IntegrationsService.runGoogleAction('google-business-profile', 'publish_product', {
+      accountName: selectedLoc.accountName,
+      locationName: selectedLoc.name,
+      productName: cleanName,
+      category: resolvedCat,
+      price: addProdPrice.trim() || undefined,
+      currency: business.currency || 'UGX',
+      description: addProdDescription.trim() || undefined,
+      landingUrl: cleanLandingUrl || undefined,
+      sourceUrl:
+        addProdPhotoUrl.trim() && isSafeHttpUrl(addProdPhotoUrl.trim())
+          ? addProdPhotoUrl.trim()
+          : undefined,
+      imageDataUrl: addProdPhotoDataUrl || undefined,
+    });
+    setBusy(null);
+
+    if (res.ok) {
+      if (addProdCategory === '__CUSTOM__' && resolvedCat) {
+        setCustomGbpCategories((prev) =>
+          prev.includes(resolvedCat) ? prev : [resolvedCat, ...prev]
+        );
+      }
+      if (res.result?.mediaItem) {
+        setMediaItems((prev) => [res.result.mediaItem, ...prev]);
+      }
+      if (res.result?.post) {
+        setPosts((prev) => [res.result.post, ...prev]);
+      }
+      resetAddProductForm();
+      onBanner('success', `"${cleanName}" published to your Google Business Profile!`);
+    } else {
+      setErrorMsg(res.error || 'Could not publish product to Google Business Profile.');
+    }
+  };
+
   const applyWeekdayHoursToSat = () => {
     const monday = editHours.find((d) => d.day === 'MONDAY');
     if (!monday) return;
@@ -1421,7 +1688,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     { id: 'cover', label: 'Cover photo', icon: ImagePlus, tint: 'bg-cyan-100/90 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300' },
     { id: 'posts', label: 'Posts', icon: Package, tint: 'bg-blue-100/90 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300' },
     { id: 'performance', label: 'Performance', icon: TrendingUp, tint: 'bg-blue-100/90 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300' },
-    { id: 'products', label: 'Edit products', icon: ShoppingBag, tint: 'bg-blue-100/90 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300' },
+    { id: 'products', label: 'Add products', icon: ShoppingBag, tint: 'bg-blue-100/90 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300' },
     { id: 'accounts', label: 'Profiles', icon: PlusCircle, tint: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300' },
   ];
 
@@ -3943,12 +4210,12 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         </div>
       )}
 
-      {/* SECTION: EDIT PRODUCTS */}
+      {/* SECTION: ADD PRODUCTS */}
       {activeView === 'products' && selectedLoc && (
         <div className="space-y-4">
           {renderSubViewBar(
-            'Edit products',
-            `Promote your Briivu inventory on ${selectedLoc.title}`,
+            'Add products',
+            `Publish a product directly to ${selectedLoc.title} or pick one from stock`,
             <a
               href="https://business.google.com/"
               target="_blank"
@@ -3960,64 +4227,329 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
             </a>
           )}
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Tap any Briivu product below to publish it directly as a Google Update or Special Offer on Search &amp; Maps.
-            </p>
-            {inventoryProducts.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
-                No Briivu products in inventory yet. Add products under Inventory to feature them on Google.
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* STOCK PICKER: Immediate compact strip on mobile, full right panel on desktop */}
+            <div className="lg:col-span-5 order-1 lg:order-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Choose from your stock
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Tap any product to auto-fill its photo, name, category, price, and description.
+                  </p>
+                </div>
+                <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
+                  {inventoryProducts.length}
+                </span>
               </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {inventoryProducts.slice(0, 30).map((prod) => (
-                  <div
-                    key={prod.id}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-50/50 dark:bg-slate-800/30 flex flex-col"
+
+              {inventoryProducts.length > 0 && (
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={addProdSearch}
+                    onChange={(e) => setAddProdSearch(e.target.value)}
+                    placeholder="Search stock products..."
+                    className="w-full pl-8 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
+                  />
+                </div>
+              )}
+
+              {inventoryProducts.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                  No Briivu products in stock yet. Fill in the form below to publish a product, or add stock under Inventory.
+                </div>
+              ) : filteredStockProducts.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                  No stock product matched "{addProdSearch}".
+                </div>
+              ) : (
+                <div className="flex lg:flex-col gap-2.5 overflow-x-auto lg:overflow-x-visible lg:overflow-y-auto lg:max-h-[600px] pb-1 lg:pb-0 lg:pr-1">
+                  {filteredStockProducts.slice(0, 60).map((prod) => {
+                    const isPicked = selectedStockProductId === prod.id;
+                    const catObj = prod.categoryId
+                      ? productCategories.find((c) => c.id === prod.categoryId)
+                      : undefined;
+                    const catLabel = prod.category || catObj?.name || '';
+                    const hasImg = Boolean(
+                      prod.image &&
+                        (isSafeHttpUrl(prod.image) || prod.image.trim().startsWith('data:image/'))
+                    );
+
+                    return (
+                      <button
+                        key={prod.id}
+                        type="button"
+                        onClick={() => handleSelectStockProductForGbp(prod.id)}
+                        className={`shrink-0 w-44 lg:w-full text-left p-2.5 rounded-xl border transition-all flex flex-col lg:flex-row lg:items-center gap-2.5 cursor-pointer ${
+                          isPicked
+                            ? 'border-sky-600 bg-sky-50/80 dark:bg-sky-950/40 ring-1 ring-sky-500/40'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 hover:border-sky-400'
+                        }`}
+                      >
+                        <div className="w-full h-24 lg:w-16 lg:h-16 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0 flex items-center justify-center border border-slate-200/70 dark:border-slate-700 relative">
+                          {hasImg ? (
+                            <img
+                              src={prod.image}
+                              alt={prod.name}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <ShoppingBag className="w-5 h-5 text-slate-400" />
+                          )}
+                          {isPicked && (
+                            <span className="lg:hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-sky-600 text-white inline-flex items-center justify-center shadow-xs">
+                              <Check className="w-3 h-3" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {prod.name}
+                            </span>
+                            {isPicked && (
+                              <span className="hidden lg:inline-flex w-5 h-5 rounded-full bg-sky-600 text-white items-center justify-center shrink-0">
+                                <Check className="w-3 h-3" />
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5 truncate">
+                            {Number(prod.sellingPrice || 0).toLocaleString()} {business.currency || 'UGX'}
+                            {catLabel ? (
+                              <span className="text-slate-500 dark:text-slate-400 font-normal">
+                                {' '}
+                                · {catLabel}
+                              </span>
+                            ) : null}
+                          </div>
+                          {prod.description && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                              {prod.description}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* ADD PRODUCT FORM: Matching Google's Add product sections */}
+            <form
+              onSubmit={handlePublishGbpProduct}
+              className="lg:col-span-7 order-2 lg:order-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Add product
+                </h4>
+                {(selectedStockProductId || addProdName || addProdPhotoPreview || addProdDescription) && (
+                  <button
+                    type="button"
+                    onClick={resetAddProductForm}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
                   >
-                    {isSafeHttpUrl(prod.image) ? (
-                      <img src={prod.image} alt={prod.name} className="w-full h-32 object-cover" />
-                    ) : (
-                      <div className="w-full h-24 bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
-                        <ShoppingBag className="w-6 h-6 text-slate-400" />
-                      </div>
-                    )}
-                    <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
-                      <div>
-                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                          {prod.name}
-                        </div>
-                        <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
-                          {Number(prod.sellingPrice || 0).toLocaleString()} {business.currency || 'UGX'}
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            handleImportProductToPost(prod.id, 'STANDARD');
-                            openSection('add-update');
-                          }}
-                          className="py-1.5 px-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold cursor-pointer"
-                        >
-                          Post update
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            handleImportProductToPost(prod.id, 'OFFER');
-                            openSection('add-offer');
-                          }}
-                          className="py-1.5 px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold cursor-pointer"
-                        >
-                          Add offer
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ))}
+                    Clear form
+                  </button>
+                )}
               </div>
-            )}
+
+              {/* Select a photo */}
+              <GbpMediaUploadField
+                label="Product photo"
+                value={addProdPhotoUrl}
+                previewUrl={addProdPhotoPreview}
+                emptyLabel="Select a photo"
+                onChange={(val) => {
+                  setAddProdPhotoUrl(val);
+                  if (val) {
+                    setAddProdPhotoPreview(val);
+                    setAddProdPhotoDataUrl('');
+                  } else if (!addProdPhotoDataUrl) {
+                    setAddProdPhotoPreview('');
+                  }
+                }}
+                onFileReady={({ dataUrl }) => {
+                  setAddProdPhotoDataUrl(dataUrl);
+                  setAddProdPhotoPreview(dataUrl);
+                }}
+                onClear={() => {
+                  setAddProdPhotoDataUrl('');
+                  setAddProdPhotoPreview('');
+                  setAddProdPhotoUrl('');
+                }}
+                skipCloudUpload
+                hasLocalFile={Boolean(addProdPhotoDataUrl || addProdPhotoPreview)}
+                onError={setErrorMsg}
+                aspectClass="h-48"
+                placeholder="https://briivu.com/photo.jpg"
+                helperText="Select a photo from your device, pick a product from your stock, or paste a public JPG/PNG link."
+              />
+
+              {/* Product name* (0/58) */}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Product name*
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={58}
+                  value={addProdName}
+                  onChange={(e) => setAddProdName(e.target.value.slice(0, 58))}
+                  placeholder="Product name*"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
+                />
+                <div className="mt-1 flex justify-end text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {addProdName.length}/58
+                </div>
+              </div>
+
+              {/* Select a category* */}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Select a category*
+                </label>
+                <select
+                  required={addProdCategory !== '__CUSTOM__'}
+                  value={addProdCategory}
+                  onChange={(e) => setAddProdCategory(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
+                >
+                  <option value="">Select a category*</option>
+                  {gbpProductCategoryOptions.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                  <option value="__CUSTOM__">+ Create a new category</option>
+                </select>
+                {addProdCategory === '__CUSTOM__' && (
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={addProdCustomCategory}
+                    onChange={(e) => setAddProdCustomCategory(e.target.value)}
+                    placeholder="Type new product category name"
+                    className="mt-2 w-full px-3.5 py-2 rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
+                  />
+                )}
+              </div>
+
+              {/* Product price (UGX) */}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Product price ({business.currency || 'UGX'})
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={addProdPrice}
+                  onChange={(e) => setAddProdPrice(e.target.value)}
+                  placeholder={`Product price (${business.currency || 'UGX'})`}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
+                />
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Optional</p>
+              </div>
+
+              {/* Product description (0/1,000) */}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Product description
+                </label>
+                <textarea
+                  rows={4}
+                  maxLength={1000}
+                  value={addProdDescription}
+                  onChange={(e) => setAddProdDescription(e.target.value.slice(0, 1000))}
+                  placeholder="Product description"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
+                />
+                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>Optional</span>
+                  <span className="tabular-nums">{addProdDescription.length.toLocaleString()}/1,000</span>
+                </div>
+              </div>
+
+              {/* Product landing page URL (Optional) (0/1,500) */}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Product landing page URL (Optional)
+                </label>
+                <input
+                  type="text"
+                  inputMode="url"
+                  maxLength={1500}
+                  value={addProdLandingUrl}
+                  onChange={(e) => setAddProdLandingUrl(e.target.value.slice(0, 1500))}
+                  onBlur={() => {
+                    const norm = normalizeEmailHref(addProdLandingUrl);
+                    if (norm && norm !== addProdLandingUrl) setAddProdLandingUrl(norm);
+                  }}
+                  placeholder="Product landing page URL (Optional)"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
+                />
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {stockCatalogUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setAddProdLandingUrl(stockCatalogUrl)}
+                        className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-semibold cursor-pointer"
+                      >
+                        Use Stock Link
+                      </button>
+                    )}
+                    {(normalizeEmailHref(selectedLoc?.websiteUri) || normalizeEmailHref(business.website)) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAddProdLandingUrl(
+                            normalizeEmailHref(selectedLoc?.websiteUri) ||
+                              normalizeEmailHref(business.website) ||
+                              ''
+                          )
+                        }
+                        className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-semibold cursor-pointer"
+                      >
+                        Use Business Website
+                      </button>
+                    )}
+                  </div>
+                  <span className="tabular-nums ml-auto">
+                    {addProdLandingUrl.length.toLocaleString()}/1,500
+                  </span>
+                </div>
+                {addProdLandingUrl.trim() && !normalizeEmailHref(addProdLandingUrl) && (
+                  <p className="mt-1 text-[11px] text-red-600 dark:text-red-400 font-medium">
+                    Please enter a valid link (for example: https://briivu.com).
+                  </p>
+                )}
+              </div>
+
+              <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Publishes your product photo &amp; details straight to Google Search &amp; Maps.
+                </p>
+                <button
+                  type="submit"
+                  disabled={busy !== null || !addProdName.trim()}
+                  className="px-6 py-2.5 rounded-full bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  {busy === 'publish-product' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>{busy === 'publish-product' ? 'Publishing...' : 'Publish'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

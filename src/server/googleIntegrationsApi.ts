@@ -1082,6 +1082,153 @@ function normalizeGbpHttpUrl(raw?: string): string | null {
   }
 }
 
+async function uploadGbpPhotoViaStartUpload(params: {
+  accessToken: string;
+  authHeaders: Record<string, string>;
+  accountName: string;
+  locationName: string;
+  category: string;
+  imageDataUrl?: string;
+  rawSourceUrl?: string;
+  selfOrigin: string;
+}): Promise<{
+  ok: boolean;
+  mediaItem?: { name: string; mediaFormat: string; category: string; googleUrl: string; createTime: string };
+  fallbackSourceUrl?: string;
+  error?: string;
+  status?: number;
+}> {
+  const { accessToken, authHeaders, accountName, locationName, category, imageDataUrl, rawSourceUrl, selfOrigin } = params;
+  let uploadBytes: Uint8Array | null = null;
+  let uploadMime: 'image/jpeg' | 'image/png' = 'image/jpeg';
+
+  if (imageDataUrl) {
+    const m = imageDataUrl.match(/^data:(image\/(?:jpeg|jpg|png));base64,(.+)$/i);
+    if (!m) {
+      return { ok: false, error: 'Google Business Profile only accepts JPG or PNG images. Please choose a JPG or PNG photo.' };
+    }
+    uploadMime = /png/i.test(m[1]) ? 'image/png' : 'image/jpeg';
+    try {
+      const bin = atob(m[2].replace(/\s+/g, ''));
+      if (bin.length < 1024 || bin.length > 5 * 1024 * 1024) {
+        return { ok: false, error: 'Photo file must be between 10 KB and 5 MB for Google Business Profile.' };
+      }
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      uploadBytes = arr;
+    } catch {
+      return { ok: false, error: 'Could not read the selected image data.' };
+    }
+  }
+
+  const cleanSourceUrl = rawSourceUrl ? normalizeGbpHttpUrl(rawSourceUrl) : null;
+  if (!uploadBytes && cleanSourceUrl) {
+    try {
+      const parsedSrc = new URL(cleanSourceUrl);
+      if (parsedSrc.origin === selfOrigin && parsedSrc.pathname.startsWith('/api/files/')) {
+        const fileRes = await fetch(cleanSourceUrl);
+        if (fileRes.ok) {
+          const ct = String(fileRes.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+          if (ct === 'image/jpeg' || ct === 'image/jpg' || ct === 'image/png') {
+            const buf = await fileRes.arrayBuffer();
+            if (buf.byteLength >= 1024 && buf.byteLength <= 5 * 1024 * 1024) {
+              uploadBytes = new Uint8Array(buf);
+              uploadMime = ct === 'image/png' ? 'image/png' : 'image/jpeg';
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore fetch errors and fall back to sourceUrl
+    }
+  }
+
+  if (uploadBytes) {
+    const startRes = await fetch(
+      `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media:startUpload`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: '{}',
+      }
+    );
+    const startData: any = await startRes.json().catch(() => ({}));
+    if (startRes.ok && startData?.resourceName) {
+      const resourceName = String(startData.resourceName);
+      const bytesRes = await fetch(
+        `https://mybusiness.googleapis.com/upload/v1/media/${resourceName}?upload_type=media`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': uploadMime,
+          },
+          body: uploadBytes,
+        }
+      );
+      if (bytesRes.ok) {
+        const addRes = await fetch(
+          `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media`,
+          {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              mediaFormat: 'PHOTO',
+              locationAssociation: { category },
+              dataRef: { resourceName },
+            }),
+          }
+        );
+        const addData: any = await addRes.json().catch(() => ({}));
+        if (addRes.ok) {
+          return {
+            ok: true,
+            mediaItem: {
+              name: String(addData.name || ''),
+              mediaFormat: String(addData.mediaFormat || 'PHOTO'),
+              category: String(addData.locationAssociation?.category || category),
+              googleUrl: String(addData.googleUrl || cleanSourceUrl || ''),
+              createTime: String(addData.createTime || new Date().toISOString()),
+            },
+          };
+        }
+        if (!cleanSourceUrl || /\.webp(?:[?#]|$)/i.test(cleanSourceUrl)) {
+          return {
+            ok: false,
+            error: formatGbpActionError(addData, `Could not add photo to profile (HTTP ${addRes.status}).`, addRes.status),
+            status: addRes.status,
+          };
+        }
+      } else if (!cleanSourceUrl || /\.webp(?:[?#]|$)/i.test(cleanSourceUrl)) {
+        const errText = await bytesRes.text().catch(() => '');
+        return {
+          ok: false,
+          error: `Could not upload image bytes to Google (HTTP ${bytesRes.status}): ${errText.slice(0, 180) || 'Upload rejected.'}`,
+          status: bytesRes.status,
+        };
+      }
+    } else if (!cleanSourceUrl || /\.webp(?:[?#]|$)/i.test(cleanSourceUrl)) {
+      return {
+        ok: false,
+        error: formatGbpActionError(startData, `Could not start Google photo upload (HTTP ${startRes.status}).`, startRes.status),
+        status: startRes.status,
+      };
+    }
+  }
+
+  if (cleanSourceUrl) {
+    if (/\.webp(?:[?#]|$)/i.test(cleanSourceUrl)) {
+      return {
+        ok: false,
+        error: 'Google Business Profile does not support WebP images. Please select a JPG or PNG photo.',
+      };
+    }
+    return { ok: true, fallbackSourceUrl: cleanSourceUrl };
+  }
+
+  return { ok: false, error: 'Upload a JPG/PNG photo from your device or enter a valid public image URL.' };
+}
+
 export async function handleGoogleIntegrationsRoutes(params: {
   request: Request;
   url: URL;
@@ -2510,19 +2657,41 @@ export async function handleGoogleIntegrationsRoutes(params: {
             }
           }
 
-          if (payload.mediaUrl && String(payload.mediaUrl).trim()) {
-            const mUrl = normalizeGbpHttpUrl(String(payload.mediaUrl));
-            if (!mUrl) {
-              return sanitizeJsonResponse({ ok: false, error: 'Post photo URL must be a valid public https:// or http:// link.' }, 400, corsHeaders);
+          const rawPostMediaUrl = payload.mediaUrl && String(payload.mediaUrl).trim() ? String(payload.mediaUrl).trim() : '';
+          const rawPostDataUrl = typeof payload.imageDataUrl === 'string' ? payload.imageDataUrl.trim() : '';
+          if (rawPostDataUrl || rawPostMediaUrl) {
+            if (rawPostDataUrl) {
+              const up = await uploadGbpPhotoViaStartUpload({
+                accessToken,
+                authHeaders,
+                accountName,
+                locationName,
+                category: 'ADDITIONAL',
+                imageDataUrl: rawPostDataUrl,
+                rawSourceUrl: rawPostMediaUrl,
+                selfOrigin: url.origin,
+              });
+              if (!up.ok) {
+                return sanitizeJsonResponse({ ok: false, error: up.error }, 400, corsHeaders);
+              }
+              const resolvedUrl = up.mediaItem?.googleUrl || up.fallbackSourceUrl;
+              if (resolvedUrl) {
+                postBody.media = [{ mediaFormat: 'PHOTO', sourceUrl: resolvedUrl }];
+              }
+            } else {
+              const mUrl = normalizeGbpHttpUrl(rawPostMediaUrl);
+              if (!mUrl) {
+                return sanitizeJsonResponse({ ok: false, error: 'Post photo URL must be a valid public https:// or http:// link.' }, 400, corsHeaders);
+              }
+              if (/\.webp(?:[?#]|$)/i.test(mUrl)) {
+                return sanitizeJsonResponse(
+                  { ok: false, error: 'Google Business Profile does not support WebP images. Please upload a JPG or PNG photo.' },
+                  400,
+                  corsHeaders
+                );
+              }
+              postBody.media = [{ mediaFormat: 'PHOTO', sourceUrl: mUrl }];
             }
-            if (/\.webp(?:[?#]|$)/i.test(mUrl)) {
-              return sanitizeJsonResponse(
-                { ok: false, error: 'Google Business Profile does not support WebP images. Please upload a JPG or PNG photo.' },
-                400,
-                corsHeaders
-              );
-            }
-            postBody.media = [{ mediaFormat: 'PHOTO', sourceUrl: mUrl }];
           }
 
           if (topicType === 'EVENT' || topicType === 'OFFER') {
@@ -2606,6 +2775,135 @@ export async function handleGoogleIntegrationsRoutes(params: {
                   event: createdPost.event || undefined,
                   offer: createdPost.offer || undefined,
                   mediaUrl: Array.isArray(createdPost.media) && createdPost.media[0]?.googleUrl ? String(createdPost.media[0].googleUrl) : undefined,
+                },
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'publish_product' && serviceId === 'google-business-profile') {
+          const accountName = String(payload.accountName || '').trim();
+          const rawLocName = String(payload.locationName || '').trim();
+          const locationName = rawLocName.replace(/^accounts\/[A-Za-z0-9_-]+\//, '');
+          if (!/^accounts\/[A-Za-z0-9_-]+$/.test(accountName) || !/^locations\/[A-Za-z0-9_-]+$/.test(locationName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a valid Business Profile account and location.' }, 400, corsHeaders);
+          }
+
+          const productName = String(payload.productName || '').trim().slice(0, 58);
+          if (!productName) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter a Product name.' }, 400, corsHeaders);
+          }
+          const category = String(payload.category || '').trim().slice(0, 80);
+          if (!category) {
+            return sanitizeJsonResponse({ ok: false, error: 'Select a product category.' }, 400, corsHeaders);
+          }
+          const rawPrice = String(payload.price || '').trim();
+          const currency = String(payload.currency || 'UGX').trim().slice(0, 6) || 'UGX';
+          const numericPrice = rawPrice ? Number(rawPrice.replace(/[^0-9.]/g, '')) : NaN;
+          const formattedPrice =
+            rawPrice && Number.isFinite(numericPrice) && numericPrice > 0
+              ? `${numericPrice.toLocaleString()} ${currency}`
+              : rawPrice
+                ? `${rawPrice} ${currency}`
+                : '';
+
+          const description = String(payload.description || '').trim().slice(0, 1000);
+          const rawLandingUrl = String(payload.landingUrl || '').trim().slice(0, 1500);
+          let cleanLandingUrl: string | undefined;
+          if (rawLandingUrl) {
+            const norm = normalizeGbpHttpUrl(rawLandingUrl);
+            if (!norm) {
+              return sanitizeJsonResponse(
+                { ok: false, error: 'Enter a valid Product landing page URL (for example: https://briivu.com).' },
+                400,
+                corsHeaders
+              );
+            }
+            cleanLandingUrl = norm;
+          }
+
+          const rawSourceUrl = String(payload.sourceUrl || '').trim();
+          const imageDataUrl = typeof payload.imageDataUrl === 'string' ? payload.imageDataUrl.trim() : '';
+          let uploadedMediaItem:
+            | { name: string; mediaFormat: string; category: string; googleUrl: string; createTime: string }
+            | undefined;
+          let postMediaSourceUrl: string | undefined;
+
+          if (imageDataUrl || rawSourceUrl) {
+            const up = await uploadGbpPhotoViaStartUpload({
+              accessToken,
+              authHeaders,
+              accountName,
+              locationName,
+              category: 'PRODUCT',
+              imageDataUrl,
+              rawSourceUrl,
+              selfOrigin: url.origin,
+            });
+            if (!up.ok) {
+              return sanitizeJsonResponse({ ok: false, error: up.error }, 400, corsHeaders);
+            }
+            uploadedMediaItem = up.mediaItem;
+            postMediaSourceUrl = up.mediaItem?.googleUrl || up.fallbackSourceUrl;
+          }
+
+          const summaryLines = [
+            `${productName} (${category})${formattedPrice ? ` — ${formattedPrice}` : ''}`,
+            description || `${productName} is available now. Visit us or contact us to order today.`,
+          ];
+          const summaryText = summaryLines.join('\n\n').slice(0, 1500);
+
+          const postBody: Record<string, any> = {
+            languageCode: 'en',
+            topicType: 'STANDARD',
+            summary: summaryText,
+          };
+          if (cleanLandingUrl) {
+            postBody.callToAction = {
+              actionType: 'SHOP',
+              url: cleanLandingUrl,
+            };
+          }
+          if (postMediaSourceUrl) {
+            postBody.media = [{ mediaFormat: 'PHOTO', sourceUrl: postMediaSourceUrl }];
+          }
+
+          const createPostRes = await fetch(
+            `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/localPosts`,
+            {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify(postBody),
+            }
+          );
+          const createdPost: any = await createPostRes.json().catch(() => ({}));
+          if (!createPostRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: formatGbpActionError(createdPost, `Could not publish product to Google (HTTP ${createPostRes.status}).`, createPostRes.status) },
+              400,
+              corsHeaders
+            );
+          }
+
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                mediaItem: uploadedMediaItem,
+                post: {
+                  name: String(createdPost.name || ''),
+                  topicType: String(createdPost.topicType || 'STANDARD'),
+                  summary: String(createdPost.summary || summaryText),
+                  state: String(createdPost.state || 'LIVE'),
+                  createTime: String(createdPost.createTime || nowIso),
+                  searchUrl: createdPost.searchUrl || undefined,
+                  callToAction: createdPost.callToAction || undefined,
+                  mediaUrl:
+                    (Array.isArray(createdPost.media) && createdPost.media[0]?.googleUrl
+                      ? String(createdPost.media[0].googleUrl)
+                      : undefined) || postMediaSourceUrl,
                 },
               },
             },

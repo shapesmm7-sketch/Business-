@@ -3212,17 +3212,28 @@ async function dispatchSocialPlatformPost(params: {
         /content-sharing-guidelines|unaudited/i.test(String(errObj?.message || ''));
 
       const formatTikTokErr = (errObj: any, fallback: string): string => {
-        if (errObj?.code === 'url_ownership_unverified') {
+        const code = String(errObj?.code || '');
+        if (code === 'url_ownership_unverified') {
           return 'TikTok requires domain verification for photo URLs. Upload an MP4/MOV video instead or verify your domain in TikTok Developer Portal.';
         }
+        if (code === 'scope_not_authorized') {
+          return 'TikTok Direct Post permission (video.publish) is missing. Disconnect and reconnect TikTok, then allow direct video posting.';
+        }
+        if (code === 'spam_risk_too_many_posts' || code === 'spam_risk_user_banned_from_posting') {
+          return 'TikTok temporarily blocked direct posting on this account due to posting limits. Please try again later.';
+        }
         if (isUnauditedErr(errObj)) {
-          return 'TikTok blocked this post because your app is still in Sandbox/Review mode and this TikTok test account is set to Public. Open the TikTok app on your phone → Profile → Menu (☰) → Settings and privacy → Privacy → turn ON "Private account", then try publishing an MP4/MOV video again.';
+          return 'TikTok blocked direct posting because your app is still in Sandbox/Unaudited mode and this TikTok account is set to Public. Switch your TikTok account to Private (Profile → Menu → Settings and privacy → Privacy → Private account) while testing, or complete TikTok’s Direct Post app audit to post directly to Public accounts. Briivu will not send it to Drafts.';
         }
         return String(errObj?.message || fallback);
       };
 
-      // Query creator privacy options first
+      // Query creator privacy & interaction options first so Direct Post matches the account settings
       let privacyLevel = 'PUBLIC_TO_EVERYONE';
+      let privacyOptions: string[] = [];
+      let disableDuet = false;
+      let disableComment = false;
+      let disableStitch = false;
       try {
         const ciRes = await fetchWithTimeout(
           'https://open.tiktokapis.com/v2/post/publish/creator_info/query/',
@@ -3233,22 +3244,35 @@ async function dispatchSocialPlatformPost(params: {
           8000
         );
         const ciJson: any = await ciRes.json().catch(() => ({}));
-        const opts: string[] = Array.isArray(ciJson?.data?.privacy_level_options)
-          ? ciJson.data.privacy_level_options
+        const ciData = ciJson?.data || {};
+        privacyOptions = Array.isArray(ciData.privacy_level_options)
+          ? ciData.privacy_level_options.map((v: any) => String(v))
           : [];
-        if (opts.length > 0 && !opts.includes('PUBLIC_TO_EVERYONE')) {
-          privacyLevel = opts.includes('MUTUAL_FOLLOW_FRIENDS')
+        if (privacyOptions.length > 0 && !privacyOptions.includes('PUBLIC_TO_EVERYONE')) {
+          privacyLevel = privacyOptions.includes('MUTUAL_FOLLOW_FRIENDS')
             ? 'MUTUAL_FOLLOW_FRIENDS'
-            : opts.includes('SELF_ONLY')
+            : privacyOptions.includes('FOLLOWER_OF_CREATOR')
+            ? 'FOLLOWER_OF_CREATOR'
+            : privacyOptions.includes('SELF_ONLY')
             ? 'SELF_ONLY'
-            : opts[0];
+            : privacyOptions[0];
         }
+        disableDuet = Boolean(ciData.duet_disabled);
+        disableComment = Boolean(ciData.comment_disabled);
+        disableStitch = Boolean(ciData.stitch_disabled);
       } catch {}
 
       if (videoPost) {
         const mediaData = await ensureBytes();
         if (mediaData) {
           const totalBytes = mediaData.bytes.byteLength;
+          if (totalBytes > 64 * 1024 * 1024) {
+            return {
+              ok: false,
+              error: 'Video is larger than 64 MB. Please trim or compress the video before posting directly to TikTok.',
+              at,
+            };
+          }
           const tryInitUpload = async (chosenPrivacy: string) => {
             const initRes = await fetchWithTimeout(
               'https://open.tiktokapis.com/v2/post/publish/video/init/',
@@ -3262,9 +3286,9 @@ async function dispatchSocialPlatformPost(params: {
                   post_info: {
                     title: fullText.slice(0, 150),
                     privacy_level: chosenPrivacy,
-                    disable_duet: false,
-                    disable_comment: false,
-                    disable_stitch: false,
+                    disable_duet: disableDuet,
+                    disable_comment: disableComment,
+                    disable_stitch: disableStitch,
                   },
                   source_info: {
                     source: 'FILE_UPLOAD',
@@ -3284,44 +3308,17 @@ async function dispatchSocialPlatformPost(params: {
           if (
             (!initRes.ok || !initJson?.data?.upload_url) &&
             privacyLevel !== 'SELF_ONLY' &&
-            isUnauditedErr(initJson?.error)
+            isUnauditedErr(initJson?.error) &&
+            (privacyOptions.length === 0 || privacyOptions.includes('SELF_ONLY'))
           ) {
             ({ initRes, initJson } = await tryInitUpload('SELF_ONLY'));
-          }
-
-          // Fallback: if Direct Post still rejects because test account is Public, try TikTok Inbox/Drafts upload when video.upload scope is available
-          if ((!initRes.ok || !initJson?.data?.upload_url) && isUnauditedErr(initJson?.error)) {
-            const inboxRes = await fetchWithTimeout(
-              'https://open.tiktokapis.com/v2/post/publish/inbox/video/init/',
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json; charset=UTF-8',
-                  Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({
-                  source_info: {
-                    source: 'FILE_UPLOAD',
-                    video_size: totalBytes,
-                    chunk_size: totalBytes,
-                    total_chunk_count: 1,
-                  },
-                }),
-              },
-              15000
-            ).catch(() => null);
-            const inboxJson: any = inboxRes ? await inboxRes.json().catch(() => ({})) : {};
-            if (inboxRes?.ok && inboxJson?.data?.upload_url) {
-              initRes = inboxRes;
-              initJson = inboxJson;
-            }
           }
 
           const uploadUrl = initJson?.data?.upload_url;
           if (!initRes.ok || !uploadUrl || (initJson?.error?.code && initJson.error.code !== 'ok')) {
             return {
               ok: false,
-              error: formatTikTokErr(initJson?.error, 'TikTok could not start video upload.'),
+              error: formatTikTokErr(initJson?.error, 'TikTok could not start direct video post.'),
               at,
             };
           }
@@ -3349,9 +3346,15 @@ async function dispatchSocialPlatformPost(params: {
             'https://open.tiktokapis.com/v2/post/publish/video/init/',
             {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              headers: { 'Content-Type': 'application/json; charset=UTF-8', Authorization: `Bearer ${token}` },
               body: JSON.stringify({
-                post_info: { title: fullText.slice(0, 150), privacy_level: chosenPrivacy },
+                post_info: {
+                  title: fullText.slice(0, 150),
+                  privacy_level: chosenPrivacy,
+                  disable_duet: disableDuet,
+                  disable_comment: disableComment,
+                  disable_stitch: disableStitch,
+                },
                 source_info: { source: 'PULL_FROM_URL', video_url: params.mediaUrl },
               }),
             },
@@ -3365,32 +3368,15 @@ async function dispatchSocialPlatformPost(params: {
         if (
           (!pullRes.ok || (pullJson?.error?.code && pullJson.error.code !== 'ok')) &&
           privacyLevel !== 'SELF_ONLY' &&
-          isUnauditedErr(pullJson?.error)
+          isUnauditedErr(pullJson?.error) &&
+          (privacyOptions.length === 0 || privacyOptions.includes('SELF_ONLY'))
         ) {
           ({ pullRes, pullJson } = await tryPullVideo('SELF_ONLY'));
-        }
-        if ((!pullRes.ok || (pullJson?.error?.code && pullJson.error.code !== 'ok')) && isUnauditedErr(pullJson?.error)) {
-          const inboxPullRes = await fetchWithTimeout(
-            'https://open.tiktokapis.com/v2/post/publish/inbox/video/init/',
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-              body: JSON.stringify({
-                source_info: { source: 'PULL_FROM_URL', video_url: params.mediaUrl },
-              }),
-            },
-            15000
-          ).catch(() => null);
-          const inboxPullJson: any = inboxPullRes ? await inboxPullRes.json().catch(() => ({})) : {};
-          if (inboxPullRes?.ok && (!inboxPullJson?.error?.code || inboxPullJson.error.code === 'ok')) {
-            pullRes = inboxPullRes;
-            pullJson = inboxPullJson;
-          }
         }
         if (!pullRes.ok || (pullJson?.error?.code && pullJson.error.code !== 'ok')) {
           return {
             ok: false,
-            error: formatTikTokErr(pullJson?.error, 'TikTok failed to publish video.'),
+            error: formatTikTokErr(pullJson?.error, 'TikTok failed to publish video directly.'),
             at,
           };
         }
@@ -6761,7 +6747,7 @@ export async function handleIntegrationsRoutes(params: {
       u.searchParams.set('client_key', clientKey);
       u.searchParams.set('redirect_uri', redirectUri);
       u.searchParams.set('state', state);
-      u.searchParams.set('scope', 'user.info.basic,user.info.stats,video.publish,video.upload');
+      u.searchParams.set('scope', 'user.info.basic,user.info.stats,video.publish');
       u.searchParams.set('response_type', 'code');
       u.searchParams.set('disable_auto_auth', '1');
       authUrl = u.toString();

@@ -15,6 +15,9 @@ interface GbpMediaUploadFieldProps {
   preferPng?: boolean;
   skipCloudUpload?: boolean;
   hasLocalFile?: boolean;
+  previewUrl?: string;
+  emptyLabel?: string;
+  onClear?: () => void;
 }
 
 async function compressImageForGbp(
@@ -135,6 +138,9 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
   preferPng = false,
   skipCloudUpload = false,
   hasLocalFile,
+  previewUrl,
+  emptyLabel = 'Tap to pick a photo from your device',
+  onClear,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -197,7 +203,11 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
   };
 
   const remotePreview = /^https?:\/\/[^\s]+$/i.test((value || '').trim()) ? value.trim() : '';
-  const previewSrc = remotePreview || localPreview;
+  const externalPreview =
+    previewUrl && (/^https?:\/\/[^\s]+$/i.test(previewUrl.trim()) || previewUrl.trim().startsWith('data:image/'))
+      ? previewUrl.trim()
+      : '';
+  const previewSrc = externalPreview || remotePreview || localPreview;
 
   return (
     <div className="space-y-2">
@@ -237,6 +247,7 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
             onClick={() => {
               setLocalPreview('');
               onChange('');
+              onClear?.();
             }}
             aria-label="Clear image"
             className="absolute top-2 right-2 p-1.5 rounded-full bg-slate-900/75 text-white hover:bg-slate-900 cursor-pointer"
@@ -257,7 +268,7 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
             <ImagePlus className="w-5 h-5 text-sky-600" />
           )}
           <span className="text-xs font-medium">
-            {uploading ? 'Preparing photo...' : 'Tap to pick a photo from your device'}
+            {uploading ? 'Preparing photo...' : emptyLabel}
           </span>
         </button>
       )}
