@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Loader2, Upload, X } from 'lucide-react';
 import { CloudflareService } from '../../services/cloudflareService';
 
@@ -13,6 +13,8 @@ interface GbpMediaUploadFieldProps {
   onError?: (msg: string) => void;
   aspectClass?: string;
   preferPng?: boolean;
+  skipCloudUpload?: boolean;
+  hasLocalFile?: boolean;
 }
 
 async function compressImageForGbp(
@@ -49,8 +51,9 @@ async function compressImageForGbp(
         });
       };
       img.onload = () => {
-        const maxDim = 1600;
-        const minDim = 260; // Google Business Profile requires at least 250x250 px
+        // Keep uploads compact so mobile LTE finishes quickly while exceeding Google's 250px minimum
+        const maxDim = preferPng ? 800 : 1280;
+        const minDim = 260;
         let w = img.naturalWidth || img.width;
         let h = img.naturalHeight || img.height;
         if (!w || !h) {
@@ -76,8 +79,7 @@ async function compressImageForGbp(
           return;
         }
 
-        const outMime: 'image/jpeg' | 'image/png' =
-          preferPng || file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        const outMime: 'image/jpeg' | 'image/png' = preferPng ? 'image/png' : 'image/jpeg';
         if (outMime === 'image/jpeg') {
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, w, h);
@@ -87,23 +89,25 @@ async function compressImageForGbp(
         ctx.drawImage(img, 0, 0, w, h);
 
         let finalMime: 'image/jpeg' | 'image/png' = outMime;
-        let dataUrl = canvas.toDataURL(finalMime, finalMime === 'image/jpeg' ? 0.92 : undefined);
+        let dataUrl = canvas.toDataURL(finalMime, finalMime === 'image/jpeg' ? 0.86 : undefined);
+
+        const getB64Len = (du: string) => (du.includes(',') ? du.split(',')[1].length : du.length);
 
         // Google Business Profile requires photo bytes >= 10 KB (~13,500 base64 chars).
-        // If JPEG comes out very tiny (e.g. a simple solid logo), encode cleanly as PNG.
-        const b64Len = dataUrl.includes(',') ? dataUrl.split(',')[1].length : dataUrl.length;
-        if (finalMime === 'image/jpeg' && b64Len < 16000) {
+        if (finalMime === 'image/jpeg' && getB64Len(dataUrl) < 16000) {
           finalMime = 'image/png';
           dataUrl = canvas.toDataURL('image/png');
         }
-        // Keep well under Google's 5 MB photo cap
-        const finalB64Len = dataUrl.includes(',') ? dataUrl.split(',')[1].length : dataUrl.length;
-        if (finalMime === 'image/png' && finalB64Len > 5 * 1024 * 1024) {
+        // Keep payload lean (~450 KB base64 max) so mobile uploads never hang or time out
+        if (finalMime === 'image/png' && getB64Len(dataUrl) > 620000) {
           finalMime = 'image/jpeg';
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
-          dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+          dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+        }
+        if (finalMime === 'image/jpeg' && getB64Len(dataUrl) > 950000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.78);
         }
 
         resolve({
@@ -129,9 +133,18 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
   onError,
   aspectClass = 'h-36',
   preferPng = false,
+  skipCloudUpload = false,
+  hasLocalFile,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [localPreview, setLocalPreview] = useState('');
+
+  useEffect(() => {
+    if (hasLocalFile === false && !value) {
+      setLocalPreview('');
+    }
+  }, [hasLocalFile, value]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -148,15 +161,28 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
     setUploading(true);
     try {
       const compressed = await compressImageForGbp(file, preferPng);
+      setLocalPreview(compressed.dataUrl);
       onFileReady?.({ dataUrl: compressed.dataUrl, mimeType: compressed.mimeType });
-      const res = await CloudflareService.uploadFile({
+
+      // Logo, Cover, and Photos publish directly to Google via imageDataUrl — no Briivu Cloud wait needed!
+      if (skipCloudUpload) {
+        onError?.('');
+        return;
+      }
+
+      const uploadOpts = {
         filename: compressed.filename,
         data: compressed.dataUrl,
         mimeType: compressed.mimeType,
         folder: 'photos',
         force: true,
         skipOptimization: true,
-      });
+        timeoutMs: 45000,
+      };
+      let res = await CloudflareService.uploadFile(uploadOpts);
+      if (!res.success && /timed out|unreachable|fetch/i.test(res.message || '')) {
+        res = await CloudflareService.uploadFile(uploadOpts);
+      }
       if (res.success && res.url && /^https?:\/\//i.test(res.url)) {
         onChange(res.url);
         onUploaded?.(res.url);
@@ -170,7 +196,8 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
     }
   };
 
-  const hasValidPreview = /^https?:\/\/[^\s]+$/i.test((value || '').trim());
+  const remotePreview = /^https?:\/\/[^\s]+$/i.test((value || '').trim()) ? value.trim() : '';
+  const previewSrc = remotePreview || localPreview;
 
   return (
     <div className="space-y-2">
@@ -192,16 +219,25 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
           className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
         >
           {uploading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
-          <span>{uploading ? 'Uploading...' : 'Upload from device'}</span>
+          <span>{uploading ? 'Uploading...' : previewSrc ? 'Change photo' : 'Upload from device'}</span>
         </button>
       </div>
 
-      {hasValidPreview ? (
+      {previewSrc ? (
         <div className="relative rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-100 dark:bg-slate-800">
-          <img src={value.trim()} alt={label} className={`w-full ${aspectClass} object-cover`} />
+          <img src={previewSrc} alt={label} className={`w-full ${aspectClass} object-cover`} />
+          {uploading && (
+            <div className="absolute bottom-2 left-2 px-2.5 py-1 rounded-lg bg-slate-900/75 text-white text-[11px] font-semibold inline-flex items-center gap-1.5">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>Saving photo link...</span>
+            </div>
+          )}
           <button
             type="button"
-            onClick={() => onChange('')}
+            onClick={() => {
+              setLocalPreview('');
+              onChange('');
+            }}
             aria-label="Clear image"
             className="absolute top-2 right-2 p-1.5 rounded-full bg-slate-900/75 text-white hover:bg-slate-900 cursor-pointer"
           >
@@ -221,7 +257,7 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
             <ImagePlus className="w-5 h-5 text-sky-600" />
           )}
           <span className="text-xs font-medium">
-            {uploading ? 'Uploading photo...' : 'Tap to pick a photo from your device'}
+            {uploading ? 'Preparing photo...' : 'Tap to pick a photo from your device'}
           </span>
         </button>
       )}
@@ -229,7 +265,10 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
       <input
         type="url"
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          setLocalPreview('');
+          onChange(e.target.value);
+        }}
         placeholder={placeholder}
         className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
       />

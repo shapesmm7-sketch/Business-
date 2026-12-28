@@ -678,6 +678,7 @@ export const CloudflareService = {
     slotId?: string;
     ownerKey?: string;
     skipOptimization?: boolean;
+    timeoutMs?: number;
   }): Promise<{
     success: boolean;
     requiresSubscription?: boolean;
@@ -791,8 +792,9 @@ export const CloudflareService = {
         };
       }
 
+      const timeoutMs = Number.isFinite(options.timeoutMs) && (options.timeoutMs || 0) >= 5000 ? Number(options.timeoutMs) : 45000;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
       try {
         response = await fetch(targetUrl, {
@@ -860,9 +862,11 @@ export const CloudflareService = {
         message: result.message || `File ${filename} saved to Cloud`,
       };
     } catch (err: unknown) {
+      const errName = err instanceof Error ? err.name : '';
       const errMsg = err instanceof Error ? err.message : String(err);
-      const readable = errMsg.includes('abort')
-        ? 'Upload timed out (15s)'
+      const isAbort = errName === 'AbortError' || /abort|timeout/i.test(errMsg);
+      const readable = isAbort
+        ? 'Upload timed out. Check your internet connection and try again.'
         : errMsg === 'Failed to fetch'
         ? 'Cloud service unreachable or blocked. Ensure connection is active.'
         : errMsg;

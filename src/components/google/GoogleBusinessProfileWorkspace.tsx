@@ -3380,6 +3380,8 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 }}
                 onFileReady={({ dataUrl }) => setLogoUploadDataUrl(dataUrl)}
                 preferPng
+                skipCloudUpload
+                hasLocalFile={Boolean(logoUploadDataUrl)}
                 onError={setErrorMsg}
                 aspectClass="h-40"
                 helperText="Upload from your device (auto-prepared as PNG/JPG for Google) or enter a public JPG/PNG URL."
@@ -3453,6 +3455,8 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                   if (!val) setCoverUploadDataUrl('');
                 }}
                 onFileReady={({ dataUrl }) => setCoverUploadDataUrl(dataUrl)}
+                skipCloudUpload
+                hasLocalFile={Boolean(coverUploadDataUrl)}
                 onError={setErrorMsg}
                 aspectClass="h-44"
                 helperText="Upload from your device (auto-prepared as JPG/PNG for Google) or enter a public JPG/PNG URL."
@@ -3529,6 +3533,8 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 }}
                 onFileReady={({ dataUrl }) => setNewMediaDataUrl(dataUrl)}
                 preferPng={newMediaCategory === 'LOGO'}
+                skipCloudUpload
+                hasLocalFile={Boolean(newMediaDataUrl)}
                 onError={setErrorMsg}
                 aspectClass="h-40"
                 helperText="Upload from your device (auto-prepared as JPG/PNG for Google) or paste a public JPG/PNG URL."
