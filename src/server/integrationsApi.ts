@@ -20,6 +20,7 @@ import {
   SocialPlatformId,
   SocialPostStatus,
   SocialScheduledPost,
+  TikTokPostOptions,
 } from '../types';
 import {
   buildT109InvoicePayload,
@@ -2628,6 +2629,7 @@ async function dispatchSocialPlatformPost(params: {
   whatsappRecipient?: string;
   pinterestSandboxToken?: string;
   tiktokClientKey?: string;
+  tiktokOptions?: TikTokPostOptions;
   onResolveConnection?: (patch: {
     accountId?: string;
     configPatch?: Record<string, any>;
@@ -3233,12 +3235,46 @@ async function dispatchSocialPlatformPost(params: {
         return String(errObj?.message || fallback);
       };
 
-      // Query creator privacy & interaction options first so Direct Post matches the account settings
-      let privacyLevel = 'PUBLIC_TO_EVERYONE';
+      // Enforce explicit TikTok Content Sharing UX rules when options are supplied
+      const ttOpts = params.tiktokOptions;
+      if (ttOpts) {
+        if (!ttOpts.consentConfirmed) {
+          return {
+            ok: false,
+            error: "Please confirm TikTok's Music Usage Confirmation (and Branded Content Policy if applicable) before posting.",
+            at,
+          };
+        }
+        if (!ttOpts.privacyLevel) {
+          return {
+            ok: false,
+            error: 'Please select who can view this TikTok post (Privacy Status).',
+            at,
+          };
+        }
+        if (ttOpts.commercialDisclosure && !ttOpts.brandOrganicToggle && !ttOpts.brandContentToggle) {
+          return {
+            ok: false,
+            error: 'You need to indicate if your content promotes yourself, a third party, or both.',
+            at,
+          };
+        }
+        if (ttOpts.commercialDisclosure && ttOpts.brandContentToggle && ttOpts.privacyLevel === 'SELF_ONLY') {
+          return {
+            ok: false,
+            error: 'Branded content visibility cannot be set to private.',
+            at,
+          };
+        }
+      }
+
+      // Query latest creator privacy & interaction options so Direct Post obeys account limits
+      let privacyLevel: string = ttOpts?.privacyLevel || '';
       let privacyOptions: string[] = [];
-      let disableDuet = false;
-      let disableComment = false;
-      let disableStitch = false;
+      let disableDuet = ttOpts ? !ttOpts.allowDuet : true;
+      let disableComment = ttOpts ? !ttOpts.allowComment : true;
+      let disableStitch = ttOpts ? !ttOpts.allowStitch : true;
+      let maxVideoDurationSec = 0;
       try {
         const ciRes = await fetchWithTimeout(
           'https://open.tiktokapis.com/v2/post/publish/creator_info/query/',
@@ -3249,25 +3285,78 @@ async function dispatchSocialPlatformPost(params: {
           8000
         );
         const ciJson: any = await ciRes.json().catch(() => ({}));
+        const ciErrCode = String(ciJson?.error?.code || '');
+        if (
+          ciErrCode === 'spam_risk_too_many_posts' ||
+          ciErrCode === 'spam_risk_user_banned_from_posting' ||
+          ciErrCode === 'reached_active_user_cap'
+        ) {
+          return {
+            ok: false,
+            error: formatTikTokErr(ciJson?.error, 'TikTok says you cannot publish more posts right now. Please try again later.'),
+            at,
+          };
+        }
         const ciData = ciJson?.data || {};
         privacyOptions = Array.isArray(ciData.privacy_level_options)
           ? ciData.privacy_level_options.map((v: any) => String(v))
           : [];
-        if (privacyOptions.length > 0 && !privacyOptions.includes('PUBLIC_TO_EVERYONE')) {
-          privacyLevel = privacyOptions.includes('MUTUAL_FOLLOW_FRIENDS')
-            ? 'MUTUAL_FOLLOW_FRIENDS'
-            : privacyOptions.includes('FOLLOWER_OF_CREATOR')
-            ? 'FOLLOWER_OF_CREATOR'
-            : privacyOptions.includes('SELF_ONLY')
-            ? 'SELF_ONLY'
-            : privacyOptions[0];
+        maxVideoDurationSec = Number(ciData.max_video_post_duration_sec || 0) || 0;
+        if (!privacyLevel && privacyOptions.length > 0) {
+          return {
+            ok: false,
+            error: 'Please manually select a Privacy Status for your TikTok post before publishing.',
+            at,
+          };
         }
-        disableDuet = Boolean(ciData.duet_disabled);
-        disableComment = Boolean(ciData.comment_disabled);
-        disableStitch = Boolean(ciData.stitch_disabled);
+        if (privacyLevel && privacyOptions.length > 0 && !privacyOptions.includes(privacyLevel)) {
+          return {
+            ok: false,
+            error: 'Selected TikTok privacy setting is not available for this account. Refresh TikTok account settings and pick an allowed option.',
+            at,
+          };
+        }
+        if (ciData.duet_disabled) disableDuet = true;
+        if (ciData.comment_disabled) disableComment = true;
+        if (ciData.stitch_disabled) disableStitch = true;
       } catch {}
 
+      if (!privacyLevel) {
+        return {
+          ok: false,
+          error: 'Please manually select a Privacy Status for your TikTok post before publishing.',
+          at,
+        };
+      }
+
+      if (
+        videoPost &&
+        maxVideoDurationSec > 0 &&
+        typeof ttOpts?.videoDurationSec === 'number' &&
+        ttOpts.videoDurationSec > maxVideoDurationSec
+      ) {
+        return {
+          ok: false,
+          error: `This video is ${Math.ceil(ttOpts.videoDurationSec)}s long, which exceeds your TikTok account's maximum allowed duration of ${maxVideoDurationSec}s.`,
+          at,
+        };
+      }
+
+      const brandOrganicToggle = Boolean(ttOpts?.commercialDisclosure && ttOpts?.brandOrganicToggle);
+      const brandContentToggle = Boolean(ttOpts?.commercialDisclosure && ttOpts?.brandContentToggle);
+      const postTitle = String(ttOpts?.title ?? fullText).trim().slice(0, videoPost ? 150 : 90);
+
       if (videoPost) {
+        const videoPostInfo = {
+          title: postTitle,
+          privacy_level: privacyLevel,
+          disable_duet: disableDuet,
+          disable_comment: disableComment,
+          disable_stitch: disableStitch,
+          brand_organic_toggle: brandOrganicToggle,
+          brand_content_toggle: brandContentToggle,
+        };
+
         const mediaData = await ensureBytes();
         if (mediaData) {
           const totalBytes = mediaData.bytes.byteLength;
@@ -3278,47 +3367,27 @@ async function dispatchSocialPlatformPost(params: {
               at,
             };
           }
-          const tryInitUpload = async (chosenPrivacy: string) => {
-            const initRes = await fetchWithTimeout(
-              'https://open.tiktokapis.com/v2/post/publish/video/init/',
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json; charset=UTF-8',
-                  Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({
-                  post_info: {
-                    title: fullText.slice(0, 150),
-                    privacy_level: chosenPrivacy,
-                    disable_duet: disableDuet,
-                    disable_comment: disableComment,
-                    disable_stitch: disableStitch,
-                  },
-                  source_info: {
-                    source: 'FILE_UPLOAD',
-                    video_size: totalBytes,
-                    chunk_size: totalBytes,
-                    total_chunk_count: 1,
-                  },
-                }),
+          const initRes = await fetchWithTimeout(
+            'https://open.tiktokapis.com/v2/post/publish/video/init/',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json; charset=UTF-8',
+                Authorization: `Bearer ${token}`,
               },
-              15000
-            );
-            const initJson: any = await initRes.json().catch(() => ({}));
-            return { initRes, initJson };
-          };
-
-          let { initRes, initJson } = await tryInitUpload(privacyLevel);
-          if (
-            (!initRes.ok || !initJson?.data?.upload_url) &&
-            privacyLevel !== 'SELF_ONLY' &&
-            isUnauditedErr(initJson?.error) &&
-            (privacyOptions.length === 0 || privacyOptions.includes('SELF_ONLY'))
-          ) {
-            ({ initRes, initJson } = await tryInitUpload('SELF_ONLY'));
-          }
-
+              body: JSON.stringify({
+                post_info: videoPostInfo,
+                source_info: {
+                  source: 'FILE_UPLOAD',
+                  video_size: totalBytes,
+                  chunk_size: totalBytes,
+                  total_chunk_count: 1,
+                },
+              }),
+            },
+            15000
+          );
+          const initJson: any = await initRes.json().catch(() => ({}));
           const uploadUrl = initJson?.data?.upload_url;
           if (!initRes.ok || !uploadUrl || (initJson?.error?.code && initJson.error.code !== 'ok')) {
             return {
@@ -3346,38 +3415,19 @@ async function dispatchSocialPlatformPost(params: {
           return { ok: true, externalPostId: String(initJson?.data?.publish_id || ''), at };
         }
 
-        const tryPullVideo = async (chosenPrivacy: string) => {
-          const pullRes = await fetchWithTimeout(
-            'https://open.tiktokapis.com/v2/post/publish/video/init/',
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json; charset=UTF-8', Authorization: `Bearer ${token}` },
-              body: JSON.stringify({
-                post_info: {
-                  title: fullText.slice(0, 150),
-                  privacy_level: chosenPrivacy,
-                  disable_duet: disableDuet,
-                  disable_comment: disableComment,
-                  disable_stitch: disableStitch,
-                },
-                source_info: { source: 'PULL_FROM_URL', video_url: params.mediaUrl },
-              }),
-            },
-            15000
-          );
-          const pullJson: any = await pullRes.json().catch(() => ({}));
-          return { pullRes, pullJson };
-        };
-
-        let { pullRes, pullJson } = await tryPullVideo(privacyLevel);
-        if (
-          (!pullRes.ok || (pullJson?.error?.code && pullJson.error.code !== 'ok')) &&
-          privacyLevel !== 'SELF_ONLY' &&
-          isUnauditedErr(pullJson?.error) &&
-          (privacyOptions.length === 0 || privacyOptions.includes('SELF_ONLY'))
-        ) {
-          ({ pullRes, pullJson } = await tryPullVideo('SELF_ONLY'));
-        }
+        const pullRes = await fetchWithTimeout(
+          'https://open.tiktokapis.com/v2/post/publish/video/init/',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json; charset=UTF-8', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              post_info: videoPostInfo,
+              source_info: { source: 'PULL_FROM_URL', video_url: params.mediaUrl },
+            }),
+          },
+          15000
+        );
+        const pullJson: any = await pullRes.json().catch(() => ({}));
         if (!pullRes.ok || (pullJson?.error?.code && pullJson.error.code !== 'ok')) {
           return {
             ok: false,
@@ -3391,33 +3441,29 @@ async function dispatchSocialPlatformPost(params: {
       if (!hasHttpsUrl || !params.mediaUrl) {
         return { ok: false, error: 'TikTok photo post requires an uploaded image URL.', at };
       }
-      const tryPhotoPost = async (chosenPrivacy: string) => {
-        const res = await fetchWithTimeout(
-          'https://open.tiktokapis.com/v2/post/publish/content/init/',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({
-              post_info: { title: fullText.slice(0, 150), privacy_level: chosenPrivacy },
-              source_info: { source: 'PULL_FROM_URL', photo_images: [params.mediaUrl], photo_cover_index: 0 },
-              post_mode: 'DIRECT_POST',
-              media_type: 'PHOTO',
-            }),
-          },
-          15000
-        );
-        const json: any = await res.json().catch(() => ({}));
-        return { res, json };
-      };
-
-      let { res, json } = await tryPhotoPost(privacyLevel);
-      if (
-        (!res.ok || (json?.error?.code && json.error.code !== 'ok')) &&
-        privacyLevel !== 'SELF_ONLY' &&
-        isUnauditedErr(json?.error)
-      ) {
-        ({ res, json } = await tryPhotoPost('SELF_ONLY'));
-      }
+      // For Photo Posts, TikTok does not support Duet or Stitch — only disable_comment applies
+      const res = await fetchWithTimeout(
+        'https://open.tiktokapis.com/v2/post/publish/content/init/',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=UTF-8', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            post_info: {
+              title: postTitle,
+              description: fullText.slice(0, 4000),
+              privacy_level: privacyLevel,
+              disable_comment: disableComment,
+              brand_organic_toggle: brandOrganicToggle,
+              brand_content_toggle: brandContentToggle,
+            },
+            source_info: { source: 'PULL_FROM_URL', photo_images: [params.mediaUrl], photo_cover_index: 0 },
+            post_mode: 'DIRECT_POST',
+            media_type: 'PHOTO',
+          }),
+        },
+        15000
+      );
+      const json: any = await res.json().catch(() => ({}));
       if (!res.ok || (json?.error?.code && json.error.code !== 'ok')) {
         return {
           ok: false,
@@ -7228,6 +7274,130 @@ export async function handleIntegrationsRoutes(params: {
     }
   }
 
+  // 9c. GET /api/integrations/social/tiktok/creator-info
+  if (url.pathname === '/api/integrations/social/tiktok/creator-info' && request.method === 'GET') {
+    const conn: any = await db
+      .prepare(`SELECT * FROM integrations_connections WHERE LOWER(user_email) = LOWER(?) AND provider = 'tiktok' LIMIT 1`)
+      .bind(userEmail)
+      .first();
+    if (!conn || conn.status !== 'connected') {
+      return jsonResponse({ ok: false, error: 'TikTok is not connected. Connect your TikTok account first.' }, 400, corsHeaders);
+    }
+    const sec = await refreshSocialAccessTokenIfNeeded(db, conn, env);
+    const token = String(sec?.accessToken || '').trim();
+    if (!token) {
+      return jsonResponse({ ok: false, error: 'TikTok session expired. Reconnect TikTok and try again.' }, 401, corsHeaders);
+    }
+    const ciRes = await fetchWithTimeout(
+      'https://open.tiktokapis.com/v2/post/publish/creator_info/query/',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=UTF-8', Authorization: `Bearer ${token}` },
+      },
+      10000
+    );
+    const ciJson: any = await ciRes.json().catch(() => ({}));
+    const errCode = String(ciJson?.error?.code || '');
+    const errMsg = String(ciJson?.error?.message || '');
+    const cannotPost =
+      errCode === 'spam_risk_too_many_posts' ||
+      errCode === 'spam_risk_user_banned_from_posting' ||
+      errCode === 'reached_active_user_cap';
+    if (!ciRes.ok && !cannotPost) {
+      return jsonResponse(
+        { ok: false, error: errMsg || `Could not load TikTok creator info (HTTP ${ciRes.status}).` },
+        400,
+        corsHeaders
+      );
+    }
+    const d = ciJson?.data || {};
+    const validPriv = new Set([
+      'PUBLIC_TO_EVERYONE',
+      'MUTUAL_FOLLOW_FRIENDS',
+      'FOLLOWER_OF_CREATOR',
+      'SELF_ONLY',
+    ]);
+    const privacyLevelOptions = Array.isArray(d.privacy_level_options)
+      ? d.privacy_level_options.map((v: any) => String(v)).filter((v: string) => validPriv.has(v))
+      : [];
+    return jsonResponse(
+      {
+        ok: true,
+        creatorInfo: {
+          creatorNickname: String(d.creator_nickname || conn.display_name || 'TikTok Creator'),
+          creatorUsername: String(d.creator_username || conn.account_handle || '').replace(/^@/, '') || undefined,
+          creatorAvatarUrl: typeof d.creator_avatar_url === 'string' ? d.creator_avatar_url : undefined,
+          privacyLevelOptions,
+          commentDisabled: Boolean(d.comment_disabled),
+          duetDisabled: Boolean(d.duet_disabled),
+          stitchDisabled: Boolean(d.stitch_disabled),
+          maxVideoPostDurationSec: Number(d.max_video_post_duration_sec || 0) || 0,
+          canPost: !cannotPost,
+          cannotPostReason: cannotPost
+            ? errMsg || 'You cannot publish more posts to this TikTok account right now. Please try again later.'
+            : undefined,
+        },
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  // 9d. GET /api/integrations/social/tiktok/publish-status?publishId=...
+  if (url.pathname === '/api/integrations/social/tiktok/publish-status' && request.method === 'GET') {
+    const publishId = String(url.searchParams.get('publishId') || '').trim();
+    if (!publishId) {
+      return jsonResponse({ ok: false, error: 'Missing publishId parameter.' }, 400, corsHeaders);
+    }
+    const conn: any = await db
+      .prepare(`SELECT * FROM integrations_connections WHERE LOWER(user_email) = LOWER(?) AND provider = 'tiktok' LIMIT 1`)
+      .bind(userEmail)
+      .first();
+    if (!conn || conn.status !== 'connected') {
+      return jsonResponse({ ok: false, error: 'TikTok is not connected.' }, 400, corsHeaders);
+    }
+    const sec = await refreshSocialAccessTokenIfNeeded(db, conn, env);
+    const token = String(sec?.accessToken || '').trim();
+    if (!token) {
+      return jsonResponse({ ok: false, error: 'TikTok session expired.' }, 401, corsHeaders);
+    }
+    const stRes = await fetchWithTimeout(
+      'https://open.tiktokapis.com/v2/post/publish/status/fetch/',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=UTF-8', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ publish_id: publishId }),
+      },
+      10000
+    );
+    const stJson: any = await stRes.json().catch(() => ({}));
+    if (!stRes.ok || (stJson?.error?.code && stJson.error.code !== 'ok')) {
+      return jsonResponse(
+        { ok: false, error: stJson?.error?.message || `Could not check TikTok publish status (HTTP ${stRes.status}).` },
+        400,
+        corsHeaders
+      );
+    }
+    const d = stJson?.data || {};
+    return jsonResponse(
+      {
+        ok: true,
+        publishStatus: {
+          status: String(d.status || 'PROCESSING_UPLOAD'),
+          failReason: typeof d.fail_reason === 'string' && d.fail_reason ? d.fail_reason : undefined,
+          publiclyAvailablePostId: Array.isArray(d.publicaly_available_post_id)
+            ? d.publicaly_available_post_id.map(String)
+            : Array.isArray(d.publicly_available_post_id)
+              ? d.publicly_available_post_id.map(String)
+              : undefined,
+          uploadedBytes: Number(d.uploaded_bytes || 0) || undefined,
+        },
+      },
+      200,
+      corsHeaders
+    );
+  }
+
   // 10. POST /api/integrations/social/publish
   if (url.pathname === '/api/integrations/social/publish' && request.method === 'POST') {
     const body: any = await request.json().catch(() => ({}));
@@ -7355,6 +7525,8 @@ export async function handleIntegrationsRoutes(params: {
               platform === 'pinterest' ? getPinterestCredentials(env).accessToken : undefined,
             tiktokClientKey:
               platform === 'tiktok' ? getTikTokCredentials(env).clientKey : undefined,
+            tiktokOptions:
+              platform === 'tiktok' && body.tiktokOptions ? (body.tiktokOptions as TikTokPostOptions) : undefined,
             onResolveConnection: async (patch) => {
               const nextCfg = patch.configPatch ? { ...cfg, ...patch.configPatch } : cfg;
               const nextSec = patch.secretPatch ? { ...sec, ...patch.secretPatch } : sec;

@@ -3210,6 +3210,45 @@ export interface SocialConfiguredProviders {
 
 export type SocialPostStatus = 'draft' | 'scheduled' | 'published' | 'failed';
 
+export type TikTokPrivacyLevel =
+  | 'PUBLIC_TO_EVERYONE'
+  | 'MUTUAL_FOLLOW_FRIENDS'
+  | 'FOLLOWER_OF_CREATOR'
+  | 'SELF_ONLY';
+
+export interface TikTokCreatorInfo {
+  creatorNickname: string;
+  creatorUsername?: string;
+  creatorAvatarUrl?: string;
+  privacyLevelOptions: TikTokPrivacyLevel[];
+  commentDisabled: boolean;
+  duetDisabled: boolean;
+  stitchDisabled: boolean;
+  maxVideoPostDurationSec: number;
+  canPost: boolean;
+  cannotPostReason?: string;
+}
+
+export interface TikTokPostOptions {
+  title?: string;
+  privacyLevel: TikTokPrivacyLevel;
+  allowComment: boolean;
+  allowDuet: boolean;
+  allowStitch: boolean;
+  commercialDisclosure: boolean;
+  brandOrganicToggle: boolean;
+  brandContentToggle: boolean;
+  consentConfirmed: boolean;
+  videoDurationSec?: number;
+}
+
+export interface TikTokPublishStatus {
+  status: string;
+  failReason?: string;
+  publiclyAvailablePostId?: string[];
+  uploadedBytes?: number;
+}
+
 export interface SocialScheduledPost {
   id: string;
   platforms: SocialPlatformId[];

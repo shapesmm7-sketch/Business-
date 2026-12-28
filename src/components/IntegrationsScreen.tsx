@@ -45,6 +45,8 @@ import {
   SocialConfiguredProviders,
   SocialPlatformId,
   SocialScheduledPost,
+  TikTokCreatorInfo,
+  TikTokPrivacyLevel,
   VatSettings,
 } from '../types';
 import { StorageService } from '../services/storage';
@@ -432,6 +434,146 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [gmailPostCustomEmails, setGmailPostCustomEmails] = useState<string>('');
   const [gmailPostSubject, setGmailPostSubject] = useState<string>('');
 
+  // TikTok Content Sharing Guidelines state (UX compliance for Direct Post audit)
+  const [ttCreatorInfo, setTtCreatorInfo] = useState<TikTokCreatorInfo | null>(null);
+  const [ttLoadingCreatorInfo, setTtLoadingCreatorInfo] = useState<boolean>(false);
+  const [ttCreatorInfoError, setTtCreatorInfoError] = useState<string>('');
+  const [ttTitle, setTtTitle] = useState<string>('');
+  const [ttPrivacy, setTtPrivacy] = useState<TikTokPrivacyLevel | ''>('');
+  const [ttAllowComment, setTtAllowComment] = useState<boolean>(false);
+  const [ttAllowDuet, setTtAllowDuet] = useState<boolean>(false);
+  const [ttAllowStitch, setTtAllowStitch] = useState<boolean>(false);
+  const [ttCommercialOn, setTtCommercialOn] = useState<boolean>(false);
+  const [ttBrandOrganic, setTtBrandOrganic] = useState<boolean>(false);
+  const [ttBrandContent, setTtBrandContent] = useState<boolean>(false);
+  const [ttConsentChecked, setTtConsentChecked] = useState<boolean>(false);
+  const [postVideoDurationSec, setPostVideoDurationSec] = useState<number | null>(null);
+  const [ttLiveStatus, setTtLiveStatus] = useState<{
+    publishId: string;
+    status: string;
+    message: string;
+    isError?: boolean;
+    done?: boolean;
+  } | null>(null);
+  const ttPollTimerRef = useRef<number | null>(null);
+
+  const isTikTokSelected = selectedPlatforms.includes('tiktok');
+  const isSelectedMediaVideo = useMemo(() => {
+    if (postMediaMimeType.startsWith('video/')) return true;
+    const cleanUrl = (postMediaUrl || '').trim().toLowerCase();
+    return /\.(mp4|mov|webm|m4v)(\?|#|$)/.test(cleanUrl);
+  }, [postMediaMimeType, postMediaUrl]);
+  const isSelectedMediaPhoto = useMemo(() => {
+    if (postMediaMimeType.startsWith('image/')) return true;
+    if (isSelectedMediaVideo) return false;
+    const cleanUrl = (postMediaUrl || '').trim().toLowerCase();
+    return Boolean(cleanUrl);
+  }, [postMediaMimeType, postMediaUrl, isSelectedMediaVideo]);
+  const ttMediaWord = isSelectedMediaPhoto && !isSelectedMediaVideo ? 'photo' : 'video';
+
+  const loadTikTokCreatorInfo = async () => {
+    if (!connectionByPlatform.has('tiktok')) {
+      setTtCreatorInfo(null);
+      setTtCreatorInfoError('Connect your TikTok account under Connected Accounts first.');
+      return;
+    }
+    setTtLoadingCreatorInfo(true);
+    setTtCreatorInfoError('');
+    const res = await IntegrationsService.getTikTokCreatorInfo();
+    setTtLoadingCreatorInfo(false);
+    if (res.ok && res.creatorInfo) {
+      setTtCreatorInfo(res.creatorInfo);
+      // Clear privacy selection if the previously selected option is no longer permitted
+      setTtPrivacy((prev) =>
+        prev && res.creatorInfo!.privacyLevelOptions.includes(prev) ? prev : ''
+      );
+      if (res.creatorInfo.commentDisabled) setTtAllowComment(false);
+      if (res.creatorInfo.duetDisabled) setTtAllowDuet(false);
+      if (res.creatorInfo.stitchDisabled) setTtAllowStitch(false);
+    } else {
+      setTtCreatorInfo(null);
+      setTtCreatorInfoError(res.error || 'Could not load TikTok account settings.');
+    }
+  };
+
+  useEffect(() => {
+    if (isTikTokSelected && socialTab === 'composer') {
+      void loadTikTokCreatorInfo();
+    }
+  }, [isTikTokSelected, socialTab]);
+
+  useEffect(() => {
+    return () => {
+      if (ttPollTimerRef.current) {
+        window.clearTimeout(ttPollTimerRef.current);
+      }
+    };
+  }, []);
+
+  const startTikTokStatusPolling = (publishId: string, attempt = 0) => {
+    if (!publishId) return;
+    if (ttPollTimerRef.current) {
+      window.clearTimeout(ttPollTimerRef.current);
+      ttPollTimerRef.current = null;
+    }
+    setTtLiveStatus({
+      publishId,
+      status: 'PROCESSING_UPLOAD',
+      message: 'TikTok is processing your post. It may take a few minutes to appear on your profile.',
+    });
+    const poll = async (n: number) => {
+      const res = await IntegrationsService.getTikTokPublishStatus(publishId);
+      if (res.ok && res.publishStatus) {
+        const st = res.publishStatus.status;
+        if (st === 'PUBLISH_COMPLETE') {
+          setTtLiveStatus({
+            publishId,
+            status: st,
+            message: 'Published directly to your TikTok profile!',
+            done: true,
+          });
+          return;
+        }
+        if (st === 'FAILED') {
+          setTtLiveStatus({
+            publishId,
+            status: st,
+            message: `TikTok failed to publish: ${res.publishStatus.failReason || 'Unknown reason.'}`,
+            isError: true,
+            done: true,
+          });
+          return;
+        }
+        setTtLiveStatus({
+          publishId,
+          status: st,
+          message:
+            st === 'PROCESSING_DOWNLOAD'
+              ? 'TikTok is downloading and processing your media...'
+              : 'TikTok is processing your post. It may take a few minutes to appear on your profile.',
+        });
+      }
+      if (n < 10) {
+        ttPollTimerRef.current = window.setTimeout(() => void poll(n + 1), 3500);
+      }
+    };
+    ttPollTimerRef.current = window.setTimeout(() => void poll(attempt), 2500);
+  };
+
+  const ttDurationExceeded = Boolean(
+    isTikTokSelected &&
+      isSelectedMediaVideo &&
+      postVideoDurationSec !== null &&
+      ttCreatorInfo?.maxVideoPostDurationSec &&
+      postVideoDurationSec > ttCreatorInfo.maxVideoPostDurationSec
+  );
+  const ttCommercialMissingChoice = Boolean(
+    isTikTokSelected && ttCommercialOn && !ttBrandOrganic && !ttBrandContent
+  );
+  const ttBrandedPrivateConflict = Boolean(
+    isTikTokSelected && ttCommercialOn && ttBrandContent && ttPrivacy === 'SELF_ONLY'
+  );
+
   const gmailConn = useMemo(
     () => googleConnections.find((c) => c.serviceId === 'gmail-api' && c.connected),
     [googleConnections]
@@ -555,6 +697,44 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     }
     return map;
   }, [socialConnections]);
+
+  const ttCannotSubmitReason = useMemo(() => {
+    if (!isTikTokSelected || postMode !== 'publish') return '';
+    if (ttLoadingCreatorInfo) return 'Loading your TikTok account settings...';
+    if (!connectionByPlatform.has('tiktok')) return 'Connect your TikTok account first.';
+    if (ttCreatorInfo && !ttCreatorInfo.canPost) {
+      return ttCreatorInfo.cannotPostReason || 'TikTok limit reached — please try again later.';
+    }
+    if (ttDurationExceeded && ttCreatorInfo) {
+      return `Video exceeds TikTok's maximum duration of ${ttCreatorInfo.maxVideoPostDurationSec} seconds.`;
+    }
+    if (!ttPrivacy) return 'Please select who can view this TikTok post (Privacy Status).';
+    if (ttCommercialMissingChoice) {
+      return 'You need to indicate if your content promotes yourself, a third party, or both.';
+    }
+    if (ttBrandedPrivateConflict) {
+      return 'Branded content visibility cannot be set to private.';
+    }
+    if (!ttConsentChecked) {
+      return ttCommercialOn && ttBrandContent
+        ? "Please confirm TikTok's Branded Content Policy and Music Usage Confirmation."
+        : "Please confirm TikTok's Music Usage Confirmation.";
+    }
+    return '';
+  }, [
+    isTikTokSelected,
+    postMode,
+    ttLoadingCreatorInfo,
+    connectionByPlatform,
+    ttCreatorInfo,
+    ttDurationExceeded,
+    ttPrivacy,
+    ttCommercialMissingChoice,
+    ttBrandedPrivateConflict,
+    ttConsentChecked,
+    ttCommercialOn,
+    ttBrandContent,
+  ]);
 
   const analyticsWindow = useMemo(
     () => getAnalyticsDateWindow(analyticsRange, analyticsCustomStart, analyticsCustomEnd),
@@ -839,6 +1019,17 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     setPostMediaMimeType(mime);
     setPostMediaName(file.name);
     setPostMediaSizeBytes(file.size);
+    setPostVideoDurationSec(null);
+    if (mime.startsWith('video/')) {
+      const probe = document.createElement('video');
+      probe.preload = 'metadata';
+      probe.src = previewUrl;
+      probe.onloadedmetadata = () => {
+        if (Number.isFinite(probe.duration) && probe.duration > 0) {
+          setPostVideoDurationSec(probe.duration);
+        }
+      };
+    }
   };
 
   const handleClearPostMediaFile = () => {
@@ -852,6 +1043,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     setPostMediaName('');
     setPostMediaSizeBytes(0);
     setPostMediaAlt('');
+    setPostVideoDurationSec(null);
     if (mediaFileInputRef.current) {
       mediaFileInputRef.current.value = '';
     }
@@ -901,6 +1093,21 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               : undefined,
           linkedProductId: prod?.id,
           linkedProductName: prod?.name,
+          tiktokOptions:
+            selectedPlatforms.includes('tiktok') && ttPrivacy
+              ? {
+                  title: ttTitle.trim() || postContent.trim(),
+                  privacyLevel: ttPrivacy,
+                  allowComment: ttAllowComment,
+                  allowDuet: isSelectedMediaPhoto && !isSelectedMediaVideo ? false : ttAllowDuet,
+                  allowStitch: isSelectedMediaPhoto && !isSelectedMediaVideo ? false : ttAllowStitch,
+                  commercialDisclosure: ttCommercialOn,
+                  brandOrganicToggle: ttCommercialOn && ttBrandOrganic,
+                  brandContentToggle: ttCommercialOn && ttBrandContent,
+                  consentConfirmed: ttConsentChecked,
+                  videoDurationSec: postVideoDurationSec ?? undefined,
+                }
+              : undefined,
           mode: postMode,
           scheduledFor:
             postMode === 'schedule' && scheduledDateTime
@@ -909,6 +1116,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         });
         socialOk = res.ok;
         socialErr = res.error || '';
+        const ttPublishId = res.post?.deliveryResults?.tiktok?.externalPostId;
+        if (postMode === 'publish' && selectedPlatforms.includes('tiktok') && res.post?.deliveryResults?.tiktok?.ok && ttPublishId) {
+          startTikTokStatusPolling(ttPublishId);
+        }
         reloadLocalIntegrations();
       }
 
@@ -950,6 +1161,19 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         handleClearPostMediaFile();
         setSelectedProductId('');
         setGmailPostSubject('');
+        setTtTitle('');
+        setTtPrivacy('');
+        setTtAllowComment(false);
+        setTtAllowDuet(false);
+        setTtAllowStitch(false);
+        setTtCommercialOn(false);
+        setTtBrandOrganic(false);
+        setTtBrandContent(false);
+        setTtConsentChecked(false);
+        const ttProcessingNote =
+          postMode === 'publish' && selectedPlatforms.includes('tiktok')
+            ? ' It may take a few minutes for your TikTok post to process and appear on your profile.'
+            : '';
         showBanner(
           'success',
           (selectedPlatforms.length > 0
@@ -957,10 +1181,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
               ? 'Post scheduled! Briivu will auto-publish at the selected time.'
               : postMode === 'draft'
               ? 'Post saved to drafts.'
-              : 'Post published to selected channels.'
+              : 'Post published to selected channels.' + ttProcessingNote
             : 'Post sent via Gmail!') + gmailSummary
         );
-        if (selectedPlatforms.length > 0) {
+        if (selectedPlatforms.length > 0 && !(postMode === 'publish' && selectedPlatforms.includes('tiktok'))) {
           setSocialTab('queue');
         }
         if (postMode === 'publish' && selectedPlatforms.includes('bluesky')) {
@@ -981,6 +1205,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     e.preventDefault();
     if (selectedPlatforms.length === 0 && !sendPostToGmail) {
       showBanner('error', 'Select at least one social media channel or Gmail to post to.');
+      return;
+    }
+    if (isTikTokSelected && postMode === 'publish' && ttCannotSubmitReason) {
+      showBanner('error', ttCannotSubmitReason);
       return;
     }
     if (sendPostToGmail && postMode === 'publish') {
@@ -1944,6 +2172,38 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                   </div>
                 )}
 
+                {!postMediaPreviewUrl && /^https:\/\/[^\s]+$/i.test(postMediaUrl.trim()) && (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 flex items-center gap-3">
+                    {isSelectedMediaVideo ? (
+                      <video
+                        src={postMediaUrl.trim()}
+                        controls
+                        playsInline
+                        muted
+                        onLoadedMetadata={(e) => {
+                          const dur = e.currentTarget.duration;
+                          if (Number.isFinite(dur) && dur > 0) setPostVideoDurationSec(dur);
+                        }}
+                        className="h-24 w-36 rounded object-cover bg-black shrink-0"
+                      />
+                    ) : (
+                      <img
+                        src={postMediaUrl.trim()}
+                        alt={postMediaAlt || 'Selected media preview'}
+                        className="h-20 w-20 rounded object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 text-xs">
+                      <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {isSelectedMediaVideo ? 'Video Preview' : 'Photo Preview'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {postMediaUrl.trim()}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {(showMediaUrlInput || Boolean(postMediaUrl)) && !postMediaFile && (
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
@@ -1952,7 +2212,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     <input
                       type="url"
                       value={postMediaUrl}
-                      onChange={(e) => setPostMediaUrl(e.target.value)}
+                      onChange={(e) => {
+                        setPostMediaUrl(e.target.value);
+                        setPostVideoDurationSec(null);
+                      }}
                       placeholder="https://..."
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                     />
@@ -1972,6 +2235,334 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     placeholder="e.g. +256700000000"
                     className="w-full px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                   />
+                </div>
+              )}
+
+              {isTikTokSelected && (
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-300 dark:border-slate-700 space-y-4">
+                  {/* 1a. Creator nickname & live status header */}
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-700">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {ttCreatorInfo?.creatorAvatarUrl ? (
+                        <img
+                          src={ttCreatorInfo.creatorAvatarUrl}
+                          alt={ttCreatorInfo.creatorNickname}
+                          className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-600 shrink-0"
+                        />
+                      ) : (
+                        <SocialPlatformIcon platform="tiktok" size="sm" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          Posting to TikTok: {ttCreatorInfo?.creatorNickname || connectionByPlatform.get('tiktok')?.accountName || 'TikTok Account'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {ttLoadingCreatorInfo
+                            ? 'Loading latest creator settings...'
+                            : ttCreatorInfo?.creatorUsername
+                            ? `@${ttCreatorInfo.creatorUsername}${ttCreatorInfo.maxVideoPostDurationSec ? ` · Max video: ${ttCreatorInfo.maxVideoPostDurationSec}s` : ''}`
+                            : ttCreatorInfoError || 'TikTok Direct Post settings'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadTikTokCreatorInfo()}
+                      disabled={ttLoadingCreatorInfo}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${ttLoadingCreatorInfo ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
+                    </button>
+                  </div>
+
+                  {/* 1b. Creator cannot post warning */}
+                  {ttCreatorInfo && !ttCreatorInfo.canPost && (
+                    <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-[11px] text-rose-700 dark:text-rose-300 font-medium">
+                      {ttCreatorInfo.cannotPostReason || 'TikTok says you cannot publish more posts right now. Please try again later.'}
+                    </div>
+                  )}
+
+                  {ttCreatorInfoError && !ttCreatorInfo && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-300 font-medium">
+                      {ttCreatorInfoError}
+                    </div>
+                  )}
+
+                  {/* 1c. Video duration check */}
+                  {isSelectedMediaVideo && postVideoDurationSec !== null && ttCreatorInfo?.maxVideoPostDurationSec ? (
+                    <div
+                      className={`p-2 rounded-lg text-[11px] font-medium border ${
+                        ttDurationExceeded
+                          ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
+                          : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      Video duration: {Math.round(postVideoDurationSec)}s / max {ttCreatorInfo.maxVideoPostDurationSec}s
+                      {ttDurationExceeded ? ' — trim this video to meet your TikTok account limit.' : ' (OK)'}
+                    </div>
+                  ) : null}
+
+                  {/* 2a. Editable TikTok Title */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                        TikTok Post Title (editable)
+                      </label>
+                      <span className="text-[10px] text-slate-400 tabular-nums">
+                        {ttTitle.length}/{isSelectedMediaVideo ? 150 : 90}
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      maxLength={isSelectedMediaVideo ? 150 : 90}
+                      value={ttTitle}
+                      onChange={(e) => setTtTitle(e.target.value)}
+                      placeholder="Optional custom title (otherwise uses your editable caption below)"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+
+                  {/* 2b. Privacy Status (NO default value!) */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Who can view this post (Privacy Status) *
+                    </label>
+                    <select
+                      value={ttPrivacy}
+                      onChange={(e) => setTtPrivacy(e.target.value as TikTokPrivacyLevel | '')}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                    >
+                      <option value="">-- Select privacy status --</option>
+                      {(ttCreatorInfo?.privacyLevelOptions || []).map((opt) => {
+                        const isSelfOnlyBlocked =
+                          opt === 'SELF_ONLY' && ttCommercialOn && ttBrandContent;
+                        const label =
+                          opt === 'PUBLIC_TO_EVERYONE'
+                            ? 'Everyone'
+                            : opt === 'MUTUAL_FOLLOW_FRIENDS'
+                            ? 'Friends'
+                            : opt === 'FOLLOWER_OF_CREATOR'
+                            ? 'Followers'
+                            : 'Only me (Private)';
+                        return (
+                          <option
+                            key={opt}
+                            value={opt}
+                            disabled={isSelfOnlyBlocked}
+                            title={
+                              isSelfOnlyBlocked
+                                ? 'Branded content visibility cannot be set to private.'
+                                : undefined
+                            }
+                          >
+                            {label}
+                            {isSelfOnlyBlocked ? ' — Branded content cannot be private' : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {ttBrandedPrivateConflict && (
+                      <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                        Branded content visibility cannot be set to private.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* 2c. Interaction Ability (UNCHECKED by default; hide Duet & Stitch for photos) */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Allow users to
+                    </div>
+                    <div className="flex flex-wrap gap-4">
+                      <label
+                        title={ttCreatorInfo?.commentDisabled ? 'Comments are disabled in your TikTok app settings.' : undefined}
+                        className={`inline-flex items-center gap-2 text-xs ${
+                          ttCreatorInfo?.commentDisabled
+                            ? 'text-slate-400 cursor-not-allowed'
+                            : 'text-slate-800 dark:text-slate-200 cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={Boolean(ttCreatorInfo?.commentDisabled)}
+                          checked={!ttCreatorInfo?.commentDisabled && ttAllowComment}
+                          onChange={(e) => setTtAllowComment(e.target.checked)}
+                          className="rounded border-slate-300"
+                        />
+                        <span>Comment</span>
+                      </label>
+
+                      {!(isSelectedMediaPhoto && !isSelectedMediaVideo) && (
+                        <>
+                          <label
+                            title={ttCreatorInfo?.duetDisabled ? 'Duet is disabled in your TikTok app settings.' : undefined}
+                            className={`inline-flex items-center gap-2 text-xs ${
+                              ttCreatorInfo?.duetDisabled
+                                ? 'text-slate-400 cursor-not-allowed'
+                                : 'text-slate-800 dark:text-slate-200 cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={Boolean(ttCreatorInfo?.duetDisabled)}
+                              checked={!ttCreatorInfo?.duetDisabled && ttAllowDuet}
+                              onChange={(e) => setTtAllowDuet(e.target.checked)}
+                              className="rounded border-slate-300"
+                            />
+                            <span>Duet</span>
+                          </label>
+
+                          <label
+                            title={ttCreatorInfo?.stitchDisabled ? 'Stitch is disabled in your TikTok app settings.' : undefined}
+                            className={`inline-flex items-center gap-2 text-xs ${
+                              ttCreatorInfo?.stitchDisabled
+                                ? 'text-slate-400 cursor-not-allowed'
+                                : 'text-slate-800 dark:text-slate-200 cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={Boolean(ttCreatorInfo?.stitchDisabled)}
+                              checked={!ttCreatorInfo?.stitchDisabled && ttAllowStitch}
+                              onChange={(e) => setTtAllowStitch(e.target.checked)}
+                              className="rounded border-slate-300"
+                            />
+                            <span>Stitch</span>
+                          </label>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 3. Commercial Content Disclosure (OFF by default) */}
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-700 space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          Disclose post content
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Turn on if this content promotes yourself, a brand, product, or service.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={ttCommercialOn}
+                        onClick={() => {
+                          setTtCommercialOn((prev) => {
+                            const next = !prev;
+                            if (!next) {
+                              setTtBrandOrganic(false);
+                              setTtBrandContent(false);
+                            }
+                            return next;
+                          });
+                        }}
+                        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                          ttCommercialOn ? 'bg-sky-600' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                            ttCommercialOn ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {ttCommercialOn && (
+                      <div className="space-y-2 pl-1">
+                        <label className="flex items-start gap-2 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={ttBrandOrganic}
+                            onChange={(e) => setTtBrandOrganic(e.target.checked)}
+                            className="mt-0.5 rounded border-slate-300"
+                          />
+                          <span>
+                            <span className="font-semibold">Your brand</span>
+                            <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                              You are promoting yourself or your own business.
+                            </span>
+                          </span>
+                        </label>
+
+                        <label
+                          title={
+                            ttPrivacy === 'SELF_ONLY'
+                              ? 'Branded content visibility cannot be set to private.'
+                              : undefined
+                          }
+                          className={`flex items-start gap-2 text-xs ${
+                            ttPrivacy === 'SELF_ONLY'
+                              ? 'text-slate-400 cursor-not-allowed'
+                              : 'text-slate-800 dark:text-slate-200 cursor-pointer'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={ttPrivacy === 'SELF_ONLY'}
+                            checked={ttPrivacy !== 'SELF_ONLY' && ttBrandContent}
+                            onChange={(e) => setTtBrandContent(e.target.checked)}
+                            className="mt-0.5 rounded border-slate-300"
+                          />
+                          <span>
+                            <span className="font-semibold">Branded content</span>
+                            <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                              {ttPrivacy === 'SELF_ONLY'
+                                ? 'Branded content visibility cannot be set to private.'
+                                : 'You are promoting another brand or a third party.'}
+                            </span>
+                          </span>
+                        </label>
+
+                        {ttBrandContent ? (
+                          <div className="p-2 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-[11px] font-medium text-sky-800 dark:text-sky-200">
+                            Your {ttMediaWord} will be labeled as &apos;Paid partnership&apos;
+                          </div>
+                        ) : ttBrandOrganic ? (
+                          <div className="p-2 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-[11px] font-medium text-sky-800 dark:text-sky-200">
+                            Your {ttMediaWord} will be labeled as &apos;Promotional content&apos;
+                          </div>
+                        ) : (
+                          <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                            You need to indicate if your content promotes yourself, a third party, or both.
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {ttLiveStatus && (
+                <div
+                  className={`p-3 rounded-xl border text-xs flex items-start justify-between gap-3 ${
+                    ttLiveStatus.isError
+                      ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-200'
+                      : ttLiveStatus.done
+                      ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-sky-50 dark:bg-sky-950/35 border-sky-200 dark:border-sky-900 text-sky-800 dark:text-sky-200'
+                  }`}
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    {!ttLiveStatus.done && <Loader2 className="w-4 h-4 animate-spin shrink-0 mt-0.5" />}
+                    {ttLiveStatus.done && !ttLiveStatus.isError && <Check className="w-4 h-4 shrink-0 mt-0.5" />}
+                    <div className="min-w-0">
+                      <div className="font-bold">TikTok Status: {ttLiveStatus.status}</div>
+                      <p className="text-[11px] mt-0.5">{ttLiveStatus.message}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTtLiveStatus(null)}
+                    className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                    aria-label="Dismiss TikTok status"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
 
@@ -2099,10 +2690,71 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                 )}
               </div>
 
-              <div className="flex justify-end">
+              {/* 4 & 5c/5d. Mandatory TikTok Compliance Declaration & Express Consent before Publish */}
+              {isTikTokSelected && postMode === 'publish' && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                  <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ttConsentChecked}
+                      onChange={(e) => setTtConsentChecked(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300"
+                    />
+                    <span>
+                      {ttCommercialOn && ttBrandContent ? (
+                        <>
+                          By posting, you agree to TikTok&apos;s{' '}
+                          <a
+                            href="https://www.tiktok.com/legal/page/global/bc-policy/en"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-sky-600 dark:text-sky-400 underline font-semibold"
+                          >
+                            Branded Content Policy
+                          </a>{' '}
+                          and{' '}
+                          <a
+                            href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-sky-600 dark:text-sky-400 underline font-semibold"
+                          >
+                            Music Usage Confirmation
+                          </a>
+                          .
+                        </>
+                      ) : (
+                        <>
+                          By posting, you agree to TikTok&apos;s{' '}
+                          <a
+                            href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-sky-600 dark:text-sky-400 underline font-semibold"
+                          >
+                            Music Usage Confirmation
+                          </a>
+                          .
+                        </>
+                      )}
+                    </span>
+                  </label>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 pl-6">
+                    After publishing, it may take a few minutes for your content to process and appear on your TikTok profile.
+                  </p>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                {ttCannotSubmitReason && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 font-medium mr-auto">
+                    {ttCannotSubmitReason}
+                  </p>
+                )}
                 <button
                   type="submit"
-                  disabled={isPublishingPost}
+                  title={ttCannotSubmitReason || undefined}
+                  disabled={isPublishingPost || Boolean(ttCannotSubmitReason)}
                   className="px-5 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-50"
                 >
                   {isPublishingPost ? (

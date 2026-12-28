@@ -23,6 +23,9 @@ import {
   SocialConfiguredProviders,
   SocialPlatformId,
   SocialScheduledPost,
+  TikTokCreatorInfo,
+  TikTokPostOptions,
+  TikTokPublishStatus,
   VatSettings,
 } from '../types';
 import { StorageService } from './storage';
@@ -1950,6 +1953,7 @@ export const IntegrationsService = {
     whatsappRecipient?: string;
     linkedProductId?: string;
     linkedProductName?: string;
+    tiktokOptions?: TikTokPostOptions;
     mode: 'publish' | 'schedule' | 'draft';
     scheduledFor?: string;
   }): Promise<{ ok: boolean; post?: SocialScheduledPost; error?: string }> {
@@ -1986,6 +1990,77 @@ export const IntegrationsService = {
         };
       }
       return { ok: false, error: String(err?.message || 'Unable to publish post.') };
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
+  async getTikTokCreatorInfo(): Promise<{
+    ok: boolean;
+    creatorInfo?: TikTokCreatorInfo;
+    error?: string;
+  }> {
+    const { headers, email } = getAuthHeaders();
+    const query = email ? `?email=${encodeURIComponent(email)}` : '';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/social/tiktok/creator-info${query}`, {
+        method: 'GET',
+        headers,
+        credentials: 'include',
+        signal: controller.signal,
+      });
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.creatorInfo) {
+        return {
+          ok: false,
+          error: data?.error || `Could not load TikTok creator settings (HTTP ${res.status}).`,
+        };
+      }
+      return { ok: true, creatorInfo: data.creatorInfo as TikTokCreatorInfo };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.name === 'AbortError'
+          ? 'Timed out loading TikTok account settings. Tap Refresh to try again.'
+          : String(err?.message || 'Unable to load TikTok account settings.'),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
+  async getTikTokPublishStatus(publishId: string): Promise<{
+    ok: boolean;
+    publishStatus?: TikTokPublishStatus;
+    error?: string;
+  }> {
+    const { headers, email } = getAuthHeaders();
+    const params = new URLSearchParams({ publishId });
+    if (email) params.set('email', email);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const res = await fetch(
+        `${getWorkerBaseUrl()}/api/integrations/social/tiktok/publish-status?${params.toString()}`,
+        {
+          method: 'GET',
+          headers,
+          credentials: 'include',
+          signal: controller.signal,
+        }
+      );
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.publishStatus) {
+        return {
+          ok: false,
+          error: data?.error || `Could not check TikTok publish status (HTTP ${res.status}).`,
+        };
+      }
+      return { ok: true, publishStatus: data.publishStatus as TikTokPublishStatus };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message || 'Unable to check TikTok publish status.') };
     } finally {
       clearTimeout(timer);
     }
