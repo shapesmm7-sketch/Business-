@@ -1082,6 +1082,11 @@ function normalizeGbpHttpUrl(raw?: string): string | null {
   }
 }
 
+function isGbpPhotoTagRejected(data: any): boolean {
+  const blob = JSON.stringify(data || '');
+  return /photo tag .* does not apply|tag .* not applicable|invalid.*location_?association|category .* does not apply/i.test(blob);
+}
+
 async function uploadGbpPhotoViaStartUpload(params: {
   accessToken: string;
   authHeaders: Record<string, string>;
@@ -1167,26 +1172,49 @@ async function uploadGbpPhotoViaStartUpload(params: {
         }
       );
       if (bytesRes.ok) {
-        const addRes = await fetch(
+        let usedCategory = category;
+        let addRes = await fetch(
           `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media`,
           {
             method: 'POST',
             headers: authHeaders,
             body: JSON.stringify({
               mediaFormat: 'PHOTO',
-              locationAssociation: { category },
+              locationAssociation: { category: usedCategory },
               dataRef: { resourceName },
             }),
           }
         );
-        const addData: any = await addRes.json().catch(() => ({}));
+        let addData: any = await addRes.json().catch(() => ({}));
+        if (
+          !addRes.ok &&
+          usedCategory !== 'ADDITIONAL' &&
+          usedCategory !== 'LOGO' &&
+          usedCategory !== 'COVER' &&
+          isGbpPhotoTagRejected(addData)
+        ) {
+          usedCategory = 'ADDITIONAL';
+          addRes = await fetch(
+            `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media`,
+            {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({
+                mediaFormat: 'PHOTO',
+                locationAssociation: { category: usedCategory },
+                dataRef: { resourceName },
+              }),
+            }
+          );
+          addData = await addRes.json().catch(() => ({}));
+        }
         if (addRes.ok) {
           return {
             ok: true,
             mediaItem: {
               name: String(addData.name || ''),
               mediaFormat: String(addData.mediaFormat || 'PHOTO'),
-              category: String(addData.locationAssociation?.category || category),
+              category: String(addData.locationAssociation?.category || usedCategory),
               googleUrl: String(addData.googleUrl || cleanSourceUrl || ''),
               createTime: String(addData.createTime || new Date().toISOString()),
             },
@@ -3091,6 +3119,27 @@ export async function handleGoogleIntegrationsRoutes(params: {
                   }
                 );
                 addData = await addRes.json().catch(() => ({}));
+                if (
+                  !addRes.ok &&
+                  category !== 'ADDITIONAL' &&
+                  category !== 'LOGO' &&
+                  category !== 'COVER' &&
+                  isGbpPhotoTagRejected(addData)
+                ) {
+                  addRes = await fetch(
+                    `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media`,
+                    {
+                      method: 'POST',
+                      headers: authHeaders,
+                      body: JSON.stringify({
+                        mediaFormat: 'PHOTO',
+                        locationAssociation: { category: 'ADDITIONAL' },
+                        dataRef: { resourceName },
+                      }),
+                    }
+                  );
+                  addData = await addRes.json().catch(() => ({}));
+                }
               } else if (!cleanSourceUrl) {
                 const errText = await bytesRes.text().catch(() => '');
                 return sanitizeJsonResponse(
@@ -3123,6 +3172,27 @@ export async function handleGoogleIntegrationsRoutes(params: {
               }
             );
             addData = await addRes.json().catch(() => ({}));
+            if (
+              !addRes.ok &&
+              category !== 'ADDITIONAL' &&
+              category !== 'LOGO' &&
+              category !== 'COVER' &&
+              isGbpPhotoTagRejected(addData)
+            ) {
+              addRes = await fetch(
+                `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/media`,
+                {
+                  method: 'POST',
+                  headers: authHeaders,
+                  body: JSON.stringify({
+                    mediaFormat: 'PHOTO',
+                    locationAssociation: { category: 'ADDITIONAL' },
+                    sourceUrl: cleanSourceUrl,
+                  }),
+                }
+              );
+              addData = await addRes.json().catch(() => ({}));
+            }
           }
 
           if (!addRes || !addRes.ok) {
