@@ -2273,7 +2273,11 @@ export const IntegrationsService = {
       return { ok: false, error: 'Sign in to Briivu first.' };
     }
     const controller = new AbortController();
-    const timeoutMs = action === 'send_bulk' ? 60000 : 30000;
+    const recipientCount = Array.isArray(payload?.recipients) ? payload.recipients.length : 1;
+    const timeoutMs =
+      action === 'send_bulk'
+        ? Math.min(60000, Math.max(25000, recipientCount * 10000))
+        : 30000;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/google/action`, {

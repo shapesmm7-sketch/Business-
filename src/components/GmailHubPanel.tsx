@@ -170,9 +170,11 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     };
   }, [isConnected, business, connection?.accountEmail]);
 
-  // Sync newsletter unsubscribes and immediately remove them from saved emails & groups
+  // Sync unsubscribes on connect or when opening Email Groups / Newsletters
+  const isGroupsOrNewslettersView = tab === 'groups' || emailMode === 'newsletters';
   useEffect(() => {
     if (!isConnected) return;
+    if (!isGroupsOrNewslettersView && emailMode !== 'home') return;
     let cancelled = false;
     const sync = async () => {
       const { contacts: nextContacts, removedEmails } =
@@ -181,7 +183,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         setContacts(nextContacts);
         onBanner(
           'info',
-          `Removed ${removedEmails.length} unsubscribed newsletter email${
+          `Removed ${removedEmails.length} unsubscribed email${
             removedEmails.length === 1 ? '' : 's'
           } from your group list.`
         );
@@ -191,7 +193,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isConnected, tab, emailMode]);
+  }, [isConnected, isGroupsOrNewslettersView]);
 
   // Real Briivu business data
   const products = useMemo(() => StorageService.getInventoryProducts(), []);
@@ -486,7 +488,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         onBanner('success', msg);
         params.onSuccess?.();
         scrollToTopNotice();
-        await onRefreshStatus();
+        void onRefreshStatus();
       } else {
         const msg = res.error || 'Could not send emails via Gmail.';
         setLastSendNotice({ ok: false, text: msg });
@@ -498,6 +500,16 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         onBanner('error', msg);
         scrollToTopNotice();
       }
+    } catch (err: any) {
+      const msg = String(err?.message || 'Could not send emails via Gmail.');
+      setLastSendNotice({ ok: false, text: msg });
+      setSendResultModal({
+        ok: false,
+        title: 'Could Not Send Email',
+        text: msg,
+      });
+      onBanner('error', msg);
+      scrollToTopNotice();
     } finally {
       setIsSending(false);
       setSendProgress(null);

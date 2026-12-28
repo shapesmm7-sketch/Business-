@@ -13,6 +13,42 @@ export interface GoogleIntegrationsEnv {
 const DEFAULT_GOOGLE_WEB_CLIENT_ID =
   '97897075021-g672moeae0a7i2834ipcjpot5u7fur8e.apps.googleusercontent.com';
 const DEFAULT_WORKER_ORIGIN = 'https://briivu.com';
+const newsletterUnsubReadyCache = new WeakMap<object, Promise<void>>();
+
+async function ensureNewsletterUnsubTableOnce(db: any): Promise<void> {
+  if (!db) return;
+  const cached = newsletterUnsubReadyCache.get(db);
+  if (cached) return cached;
+  const p = (async () => {
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS newsletter_unsubscribes (
+          token TEXT PRIMARY KEY,
+          owner_email TEXT NOT NULL,
+          subscriber_email TEXT NOT NULL,
+          newsletter_id TEXT,
+          newsletter_name TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          created_at TEXT NOT NULL,
+          unsubscribed_at TEXT
+        )`
+      )
+      .run();
+    await db
+      .prepare(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_newsletter_unsub_owner_sub
+         ON newsletter_unsubscribes (owner_email, subscriber_email)`
+      )
+      .run();
+  })();
+  newsletterUnsubReadyCache.set(db, p);
+  try {
+    await p;
+  } catch (err) {
+    newsletterUnsubReadyCache.delete(db);
+    throw err;
+  }
+}
 
 export const VALID_GOOGLE_SERVICES = new Set<GoogleIntegrationId>([
   'google-maps',
@@ -3986,20 +4022,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
         };
 
         if (action === 'list_unsubscribes') {
-          await db
-            .prepare(
-              `CREATE TABLE IF NOT EXISTS newsletter_unsubscribes (
-                token TEXT PRIMARY KEY,
-                owner_email TEXT NOT NULL,
-                subscriber_email TEXT NOT NULL,
-                newsletter_id TEXT,
-                newsletter_name TEXT,
-                status TEXT NOT NULL DEFAULT 'active',
-                created_at TEXT NOT NULL,
-                unsubscribed_at TEXT
-              )`
-            )
-            .run();
+          await ensureNewsletterUnsubTableOnce(db);
           const res: any = await db
             .prepare(
               `SELECT subscriber_email, newsletter_id, newsletter_name, unsubscribed_at
@@ -4061,49 +4084,37 @@ export async function handleGoogleIntegrationsRoutes(params: {
             DEFAULT_WORKER_ORIGIN;
 
           const existingTokenByEmail = new Map<string, { token: string; status: string }>();
-          if (supportsUnsubscribe) {
-            await db
-              .prepare(
-                `CREATE TABLE IF NOT EXISTS newsletter_unsubscribes (
-                  token TEXT PRIMARY KEY,
-                  owner_email TEXT NOT NULL,
-                  subscriber_email TEXT NOT NULL,
-                  newsletter_id TEXT,
-                  newsletter_name TEXT,
-                  status TEXT NOT NULL DEFAULT 'active',
-                  created_at TEXT NOT NULL,
-                  unsubscribed_at TEXT
-                )`
-              )
-              .run();
-            await db
-              .prepare(
-                `CREATE UNIQUE INDEX IF NOT EXISTS idx_newsletter_unsub_owner_sub
-                 ON newsletter_unsubscribes (owner_email, subscriber_email)`
-              )
-              .run();
-            const unsubRowsRes: any = await db
-              .prepare(
-                `SELECT token, subscriber_email, status
-                 FROM newsletter_unsubscribes
-                 WHERE owner_email = ?`
-              )
-              .bind(ownerEmailLower)
-              .all();
-            for (const rowItem of Array.isArray(unsubRowsRes?.results) ? unsubRowsRes.results : []) {
-              const e = String(rowItem.subscriber_email || '').trim().toLowerCase();
-              if (e) {
-                existingTokenByEmail.set(e, {
-                  token: String(rowItem.token || ''),
-                  status: String(rowItem.status || 'active'),
-                });
+          if (supportsUnsubscribe && db) {
+            try {
+              await ensureNewsletterUnsubTableOnce(db);
+              const batchEmails = batch.map((r) => r.email);
+              const placeholders = batchEmails.map(() => '?').join(', ');
+              const unsubRowsRes: any = await db
+                .prepare(
+                  `SELECT token, subscriber_email, status
+                   FROM newsletter_unsubscribes
+                   WHERE owner_email = ? AND subscriber_email IN (${placeholders})`
+                )
+                .bind(ownerEmailLower, ...batchEmails)
+                .all();
+              for (const rowItem of Array.isArray(unsubRowsRes?.results) ? unsubRowsRes.results : []) {
+                const e = String(rowItem.subscriber_email || '').trim().toLowerCase();
+                if (e) {
+                  existingTokenByEmail.set(e, {
+                    token: String(rowItem.token || ''),
+                    status: String(rowItem.status || 'active'),
+                  });
+                }
               }
+            } catch (unsubErr) {
+              console.warn('Unsubscribe lookup skipped:', unsubErr);
             }
           }
 
           const sentEmails: string[] = [];
           const skippedUnsubscribed: string[] = [];
           const failed: Array<{ email: string; error: string }> = [];
+          const pendingUnsubWrites: any[] = [];
           const honorifics = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'rev', 'hon', 'sir', 'madam']);
           const extractFirstNameServer = (raw?: string): string => {
             const cleaned = String(raw || '').replace(/^["'\s,]+|["'\s,]+$/g, '').trim();
@@ -4133,6 +4144,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
           for (const rec of batch) {
             try {
               let recUnsubUrl: string | undefined;
+              let newTokenToInsert: string | null = null;
+              let existingTokenToUpdate: string | null = null;
               if (supportsUnsubscribe) {
                 const existing = existingTokenByEmail.get(rec.email);
                 if (existing?.status === 'unsubscribed') {
@@ -4142,25 +4155,10 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 let tok = existing?.token || '';
                 if (!tok) {
                   tok = generateSecureToken(24);
-                  await db
-                    .prepare(
-                      `INSERT INTO newsletter_unsubscribes
-                       (token, owner_email, subscriber_email, newsletter_id, newsletter_name, status, created_at)
-                       VALUES (?, ?, ?, ?, ?, 'active', ?)`
-                    )
-                    .bind(tok, ownerEmailLower, rec.email, newsletterId, newsletterName, nowIso)
-                    .run();
+                  newTokenToInsert = tok;
                   existingTokenByEmail.set(rec.email, { token: tok, status: 'active' });
                 } else if (newsletterId || newsletterName) {
-                  await db
-                    .prepare(
-                      `UPDATE newsletter_unsubscribes
-                       SET newsletter_id = COALESCE(?, newsletter_id),
-                           newsletter_name = COALESCE(?, newsletter_name)
-                       WHERE token = ?`
-                    )
-                    .bind(newsletterId, newsletterName, tok)
-                    .run();
+                  existingTokenToUpdate = tok;
                 }
                 recUnsubUrl = `${unsubOrigin}/api/integrations/newsletter/unsubscribe?token=${encodeURIComponent(tok)}`;
               }
@@ -4182,6 +4180,28 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 });
               } else {
                 sentEmails.push(rec.email);
+                if (db && newTokenToInsert) {
+                  pendingUnsubWrites.push(
+                    db
+                      .prepare(
+                        `INSERT OR IGNORE INTO newsletter_unsubscribes
+                         (token, owner_email, subscriber_email, newsletter_id, newsletter_name, status, created_at)
+                         VALUES (?, ?, ?, ?, ?, 'active', ?)`
+                      )
+                      .bind(newTokenToInsert, ownerEmailLower, rec.email, newsletterId, newsletterName, nowIso)
+                  );
+                } else if (db && existingTokenToUpdate && newsletterId) {
+                  pendingUnsubWrites.push(
+                    db
+                      .prepare(
+                        `UPDATE newsletter_unsubscribes
+                         SET newsletter_id = COALESCE(?, newsletter_id),
+                             newsletter_name = COALESCE(?, newsletter_name)
+                         WHERE token = ?`
+                      )
+                      .bind(newsletterId, newsletterName, existingTokenToUpdate)
+                  );
+                }
               }
             } catch (err: any) {
               const isTimeout = err?.name === 'AbortError';
@@ -4191,6 +4211,18 @@ export async function handleGoogleIntegrationsRoutes(params: {
                   ? 'Gmail request timed out. Please retry.'
                   : String(err?.message || 'Network error'),
               });
+            }
+          }
+
+          if (pendingUnsubWrites.length > 0 && db) {
+            try {
+              if (typeof db.batch === 'function') {
+                await db.batch(pendingUnsubWrites);
+              } else {
+                await Promise.all(pendingUnsubWrites.map((stmt: any) => stmt.run()));
+              }
+            } catch (writeErr) {
+              console.warn('Unsubscribe token persist note:', writeErr);
             }
           }
 

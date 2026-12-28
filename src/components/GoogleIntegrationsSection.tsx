@@ -37,6 +37,26 @@ interface GoogleServiceMeta {
 
 const GOOGLE_SERVICES: GoogleServiceMeta[] = [
   {
+    id: 'gmail-api',
+    name: 'Gmail',
+    category: 'Bulk Email & Docs',
+    group: 'cloud',
+    description: 'Manage email lists (paste or CSV), send bulk emails, products, receipts, invoices, quotations & posts from your Gmail.',
+    icon: Mail,
+    accentBg: 'bg-rose-600 text-white',
+    supportsOAuth: true,
+  },
+  {
+    id: 'google-business-profile',
+    name: 'Google Business Profile',
+    category: 'Google Listing',
+    group: 'cloud',
+    description: 'Connect or create your Google Business Profile, publish posts & offers, edit hours, photos & info, and reply to reviews.',
+    icon: Building2,
+    accentBg: 'bg-sky-600 text-white',
+    supportsOAuth: true,
+  },
+  {
     id: 'google-ads',
     name: 'Google Ads',
     category: 'Advertising',
@@ -57,16 +77,6 @@ const GOOGLE_SERVICES: GoogleServiceMeta[] = [
     supportsOAuth: true,
   },
   {
-    id: 'google-business-profile',
-    name: 'Google Business Profile',
-    category: 'Google Listing',
-    group: 'cloud',
-    description: 'Connect or create your Google Business Profile, publish posts & offers, edit hours, photos & info, and reply to reviews.',
-    icon: Building2,
-    accentBg: 'bg-sky-600 text-white',
-    supportsOAuth: true,
-  },
-  {
     id: 'google-sheets',
     name: 'Google Sheets',
     category: 'Spreadsheets & Reports',
@@ -74,16 +84,6 @@ const GOOGLE_SERVICES: GoogleServiceMeta[] = [
     description: 'Create spreadsheets and export your Briivu sales, stock, receipts, customers, and cashbook directly.',
     icon: FileSpreadsheet,
     accentBg: 'bg-green-600 text-white',
-    supportsOAuth: true,
-  },
-  {
-    id: 'gmail-api',
-    name: 'Gmail',
-    category: 'Bulk Email & Docs',
-    group: 'cloud',
-    description: 'Manage email lists (paste or CSV), send bulk emails, products, receipts, invoices, quotations & posts from your Gmail.',
-    icon: Mail,
-    accentBg: 'bg-rose-600 text-white',
     supportsOAuth: true,
   },
   {

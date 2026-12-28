@@ -135,11 +135,16 @@ const VALID_SOCIAL_PLATFORMS = new Set<SocialPlatformId>([
   'mastodon',
 ]);
 
+const integrationsTablesReadyCache = new WeakMap<object, Promise<void>>();
+
 export async function ensureIntegrationsD1Tables(
   db: any,
   executeD1Batch: (db: any, statements: any[], chunkSize?: number) => Promise<void>
 ): Promise<void> {
   if (!db) return;
+  const cached = integrationsTablesReadyCache.get(db);
+  if (cached) return cached;
+  const initPromise = (async () => {
   const statements = [
     db.prepare(`
       CREATE TABLE IF NOT EXISTS integrations_connections (
@@ -271,6 +276,22 @@ export async function ensureIntegrationsD1Tables(
     `),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_efris_invoices_user ON efris_invoices(user_email, created_at DESC)`),
     db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_efris_invoices_user_ref ON efris_invoices(user_email, reference_no)`),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS newsletter_unsubscribes (
+        token TEXT PRIMARY KEY,
+        owner_email TEXT NOT NULL,
+        subscriber_email TEXT NOT NULL,
+        newsletter_id TEXT,
+        newsletter_name TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        unsubscribed_at TEXT
+      )
+    `),
+    db.prepare(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_newsletter_unsub_owner_sub
+      ON newsletter_unsubscribes (owner_email, subscriber_email)
+    `),
   ];
   await executeD1Batch(db, statements, 20);
   // Safe additive migrations
@@ -294,6 +315,14 @@ export async function ensureIntegrationsD1Tables(
     }
   }
   await ensureAtprotoD1Tables(db);
+  })();
+  integrationsTablesReadyCache.set(db, initPromise);
+  try {
+    await initPromise;
+  } catch (err) {
+    integrationsTablesReadyCache.delete(db);
+    throw err;
+  }
 }
 
 function jsonResponse(
@@ -4714,26 +4743,7 @@ export async function handleIntegrationsRoutes(params: {
       });
     }
 
-    await db
-      .prepare(
-        `CREATE TABLE IF NOT EXISTS newsletter_unsubscribes (
-          token TEXT PRIMARY KEY,
-          owner_email TEXT NOT NULL,
-          subscriber_email TEXT NOT NULL,
-          newsletter_id TEXT,
-          newsletter_name TEXT,
-          status TEXT NOT NULL DEFAULT 'active',
-          created_at TEXT NOT NULL,
-          unsubscribed_at TEXT
-        )`
-      )
-      .run();
-    await db
-      .prepare(
-        `CREATE UNIQUE INDEX IF NOT EXISTS idx_newsletter_unsub_owner_sub
-         ON newsletter_unsubscribes (owner_email, subscriber_email)`
-      )
-      .run();
+    // Table is ensured once per isolate by ensureIntegrationsD1Tables above.
 
     let token = String(url.searchParams.get('token') || '').trim();
     if (!token && request.method === 'POST') {
