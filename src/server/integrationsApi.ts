@@ -2627,6 +2627,7 @@ async function dispatchSocialPlatformPost(params: {
   metaAppSecret?: string;
   whatsappRecipient?: string;
   pinterestSandboxToken?: string;
+  tiktokClientKey?: string;
   onResolveConnection?: (patch: {
     accountId?: string;
     configPatch?: Record<string, any>;
@@ -3223,7 +3224,11 @@ async function dispatchSocialPlatformPost(params: {
           return 'TikTok temporarily blocked direct posting on this account due to posting limits. Please try again later.';
         }
         if (isUnauditedErr(errObj)) {
-          return 'TikTok blocked direct posting because your app is still in Sandbox/Unaudited mode and this TikTok account is set to Public. Switch your TikTok account to Private (Profile → Menu → Settings and privacy → Privacy → Private account) while testing, or complete TikTok’s Direct Post app audit to post directly to Public accounts. Briivu will not send it to Drafts.';
+          const isSandboxKey = /^sbaw/i.test(String(params.tiktokClientKey || '').trim());
+          if (isSandboxKey) {
+            return 'Cloudflare is still using a TikTok Sandbox Client Key (starts with "sbaw"). Replace TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET with your Production credentials (starts with "aw"), redeploy the Worker, then disconnect and reconnect TikTok.';
+          }
+          return 'TikTok rejected direct posting to this Public account (error: unaudited client). Briivu is already calling TikTok’s live Production API — to fix this: (1) Disconnect and reconnect TikTok so your account uses a fresh Production token, (2) verify Cloudflare Worker was redeployed with your Production TIKTOK_CLIENT_KEY & TIKTOK_CLIENT_SECRET, and (3) confirm in the TikTok Developer Portal that Content Posting API Direct Post Audit is approved (separate from Login Kit app approval). Briivu will not send it to Drafts.';
         }
         return String(errObj?.message || fallback);
       };
@@ -3893,6 +3898,7 @@ export async function runScheduledSocialPostsSweep(
                 content: post.content,
                 mediaUrl: post.media_url || undefined,
                 pinterestSandboxToken: platform === 'pinterest' ? pinCreds?.accessToken : undefined,
+                tiktokClientKey: platform === 'tiktok' ? getTikTokCredentials(env).clientKey : undefined,
               });
         results[platform] = res;
         if (res.ok) successCount += 1;
@@ -7347,6 +7353,8 @@ export async function handleIntegrationsRoutes(params: {
               typeof body.whatsappRecipient === 'string' ? body.whatsappRecipient.trim() : undefined,
             pinterestSandboxToken:
               platform === 'pinterest' ? getPinterestCredentials(env).accessToken : undefined,
+            tiktokClientKey:
+              platform === 'tiktok' ? getTikTokCredentials(env).clientKey : undefined,
             onResolveConnection: async (patch) => {
               const nextCfg = patch.configPatch ? { ...cfg, ...patch.configPatch } : cfg;
               const nextSec = patch.secretPatch ? { ...sec, ...patch.secretPatch } : sec;

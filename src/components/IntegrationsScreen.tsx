@@ -254,7 +254,7 @@ const SOCIAL_PLATFORMS: SocialPlatformMeta[] = [
     name: 'TikTok',
     subtitle: 'Sync profile stats & publish videos/photos to TikTok',
     supportsOAuth: true,
-    tokenHelp: 'Connect via TikTok sign-in (during Sandbox/Review, switch your TikTok test account to Private in the TikTok mobile app).',
+    tokenHelp: 'Connect via TikTok sign-in to sync profile stats and publish videos directly to your TikTok account.',
     accentBg: 'bg-slate-900 dark:bg-slate-700 text-white',
   },
   {
@@ -2661,13 +2661,13 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           },
           tiktok: {
             steps: [
-              'Make sure you are signed into the right TikTok Sandbox test account in your mobile browser (tiktok.com).',
-              'While your TikTok app is in Sandbox / Review mode, open the TikTok app on your phone → Profile → Menu (☰) → Settings and privacy → Privacy → turn ON "Private account".',
-              'Tap Connect TikTok, authorize permissions, and upload an MP4 or MOV video.',
+              'Make sure you are signed into the TikTok account you want to connect in your browser (tiktok.com).',
+              'Tap Connect TikTok and allow profile info and direct video posting (video.publish) permissions.',
+              'Upload an MP4 or MOV video (up to 64 MB) to publish directly to your TikTok account.',
             ],
             troubleshooting: [
-              'Still blocked even with your Sandbox test account? TikTok blocks unaudited apps from posting to ANY Public account — your test account itself must be switched to "Private account" in the TikTok app settings.',
-              'Wrong account opens? Open tiktok.com in Chrome, log out, and sign into the test account first.',
+              'See an "unaudited client" error on a Public account? Disconnect and reconnect TikTok after switching to Production credentials, and confirm Content Posting API Direct Post Audit is approved in the TikTok Developer Portal.',
+              'Wrong account opens? Open tiktok.com in Chrome, log out, and sign into the intended TikTok account first.',
               'If the TikTok app intercepts sign-in on Android, disable "Open supported links" in Phone Settings → Apps → TikTok → Open by default.',
             ],
           },
@@ -3133,10 +3133,10 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     {connectModalPlatform.id === 'tiktok' && (
                       <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
                         <p className="font-semibold text-slate-800 dark:text-slate-200">
-                          Sandbox testing note
+                          Direct video posting
                         </p>
                         <p>
-                          While your TikTok app is unapproved/in Sandbox, your test account in the TikTok mobile app must have <strong>Privacy → Private account</strong> turned <strong>ON</strong>, and only MP4/MOV videos can be posted.
+                          Videos (MP4/MOV, up to 64 MB) publish directly to your TikTok account using <strong>video.publish</strong>. Public accounts require TikTok&apos;s Content Posting API Direct Post Audit to be approved.
                         </p>
                       </div>
                     )}

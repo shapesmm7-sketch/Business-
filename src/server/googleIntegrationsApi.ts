@@ -2865,16 +2865,27 @@ export async function handleGoogleIntegrationsRoutes(params: {
               authHeaders,
               accountName,
               locationName,
-              category: 'PRODUCT',
+              category: 'ADDITIONAL',
               imageDataUrl,
               rawSourceUrl,
               selfOrigin: url.origin,
             });
             if (!up.ok) {
-              return sanitizeJsonResponse({ ok: false, error: up.error }, 400, corsHeaders);
+              return sanitizeJsonResponse(
+                { ok: false, error: `Photo upload failed: ${up.error}` },
+                400,
+                corsHeaders
+              );
             }
             uploadedMediaItem = up.mediaItem;
-            postMediaSourceUrl = up.mediaItem?.googleUrl || up.fallbackSourceUrl;
+            const cleanPublicUrl = rawSourceUrl ? normalizeGbpHttpUrl(rawSourceUrl) : null;
+            const isPublicNonWebp =
+              Boolean(cleanPublicUrl) &&
+              !/\.webp(?:[?#]|$)/i.test(cleanPublicUrl || '') &&
+              !String(cleanPublicUrl || '').startsWith(url.origin);
+            postMediaSourceUrl = isPublicNonWebp
+              ? (cleanPublicUrl as string)
+              : up.mediaItem?.googleUrl || up.fallbackSourceUrl;
           }
 
           const summaryLines = [
@@ -2908,8 +2919,17 @@ export async function handleGoogleIntegrationsRoutes(params: {
           );
           const createdPost: any = await createPostRes.json().catch(() => ({}));
           if (!createPostRes.ok) {
+            const rawErr = formatGbpActionError(
+              createdPost,
+              `Could not publish product to Google (HTTP ${createPostRes.status}).`,
+              createPostRes.status
+            );
+            const permNote =
+              createPostRes.status === 403 || /does not have permission|permission_denied/i.test(rawErr)
+                ? ' (Google blocked creating a Post on this listing—confirm the listing is verified, you are an Owner/Manager, and Posts are allowed for this business category. Your product photo upload succeeded.)'
+                : '';
             return sanitizeJsonResponse(
-              { ok: false, error: formatGbpActionError(createdPost, `Could not publish product to Google (HTTP ${createPostRes.status}).`, createPostRes.status) },
+              { ok: false, error: `Product post failed: ${rawErr}${permNote}` },
               400,
               corsHeaders
             );
