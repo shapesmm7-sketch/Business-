@@ -4987,6 +4987,61 @@ export default {
       return await handleAfpAdsTxt(request, env, getD1Database(env));
     }
 
+    // 2.0b Public robots.txt and sitemap.xml so search engines can crawl and index all public pages
+    if (request.method === 'GET' && url.pathname === '/robots.txt') {
+      const origin =
+        /^https:\/\/(briivu\.com|www\.briivu\.com)$/i.test(url.origin)
+          ? 'https://briivu.com'
+          : url.origin;
+      const body = [
+        'User-agent: *',
+        'Allow: /',
+        '',
+        'User-agent: Googlebot',
+        'Allow: /',
+        '',
+        `Sitemap: ${origin}/sitemap.xml`,
+        '',
+      ].join('\n');
+      return new Response(body, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+        },
+      });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/sitemap.xml') {
+      const origin =
+        /^https:\/\/(briivu\.com|www\.briivu\.com)$/i.test(url.origin)
+          ? 'https://briivu.com'
+          : url.origin;
+      const urls = [
+        { loc: `${origin}/`, changefreq: 'daily', priority: '1.0' },
+        { loc: `${origin}/privacypolicy`, changefreq: 'monthly', priority: '0.5' },
+        { loc: `${origin}/termsofuse`, changefreq: 'monthly', priority: '0.5' },
+      ];
+      const xml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        ...urls.map(
+          (u) =>
+            `  <url>\n    <loc>${u.loc}</loc>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+        ),
+        '</urlset>',
+      ].join('\n');
+      return new Response(xml, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+        },
+      });
+    }
+
     // 2.1 Google AdSense for Platforms (AFP Transparent) API routes (/api/afp/*)
     if (url.pathname.startsWith('/api/afp/')) {
       const db = getD1Database(env);
