@@ -170,6 +170,29 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
     };
   }, [isConnected, business, connection?.accountEmail]);
 
+  // Sync newsletter unsubscribes and immediately remove them from saved emails & groups
+  useEffect(() => {
+    if (!isConnected) return;
+    let cancelled = false;
+    const sync = async () => {
+      const { contacts: nextContacts, removedEmails } =
+        await GmailMarketingService.syncUnsubscribes();
+      if (!cancelled && removedEmails.length > 0) {
+        setContacts(nextContacts);
+        onBanner(
+          'info',
+          `Removed ${removedEmails.length} unsubscribed newsletter email${
+            removedEmails.length === 1 ? '' : 's'
+          } from your group list.`
+        );
+      }
+    };
+    void sync();
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnected, tab, emailMode]);
+
   // Real Briivu business data
   const products = useMemo(() => StorageService.getInventoryProducts(), []);
   const customers = useMemo(() => StorageService.getCustomers(), []);
@@ -307,11 +330,16 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   };
 
   const resolveRecipients = (): Array<{ email: string; name?: string }> => {
+    const customerNameByEmail = new Map<string, string>();
+    for (const c of customers) {
+      const em = String(c.email || '').trim().toLowerCase();
+      if (em && c.name?.trim()) customerNameByEmail.set(em, c.name.trim());
+    }
     const map = new Map<string, { email: string; name?: string }>();
     const add = (email: string, name?: string) => {
       const clean = email.trim().toLowerCase();
       if (!isValidEmail(clean) || map.has(clean)) return;
-      map.set(clean, { email: clean, name });
+      map.set(clean, { email: clean, name: name?.trim() || customerNameByEmail.get(clean) || undefined });
     };
     if (recipientMode === 'all') {
       contacts.forEach((c) => add(c.email, c.name));
@@ -330,6 +358,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
   const resolvedRecipients = useMemo(resolveRecipients, [
     recipientMode,
     contacts,
+    customers,
     selectedGroups,
     parsedExtraEmails,
   ]);
@@ -418,6 +447,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       ctaLabel?: string;
       ctaUrl?: string;
       sectionBgColor?: string;
+      newsletterName?: string;
     };
     onSuccess?: () => void;
   }) => {
@@ -437,10 +467,16 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
         onProgress: (sent, total) => setSendProgress({ sent, total }),
       });
       setSentLog(GmailMarketingService.loadSentLog());
+      const skippedCount = res.skippedUnsubscribed?.length || 0;
+      if (skippedCount > 0) {
+        setContacts(GmailMarketingService.loadContacts());
+      }
       if (res.ok) {
         const msg = `Sent ${res.sentCount} of ${params.recipients.length} email${
           params.recipients.length === 1 ? '' : 's'
-        }${res.failedCount > 0 ? ` (${res.failedCount} failed)` : ''} via Gmail.`;
+        }${res.failedCount > 0 ? ` (${res.failedCount} failed)` : ''}${
+          skippedCount > 0 ? ` (${skippedCount} unsubscribed skipped & removed)` : ''
+        } via Gmail.`;
         setLastSendNotice({ ok: true, text: msg });
         setSendResultModal({
           ok: true,
@@ -511,6 +547,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       backgroundColor: bulkBgColor || undefined,
       socialLinks,
       senderEmail: connection?.accountEmail || undefined,
+      unsubscribeUrl: '{{UNSUBSCRIBE_URL}}',
     });
     setConfirmSend({
       title: `Send to ${resolvedRecipients.length} email${resolvedRecipients.length === 1 ? '' : 's'}?`,
@@ -529,6 +566,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             ctaLabel: bulkCtaLabel || undefined,
             ctaUrl: bulkCtaUrl || undefined,
             sectionBgColor: bulkBgColor || undefined,
+            newsletterName: business.name || bulkSubject || 'Offers & Promotions',
           },
           onSuccess: () => {
             setBulkSubject('');
@@ -564,6 +602,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
       storeUrl: productStoreUrl || undefined,
       senderEmail: connection?.accountEmail || undefined,
       productDiscounts,
+      unsubscribeUrl: '{{UNSUBSCRIBE_URL}}',
     });
     setConfirmSend({
       title: `Send ${selectedProducts.length} product${selectedProducts.length === 1 ? '' : 's'} to ${resolvedRecipients.length} email${resolvedRecipients.length === 1 ? '' : 's'}?`,
@@ -576,6 +615,9 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
           text: built.text,
           html: built.html,
           attachments: prepared.attachments.length > 0 ? prepared.attachments : undefined,
+          meta: {
+            newsletterName: business.name || 'Offers & Promotions',
+          },
         }),
     });
   };
@@ -1317,7 +1359,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             <div>
               <h3 className="text-sm font-black text-slate-900 dark:text-white">Send Bulk Email</h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Send one message privately to many recipients. Use <code className="font-bold text-rose-600">{'{name}'}</code> to personalize.
+                Send one message privately to many recipients. Each email automatically opens with their first name.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1407,10 +1449,11 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
               <EmailRichTextEditor
                 value={bulkBody}
                 onChange={setBulkBody}
+                greetingPrefix="Hello {name},"
                 backgroundColor={bulkBgColor}
                 onBackgroundColorChange={setBulkBgColor}
                 minHeight="135px"
-                placeholder={'Hello {name},\n\nWe have exciting news from our store...'}
+                placeholder="We have exciting news from our store..."
               />
             </div>
 
@@ -1629,10 +1672,11 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
             <EmailRichTextEditor
               value={productNote}
               onChange={setProductNote}
+              greetingPrefix="Hello {name},"
               backgroundColor={productNoteBgColor}
               onBackgroundColorChange={setProductNoteBgColor}
               minHeight="84px"
-              placeholder="Hello {name}, check out these fresh items in our store today!"
+              placeholder="Check out these fresh items in our store today!"
             />
           </div>
 
@@ -2097,6 +2141,10 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                     onBanner('info', 'This older email had no saved copy—loaded into Bulk Email so you can resend.');
                     return;
                   }
+                  const supportsUnsub =
+                    entry.type === 'bulk' ||
+                    entry.type === 'product' ||
+                    entry.type === 'newsletter';
                   setConfirmSend({
                     title: `Resend "${entry.subject}"?`,
                     message: `This will resend the email to ${entryRecipients.length} recipient${
@@ -2120,6 +2168,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                             backgroundColor: entry.sectionBgColor,
                             socialLinks,
                             senderEmail: connection?.accountEmail || undefined,
+                            unsubscribeUrl: supportsUnsub ? '{{UNSUBSCRIBE_URL}}' : undefined,
                           }).html,
                         meta: {
                           rawBody: entry.rawBody,
@@ -2127,6 +2176,9 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                           ctaLabel: entry.ctaLabel,
                           ctaUrl: entry.ctaUrl,
                           sectionBgColor: entry.sectionBgColor,
+                          newsletterName: supportsUnsub
+                            ? business.name || entry.subject || 'Offers & Promotions'
+                            : undefined,
                         },
                       }),
                   });

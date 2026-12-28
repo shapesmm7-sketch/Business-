@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -185,11 +185,16 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
   const parsedExtraEmails = useMemo(() => parseBulkEmails(extraEmailsRaw), [extraEmailsRaw]);
 
   const resolvedRecipients = useMemo(() => {
+    const customerNameByEmail = new Map<string, string>();
+    for (const c of customers) {
+      const em = String(c.email || '').trim().toLowerCase();
+      if (em && c.name?.trim()) customerNameByEmail.set(em, c.name.trim());
+    }
     const map = new Map<string, { email: string; name?: string }>();
     const add = (email: string, name?: string) => {
       const clean = email.trim().toLowerCase();
       if (!isValidEmail(clean) || map.has(clean)) return;
-      map.set(clean, { email: clean, name });
+      map.set(clean, { email: clean, name: name?.trim() || customerNameByEmail.get(clean) || undefined });
     };
     if (recipientMode === 'all') {
       contacts.forEach((c) => add(c.email, c.name));
@@ -203,7 +208,24 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
     }
     parsedExtraEmails.valid.forEach((p) => add(p.email, p.name));
     return Array.from(map.values());
-  }, [recipientMode, selectedGroups, contacts, parsedExtraEmails]);
+  }, [recipientMode, selectedGroups, contacts, customers, parsedExtraEmails]);
+
+  useEffect(() => {
+    if (!isConnected || page !== 'subscribers') return;
+    let cancelled = false;
+    void GmailMarketingService.syncUnsubscribes().then(({ contacts: nextContacts, removedEmails }) => {
+      if (!cancelled && removedEmails.length > 0) {
+        onContactsChange(nextContacts);
+        onBanner(
+          'info',
+          `Removed ${removedEmails.length} unsubscribed email${removedEmails.length === 1 ? '' : 's'} from your group list.`
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnected, page]);
 
   const builderPreview = useMemo(
     () =>
@@ -401,13 +423,14 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
       },
       socialLinks,
       senderEmail,
+      unsubscribeUrl: '{{UNSUBSCRIBE_URL}}',
     });
 
     setPendingSend({
       title: `Send Newsletter to ${resolvedRecipients.length} subscriber${
         resolvedRecipients.length === 1 ? '' : 's'
       }?`,
-      message: `Subject: "${built.subject}". Each subscriber receives an individual copy from your connected Gmail (${senderEmail || 'Gmail'}).`,
+      message: `Subject: "${built.subject}". Each subscriber receives an individual copy from your connected Gmail (${senderEmail || 'Gmail'}) with a working Unsubscribe button at the bottom.`,
       run: async () => {
         setIsSending(true);
         setSendProgress({ sent: 0, total: resolvedRecipients.length });
@@ -420,9 +443,17 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
             htmlBody: built.html,
             attachments: prepared.attachments.length > 0 ? prepared.attachments : undefined,
             replyTo: senderEmail || undefined,
+            meta: {
+              newsletterId: savedDraft.id || undefined,
+              newsletterName:
+                savedDraft.name?.trim() || savedDraft.headline?.trim() || business.name || 'Newsletter',
+            },
             onProgress: (sent, total) => setSendProgress({ sent, total }),
           });
           onSentLogRefresh();
+          if (res.skippedUnsubscribed && res.skippedUnsubscribed.length > 0) {
+            onContactsChange(GmailMarketingService.loadContacts());
+          }
           if (res.ok) {
             const updated = GmailMarketingService.upsertNewsletter({
               ...savedDraft,
@@ -434,12 +465,18 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
             const refreshed = updated.find((n) => n.id === savedDraft.id) || updated[0];
             if (refreshed) setDraft(refreshed);
             await onRefreshStatus();
+            const skippedNote =
+              res.skippedUnsubscribed && res.skippedUnsubscribed.length > 0
+                ? ` (${res.skippedUnsubscribed.length} unsubscribed address${
+                    res.skippedUnsubscribed.length === 1 ? '' : 'es'
+                  } skipped and removed from groups.)`
+                : '';
             onSentComplete(
               true,
               'Newsletter Sent Successfully!',
               `Sent "${built.subject}" to ${res.sentCount} of ${resolvedRecipients.length} subscriber${
                 resolvedRecipients.length === 1 ? '' : 's'
-              } via Gmail.`
+              } via Gmail.${skippedNote}`
             );
           } else {
             onSentComplete(
@@ -915,17 +952,18 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
 
             <div>
               <label className={labelCls}>
-                Opening Intro (Optional · use <code className="text-rose-600">{'{name}'}</code>)
+                Opening Intro (Optional · greeting added automatically)
               </label>
               <EmailRichTextEditor
                 value={draft.intro}
                 onChange={(html) => setDraft((p) => ({ ...p, intro: html }))}
+                greetingPrefix="Hello {name},"
                 backgroundColor={draft.introBackgroundColor || ''}
                 onBackgroundColorChange={(color) =>
                   setDraft((p) => ({ ...p, introBackgroundColor: color || undefined }))
                 }
                 minHeight="96px"
-                placeholder={'Hello {name},\n\nWelcome to this edition of our newsletter...'}
+                placeholder="Welcome to this edition of our newsletter..."
               />
             </div>
 

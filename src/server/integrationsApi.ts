@@ -4638,6 +4638,213 @@ export async function handleIntegrationsRoutes(params: {
     }
   }
 
+  // 1b. Public Newsletter Unsubscribe Endpoint (GET confirmation page / POST immediate unsubscribe & RFC 8058 one-click)
+  if (url.pathname === '/api/integrations/newsletter/unsubscribe' && (request.method === 'GET' || request.method === 'POST')) {
+    const renderUnsubPage = (opts: {
+      title: string;
+      heading: string;
+      message: string;
+      tone: 'neutral' | 'success' | 'error';
+      email?: string;
+      confirmToken?: string;
+      status?: number;
+    }): Response => {
+      const accent =
+        opts.tone === 'success' ? '#059669' : opts.tone === 'error' ? '#dc2626' : '#e11d48';
+      const badgeBg =
+        opts.tone === 'success' ? '#ecfdf5' : opts.tone === 'error' ? '#fef2f2' : '#fff1f2';
+      const badgeBorder =
+        opts.tone === 'success' ? '#a7f3d0' : opts.tone === 'error' ? '#fecaca' : '#fecdd3';
+      const safeTitle = escapeHtml(opts.title);
+      const safeHeading = escapeHtml(opts.heading);
+      const safeMessage = escapeHtml(opts.message);
+      const safeEmail = opts.email ? escapeHtml(opts.email) : '';
+      const confirmFormHtml = opts.confirmToken
+        ? `<form method="POST" action="/api/integrations/newsletter/unsubscribe" style="margin-top:24px;">
+            <input type="hidden" name="token" value="${escapeHtml(opts.confirmToken)}" />
+            <button type="submit" style="width:100%;padding:13px 20px;border:none;border-radius:12px;background:${accent};color:#ffffff;font-size:15px;font-weight:800;cursor:pointer;box-shadow:0 4px 12px rgba(225,29,72,0.22);">
+              Confirm Unsubscribe
+            </button>
+          </form>
+          <p style="margin:14px 0 0;font-size:12px;color:#64748b;">
+            You will immediately stop receiving newsletters and promotional emails at this address.
+          </p>`
+        : `<p style="margin:22px 0 0;font-size:12px;color:#64748b;">You can safely close this page.</p>`;
+
+      const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow" />
+  <title>${safeTitle}</title>
+</head>
+<body style="margin:0;padding:24px 16px;min-height:100vh;box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <div style="width:100%;max-width:440px;background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;padding:32px 26px;text-align:center;box-shadow:0 12px 32px rgba(15,23,42,0.06);">
+    <div style="display:inline-flex;align-items:center;justify-content:center;padding:6px 14px;border-radius:999px;background:${badgeBg};border:1px solid ${badgeBorder};color:${accent};font-size:11px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;margin-bottom:16px;">
+      Email Preferences
+    </div>
+    <h1 style="margin:0 0 10px;font-size:22px;font-weight:900;line-height:1.25;color:#0f172a;">${safeHeading}</h1>
+    ${safeEmail ? `<div style="display:inline-block;margin:0 0 14px;padding:6px 12px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:13px;font-weight:700;color:#334155;">${safeEmail}</div>` : ''}
+    <p style="margin:0;font-size:14px;line-height:1.6;color:#475569;">${safeMessage}</p>
+    ${confirmFormHtml}
+  </div>
+</body>
+</html>`;
+
+      return new Response(html, {
+        status: opts.status ?? 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    };
+
+    if (!db) {
+      if (request.headers.get('Accept')?.includes('application/json')) {
+        return jsonResponse({ ok: false, error: 'Service temporarily unavailable.' }, 503, corsHeaders);
+      }
+      return renderUnsubPage({
+        title: 'Unsubscribe Unavailable',
+        heading: 'Service Temporarily Unavailable',
+        message: 'Please try again in a moment.',
+        tone: 'error',
+        status: 503,
+      });
+    }
+
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS newsletter_unsubscribes (
+          token TEXT PRIMARY KEY,
+          owner_email TEXT NOT NULL,
+          subscriber_email TEXT NOT NULL,
+          newsletter_id TEXT,
+          newsletter_name TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          created_at TEXT NOT NULL,
+          unsubscribed_at TEXT
+        )`
+      )
+      .run();
+    await db
+      .prepare(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_newsletter_unsub_owner_sub
+         ON newsletter_unsubscribes (owner_email, subscriber_email)`
+      )
+      .run();
+
+    let token = String(url.searchParams.get('token') || '').trim();
+    if (!token && request.method === 'POST') {
+      const ct = String(request.headers.get('Content-Type') || '').toLowerCase();
+      if (ct.includes('application/json')) {
+        const body: any = await request.json().catch(() => null);
+        token = String(body?.token || '').trim();
+      } else if (ct.includes('application/x-www-form-urlencoded') || ct.includes('multipart/form-data')) {
+        const form = await request.formData().catch(() => null);
+        token = String(form?.get('token') || '').trim();
+      }
+    }
+
+    const wantsJson =
+      String(request.headers.get('Accept') || '').includes('application/json') ||
+      String(request.headers.get('Content-Type') || '').toLowerCase().includes('application/json');
+
+    if (!token || token.length < 12) {
+      if (wantsJson) {
+        return jsonResponse({ ok: false, error: 'Invalid unsubscribe link.' }, 400, corsHeaders);
+      }
+      return renderUnsubPage({
+        title: 'Invalid Unsubscribe Link',
+        heading: 'Invalid Unsubscribe Link',
+        message: 'This unsubscribe link is missing or no longer valid.',
+        tone: 'error',
+        status: 400,
+      });
+    }
+
+    const row: any = await db
+      .prepare(
+        `SELECT token, owner_email, subscriber_email, newsletter_id, newsletter_name, status, unsubscribed_at
+         FROM newsletter_unsubscribes
+         WHERE token = ?
+         LIMIT 1`
+      )
+      .bind(token)
+      .first();
+
+    if (!row) {
+      if (wantsJson) {
+        return jsonResponse({ ok: false, error: 'Unsubscribe link not found.' }, 404, corsHeaders);
+      }
+      return renderUnsubPage({
+        title: 'Unsubscribe Link Not Found',
+        heading: 'Link Not Found',
+        message: 'We could not find this email subscription. It may have already been removed.',
+        tone: 'error',
+        status: 404,
+      });
+    }
+
+    const displayName = String(row.newsletter_name || '').trim() || 'these emails';
+    const subEmail = String(row.subscriber_email || '').trim().toLowerCase();
+
+    if (request.method === 'GET') {
+      if (row.status === 'unsubscribed') {
+        if (wantsJson) {
+          return jsonResponse(
+            { ok: true, alreadyUnsubscribed: true, email: subEmail, newsletterName: displayName },
+            200,
+            corsHeaders
+          );
+        }
+        return renderUnsubPage({
+          title: 'Already Unsubscribed',
+          heading: 'Already Unsubscribed',
+          email: subEmail,
+          message: `You are already unsubscribed from ${displayName} and removed from the mailing list.`,
+          tone: 'success',
+        });
+      }
+      return renderUnsubPage({
+        title: 'Unsubscribe from Emails',
+        heading: 'Unsubscribe?',
+        email: subEmail,
+        message: `Click the button below to unsubscribe from ${displayName}. Your email will be removed immediately from the mailing list.`,
+        tone: 'neutral',
+        confirmToken: token,
+      });
+    }
+
+    // POST: Immediately mark unsubscribed
+    const nowIso = new Date().toISOString();
+    await db
+      .prepare(
+        `UPDATE newsletter_unsubscribes
+         SET status = 'unsubscribed', unsubscribed_at = COALESCE(unsubscribed_at, ?)
+         WHERE owner_email = ? AND subscriber_email = ?`
+      )
+      .bind(nowIso, String(row.owner_email).toLowerCase(), subEmail)
+      .run();
+
+    if (wantsJson) {
+      return jsonResponse(
+        { ok: true, unsubscribed: true, email: subEmail, newsletterName: displayName, unsubscribedAt: nowIso },
+        200,
+        corsHeaders
+      );
+    }
+
+    return renderUnsubPage({
+      title: 'Unsubscribed',
+      heading: 'You Are Unsubscribed',
+      email: subEmail,
+      message: `Your email has been removed from ${displayName} and will no longer receive newsletters or promotional emails from this sender.`,
+      tone: 'success',
+    });
+  }
+
   // Authenticate Briivu owner/session for all /api/integrations/* routes
   const claimedEmail = url.searchParams.get('email') || request.headers.get('X-User-Email') || '';
   const sessionCheck = await verifySessionIfHeaderPresent(request, db, ctx, claimedEmail);

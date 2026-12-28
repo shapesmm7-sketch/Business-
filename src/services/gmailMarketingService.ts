@@ -6,6 +6,7 @@ import {
   SocialAccountConnection,
 } from '../types';
 import { IntegrationsService } from './integrationsService';
+import { StorageService } from './storage';
 
 export interface GmailContact {
   id: string;
@@ -131,6 +132,7 @@ export interface GmailBulkSendResult {
   failedCount: number;
   failed: Array<{ email: string; error: string }>;
   sentEmails: string[];
+  skippedUnsubscribed?: string[];
   error?: string;
 }
 
@@ -1183,13 +1185,29 @@ function buildSocialFooterText(links?: GmailSocialLink[]): string {
   ].join('\n');
 }
 
+function buildUnsubscribeFooterHtml(
+  unsubscribeUrl: string,
+  promptText = "Don't want to receive these promotional emails anymore?"
+): string {
+  const rawUnsubHref = String(unsubscribeUrl || '').trim();
+  const isUnsubPlaceholder = rawUnsubHref === '{{UNSUBSCRIBE_URL}}';
+  const safeUnsubHref = isUnsubPlaceholder
+    ? '{{UNSUBSCRIBE_URL}}'
+    : safeHref(rawUnsubHref) || '#unsubscribe-preview';
+  return `<div style="margin-top:16px;padding-top:14px;border-top:1px solid #e2e8f0;text-align:center;">
+                <div style="font-size:11px;color:#64748b;margin-bottom:8px;">${escapeHtml(promptText)}</div>
+                <a href="${escapeHtml(safeUnsubHref)}" style="display:inline-block;padding:8px 18px;border:1px solid #cbd5e1;border-radius:8px;background:#ffffff;color:#475569;font-size:11.5px;font-weight:700;text-decoration:none;">Unsubscribe</a>
+              </div>`;
+}
+
 function wrapBrandedEmailHtml(
   business: BusinessProfile,
   title: string,
   innerHtml: string,
   accentHex = '#0E6A33',
   socialLinks?: GmailSocialLink[],
-  senderEmail?: string
+  senderEmail?: string,
+  unsubscribeUrl?: string
 ): string {
   const bName = escapeHtml(business.name || 'Briivu Business');
   const displayEmail = (senderEmail || '').trim();
@@ -1204,6 +1222,9 @@ function wrapBrandedEmailHtml(
     ? `<div style="margin-top:4px;font-size:11px;color:#E2E8F0;">${extraMeta}</div>`
     : '';
   const socialFooterHtml = buildSocialFooterHtml(socialLinks);
+  const unsubscribeFooterHtml = unsubscribeUrl
+    ? buildUnsubscribeFooterHtml(unsubscribeUrl)
+    : '';
 
   return `<!DOCTYPE html>
 <html>
@@ -1232,6 +1253,7 @@ function wrapBrandedEmailHtml(
                 ${extraLineHtml}
               </div>
               ${socialFooterHtml}
+              ${unsubscribeFooterHtml}
             </td>
           </tr>
         </table>
@@ -1240,6 +1262,34 @@ function wrapBrandedEmailHtml(
   </table>
 </body>
 </html>`;
+}
+
+const NAME_HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'rev', 'hon', 'sir', 'madam']);
+
+export function extractFirstName(rawName?: string): string {
+  const cleaned = String(rawName || '')
+    .replace(/^["'\s,]+|["'\s,]+$/g, '')
+    .trim();
+  if (!cleaned || cleaned.includes('@')) return '';
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '';
+  let chosen = parts[0];
+  const strippedFirst = chosen.replace(/\.+$/, '').toLowerCase();
+  if (NAME_HONORIFICS.has(strippedFirst) && parts.length > 1) {
+    chosen = parts[1];
+  }
+  chosen = chosen.replace(/^[^a-zA-Z0-9\u00C0-\u024F]+|[^a-zA-Z0-9\u00C0-\u024F'-]+$/g, '');
+  if (!chosen) return '';
+  if (chosen === chosen.toLowerCase() || chosen === chosen.toUpperCase()) {
+    return chosen.charAt(0).toUpperCase() + chosen.slice(1).toLowerCase();
+  }
+  return chosen;
+}
+
+export function hasLeadingGreeting(raw?: string): boolean {
+  const plain = richTextToPlainText(raw).trim();
+  if (!plain) return false;
+  return /^(?:hello|hi|hey|dear|greetings)\b/i.test(plain);
 }
 
 export function buildCustomEmailContent(params: {
@@ -1252,19 +1302,25 @@ export function buildCustomEmailContent(params: {
   backgroundColor?: string;
   socialLinks?: GmailSocialLink[];
   senderEmail?: string;
+  unsubscribeUrl?: string;
 }): { subject: string; text: string; html: string } {
   const safeImg = safeImageSrc(params.imageUrl);
   const safeLink = safeHref(params.ctaUrl);
   const sectionBg = normalizeSafeSectionBg(params.backgroundColor);
   const isDarkBg = Boolean(sectionBg && isDarkHexColor(sectionBg));
-  const rawParagraphs = richHtmlToEmailHtml(params.body || '', {
+  const bodyColor = isDarkBg ? '#f8fafc' : '#1e293b';
+  const needsGreeting = !hasLeadingGreeting(params.body);
+  const greetingHtml = needsGreeting
+    ? `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;font-weight:700;color:${bodyColor};">Hello {name},</p>`
+    : '';
+  const rawParagraphs = `${greetingHtml}${richHtmlToEmailHtml(params.body || '', {
     fontSize: '14px',
-    color: isDarkBg ? '#f8fafc' : '#1e293b',
+    color: bodyColor,
     lineHeight: '1.6',
     paragraphMargin: '0 0 12px',
-  });
+  })}`;
   const paragraphs = sectionBg
-    ? `<div style="background-color:${escapeHtml(sectionBg)};border-radius:12px;padding:16px 18px;margin:0 0 14px;border:1px solid ${isDarkBg ? 'rgba(255,255,255,0.12)' : '#e2e8f0'};color:${isDarkBg ? '#f8fafc' : '#1e293b'};">${rawParagraphs}</div>`
+    ? `<div style="background-color:${escapeHtml(sectionBg)};border-radius:12px;padding:16px 18px;margin:0 0 14px;border:1px solid ${isDarkBg ? 'rgba(255,255,255,0.12)' : '#e2e8f0'};color:${bodyColor};">${rawParagraphs}</div>`
     : rawParagraphs;
 
   const imgHtml = safeImg
@@ -1275,11 +1331,21 @@ export function buildCustomEmailContent(params: {
     ? `<div style="margin:18px 0 6px;text-align:center;"><a href="${escapeHtml(safeLink)}" style="display:inline-block;padding:11px 24px;background:#0E6A33;color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:700;">${escapeHtml(params.ctaLabel || 'Learn More')}</a></div>`
     : '';
 
-  const textParts = [richTextToPlainText(params.body)];
+  const rawUnsubHref = String(params.unsubscribeUrl || '').trim();
+  const isUnsubPlaceholder = rawUnsubHref === '{{UNSUBSCRIBE_URL}}';
+  const effectiveUnsub = isUnsubPlaceholder
+    ? '{{UNSUBSCRIBE_URL}}'
+    : safeHref(rawUnsubHref) || '#unsubscribe-preview';
+
+  const plainBody = richTextToPlainText(params.body);
+  const textParts = [needsGreeting ? `Hello {name},\n\n${plainBody}` : plainBody];
   if (safeLink) textParts.push(`\n${params.ctaLabel || 'Link'}: ${safeLink}`);
   if (params.business.name) textParts.push(`\n— ${params.business.name}`);
   const socialText = buildSocialFooterText(params.socialLinks);
   if (socialText) textParts.push(socialText);
+  if (isUnsubPlaceholder || /^https?:\/\//i.test(effectiveUnsub)) {
+    textParts.push(`\nUnsubscribe: ${effectiveUnsub}`);
+  }
 
   return {
     subject: params.subject.trim() || `Update from ${params.business.name || 'Briivu'}`,
@@ -1290,7 +1356,8 @@ export function buildCustomEmailContent(params: {
       `${imgHtml}${paragraphs}${btnHtml}`,
       '#0E6A33',
       params.socialLinks,
-      params.senderEmail
+      params.senderEmail,
+      effectiveUnsub
     ),
   };
 }
@@ -1316,6 +1383,7 @@ export function buildProductEmailContent(params: {
   storeUrl?: string;
   senderEmail?: string;
   productDiscounts?: Record<string, number>;
+  unsubscribeUrl?: string;
 }): { subject: string; text: string; html: string } {
   const labelMap = {
     new: 'New Arrival',
@@ -1331,16 +1399,21 @@ export function buildProductEmailContent(params: {
 
   const noteBg = normalizeSafeSectionBg(params.noteBackgroundColor);
   const noteIsDark = Boolean(noteBg && isDarkHexColor(noteBg));
+  const noteColor = noteIsDark ? '#f8fafc' : '#1e293b';
+  const noteNeedsGreeting = Boolean(params.customNote?.trim()) && !hasLeadingGreeting(params.customNote);
+  const noteGreetingHtml = noteNeedsGreeting
+    ? `<p style="margin:0 0 10px;font-size:14px;line-height:1.6;font-weight:700;color:${noteColor};">Hello {name},</p>`
+    : '';
   const rawNoteHtml = params.customNote?.trim()
-    ? richHtmlToEmailHtml(params.customNote.trim(), {
+    ? `${noteGreetingHtml}${richHtmlToEmailHtml(params.customNote.trim(), {
         fontSize: '14px',
-        color: noteIsDark ? '#f8fafc' : '#1e293b',
+        color: noteColor,
         lineHeight: '1.6',
         paragraphMargin: '0 0 12px',
-      })
-    : `<p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:${noteIsDark ? '#f8fafc' : '#1e293b'};">Hello {name}, check out the latest ${badgeLabel.toLowerCase()} from ${escapeHtml(params.business.name || 'our store')}!</p>`;
+      })}`
+    : `<p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:${noteColor};">Hello {name}, check out the latest ${badgeLabel.toLowerCase()} from ${escapeHtml(params.business.name || 'our store')}!</p>`;
   const noteHtml = noteBg
-    ? `<div style="background-color:${escapeHtml(noteBg)};border-radius:12px;padding:14px 16px;margin:0 0 16px;border:1px solid ${noteIsDark ? 'rgba(255,255,255,0.12)' : '#e2e8f0'};color:${noteIsDark ? '#f8fafc' : '#1e293b'};">${rawNoteHtml}</div>`
+    ? `<div style="background-color:${escapeHtml(noteBg)};border-radius:12px;padding:14px 16px;margin:0 0 16px;border:1px solid ${noteIsDark ? 'rgba(255,255,255,0.12)' : '#e2e8f0'};color:${noteColor};">${rawNoteHtml}</div>`
     : rawNoteHtml;
 
   const getProductDiscount = (p: InventoryProduct): number => {
@@ -1349,35 +1422,93 @@ export function buildProductEmailContent(params: {
     return Math.min(99, Math.round(raw * 100) / 100);
   };
 
-  const cardsHtml = params.products
-    .map((p) => {
-      const originalNum = Number(p.sellingPrice || 0);
-      const discountPct = getProductDiscount(p);
-      const hasDiscount = discountPct > 0 && originalNum > 0;
-      const originalPriceStr = formatMoney(originalNum, params.currency);
-      const newPriceStr = hasDiscount
-        ? formatMoney(computeDiscountedPrice(originalNum, discountPct, params.currency), params.currency)
-        : originalPriceStr;
-      const imgUrl = safeImageSrc(p.image);
-      const imgBlock = imgUrl
-        ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(p.name)}" style="width:100%;max-height:240px;object-fit:cover;border-radius:10px;margin-bottom:10px;display:block;" />`
-        : '';
-      const priceBlock = hasDiscount
-        ? `<div style="margin-top:6px;">
-            <span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#fee2e2;color:#b91c1c;font-size:11px;font-weight:800;margin-right:8px;vertical-align:middle;">-${escapeHtml(String(discountPct))}% OFF</span>
-            <s style="font-size:13px;font-weight:600;color:#64748b;text-decoration:line-through;margin-right:8px;vertical-align:middle;">${escapeHtml(originalPriceStr)}</s>
-            <span style="font-size:18px;font-weight:800;color:#0E6A33;vertical-align:middle;">${escapeHtml(newPriceStr)}</span>
-          </div>`
-        : `<div style="font-size:17px;font-weight:800;color:#0E6A33;margin-top:6px;">${escapeHtml(originalPriceStr)}</div>`;
-      return `<div style="border:1px solid #e2e8f0;border-radius:12px;padding:14px;margin-bottom:12px;background:#f8fafc;">
-        ${imgBlock}
-        <div style="font-size:15px;font-weight:800;color:#0f172a;">${escapeHtml(p.name)}</div>
-        ${priceBlock}
-      </div>`;
-    })
-    .join('');
-
   const safeStore = safeHref(params.storeUrl);
+
+  const cardsHtml =
+    params.products.length >= 3
+      ? (() => {
+          const cols = 3;
+          const rows: string[] = [];
+          for (let i = 0; i < params.products.length; i += cols) {
+            const chunk = params.products.slice(i, i + cols);
+            const cells = chunk.map((p) => {
+              const originalNum = Number(p.sellingPrice || 0);
+              const discountPct = getProductDiscount(p);
+              const hasDiscount = discountPct > 0 && originalNum > 0;
+              const originalPriceStr = formatMoney(originalNum, params.currency);
+              const newPriceStr = hasDiscount
+                ? formatMoney(
+                    computeDiscountedPrice(originalNum, discountPct, params.currency),
+                    params.currency
+                  )
+                : originalPriceStr;
+              const imgUrl = safeImageSrc(p.image);
+              const rawInitial = escapeHtml((p.name || 'P').trim().charAt(0).toUpperCase());
+              const thumbInner = imgUrl
+                ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(p.name)}" style="width:100%;height:112px;object-fit:cover;border-radius:8px;display:block;background:#f8fafc;border:1px solid #f1f5f9;" />`
+                : `<div style="width:100%;height:112px;border-radius:8px;background:#f1f5f9;border:1px solid #e2e8f0;text-align:center;line-height:112px;font-size:28px;font-weight:800;color:#94a3b8;">${rawInitial}</div>`;
+              const thumbHtml = safeStore
+                ? `<a href="${escapeHtml(safeStore)}" style="display:block;text-decoration:none;">${thumbInner}</a>`
+                : thumbInner;
+              const discountLine = hasDiscount
+                ? `<div style="margin-top:3px;line-height:1.2;">
+                    <span style="display:inline-block;padding:1px 4px;border-radius:999px;background:#fee2e2;color:#b91c1c;font-size:9px;font-weight:800;margin-right:3px;vertical-align:middle;">-${escapeHtml(String(discountPct))}%</span>
+                    <s style="font-size:9.5px;color:#94a3b8;text-decoration:line-through;vertical-align:middle;">${escapeHtml(originalPriceStr)}</s>
+                  </div>`
+                : '';
+              const actionBtnHtml = safeStore
+                ? `<a href="${escapeHtml(safeStore)}" title="View ${escapeHtml(p.name)}" style="display:inline-block;width:22px;height:22px;line-height:22px;border-radius:999px;background:#18181b;color:#ffffff;text-align:center;font-size:13px;font-weight:700;text-decoration:none;">&#43;</a>`
+                : `<span style="display:inline-block;width:22px;height:22px;line-height:22px;border-radius:999px;background:#18181b;color:#ffffff;text-align:center;font-size:13px;font-weight:700;">&#43;</span>`;
+              return `<td width="33.33%" valign="top" style="padding:5px 4px 10px;">
+                ${thumbHtml}
+                <div style="font-size:10px;line-height:1.25;color:#64748b;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px;">${escapeHtml(p.name)}</div>
+                ${discountLine}
+                <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:3px;">
+                  <tr>
+                    <td valign="middle" style="font-size:13px;font-weight:800;color:#0f172a;line-height:1.2;padding-right:4px;word-break:break-word;">${escapeHtml(newPriceStr)}</td>
+                    <td width="24" valign="middle" align="right" style="padding:0;">${actionBtnHtml}</td>
+                  </tr>
+                </table>
+              </td>`;
+            });
+            while (cells.length < cols) {
+              cells.push(`<td width="33.33%" valign="top" style="padding:5px 4px 10px;">&nbsp;</td>`);
+            }
+            rows.push(`<tr>${cells.join('')}</tr>`);
+          }
+          return `<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;table-layout:fixed;margin:4px 0 8px;">${rows.join('')}</table>`;
+        })()
+      : params.products
+          .map((p) => {
+            const originalNum = Number(p.sellingPrice || 0);
+            const discountPct = getProductDiscount(p);
+            const hasDiscount = discountPct > 0 && originalNum > 0;
+            const originalPriceStr = formatMoney(originalNum, params.currency);
+            const newPriceStr = hasDiscount
+              ? formatMoney(
+                  computeDiscountedPrice(originalNum, discountPct, params.currency),
+                  params.currency
+                )
+              : originalPriceStr;
+            const imgUrl = safeImageSrc(p.image);
+            const imgBlock = imgUrl
+              ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(p.name)}" style="width:100%;max-height:240px;object-fit:cover;border-radius:10px;margin-bottom:10px;display:block;" />`
+              : '';
+            const priceBlock = hasDiscount
+              ? `<div style="margin-top:6px;">
+                  <span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#fee2e2;color:#b91c1c;font-size:11px;font-weight:800;margin-right:8px;vertical-align:middle;">-${escapeHtml(String(discountPct))}% OFF</span>
+                  <s style="font-size:13px;font-weight:600;color:#64748b;text-decoration:line-through;margin-right:8px;vertical-align:middle;">${escapeHtml(originalPriceStr)}</s>
+                  <span style="font-size:18px;font-weight:800;color:#0E6A33;vertical-align:middle;">${escapeHtml(newPriceStr)}</span>
+                </div>`
+              : `<div style="font-size:17px;font-weight:800;color:#0E6A33;margin-top:6px;">${escapeHtml(originalPriceStr)}</div>`;
+            return `<div style="border:1px solid #e2e8f0;border-radius:12px;padding:14px;margin-bottom:12px;background:#f8fafc;">
+              ${imgBlock}
+              <div style="font-size:15px;font-weight:800;color:#0f172a;">${escapeHtml(p.name)}</div>
+              ${priceBlock}
+            </div>`;
+          })
+          .join('');
+
   const storeBtn = safeStore
     ? `<div style="margin-top:16px;text-align:center;"><a href="${escapeHtml(safeStore)}" style="display:inline-block;padding:11px 22px;background:#0E6A33;color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:700;">View Store &amp; Order</a></div>`
     : '';
@@ -1397,8 +1528,17 @@ export function buildProductEmailContent(params: {
   ];
   if (safeStore) textLines.push('', `Order / View Store: ${safeStore}`);
   if (params.business.phone) textLines.push(`Call/WhatsApp: ${params.business.phone}`);
+  const rawUnsubHref = String(params.unsubscribeUrl || '').trim();
+  const isUnsubPlaceholder = rawUnsubHref === '{{UNSUBSCRIBE_URL}}';
+  const effectiveUnsub = isUnsubPlaceholder
+    ? '{{UNSUBSCRIBE_URL}}'
+    : safeHref(rawUnsubHref) || '#unsubscribe-preview';
+
   const socialText = buildSocialFooterText();
   if (socialText) textLines.push(socialText);
+  if (isUnsubPlaceholder || /^https?:\/\//i.test(effectiveUnsub)) {
+    textLines.push('', `Unsubscribe: ${effectiveUnsub}`);
+  }
 
   return {
     subject,
@@ -1409,7 +1549,8 @@ export function buildProductEmailContent(params: {
       `${noteHtml}${cardsHtml}${storeBtn}`,
       '#0E6A33',
       undefined,
-      params.senderEmail
+      params.senderEmail,
+      effectiveUnsub
     ),
   };
 }
@@ -1612,6 +1753,7 @@ export function buildNewsletterEmailContent(params: {
   };
   socialLinks?: GmailSocialLink[];
   senderEmail?: string;
+  unsubscribeUrl?: string;
 }): { subject: string; text: string; html: string } {
   const nl = params.newsletter;
   const accent = /^#[0-9a-fA-F]{6}$/.test(nl.themeColor || '') ? nl.themeColor! : '#0E6A33';
@@ -1651,17 +1793,23 @@ export function buildNewsletterEmailContent(params: {
 
   const introBg = normalizeSafeSectionBg(nl.introBackgroundColor);
   const introIsDark = Boolean(introBg && isDarkHexColor(introBg));
-  const rawIntroHtml = nl.intro?.trim()
+  const introColor = introIsDark ? '#f8fafc' : '#1e293b';
+  const introNeedsGreeting = !hasLeadingGreeting(nl.intro);
+  const introGreetingHtml = introNeedsGreeting
+    ? `<p style="margin:0 0 12px;font-size:14px;line-height:1.65;font-weight:700;color:${introColor};">Hello {name},</p>`
+    : '';
+  const introBodyHtml = nl.intro?.trim()
     ? richHtmlToEmailHtml(nl.intro, {
         fontSize: '14px',
-        color: introIsDark ? '#f8fafc' : '#1e293b',
+        color: introColor,
         lineHeight: '1.65',
         paragraphMargin: '0 0 12px',
       })
     : '';
+  const rawIntroHtml = `${introGreetingHtml}${introBodyHtml}`;
   const introHtml =
     rawIntroHtml && introBg
-      ? `<div style="background-color:${escapeHtml(introBg)};border-radius:12px;padding:16px 18px;margin:0 0 16px;border:1px solid ${introIsDark ? 'rgba(255,255,255,0.12)' : '#e2e8f0'};color:${introIsDark ? '#f8fafc' : '#1e293b'};">${rawIntroHtml}</div>`
+      ? `<div style="background-color:${escapeHtml(introBg)};border-radius:12px;padding:16px 18px;margin:0 0 16px;border:1px solid ${introIsDark ? 'rgba(255,255,255,0.12)' : '#e2e8f0'};color:${introColor};">${rawIntroHtml}</div>`
       : rawIntroHtml;
 
   const blocksHtml = (nl.blocks || [])
@@ -1742,6 +1890,15 @@ export function buildNewsletterEmailContent(params: {
     ? `<div style="margin-top:4px;font-size:11px;color:#E2E8F0;">${extraMeta}</div>`
     : '';
   const socialFooterHtml = buildSocialFooterHtml(params.socialLinks);
+  const rawUnsubHref = String(params.unsubscribeUrl || '').trim();
+  const isUnsubPlaceholder = rawUnsubHref === '{{UNSUBSCRIBE_URL}}';
+  const safeUnsubHref = isUnsubPlaceholder
+    ? '{{UNSUBSCRIBE_URL}}'
+    : safeHref(rawUnsubHref) || '#unsubscribe-preview';
+  const unsubscribeFooterHtml = buildUnsubscribeFooterHtml(
+    safeUnsubHref,
+    "Don't want to receive these newsletters anymore?"
+  );
 
   const html = `<!DOCTYPE html>
 <html>
@@ -1768,6 +1925,7 @@ export function buildNewsletterEmailContent(params: {
                 ${extraLineHtml}
               </div>
               ${socialFooterHtml}
+              ${unsubscribeFooterHtml}
             </td>
           </tr>
         </table>
@@ -1777,10 +1935,12 @@ export function buildNewsletterEmailContent(params: {
 </body>
 </html>`;
 
+  const introPlain = richTextToPlainText(nl.intro);
   const textParts: string[] = [
     `${nl.headline || subject}`,
     '',
-    richTextToPlainText(nl.intro),
+    introNeedsGreeting ? `Hello {name},` : '',
+    introPlain,
   ];
   for (const b of nl.blocks || []) {
     if (b.type === 'divider') {
@@ -1800,6 +1960,9 @@ export function buildNewsletterEmailContent(params: {
   }
   const socialText = buildSocialFooterText(params.socialLinks);
   if (socialText) textParts.push(socialText);
+  if (isUnsubPlaceholder || /^https?:\/\//i.test(safeUnsubHref)) {
+    textParts.push(`\nUnsubscribe: ${safeUnsubHref}`);
+  }
 
   return {
     subject,
@@ -2109,16 +2272,35 @@ export const GmailMarketingService = {
       ctaLabel?: string;
       ctaUrl?: string;
       sectionBgColor?: string;
+      newsletterId?: string;
+      newsletterName?: string;
     };
     onProgress?: (sent: number, total: number) => void;
   }): Promise<GmailBulkSendResult> {
+    const savedContactsByEmail = new Map<string, string>();
+    for (const c of this.loadContacts()) {
+      const fn = extractFirstName(c.name);
+      if (fn) savedContactsByEmail.set(c.email.trim().toLowerCase(), fn);
+    }
+    try {
+      for (const cust of StorageService.getCustomers()) {
+        const em = String(cust.email || '').trim().toLowerCase();
+        if (!em || savedContactsByEmail.has(em)) continue;
+        const fn = extractFirstName(cust.name);
+        if (fn) savedContactsByEmail.set(em, fn);
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+
     const seen = new Set<string>();
     const cleanRecipients: Array<{ email: string; name?: string }> = [];
     for (const r of params.recipients) {
       const email = String(r.email || '').trim().toLowerCase();
       if (!isValidEmail(email) || seen.has(email)) continue;
       seen.add(email);
-      cleanRecipients.push({ email, name: r.name });
+      const firstName = extractFirstName(r.name) || savedContactsByEmail.get(email) || undefined;
+      cleanRecipients.push({ email, name: firstName });
     }
 
     if (cleanRecipients.length === 0) {
@@ -2135,22 +2317,32 @@ export const GmailMarketingService = {
     const CHUNK_SIZE = 20;
     let totalSent = 0;
     const allSentEmails: string[] = [];
+    const allSkippedUnsubscribed: string[] = [];
     const allFailed: Array<{ email: string; error: string }> = [];
     let lastError: string | undefined;
 
     for (let i = 0; i < cleanRecipients.length; i += CHUNK_SIZE) {
       const chunk = cleanRecipients.slice(i, i + CHUNK_SIZE);
-      const res = await IntegrationsService.runGoogleAction('gmail-api', 'send_bulk', {
+      const actionPayload: Record<string, any> = {
         recipients: chunk,
         subject: params.subject,
         body: params.body,
         htmlBody: params.htmlBody,
         attachments: params.attachments,
         replyTo: params.replyTo,
-      });
+      };
+      if (params.type === 'newsletter' || params.type === 'bulk' || params.type === 'product') {
+        actionPayload.campaignType = params.type;
+        if (params.meta?.newsletterId) actionPayload.newsletterId = params.meta.newsletterId;
+        if (params.meta?.newsletterName) actionPayload.newsletterName = params.meta.newsletterName;
+      }
+      const res = await IntegrationsService.runGoogleAction('gmail-api', 'send_bulk', actionPayload);
       if (res.result) {
         totalSent += Number(res.result.sentCount || 0);
         if (Array.isArray(res.result.sentEmails)) allSentEmails.push(...res.result.sentEmails);
+        if (Array.isArray(res.result.skippedUnsubscribed)) {
+          allSkippedUnsubscribed.push(...res.result.skippedUnsubscribed);
+        }
         if (Array.isArray(res.result.failed)) allFailed.push(...res.result.failed);
       } else if (!res.ok) {
         lastError = res.error || 'Could not send batch via Gmail.';
@@ -2159,6 +2351,15 @@ export const GmailMarketingService = {
         }
       }
       params.onProgress?.(Math.min(i + chunk.length, cleanRecipients.length), cleanRecipients.length);
+    }
+
+    if (allSkippedUnsubscribed.length > 0) {
+      const skipSet = new Set(allSkippedUnsubscribed.map((e) => e.trim().toLowerCase()));
+      const existing = this.loadContacts();
+      const filtered = existing.filter((c) => !skipSet.has(c.email.trim().toLowerCase()));
+      if (filtered.length !== existing.length) {
+        this.saveContacts(filtered);
+      }
     }
 
     this.appendSentLog({
@@ -2180,13 +2381,55 @@ export const GmailMarketingService = {
     });
 
     return {
-      ok: totalSent > 0,
+      ok: totalSent > 0 || (allSkippedUnsubscribed.length > 0 && allFailed.length === 0),
       sentCount: totalSent,
       failedCount: allFailed.length,
       failed: allFailed,
       sentEmails: allSentEmails,
-      error: totalSent === 0 ? allFailed[0]?.error || lastError || 'Failed to send emails.' : undefined,
+      skippedUnsubscribed: allSkippedUnsubscribed.length > 0 ? allSkippedUnsubscribed : undefined,
+      error:
+        totalSent === 0 && allSkippedUnsubscribed.length === 0
+          ? allFailed[0]?.error || lastError || 'Failed to send emails.'
+          : undefined,
     };
+  },
+
+  async syncUnsubscribes(): Promise<{ contacts: GmailContact[]; removedEmails: string[] }> {
+    const existing = this.loadContacts();
+    try {
+      const res = await IntegrationsService.runGoogleAction('gmail-api', 'list_unsubscribes', {});
+      const list: Array<{ email: string; unsubscribedAt?: string }> = Array.isArray(
+        res?.result?.unsubscribes
+      )
+        ? res.result.unsubscribes
+        : [];
+      if (!res.ok || list.length === 0) {
+        return { contacts: existing, removedEmails: [] };
+      }
+      const unsubMap = new Map<string, string>();
+      for (const item of list) {
+        const email = String(item?.email || '').trim().toLowerCase();
+        if (email) {
+          unsubMap.set(email, String(item?.unsubscribedAt || ''));
+        }
+      }
+      const removedEmails: string[] = [];
+      const next = existing.filter((c) => {
+        const email = String(c.email || '').trim().toLowerCase();
+        const unsubAt = unsubMap.get(email);
+        if (unsubAt === undefined) return true;
+        // Keep only if the contact was explicitly re-added after unsubscribing
+        if (c.createdAt && unsubAt && c.createdAt > unsubAt) return true;
+        removedEmails.push(email);
+        return false;
+      });
+      if (removedEmails.length > 0) {
+        this.saveContacts(next);
+      }
+      return { contacts: next, removedEmails };
+    } catch {
+      return { contacts: existing, removedEmails: [] };
+    }
   },
 
   async sendDirectMessage(params: {
@@ -2600,6 +2843,7 @@ export const GmailMarketingService = {
       ctaLabel: schedule.ctaLabel || undefined,
       ctaUrl: schedule.ctaUrl || undefined,
       senderEmail: replyTo || undefined,
+      unsubscribeUrl: '{{UNSUBSCRIBE_URL}}',
     });
 
     const res = await this.sendBulkWithProgress({
@@ -2610,6 +2854,9 @@ export const GmailMarketingService = {
       htmlBody: built.html,
       attachments: inlineImg.attachment ? [inlineImg.attachment] : undefined,
       replyTo: replyTo || undefined,
+      meta: {
+        newsletterName: business.name || schedule.name || 'Offers & Promotions',
+      },
       onProgress,
     });
 

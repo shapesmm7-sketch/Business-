@@ -26,6 +26,7 @@ interface EmailRichTextEditorProps {
   className?: string;
   backgroundColor?: string;
   onBackgroundColorChange?: (color: string) => void;
+  greetingPrefix?: string;
 }
 
 const TEXT_COLORS = [
@@ -80,6 +81,7 @@ export const EmailRichTextEditor: React.FC<EmailRichTextEditorProps> = ({
   className = '',
   backgroundColor = '',
   onBackgroundColorChange,
+  greetingPrefix,
 }) => {
   const editorRef = useRef<HTMLDivElement | null>(null);
   const lastEmittedRef = useRef<string>(value);
@@ -521,41 +523,66 @@ export const EmailRichTextEditor: React.FC<EmailRichTextEditorProps> = ({
 
       {/* Editable Content Area */}
       <div
-        className="relative rounded-b-lg transition-colors"
+        className="rounded-b-lg transition-colors"
         style={hasCustomBg ? { backgroundColor } : undefined}
       >
-        {isEmpty && (
+        {greetingPrefix && (
           <div
-            className={`pointer-events-none select-none absolute inset-0 px-3 py-2 text-xs whitespace-pre-wrap leading-relaxed ${
+            className={`px-3 pt-2.5 pb-1.5 flex items-center justify-between gap-2 border-b border-dashed select-none ${
               hasCustomBg
                 ? isDarkBg
-                  ? 'text-white/50'
-                  : 'text-slate-500/80'
-                : 'text-slate-400 dark:text-slate-500'
+                  ? 'border-white/20 text-slate-50'
+                  : 'border-slate-900/15 text-slate-900'
+                : 'border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'
             }`}
+            aria-label="Automatic personalized greeting"
           >
-            {placeholder}
+            <span className="text-xs font-extrabold">{greetingPrefix}</span>
+            <span
+              className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                hasCustomBg && isDarkBg
+                  ? 'bg-white/15 text-white/90'
+                  : 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300'
+              }`}
+            >
+              Auto first name
+            </span>
           </div>
         )}
-        <div
-          ref={editorRef}
-          contentEditable
-          suppressContentEditableWarning
-          onInput={emitChange}
-          onKeyUp={updateToolbarState}
-          onMouseUp={updateToolbarState}
-          onTouchEnd={updateToolbarState}
-          onPaste={handlePaste}
-          onBlur={emitChange}
-          style={{ minHeight }}
-          className={`px-3 py-2 text-xs leading-relaxed focus:outline-hidden break-words overflow-wrap-anywhere [&_h2]:text-lg [&_h2]:font-black [&_h2]:leading-snug [&_h2]:my-1.5 [&_h3]:text-sm [&_h3]:font-extrabold [&_h3]:leading-snug [&_h3]:my-1 [&_p]:my-1 [&_mark]:rounded [&_mark]:px-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 ${
-            hasCustomBg
-              ? isDarkBg
-                ? 'text-slate-50'
-                : 'text-slate-900'
-              : 'text-slate-900 dark:text-white'
-          }`}
-        />
+        <div className="relative">
+          {isEmpty && (
+            <div
+              className={`pointer-events-none select-none absolute inset-0 px-3 py-2 text-xs whitespace-pre-wrap leading-relaxed ${
+                hasCustomBg
+                  ? isDarkBg
+                    ? 'text-white/50'
+                    : 'text-slate-500/80'
+                  : 'text-slate-400 dark:text-slate-500'
+              }`}
+            >
+              {placeholder}
+            </div>
+          )}
+          <div
+            ref={editorRef}
+            contentEditable
+            suppressContentEditableWarning
+            onInput={emitChange}
+            onKeyUp={updateToolbarState}
+            onMouseUp={updateToolbarState}
+            onTouchEnd={updateToolbarState}
+            onPaste={handlePaste}
+            onBlur={emitChange}
+            style={{ minHeight }}
+            className={`px-3 py-2 text-xs leading-relaxed focus:outline-hidden break-words overflow-wrap-anywhere [&_h2]:text-lg [&_h2]:font-black [&_h2]:leading-snug [&_h2]:my-1.5 [&_h3]:text-sm [&_h3]:font-extrabold [&_h3]:leading-snug [&_h3]:my-1 [&_p]:my-1 [&_mark]:rounded [&_mark]:px-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 ${
+              hasCustomBg
+                ? isDarkBg
+                  ? 'text-slate-50'
+                  : 'text-slate-900'
+                : 'text-slate-900 dark:text-white'
+            }`}
+          />
+        </div>
       </div>
     </div>
   );

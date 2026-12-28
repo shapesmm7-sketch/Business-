@@ -350,15 +350,16 @@ export const GmailTemplatesTab: React.FC<GmailTemplatesTabProps> = ({
 
           <div>
             <label className={labelCls}>
-              Message Body * <span className="font-normal text-slate-400">(Use {'{name}'} to personalize)</span>
+              Message Body * <span className="font-normal text-slate-400">(Greeting added automatically)</span>
             </label>
             <EmailRichTextEditor
               value={body}
               onChange={setBody}
+              greetingPrefix="Hello {name},"
               backgroundColor={bgColor}
               onBackgroundColorChange={setBgColor}
               minHeight="130px"
-              placeholder={'Hello {name},\n\nWrite your reusable email message here...'}
+              placeholder="Write your reusable email message here..."
             />
           </div>
 

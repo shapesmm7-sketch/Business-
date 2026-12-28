@@ -152,6 +152,7 @@ function buildMimeMessage(params: {
   textBody: string;
   htmlBody?: string;
   replyTo?: string;
+  listUnsubscribeUrl?: string;
   attachments?: Array<{ filename: string; mimeType: string; contentBase64: string; contentId?: string }>;
 }): string {
   const safeTo = params.to.replace(/[\r\n]+/g, '').trim();
@@ -164,6 +165,13 @@ function buildMimeMessage(params: {
   headers.push(`Subject: ${encodeMimeHeaderUtf8(params.subject)}`, 'MIME-Version: 1.0');
   if (params.replyTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(params.replyTo.trim())) {
     headers.push(`Reply-To: ${params.replyTo.trim()}`);
+  }
+  const safeUnsubUrl = String(params.listUnsubscribeUrl || '').replace(/[\r\n<>]+/g, '').trim();
+  if (safeUnsubUrl && /^https?:\/\//i.test(safeUnsubUrl)) {
+    headers.push(
+      `List-Unsubscribe: <${safeUnsubUrl}>`,
+      'List-Unsubscribe-Post: List-Unsubscribe=One-Click'
+    );
   }
 
   const hasHtml = Boolean(params.htmlBody && params.htmlBody.trim());
@@ -3977,6 +3985,48 @@ export async function handleGoogleIntegrationsRoutes(params: {
           return { res, data };
         };
 
+        if (action === 'list_unsubscribes') {
+          await db
+            .prepare(
+              `CREATE TABLE IF NOT EXISTS newsletter_unsubscribes (
+                token TEXT PRIMARY KEY,
+                owner_email TEXT NOT NULL,
+                subscriber_email TEXT NOT NULL,
+                newsletter_id TEXT,
+                newsletter_name TEXT,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TEXT NOT NULL,
+                unsubscribed_at TEXT
+              )`
+            )
+            .run();
+          const res: any = await db
+            .prepare(
+              `SELECT subscriber_email, newsletter_id, newsletter_name, unsubscribed_at
+               FROM newsletter_unsubscribes
+               WHERE owner_email = ? AND status = 'unsubscribed'
+               ORDER BY unsubscribed_at DESC`
+            )
+            .bind(userEmail.toLowerCase())
+            .all();
+          const rows = Array.isArray(res?.results) ? res.results : [];
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                unsubscribes: rows.map((r: any) => ({
+                  email: String(r.subscriber_email || '').trim().toLowerCase(),
+                  newsletterId: r.newsletter_id ? String(r.newsletter_id) : undefined,
+                  newsletterName: r.newsletter_name ? String(r.newsletter_name) : undefined,
+                  unsubscribedAt: String(r.unsubscribed_at || ''),
+                })),
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
         if (action === 'send_bulk') {
           const rawRecipients: Array<any> = Array.isArray(payload.recipients) ? payload.recipients : [];
           const seen = new Set<string>();
@@ -3985,8 +4035,9 @@ export async function handleGoogleIntegrationsRoutes(params: {
             const email = String(typeof r === 'string' ? r : r?.email || '').trim().toLowerCase();
             if (!emailRegex.test(email) || seen.has(email)) continue;
             seen.add(email);
-            const name = typeof r === 'object' && r?.name ? String(r.name).trim() : undefined;
-            recipients.push({ email, name });
+            const rawName =
+              typeof r === 'object' ? String(r?.firstName || r?.name || r?.fullName || '').trim() : '';
+            recipients.push({ email, name: rawName || undefined });
           }
           if (recipients.length === 0) {
             return sanitizeJsonResponse({ ok: false, error: 'Add at least one valid recipient email address.' }, 400, corsHeaders);
@@ -3998,20 +4049,129 @@ export async function handleGoogleIntegrationsRoutes(params: {
           ).trim();
           const htmlTpl = payload.htmlBody ? String(payload.htmlBody) : undefined;
           const replyTo = payload.replyTo ? String(payload.replyTo).trim() : undefined;
+          const supportsUnsubscribe = ['newsletter', 'bulk', 'product'].includes(
+            String(payload.campaignType || '').trim().toLowerCase()
+          );
+          const newsletterId = payload.newsletterId ? String(payload.newsletterId).slice(0, 120) : null;
+          const newsletterName = payload.newsletterName ? String(payload.newsletterName).slice(0, 160) : null;
+          const ownerEmailLower = userEmail.toLowerCase();
+          const unsubOrigin =
+            normalizeGoogleWorkerOrigin(env.APP_URL) ||
+            normalizeGoogleWorkerOrigin(url.origin) ||
+            DEFAULT_WORKER_ORIGIN;
+
+          const existingTokenByEmail = new Map<string, { token: string; status: string }>();
+          if (supportsUnsubscribe) {
+            await db
+              .prepare(
+                `CREATE TABLE IF NOT EXISTS newsletter_unsubscribes (
+                  token TEXT PRIMARY KEY,
+                  owner_email TEXT NOT NULL,
+                  subscriber_email TEXT NOT NULL,
+                  newsletter_id TEXT,
+                  newsletter_name TEXT,
+                  status TEXT NOT NULL DEFAULT 'active',
+                  created_at TEXT NOT NULL,
+                  unsubscribed_at TEXT
+                )`
+              )
+              .run();
+            await db
+              .prepare(
+                `CREATE UNIQUE INDEX IF NOT EXISTS idx_newsletter_unsub_owner_sub
+                 ON newsletter_unsubscribes (owner_email, subscriber_email)`
+              )
+              .run();
+            const unsubRowsRes: any = await db
+              .prepare(
+                `SELECT token, subscriber_email, status
+                 FROM newsletter_unsubscribes
+                 WHERE owner_email = ?`
+              )
+              .bind(ownerEmailLower)
+              .all();
+            for (const rowItem of Array.isArray(unsubRowsRes?.results) ? unsubRowsRes.results : []) {
+              const e = String(rowItem.subscriber_email || '').trim().toLowerCase();
+              if (e) {
+                existingTokenByEmail.set(e, {
+                  token: String(rowItem.token || ''),
+                  status: String(rowItem.status || 'active'),
+                });
+              }
+            }
+          }
 
           const sentEmails: string[] = [];
+          const skippedUnsubscribed: string[] = [];
           const failed: Array<{ email: string; error: string }> = [];
-          const applyTokens = (tpl: string, name?: string) =>
-            tpl.replace(/\{name\}/gi, name || 'Valued Customer');
+          const honorifics = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'rev', 'hon', 'sir', 'madam']);
+          const extractFirstNameServer = (raw?: string): string => {
+            const cleaned = String(raw || '').replace(/^["'\s,]+|["'\s,]+$/g, '').trim();
+            if (!cleaned || cleaned.includes('@')) return '';
+            const parts = cleaned.split(/\s+/).filter(Boolean);
+            if (parts.length === 0) return '';
+            let chosen = parts[0];
+            if (honorifics.has(chosen.replace(/\.+$/, '').toLowerCase()) && parts.length > 1) {
+              chosen = parts[1];
+            }
+            chosen = chosen.replace(/^[^a-zA-Z0-9\u00C0-\u024F]+|[^a-zA-Z0-9\u00C0-\u024F'-]+$/g, '');
+            if (!chosen) return '';
+            if (chosen === chosen.toLowerCase() || chosen === chosen.toUpperCase()) {
+              return chosen.charAt(0).toUpperCase() + chosen.slice(1).toLowerCase();
+            }
+            return chosen;
+          };
+          const applyTokens = (tpl: string, name?: string, unsubUrl?: string) => {
+            const firstName = extractFirstNameServer(name) || 'there';
+            let out = tpl.replace(/\{name\}/gi, firstName);
+            if (unsubUrl) {
+              out = out.replace(/\{\{UNSUBSCRIBE_URL\}\}/g, unsubUrl);
+            }
+            return out;
+          };
 
           for (const rec of batch) {
             try {
+              let recUnsubUrl: string | undefined;
+              if (supportsUnsubscribe) {
+                const existing = existingTokenByEmail.get(rec.email);
+                if (existing?.status === 'unsubscribed') {
+                  skippedUnsubscribed.push(rec.email);
+                  continue;
+                }
+                let tok = existing?.token || '';
+                if (!tok) {
+                  tok = generateSecureToken(24);
+                  await db
+                    .prepare(
+                      `INSERT INTO newsletter_unsubscribes
+                       (token, owner_email, subscriber_email, newsletter_id, newsletter_name, status, created_at)
+                       VALUES (?, ?, ?, ?, ?, 'active', ?)`
+                    )
+                    .bind(tok, ownerEmailLower, rec.email, newsletterId, newsletterName, nowIso)
+                    .run();
+                  existingTokenByEmail.set(rec.email, { token: tok, status: 'active' });
+                } else if (newsletterId || newsletterName) {
+                  await db
+                    .prepare(
+                      `UPDATE newsletter_unsubscribes
+                       SET newsletter_id = COALESCE(?, newsletter_id),
+                           newsletter_name = COALESCE(?, newsletter_name)
+                       WHERE token = ?`
+                    )
+                    .bind(newsletterId, newsletterName, tok)
+                    .run();
+                }
+                recUnsubUrl = `${unsubOrigin}/api/integrations/newsletter/unsubscribe?token=${encodeURIComponent(tok)}`;
+              }
+
               const mime = buildMimeMessage({
                 to: rec.email,
                 subject: applyTokens(subjectTpl, rec.name),
-                textBody: applyTokens(textTpl, rec.name),
-                htmlBody: htmlTpl ? applyTokens(htmlTpl, rec.name) : undefined,
+                textBody: applyTokens(textTpl, rec.name, recUnsubUrl),
+                htmlBody: htmlTpl ? applyTokens(htmlTpl, rec.name, recUnsubUrl) : undefined,
                 replyTo,
+                listUnsubscribeUrl: recUnsubUrl,
                 attachments: rawAttachments,
               });
               const { res, data } = await sendRawMimeWithAuth(encodeBase64UrlStr(mime), 15000);
@@ -4039,6 +4199,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
             failedCount: failed.length,
             sentEmails,
             failed,
+            skippedUnsubscribed,
             lastSentTo: sentEmails[sentEmails.length - 1] || '',
             sentAt: nowIso,
           };
@@ -4058,7 +4219,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
                   ? `All ${failed.length} email(s) failed: ${failed[0].error}`
                   : undefined,
             },
-            sentEmails.length > 0 ? 200 : 400,
+            sentEmails.length > 0 || skippedUnsubscribed.length > 0 ? 200 : 400,
             corsHeaders
           );
         }
