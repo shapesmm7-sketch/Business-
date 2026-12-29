@@ -278,7 +278,11 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [scopeWarning, setScopeWarning] = useState<string>('');
   const [detailTab, setDetailTab] = useState<DetailTab>('stream');
   const [busy, setBusy] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsgState] = useState('');
+  const setErrorMsg = (msg: string) => {
+    setErrorMsgState(msg);
+    if (msg) onBanner('error', msg);
+  };
 
   // Create / Edit Class forms
   const [showCreateClass, setShowCreateClass] = useState(false);

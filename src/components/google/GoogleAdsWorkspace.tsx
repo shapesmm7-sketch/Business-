@@ -161,7 +161,11 @@ export const GoogleAdsWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [boostImages, setBoostImages] = useState<Record<string, string>>(() => loadBoostImages());
   const [searchTerm, setSearchTerm] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsgState] = useState('');
+  const setErrorMsg = (msg: string) => {
+    setErrorMsgState(msg);
+    if (msg) onBanner('error', msg);
+  };
   const autoDiscoveredRef = useRef(false);
 
   // Account creation form state (uses OAuth manager account automatically)

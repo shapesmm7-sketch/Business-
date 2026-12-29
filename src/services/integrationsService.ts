@@ -2342,7 +2342,15 @@ export const IntegrationsService = {
     serviceId: GoogleIntegrationId,
     action = 'fetch',
     payload?: Record<string, any>
-  ): Promise<{ ok: boolean; result?: any; error?: string }> {
+  ): Promise<{
+    ok: boolean;
+    result?: any;
+    error?: string;
+    needsMerchantReauth?: boolean;
+    needsMerchantApiEnable?: boolean;
+    noMerchantAccount?: boolean;
+    merchantAccounts?: Array<{ merchantId: string; accountName: string }>;
+  }> {
     const { headers, email } = getAuthHeaders();
     if (!email) {
       return { ok: false, error: 'Sign in to Briivu first.' };
@@ -2364,7 +2372,14 @@ export const IntegrationsService = {
       const data: any = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
         if (data?.error) {
-          return { ok: false, error: String(data.error) };
+          return {
+            ok: false,
+            error: String(data.error),
+            ...(data.needsMerchantReauth ? { needsMerchantReauth: true } : {}),
+            ...(data.needsMerchantApiEnable ? { needsMerchantApiEnable: true } : {}),
+            ...(data.noMerchantAccount ? { noMerchantAccount: true } : {}),
+            ...(Array.isArray(data.merchantAccounts) ? { merchantAccounts: data.merchantAccounts } : {}),
+          };
         }
         if (res.status === 502 || res.status === 503 || res.status === 504) {
           return {

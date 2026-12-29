@@ -13,6 +13,7 @@ import {
   Image as ImageIcon,
   ImagePlus,
   Info,
+  Link2,
   ListChecks,
   Loader2,
   MapPin,
@@ -36,6 +37,7 @@ import {
   TrendingUp,
   UserCircle2,
   X,
+  XCircle,
 } from 'lucide-react';
 import { StorageService } from '../../services/storage';
 import { CloudflareService } from '../../services/cloudflareService';
@@ -44,6 +46,7 @@ import { QRHostingService } from '../../services/qrHostingService';
 import { normalizeEmailHref } from '../../services/gmailMarketingService';
 import { GoogleWorkspaceHeader, GoogleWorkspaceProps } from './GoogleWorkspaceHeader';
 import { GbpMediaUploadField } from './GbpMediaUploadField';
+import { ConfirmActionModal } from '../ConfirmActionModal';
 
 interface GbpAccountItem {
   name: string;
@@ -182,8 +185,18 @@ interface GbpPostItem {
   searchUrl?: string;
   mediaUrl?: string;
   callToAction?: { actionType?: string; url?: string };
-  event?: { title?: string };
-  offer?: { couponCode?: string; redeemOnlineUrl?: string };
+  event?: {
+    title?: string;
+    schedule?: {
+      startDate?: { year?: number; month?: number; day?: number };
+      endDate?: { year?: number; month?: number; day?: number };
+    };
+  };
+  offer?: {
+    couponCode?: string;
+    redeemOnlineUrl?: string;
+    termsConditions?: string;
+  };
 }
 
 interface GbpMediaItem {
@@ -192,6 +205,27 @@ interface GbpMediaItem {
   category: string;
   googleUrl: string;
   createTime?: string;
+}
+
+interface GbpMerchantProductItem {
+  name: string;
+  offerId: string;
+  title: string;
+  category: string;
+  description: string;
+  price?: string;
+  currency?: string;
+  imageUrl: string;
+  landingUrl?: string;
+  dataSource: string;
+  contentLanguage?: string;
+  feedLabel: string;
+  approvalStatus: 'PENDING' | 'PUBLISHED' | 'NOT_APPROVED';
+  statusLabel: 'Pending' | 'Published' | 'Not approved';
+  statusDetail: string;
+  rejectionReasons: string[];
+  warningReasons?: string[];
+  lastUpdateDate?: string;
 }
 
 interface GbpInsights {
@@ -444,9 +478,12 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const autoFetchedRef = useRef(false);
   const loadedMediaForRef = useRef<string>('');
   const loadedPostsForRef = useRef<string>('');
+  const loadedProductsForRef = useRef<string>('');
   const loadedReviewsForRef = useRef<string>('');
   const loadedPerfForRef = useRef<string>('');
   const loadedAttrsForRef = useRef<string>('');
+  const productPollTimerRef = useRef<number | null>(null);
+  const productFormRef = useRef<HTMLFormElement | null>(null);
 
   // Profile Info Editing state (Google Business information 5-tab editor)
   const [editTab, setEditTab] = useState<EditProfileTab>('about');
@@ -557,6 +594,26 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [addProdLandingUrl, setAddProdLandingUrl] = useState('');
   const [customGbpCategories, setCustomGbpCategories] = useState<string[]>([]);
   const stockPhotoJobRef = useRef(0);
+  const [merchantProducts, setMerchantProducts] = useState<GbpMerchantProductItem[]>([]);
+  const [merchantIdActive, setMerchantIdActive] = useState<string>(
+    connection?.config?.merchantId || ''
+  );
+  const [merchantIdInput, setMerchantIdInput] = useState<string>(
+    connection?.config?.merchantId || ''
+  );
+  const [showMerchantIdEdit, setShowMerchantIdEdit] = useState(false);
+  const [merchantAccounts, setMerchantAccounts] = useState<
+    Array<{ merchantId: string; accountName: string }>
+  >([]);
+  const [gbpMerchantLinked, setGbpMerchantLinked] = useState<boolean>(false);
+  const [merchantSetupIssue, setMerchantSetupIssue] = useState<{
+    error: string;
+    needsMerchantReauth?: boolean;
+    needsMerchantApiEnable?: boolean;
+    noMerchantAccount?: boolean;
+  } | null>(null);
+  const [editingOfferId, setEditingOfferId] = useState<string | null>(null);
+
   const [postCtaType, setPostCtaType] = useState<string>('LEARN_MORE');
   const [postCtaUrl, setPostCtaUrl] = useState<string>(business.website || '');
   const [postEventTitle, setPostEventTitle] = useState('');
@@ -566,6 +623,29 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   );
   const [postCoupon, setPostCoupon] = useState('');
   const [postTerms, setPostTerms] = useState('');
+
+  // Edit Post & Delete Confirmation state
+  const [editingPost, setEditingPost] = useState<GbpPostItem | null>(null);
+  const [editPostSummary, setEditPostSummary] = useState('');
+  const [editPostPhotoUrl, setEditPostPhotoUrl] = useState('');
+  const [editPostPhotoPreview, setEditPostPhotoPreview] = useState('');
+  const [editPostPhotoDataUrl, setEditPostPhotoDataUrl] = useState('');
+  const [editPostRemoveMedia, setEditPostRemoveMedia] = useState(false);
+  const [editPostCtaType, setEditPostCtaType] = useState<string>('NONE');
+  const [editPostCtaUrl, setEditPostCtaUrl] = useState<string>('');
+  const [editPostEventTitle, setEditPostEventTitle] = useState('');
+  const [editPostStartDate, setEditPostStartDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [editPostEndDate, setEditPostEndDate] = useState(() =>
+    new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10)
+  );
+  const [editPostCoupon, setEditPostCoupon] = useState('');
+  const [editPostTerms, setEditPostTerms] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<{
+    kind: 'post' | 'media' | 'review-reply' | 'product';
+    targetName: string;
+    label: string;
+    productItem?: GbpMerchantProductItem;
+  } | null>(null);
 
   // Photos / Media / Logo / Cover state
   const [mediaItems, setMediaItems] = useState<GbpMediaItem[]>([]);
@@ -599,11 +679,17 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [newDescription, setNewDescription] = useState(business.description || '');
 
   const [busy, setBusy] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string>(() =>
+  const [errorMsg, setErrorMsgState] = useState<string>(() =>
     initialLocations.length === 0 && typeof connection?.lastSummary?.locationError === 'string'
       ? connection.lastSummary.locationError
       : ''
   );
+  const setErrorMsg = (msg: string) => {
+    setErrorMsgState(msg);
+    if (msg) {
+      onBanner('error', msg);
+    }
+  };
 
   const selectLocation = (loc: BusinessLocationItem) => {
     setSelectedLocName(loc.name);
@@ -648,12 +734,26 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     setInsights(null);
     loadedMediaForRef.current = '';
     loadedPostsForRef.current = '';
+    loadedProductsForRef.current = '';
     loadedReviewsForRef.current = '';
     loadedPerfForRef.current = '';
     loadedAttrsForRef.current = '';
   };
 
   useEffect(() => {
+    return () => {
+      if (productPollTimerRef.current !== null) {
+        window.clearTimeout(productPollTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const cfgId = connection?.config?.merchantId || '';
+    if (cfgId && !merchantIdActive) {
+      setMerchantIdActive(cfgId);
+      setMerchantIdInput(cfgId);
+    }
     const nextAccs: GbpAccountItem[] = Array.isArray(connection?.lastSummary?.accounts)
       ? connection.lastSummary.accounts
       : [];
@@ -670,13 +770,13 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     }
     if (nextLocs.length > 0) {
       setLocations(nextLocs);
-      setErrorMsg('');
+      setErrorMsgState('');
       if (!selectedLocName) {
         selectLocation(nextLocs[0]);
         setActiveView('home');
       }
     } else if (nextLocErr) {
-      setErrorMsg(nextLocErr);
+      setErrorMsgState(nextLocErr);
     }
     if (!connection?.connected) {
       autoFetchedRef.current = false;
@@ -684,6 +784,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     connection?.connected,
+    connection?.config?.merchantId,
     connection?.lastSummary?.locations,
     connection?.lastSummary?.accounts,
     connection?.lastSummary?.locationError,
@@ -783,6 +884,104 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     }
   };
 
+  const handleLoadMerchantProducts = async (silent = false, overrideMerchantId?: string) => {
+    if (!selectedLoc?.name) return;
+    if (!silent) {
+      setBusy('products');
+      setErrorMsgState('');
+    }
+    const regionCode =
+      (selectedLoc.storefrontAddress?.regionCode || business.countryCode || 'UG')
+        .trim()
+        .toUpperCase()
+        .slice(0, 2) || 'UG';
+    const targetMerchantId = (overrideMerchantId ?? merchantIdActive).replace(/[^0-9]/g, '');
+
+    const res = await IntegrationsService.runGoogleAction('google-business-profile', 'list_products', {
+      regionCode,
+      ...(targetMerchantId ? { merchantId: targetMerchantId } : {}),
+    });
+    if (!silent) setBusy(null);
+
+    if (res.ok && res.result) {
+      const mId = String(res.result.merchantId || targetMerchantId || '');
+      if (mId) {
+        setMerchantIdActive(mId);
+        setMerchantIdInput(mId);
+      }
+      if (Array.isArray(res.result.merchantAccounts)) {
+        setMerchantAccounts(res.result.merchantAccounts);
+      }
+      setGbpMerchantLinked(Boolean(res.result.gbpLinked));
+      setMerchantProducts(Array.isArray(res.result.products) ? res.result.products : []);
+      setMerchantSetupIssue(null);
+      loadedProductsForRef.current = selectedLoc.name;
+      if (!silent) {
+        onBanner('success', `Synced ${Array.isArray(res.result.products) ? res.result.products.length : 0} product(s) from Google Products.`);
+      }
+    } else {
+      if (Array.isArray(res.merchantAccounts) && res.merchantAccounts.length > 0) {
+        setMerchantAccounts(res.merchantAccounts);
+      }
+      setMerchantSetupIssue({
+        error: res.error || 'Could not connect to Google Products.',
+        needsMerchantReauth: res.needsMerchantReauth,
+        needsMerchantApiEnable: res.needsMerchantApiEnable,
+        noMerchantAccount: res.noMerchantAccount,
+      });
+      if (!silent) {
+        setErrorMsg(res.error || 'Could not load Google Products.');
+      }
+    }
+  };
+
+  const handleSaveMerchantId = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const cleanId = merchantIdInput.replace(/[^0-9]/g, '').trim();
+    if (!cleanId) {
+      setErrorMsg('Enter your numeric Google Merchant Center ID.');
+      return;
+    }
+    setBusy('save-merchant');
+    setErrorMsgState('');
+    const saved = await IntegrationsService.saveGoogleConfig({
+      serviceId: 'google-business-profile',
+      merchantId: cleanId,
+    });
+    setBusy(null);
+    if (!saved.ok) {
+      setErrorMsg(saved.error || 'Could not save Merchant Center ID.');
+      return;
+    }
+    setMerchantIdActive(cleanId);
+    setMerchantIdInput(cleanId);
+    setShowMerchantIdEdit(false);
+    await onRefreshStatus();
+    await handleLoadMerchantProducts(false, cleanId);
+  };
+
+  const handleLinkMerchantAccount = async () => {
+    const cleanId = (merchantIdInput || merchantIdActive).replace(/[^0-9]/g, '').trim();
+    if (!cleanId) {
+      setErrorMsg('Enter or select a Google Merchant Center ID first.');
+      return;
+    }
+    setBusy('link-merchant');
+    setErrorMsgState('');
+    const res = await IntegrationsService.runGoogleAction('google-business-profile', 'link_merchant_gbp', {
+      merchantId: cleanId,
+      gbpEmail: connection?.accountEmail || business.email || '',
+    });
+    setBusy(null);
+    if (res.ok) {
+      setGbpMerchantLinked(true);
+      await onRefreshStatus();
+      onBanner('success', `Linked "${selectedLoc?.title || 'your Business Profile'}" with Google Products (Merchant Center #${cleanId}).`);
+    } else {
+      setErrorMsg(res.error || 'Could not link Business Profile with Google Merchant Center.');
+    }
+  };
+
   const handleLoadReviews = async (silent = false) => {
     if (!selectedLoc?.accountName || !selectedLoc?.name) return;
     if (!silent) {
@@ -871,6 +1070,9 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     if (!isConnected || !selectedLoc?.name || !selectedLoc?.accountName) return;
     if (activeView === 'posts' && loadedPostsForRef.current !== selectedLoc.name) {
       void handleLoadPosts(true);
+    }
+    if (activeView === 'products' && loadedProductsForRef.current !== selectedLoc.name) {
+      void handleLoadMerchantProducts(true);
     }
     if (activeView === 'reviews' && loadedReviewsForRef.current !== selectedLoc.name) {
       void handleLoadReviews(true);
@@ -1339,16 +1541,150 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     }
   };
 
+  const formatGbpDateIso = (d?: { year?: number; month?: number; day?: number }, fallback?: string) => {
+    if (d?.year && d?.month && d?.day) {
+      return `${String(d.year).padStart(4, '0')}-${String(d.month).padStart(2, '0')}-${String(d.day).padStart(2, '0')}`;
+    }
+    return fallback || new Date().toISOString().slice(0, 10);
+  };
+
+  const openEditPostModal = (post: GbpPostItem) => {
+    setErrorMsgState('');
+    setEditingPost(post);
+    setEditPostSummary(post.summary || '');
+    setEditPostPhotoUrl('');
+    setEditPostPhotoPreview(post.mediaUrl || '');
+    setEditPostPhotoDataUrl('');
+    setEditPostRemoveMedia(false);
+    setEditPostCtaType(post.callToAction?.actionType || 'NONE');
+    setEditPostCtaUrl(
+      post.callToAction?.url ||
+        post.offer?.redeemOnlineUrl ||
+        selectedLoc?.websiteUri ||
+        business.website ||
+        ''
+    );
+    setEditPostEventTitle(post.event?.title || '');
+    setEditPostStartDate(
+      formatGbpDateIso(post.event?.schedule?.startDate, new Date().toISOString().slice(0, 10))
+    );
+    setEditPostEndDate(
+      formatGbpDateIso(
+        post.event?.schedule?.endDate,
+        new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10)
+      )
+    );
+    setEditPostCoupon(post.offer?.couponCode || '');
+    setEditPostTerms(post.offer?.termsConditions || '');
+  };
+
+  const handleSaveEditedPost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPost) return;
+    const cleanSummary = editPostSummary.trim();
+    if (!cleanSummary) {
+      setErrorMsg('Write your post message before saving.');
+      return;
+    }
+
+    const topicType = ['STANDARD', 'OFFER', 'EVENT'].includes(editingPost.topicType)
+      ? editingPost.topicType
+      : 'STANDARD';
+
+    setBusy(`edit-post:${editingPost.name}`);
+    setErrorMsgState('');
+
+    let resolvedMediaUrl = editPostPhotoUrl.trim();
+    const isUsableExternalMedia =
+      Boolean(resolvedMediaUrl) &&
+      isSafeHttpUrl(resolvedMediaUrl) &&
+      !/\.webp(?:[?#]|$)/i.test(resolvedMediaUrl) &&
+      !/googleusercontent\.com/i.test(resolvedMediaUrl);
+    if (!isUsableExternalMedia) {
+      resolvedMediaUrl = '';
+      if (!editPostRemoveMedia && editPostPhotoDataUrl) {
+        const isPng = editPostPhotoDataUrl.startsWith('data:image/png');
+        const upRes = await CloudflareService.uploadFile({
+          filename: `gbp_edit_${Date.now()}.${isPng ? 'png' : 'jpg'}`,
+          data: editPostPhotoDataUrl,
+          mimeType: isPng ? 'image/png' : 'image/jpeg',
+          folder: 'photos',
+          force: true,
+          skipOptimization: true,
+          timeoutMs: 45000,
+        }).catch(() => null);
+        if (upRes?.success && upRes.url && /^https?:\/\//i.test(upRes.url)) {
+          resolvedMediaUrl = upRes.url;
+          setEditPostPhotoUrl(upRes.url);
+        }
+      }
+    }
+
+    const res = await IntegrationsService.runGoogleAction('google-business-profile', 'update_post', {
+      postName: editingPost.name,
+      topicType,
+      summary: cleanSummary,
+      ...(editPostRemoveMedia
+        ? { removeMedia: true }
+        : resolvedMediaUrl
+          ? { mediaUrl: resolvedMediaUrl }
+          : editPostPhotoDataUrl
+            ? { imageDataUrl: editPostPhotoDataUrl }
+            : {}),
+      ...(topicType !== 'OFFER'
+        ? {
+            ctaType: editPostCtaType,
+            ctaUrl: editPostCtaUrl.trim() || undefined,
+          }
+        : {}),
+      ...(topicType !== 'STANDARD'
+        ? {
+            eventTitle: editPostEventTitle.trim() || undefined,
+            startDate: editPostStartDate,
+            endDate: editPostEndDate,
+          }
+        : {}),
+      ...(topicType === 'OFFER'
+        ? {
+            couponCode: editPostCoupon.trim(),
+            redeemUrl: isSafeHttpUrl(editPostCtaUrl) ? editPostCtaUrl.trim() : '',
+            terms: editPostTerms.trim(),
+          }
+        : {}),
+    });
+
+    setBusy(null);
+    if (res.ok && res.result?.post) {
+      const updatedPost: GbpPostItem = res.result.post;
+      setPosts((prev) =>
+        prev.map((item) =>
+          item.name === editingPost.name
+            ? {
+                ...updatedPost,
+                mediaUrl: editPostRemoveMedia
+                  ? undefined
+                  : updatedPost.mediaUrl || editPostPhotoPreview || item.mediaUrl,
+              }
+            : item
+        )
+      );
+      setEditingPost(null);
+      onBanner('success', 'Post updated on Google Business Profile!');
+    } else {
+      setErrorMsg(res.error || 'Could not update post.');
+    }
+  };
+
   const handleDeletePost = async (postName: string) => {
     setBusy(`del-post:${postName}`);
-    setErrorMsg('');
+    setErrorMsgState('');
     const res = await IntegrationsService.runGoogleAction('google-business-profile', 'delete_post', {
       postName,
     });
     setBusy(null);
     if (res.ok) {
       setPosts((prev) => prev.filter((p) => p.name !== postName));
-      onBanner('info', 'Post removed from Google Business Profile.');
+      onBanner('success', 'Post removed from Google Business Profile.');
     } else {
       setErrorMsg(res.error || 'Could not delete post.');
     }
@@ -1400,14 +1736,14 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
   const handleDeleteMedia = async (mediaName: string) => {
     setBusy(`del-media:${mediaName}`);
-    setErrorMsg('');
+    setErrorMsgState('');
     const res = await IntegrationsService.runGoogleAction('google-business-profile', 'delete_media', {
       mediaName,
     });
     setBusy(null);
     if (res.ok) {
       setMediaItems((prev) => prev.filter((m) => m.name !== mediaName));
-      onBanner('info', 'Photo removed from profile.');
+      onBanner('success', 'Photo removed from profile.');
     } else {
       setErrorMsg(res.error || 'Could not delete photo.');
     }
@@ -1436,7 +1772,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
   const handleDeleteReviewReply = async (reviewName: string) => {
     setBusy(`del-reply:${reviewName}`);
-    setErrorMsg('');
+    setErrorMsgState('');
     const res = await IntegrationsService.runGoogleAction('google-business-profile', 'delete_review_reply', {
       reviewName,
     });
@@ -1445,9 +1781,51 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
       setReviews((prev) =>
         prev.map((r) => (r.name === reviewName ? { ...r, replyComment: undefined } : r))
       );
-      onBanner('info', 'Review reply removed.');
+      onBanner('success', 'Review reply removed.');
     } else {
       setErrorMsg(res.error || 'Could not remove review reply.');
+    }
+  };
+
+  const handleDeleteMerchantProduct = async (prod: GbpMerchantProductItem) => {
+    setBusy(`del-product:${prod.offerId}`);
+    setErrorMsgState('');
+    const regionCode =
+      (selectedLoc?.storefrontAddress?.regionCode || business.countryCode || 'UG')
+        .trim()
+        .toUpperCase()
+        .slice(0, 2) || 'UG';
+    const res = await IntegrationsService.runGoogleAction('google-business-profile', 'delete_product', {
+      merchantId: merchantIdActive || undefined,
+      offerId: prod.offerId,
+      dataSource: prod.dataSource,
+      contentLanguage: prod.contentLanguage || 'en',
+      feedLabel: prod.feedLabel || regionCode,
+    });
+    setBusy(null);
+    if (res.ok) {
+      setMerchantProducts((prev) => prev.filter((p) => p.offerId !== prod.offerId));
+      if (editingOfferId === prod.offerId) {
+        resetAddProductForm();
+      }
+      onBanner('success', `"${prod.title}" removed from Google Products.`);
+    } else {
+      setErrorMsg(res.error || 'Could not delete product from Google Products.');
+    }
+  };
+
+  const handleConfirmPendingDelete = async () => {
+    if (!pendingDelete) return;
+    const target = pendingDelete;
+    setPendingDelete(null);
+    if (target.kind === 'post') {
+      await handleDeletePost(target.targetName);
+    } else if (target.kind === 'media') {
+      await handleDeleteMedia(target.targetName);
+    } else if (target.kind === 'review-reply') {
+      await handleDeleteReviewReply(target.targetName);
+    } else if (target.kind === 'product' && target.productItem) {
+      await handleDeleteMerchantProduct(target.productItem);
     }
   };
 
@@ -1600,6 +1978,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
   const resetAddProductForm = () => {
     stockPhotoJobRef.current += 1;
+    setEditingOfferId(null);
     setSelectedStockProductId('');
     setAddProdPhotoUrl('');
     setAddProdPhotoPreview('');
@@ -1610,6 +1989,30 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     setAddProdPrice('');
     setAddProdDescription('');
     setAddProdLandingUrl('');
+  };
+
+  const handleStartEditMerchantProduct = (prod: GbpMerchantProductItem) => {
+    stockPhotoJobRef.current += 1;
+    setErrorMsgState('');
+    setEditingOfferId(prod.offerId);
+    setSelectedStockProductId('');
+    setAddProdName((prod.title || '').slice(0, 58));
+
+    const cat = (prod.category || '').trim();
+    if (cat) {
+      setCustomGbpCategories((prev) => (prev.includes(cat) ? prev : [cat, ...prev]));
+      setAddProdCategory(cat);
+      setAddProdCustomCategory('');
+    }
+    setAddProdPrice(prod.price || '');
+    setAddProdDescription((prod.description || '').slice(0, 1000));
+    setAddProdLandingUrl(prod.landingUrl || '');
+    setAddProdPhotoUrl(prod.imageUrl || '');
+    setAddProdPhotoPreview(prod.imageUrl || '');
+    setAddProdPhotoDataUrl('');
+    window.setTimeout(() => {
+      productFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
   };
 
   const handlePublishGbpProduct = async (e: React.FormEvent) => {
@@ -1641,9 +2044,15 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
       cleanLandingUrl = norm;
       if (norm !== addProdLandingUrl) setAddProdLandingUrl(norm);
     }
+    const effectiveLandingUrl =
+      cleanLandingUrl ||
+      stockCatalogUrl ||
+      normalizeEmailHref(selectedLoc.websiteUri) ||
+      normalizeEmailHref(business.website) ||
+      'https://briivu.com';
 
     setBusy('publish-product');
-    setErrorMsg('');
+    setErrorMsgState('');
 
     let resolvedSourceUrl = addProdPhotoUrl.trim();
     const isUsableSourceUrl =
@@ -1671,36 +2080,83 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
       }
     }
 
+    const regionCode =
+      (selectedLoc.storefrontAddress?.regionCode || business.countryCode || 'UG')
+        .trim()
+        .toUpperCase()
+        .slice(0, 2) || 'UG';
+
     const res = await IntegrationsService.runGoogleAction('google-business-profile', 'publish_product', {
       accountName: selectedLoc.accountName,
       locationName: selectedLoc.name,
+      regionCode,
+      storeCode: selectedLoc.storeCode || undefined,
+      merchantId: merchantIdActive || undefined,
+      offerId: editingOfferId || undefined,
       productName: cleanName,
       category: resolvedCat,
       price: addProdPrice.trim() || undefined,
       currency: business.currency || 'UGX',
       description: addProdDescription.trim() || undefined,
-      landingUrl: cleanLandingUrl || undefined,
+      landingUrl: effectiveLandingUrl,
       sourceUrl: resolvedSourceUrl || undefined,
       imageDataUrl: !resolvedSourceUrl && addProdPhotoDataUrl ? addProdPhotoDataUrl : undefined,
     });
     setBusy(null);
 
-    if (res.ok) {
+    if (res.ok && res.result?.product) {
+      const publishedProd: GbpMerchantProductItem = res.result.product;
+      setMerchantSetupIssue(null);
+      if (res.result.merchantId) {
+        setMerchantIdActive(String(res.result.merchantId));
+        setMerchantIdInput(String(res.result.merchantId));
+      }
+      if (typeof res.result.gbpLinked === 'boolean') {
+        setGbpMerchantLinked(res.result.gbpLinked);
+      }
       if (addProdCategory === '__CUSTOM__' && resolvedCat) {
         setCustomGbpCategories((prev) =>
           prev.includes(resolvedCat) ? prev : [resolvedCat, ...prev]
         );
       }
-      if (res.result?.mediaItem) {
-        setMediaItems((prev) => [res.result.mediaItem, ...prev]);
-      }
-      if (res.result?.post) {
-        setPosts((prev) => [res.result.post, ...prev]);
-      }
+      setMerchantProducts((prev) => [
+        publishedProd,
+        ...prev.filter((p) => p.offerId !== publishedProd.offerId),
+      ]);
+      const wasEditing = Boolean(editingOfferId);
       resetAddProductForm();
-      onBanner('success', `"${cleanName}" published to your Google Business Profile!`);
+
+      if (publishedProd.approvalStatus === 'NOT_APPROVED') {
+        const firstReason = publishedProd.rejectionReasons[0] || publishedProd.statusDetail;
+        onBanner('error', `"${cleanName}" — Not approved by Google: ${firstReason}`);
+      } else {
+        onBanner(
+          'success',
+          `"${cleanName}" ${wasEditing ? 'updated in' : 'submitted to'} Google Products! Status: ${publishedProd.statusLabel} — ${publishedProd.statusDetail}`
+        );
+      }
+
+      if (publishedProd.approvalStatus === 'PENDING') {
+        if (productPollTimerRef.current !== null) {
+          window.clearTimeout(productPollTimerRef.current);
+        }
+        productPollTimerRef.current = window.setTimeout(() => {
+          void handleLoadMerchantProducts(true, String(res.result?.merchantId || merchantIdActive || ''));
+        }, 12000);
+      }
     } else {
-      setErrorMsg(res.error || 'Could not publish product to Google Business Profile.');
+      if (Array.isArray(res.merchantAccounts) && res.merchantAccounts.length > 0) {
+        setMerchantAccounts(res.merchantAccounts);
+      }
+      if (res.needsMerchantReauth || res.needsMerchantApiEnable || res.noMerchantAccount) {
+        setMerchantSetupIssue({
+          error: res.error || 'Google Products connection needs setup.',
+          needsMerchantReauth: res.needsMerchantReauth,
+          needsMerchantApiEnable: res.needsMerchantApiEnable,
+          noMerchantAccount: res.noMerchantAccount,
+        });
+      }
+      setErrorMsg(res.error || 'Could not publish product to Google Products.');
     }
   };
 
@@ -3912,8 +4368,14 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                         <button
                           type="button"
                           disabled={busy !== null}
-                          onClick={() => handleDeleteMedia(m.name)}
-                          className="text-slate-400 hover:text-red-600 cursor-pointer"
+                          onClick={() =>
+                            setPendingDelete({
+                              kind: 'media',
+                              targetName: m.name,
+                              label: `${m.category || 'Profile'} photo`,
+                            })
+                          }
+                          className="text-slate-400 hover:text-red-600 cursor-pointer disabled:opacity-50"
                           aria-label="Remove photo"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -4008,8 +4470,24 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                         <button
                           type="button"
                           disabled={busy !== null}
-                          onClick={() => handleDeletePost(p.name)}
-                          className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                          onClick={() => openEditPostModal(p)}
+                          className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          aria-label="Edit post"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() =>
+                            setPendingDelete({
+                              kind: 'post',
+                              targetName: p.name,
+                              label: (p.event?.title || p.summary || 'this post').slice(0, 60),
+                            })
+                          }
+                          className="p-1 text-slate-400 hover:text-red-600 cursor-pointer disabled:opacity-50"
                           aria-label="Delete post"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -4124,8 +4602,14 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                         <button
                           type="button"
                           disabled={busy !== null}
-                          onClick={() => handleDeleteReviewReply(rev.name)}
-                          className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                          onClick={() =>
+                            setPendingDelete({
+                              kind: 'review-reply',
+                              targetName: rev.name,
+                              label: `your reply to ${rev.reviewerName}`,
+                            })
+                          }
+                          className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0 disabled:opacity-50"
                           aria-label="Delete reply"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -4263,16 +4747,184 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         <div className="space-y-4">
           {renderSubViewBar(
             'Add products',
-            `Publish a product directly to ${selectedLoc.title} or pick one from stock`,
-            <a
-              href="https://business.google.com/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-sky-600 dark:text-sky-400 inline-flex items-center gap-1"
-            >
-              <span>Google Product Editor</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
+            `Publish directly to Google Products for ${selectedLoc.title} and track live approval status`,
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void handleLoadMerchantProducts(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${busy === 'products' ? 'animate-spin' : ''}`} />
+                <span>Refresh Statuses</span>
+              </button>
+              <a
+                href="https://merchants.google.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-sky-600 dark:text-sky-400 inline-flex items-center gap-1"
+              >
+                <span>Google Products</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          )}
+
+          {/* GOOGLE PRODUCTS CONNECTION & LINKING BAR */}
+          {merchantSetupIssue ? (
+            <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/40 p-4 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-xs font-bold text-amber-950 dark:text-amber-100">
+                    Connect Google Products (Merchant Center)
+                  </div>
+                  <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed break-words">
+                    {merchantSetupIssue.error}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pl-7">
+                {merchantSetupIssue.needsMerchantReauth && (
+                  <button
+                    type="button"
+                    disabled={isConnecting}
+                    onClick={onOAuthConnect}
+                    className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>{isConnecting ? 'Reconnecting...' : 'Reconnect Google for Products'}</span>
+                  </button>
+                )}
+                {merchantSetupIssue.noMerchantAccount && (
+                  <a
+                    href="https://merchants.google.com/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                  >
+                    <span>Open Google Merchant Center</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleLoadMerchantProducts(false)}
+                  className="px-3.5 py-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-xs font-semibold text-amber-900 dark:text-amber-100 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busy === 'products' ? 'animate-spin' : ''}`} />
+                  <span>Retry Sync</span>
+                </button>
+              </div>
+
+              {!merchantSetupIssue.needsMerchantReauth && (
+                <form
+                  onSubmit={handleSaveMerchantId}
+                  className="pl-7 pt-2 border-t border-amber-200/70 dark:border-amber-800/60 flex flex-wrap items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={merchantIdInput}
+                    onChange={(e) => setMerchantIdInput(e.target.value.replace(/[^0-9]/g, ''))}
+                    placeholder="Already have a Merchant Center ID? Paste numeric ID..."
+                    className="flex-1 min-w-[210px] px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy !== null || !merchantIdInput.trim()}
+                    className="px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    Save &amp; Connect
+                  </button>
+                </form>
+              )}
+            </div>
+          ) : (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
+                  <Package className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                  <span>Google Products</span>
+                </span>
+                {merchantIdActive ? (
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                    Merchant #{merchantIdActive}
+                  </span>
+                ) : null}
+                {gbpMerchantLinked ? (
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
+                    <Check className="w-3 h-3" />
+                    <span>Linked to {selectedLoc.title}</span>
+                  </span>
+                ) : merchantIdActive ? (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void handleLinkMerchantAccount()}
+                    className="px-2.5 py-1 rounded-md bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/70 dark:hover:bg-amber-900/70 text-[11px] font-bold text-amber-900 dark:text-amber-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    {busy === 'link-merchant' ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Link2 className="w-3 h-3" />
+                    )}
+                    <span>Link Business Profile to Products</span>
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {merchantAccounts.length > 1 && (
+                  <select
+                    value={merchantIdActive}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setMerchantIdActive(nextId);
+                      setMerchantIdInput(nextId);
+                      void handleLoadMerchantProducts(false, nextId);
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  >
+                    {merchantAccounts.map((acc) => (
+                      <option key={acc.merchantId} value={acc.merchantId}>
+                        {acc.accountName} (#{acc.merchantId})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowMerchantIdEdit((prev) => !prev)}
+                  className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                >
+                  {showMerchantIdEdit ? 'Close ID' : 'Change Merchant ID'}
+                </button>
+              </div>
+
+              {showMerchantIdEdit && (
+                <form
+                  onSubmit={handleSaveMerchantId}
+                  className="w-full pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={merchantIdInput}
+                    onChange={(e) => setMerchantIdInput(e.target.value.replace(/[^0-9]/g, ''))}
+                    placeholder="Enter Google Merchant Center numeric ID"
+                    className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy !== null || !merchantIdInput.trim()}
+                    className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {busy === 'save-merchant' ? 'Saving...' : 'Save ID'}
+                  </button>
+                </form>
+              )}
+            </div>
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -4388,20 +5040,28 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
             {/* ADD PRODUCT FORM: Matching Google's Add product sections */}
             <form
+              ref={productFormRef}
               onSubmit={handlePublishGbpProduct}
               className="lg:col-span-7 order-2 lg:order-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
             >
               <div className="flex items-center justify-between gap-2">
-                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Add product
-                </h4>
-                {(selectedStockProductId || addProdName || addProdPhotoPreview || addProdDescription) && (
+                <div className="flex items-center gap-2">
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {editingOfferId ? 'Edit Google Product' : 'Add product'}
+                  </h4>
+                  {editingOfferId && (
+                    <span className="px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/60 text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                      Editing #{editingOfferId}
+                    </span>
+                  )}
+                </div>
+                {(editingOfferId || selectedStockProductId || addProdName || addProdPhotoPreview || addProdDescription) && (
                   <button
                     type="button"
                     onClick={resetAddProductForm}
                     className="text-xs font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
                   >
-                    Clear form
+                    {editingOfferId ? 'Cancel edit' : 'Clear form'}
                   </button>
                 )}
               </div>
@@ -4582,7 +5242,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
               <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800">
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Publishes your product photo &amp; details straight to Google Search &amp; Maps.
+                  Publishes directly to Google Products (not Updates/Posts). Google reviews it in a few minutes.
                 </p>
                 <button
                   type="submit"
@@ -4591,13 +5251,217 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 >
                   {busy === 'publish-product' ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : editingOfferId ? (
+                    <Save className="w-3.5 h-3.5" />
                   ) : (
                     <Send className="w-3.5 h-3.5" />
                   )}
-                  <span>{busy === 'publish-product' ? 'Publishing...' : 'Publish'}</span>
+                  <span>
+                    {busy === 'publish-product'
+                      ? editingOfferId
+                        ? 'Updating...'
+                        : 'Publishing...'
+                      : editingOfferId
+                        ? 'Save & Update Product'
+                        : 'Publish to Google Products'}
+                  </span>
                 </button>
               </div>
             </form>
+          </div>
+
+          {/* PUBLISHED GOOGLE PRODUCTS & LIVE APPROVAL STATUSES */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Google Products Status
+                  </h4>
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                    {merchantProducts.length}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Track whether each product is <strong className="text-amber-700 dark:text-amber-400">Pending</strong>,{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-400">Published</strong>, or{' '}
+                  <strong className="text-rose-700 dark:text-rose-400">Not approved</strong> on Google.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void handleLoadMerchantProducts(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${busy === 'products' ? 'animate-spin' : ''}`} />
+                <span>Refresh Statuses</span>
+              </button>
+            </div>
+
+            {busy === 'products' && merchantProducts.length === 0 ? (
+              <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Loading Google Products &amp; approval statuses...</span>
+              </div>
+            ) : merchantProducts.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl px-4">
+                No products found in Google Products yet. Publish a product above — once submitted, it appears here as{' '}
+                <strong>Pending</strong> while Google processes it.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {merchantProducts.map((prod) => {
+                  const isPending = prod.approvalStatus === 'PENDING';
+                  const isPublished = prod.approvalStatus === 'PUBLISHED';
+                  const isNotApproved = prod.approvalStatus === 'NOT_APPROVED';
+
+                  return (
+                    <div
+                      key={`${prod.offerId}-${prod.feedLabel}`}
+                      className={`p-3.5 rounded-xl border flex flex-col gap-3 ${
+                        isNotApproved
+                          ? 'border-rose-200 dark:border-rose-900/70 bg-rose-50/40 dark:bg-rose-950/20'
+                          : isPublished
+                            ? 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/30 dark:bg-emerald-950/15'
+                            : 'border-amber-200 dark:border-amber-900/70 bg-amber-50/30 dark:bg-amber-950/15'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="w-16 h-16 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0 flex items-center justify-center">
+                          {prod.imageUrl ? (
+                            <img
+                              src={prod.imageUrl}
+                              alt={prod.title}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <ShoppingBag className="w-5 h-5 text-slate-400" />
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <h5 className="text-xs font-bold text-slate-900 dark:text-white leading-snug line-clamp-2">
+                              {prod.title}
+                            </h5>
+                            <span
+                              className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-bold inline-flex items-center gap-1 ${
+                                isPublished
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300'
+                                  : isNotApproved
+                                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300'
+                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300'
+                              }`}
+                            >
+                              {isPublished ? (
+                                <Check className="w-3 h-3" />
+                              ) : isNotApproved ? (
+                                <XCircle className="w-3 h-3" />
+                              ) : (
+                                <Clock className="w-3 h-3" />
+                              )}
+                              <span>{prod.statusLabel}</span>
+                            </span>
+                          </div>
+
+                          <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            {prod.price && (
+                              <span className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                {Number(prod.price).toLocaleString()} {prod.currency || business.currency || 'UGX'}
+                              </span>
+                            )}
+                            {prod.category && <span>· {prod.category}</span>}
+                          </div>
+
+                          <div
+                            className={`text-[11px] font-semibold ${
+                              isPublished
+                                ? 'text-emerald-700 dark:text-emerald-300'
+                                : isNotApproved
+                                  ? 'text-rose-700 dark:text-rose-300'
+                                  : 'text-amber-800 dark:text-amber-300'
+                            }`}
+                          >
+                            {isPending && 'Pending – Google is processing the product.'}
+                            {isPublished && 'Published – Product has been accepted and published.'}
+                            {isNotApproved && 'Not approved – Google rejected the product.'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {prod.description && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">
+                          {prod.description}
+                        </p>
+                      )}
+
+                      {/* EXACT GOOGLE REJECTION REASONS */}
+                      {isNotApproved && (
+                        <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-100/70 dark:bg-rose-950/50 p-2.5 space-y-1">
+                          <div className="text-[11px] font-bold text-rose-900 dark:text-rose-200 flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>Why Google rejected this product:</span>
+                          </div>
+                          {prod.rejectionReasons.length > 0 ? (
+                            <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-rose-900 dark:text-rose-100 leading-snug">
+                              {prod.rejectionReasons.map((reason, idx) => (
+                                <li key={idx}>{reason}</li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="text-[11px] text-rose-900 dark:text-rose-100">
+                              Google rejected this product due to a policy or product data issue. Review the product photo, title, price, and landing page URL, then click Edit to fix and resubmit.
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* OPTIONAL GOOGLE WARNINGS */}
+                      {!isNotApproved && Array.isArray(prod.warningReasons) && prod.warningReasons.length > 0 && (
+                        <div className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200">
+                          <strong>Google note:</strong> {prod.warningReasons[0]}
+                        </div>
+                      )}
+
+                      <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 mt-auto">
+                        <span className="text-[10px] text-slate-400 tabular-nums">
+                          ID: {prod.offerId}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() => handleStartEditMerchantProduct(prod)}
+                            className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              setPendingDelete({
+                                kind: 'product',
+                                targetName: prod.offerId,
+                                label: prod.title || 'Google product',
+                                productItem: prod,
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-md border border-rose-200 dark:border-rose-900/70 bg-white dark:bg-slate-800 text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -4915,6 +5779,260 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
           </div>
         </div>
       )}
+
+      {/* EDIT POST MODAL */}
+      {editingPost && (
+        <div
+          className="fixed inset-0 z-[105] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="gbp-edit-post-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && busy === null) setEditingPost(null);
+          }}
+        >
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-2xl">
+            <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 px-5 py-3.5 flex items-center justify-between gap-3">
+              <div>
+                <h3 id="gbp-edit-post-title" className="text-sm font-bold text-slate-900 dark:text-white">
+                  Edit {editingPost.topicType === 'OFFER' ? 'offer' : editingPost.topicType === 'EVENT' ? 'event' : 'post'}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Update details directly on Google Search &amp; Maps
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => setEditingPost(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Close edit dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditedPost} className="p-5 space-y-4">
+              <GbpMediaUploadField
+                label="Photo (optional)"
+                value={editPostPhotoUrl}
+                previewUrl={editPostRemoveMedia ? '' : editPostPhotoPreview}
+                emptyLabel="Upload a new photo or leave unchanged"
+                onChange={(val) => {
+                  setEditPostRemoveMedia(false);
+                  setEditPostPhotoUrl(val);
+                  if (val) {
+                    setEditPostPhotoPreview(val);
+                    setEditPostPhotoDataUrl('');
+                  } else if (!editPostPhotoDataUrl) {
+                    setEditPostPhotoPreview('');
+                  }
+                }}
+                onFileReady={({ dataUrl }) => {
+                  setEditPostRemoveMedia(false);
+                  setEditPostPhotoDataUrl(dataUrl);
+                  setEditPostPhotoPreview(dataUrl);
+                  setEditPostPhotoUrl('');
+                }}
+                onClear={() => {
+                  setEditPostPhotoUrl('');
+                  setEditPostPhotoPreview('');
+                  setEditPostPhotoDataUrl('');
+                  setEditPostRemoveMedia(Boolean(editingPost.mediaUrl));
+                }}
+                hasLocalFile={Boolean(editPostPhotoDataUrl || editPostPhotoPreview)}
+                onError={setErrorMsg}
+                aspectClass="h-40"
+                placeholder="https://briivu.com/updated-photo.jpg"
+                helperText="Upload a new JPG/PNG photo from your device, or leave the existing photo as is."
+              />
+
+              {editingPost.topicType !== 'STANDARD' && (
+                <div className="space-y-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      {editingPost.topicType === 'OFFER' ? 'Offer title' : 'Event title'}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={58}
+                      value={editPostEventTitle}
+                      onChange={(e) => setEditPostEventTitle(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Start date
+                      </label>
+                      <input
+                        type="date"
+                        value={editPostStartDate}
+                        onChange={(e) => setEditPostStartDate(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        End date
+                      </label>
+                      <input
+                        type="date"
+                        value={editPostEndDate}
+                        onChange={(e) => setEditPostEndDate(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                  {editingPost.topicType === 'OFFER' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Coupon code (optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={editPostCoupon}
+                          onChange={(e) => setEditPostCoupon(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Link to redeem offer (optional)
+                        </label>
+                        <input
+                          type="url"
+                          value={editPostCtaUrl}
+                          onChange={(e) => setEditPostCtaUrl(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Terms and conditions (optional)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={500}
+                          value={editPostTerms}
+                          onChange={(e) => setEditPostTerms(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Description
+                  </label>
+                  <span className="text-[10px] text-slate-400 tabular-nums">{editPostSummary.length}/1500</span>
+                </div>
+                <textarea
+                  rows={4}
+                  maxLength={1500}
+                  required
+                  value={editPostSummary}
+                  onChange={(e) => setEditPostSummary(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+
+              {editingPost.topicType !== 'OFFER' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Button (optional)
+                    </label>
+                    <select
+                      value={editPostCtaType}
+                      onChange={(e) => setEditPostCtaType(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                    >
+                      <option value="NONE">None</option>
+                      <option value="LEARN_MORE">Learn more</option>
+                      <option value="SHOP">Buy / Shop</option>
+                      <option value="ORDER">Order online</option>
+                      <option value="BOOK">Book</option>
+                      <option value="SIGN_UP">Sign up</option>
+                      <option value="CALL">Call now</option>
+                    </select>
+                  </div>
+                  {editPostCtaType !== 'NONE' && editPostCtaType !== 'CALL' && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Link for your button
+                      </label>
+                      <input
+                        type="url"
+                        required
+                        value={editPostCtaUrl}
+                        onChange={(e) => setEditPostCtaUrl(e.target.value)}
+                        placeholder="https://briivu.com"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => setEditingPost(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy !== null || !editPostSummary.trim()}
+                  className="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {busy === `edit-post:${editingPost.name}` ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>{busy === `edit-post:${editingPost.name}` ? 'Saving...' : 'Save changes'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE CONFIRMATION MODAL */}
+      <ConfirmActionModal
+        open={Boolean(pendingDelete)}
+        title={
+          pendingDelete?.kind === 'media'
+            ? 'Delete photo from Google?'
+            : pendingDelete?.kind === 'review-reply'
+              ? 'Delete review reply?'
+              : pendingDelete?.kind === 'product'
+                ? 'Delete this Google product?'
+                : 'Delete this post?'
+        }
+        message={
+          pendingDelete
+            ? pendingDelete.kind === 'product'
+              ? `Are you sure you want to permanently delete "${pendingDelete.label}" from Google Products? This cannot be undone.`
+              : `Are you sure you want to permanently delete "${pendingDelete.label}" from your Google Business Profile? This cannot be undone.`
+            : ''
+        }
+        confirmLabel="Yes, Delete"
+        cancelLabel="Cancel"
+        busy={Boolean(busy && busy.startsWith('del-'))}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => void handleConfirmPendingDelete()}
+      />
     </div>
   );
 };

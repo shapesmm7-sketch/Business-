@@ -40,7 +40,11 @@ export const GoogleMapsWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [busyAction, setBusyAction] = useState<'geocode' | 'distance' | null>(null);
   const [savedToProfile, setSavedToProfile] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsgState] = useState('');
+  const setErrorMsg = (msg: string) => {
+    setErrorMsgState(msg);
+    if (msg) onBanner('error', msg);
+  };
 
   const customersWithLocation = useMemo(
     () =>

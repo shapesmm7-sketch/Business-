@@ -67,6 +67,7 @@ import {
 import { SocialPlatformIcon } from './SocialPlatformIcon';
 import { EfrisWorkspace } from './EfrisWorkspace';
 import { ConfirmActionModal } from './ConfirmActionModal';
+import { ActionResultOverlay } from './ActionResultOverlay';
 
 function formatBytesShort(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
@@ -342,9 +343,6 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [banner, setBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const showBanner = (type: 'success' | 'error' | 'info', text: string) => {
     setBanner({ type, text });
-    window.setTimeout(() => {
-      setBanner((prev) => (prev?.text === text ? null : prev));
-    }, 5000);
   };
 
   // Tax - VAT
@@ -1347,27 +1345,8 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         </div>
       </div>
 
-      {/* Status Banner */}
-      {banner && (
-        <div
-          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-xs sm:text-sm font-medium ${
-            banner.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
-              : banner.type === 'error'
-              ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200'
-              : 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200'
-          }`}
-        >
-          <span>{banner.text}</span>
-          <button
-            type="button"
-            onClick={() => setBanner(null)}
-            className="text-xs font-bold opacity-70 hover:opacity-100"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
+      {/* Full-Screen Notification Popup */}
+      <ActionResultOverlay notice={banner} onClose={() => setBanner(null)} />
 
       {/* =================================================================== */}
       {/* HUB VIEW: 3 PRIMARY BUTTONS (Tax, Google, Social Media)             */}

@@ -39,6 +39,7 @@ import {
 import { BusinessProfile } from '../types';
 import { StorageService } from '../services/storage';
 import { ConfirmActionModal } from './ConfirmActionModal';
+import { ActionResultOverlay } from './ActionResultOverlay';
 import {
   SmsService,
   SmsStatus,
@@ -104,9 +105,6 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
   const [banner, setBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const showBanner = useCallback((type: 'success' | 'error' | 'info', text: string) => {
     setBanner({ type, text });
-    window.setTimeout(() => {
-      setBanner((curr) => (curr?.text === text ? null : curr));
-    }, 4500);
   }, []);
 
   // Campaign runner refs for pause/cancel
@@ -413,6 +411,8 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
         showBanner('success', `Campaign finished: ${sentCount} SMS sent locally.`);
       } else if (finalStatus === 'cancelled') {
         showBanner('info', `Campaign stopped (${sentCount} sent, ${failedCount} failed).`);
+      } else if (sentCount === 0 && failedCount > 0) {
+        showBanner('error', `Campaign failed: 0 SMS sent, ${failedCount} failed.`);
       } else {
         showBanner('info', `Campaign done: ${sentCount} sent, ${failedCount} failed.`);
       }
@@ -589,7 +589,10 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
     if (isDone) {
       setWebQueueCampId(null);
       setWebQueueIdx(0);
-      showBanner('success', `Web campaign finished: ${sentCount} sent, ${failedCount} skipped.`);
+      showBanner(
+        sentCount === 0 && failedCount > 0 ? 'error' : failedCount > 0 ? 'info' : 'success',
+        `Web campaign finished: ${sentCount} sent, ${failedCount} skipped.`
+      );
     } else {
       setWebQueueIdx(anyPending);
     }
@@ -1303,23 +1306,8 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
         )}
       </div>
 
-      {/* Feedback Banner */}
-      {banner && (
-        <div
-          className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 border ${
-            banner.type === 'error'
-              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
-              : banner.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
-              : 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-900 text-sky-700 dark:text-sky-300'
-          }`}
-        >
-          <span>{banner.text}</span>
-          <button type="button" onClick={() => setBanner(null)} className="opacity-70 hover:opacity-100 cursor-pointer">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      {/* Full-Screen Notification Popup */}
+      <ActionResultOverlay notice={banner} onClose={() => setBanner(null)} />
 
       {loading ? (
         <div className="py-16 flex flex-col items-center gap-2 text-slate-400">

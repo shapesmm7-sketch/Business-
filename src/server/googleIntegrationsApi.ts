@@ -89,6 +89,7 @@ const GOOGLE_SERVICE_SCOPES: Record<GoogleIntegrationId, string[]> = {
     'email',
     'profile',
     'https://www.googleapis.com/auth/business.manage',
+    'https://www.googleapis.com/auth/content',
   ],
   'google-sheets': [
     'openid',
@@ -821,6 +822,263 @@ function formatGbpActionError(data: any, fallback: string, status: number): stri
     return 'Google Business Profile write/edit quota on this Google Cloud project is still 0 pending Google Basic Access approval. Reading profiles & analytics works now; editing and posting activate as soon as Google approves your API access request.';
   }
   return rawMsg;
+}
+
+function parseMerchantApiError(
+  data: any,
+  fallback: string,
+  status: number
+): {
+  error: string;
+  needsMerchantReauth?: boolean;
+  needsMerchantApiEnable?: boolean;
+} {
+  const rawMsg = parseApiError(data, fallback);
+  const lower = rawMsg.toLowerCase();
+  if (status === 401 || lower.includes('invalid authentication') || lower.includes('unauthenticated')) {
+    return {
+      error: 'Your Google session expired. Click Reconnect Google above and try again.',
+      needsMerchantReauth: true,
+    };
+  }
+  if (
+    lower.includes('insufficient') ||
+    lower.includes('scope') ||
+    lower.includes('access_token_scope_insufficient') ||
+    (status === 403 && lower.includes('permission'))
+  ) {
+    return {
+      error:
+        'Grant Google Products permission so Briivu can publish directly to Google Products (not Posts). Click Reconnect Google for Products and approve access.',
+      needsMerchantReauth: true,
+    };
+  }
+  if (lower.includes('merchantapi.googleapis.com') && (lower.includes('has not been used') || lower.includes('disabled'))) {
+    const projectMatch = rawMsg.match(/project[=/](\d+)/i);
+    const projectId = projectMatch?.[1];
+    const consoleLink = projectId
+      ? ` https://console.developers.google.com/apis/api/merchantapi.googleapis.com/overview?project=${projectId}`
+      : '';
+    return {
+      error: `Enable the Google Merchant API (merchantapi.googleapis.com) in Google Cloud Console to publish products directly to Google Products.${consoleLink}`,
+      needsMerchantApiEnable: true,
+    };
+  }
+  return { error: rawMsg };
+}
+
+function parseMerchantProductStatus(rawProduct: any, fallback?: Record<string, any>) {
+  const attrs = rawProduct?.productAttributes || {};
+  const statusObj = rawProduct?.productStatus || {};
+  const destList: any[] = Array.isArray(statusObj.destinationStatuses) ? statusObj.destinationStatuses : [];
+  const issues: any[] = Array.isArray(statusObj.itemLevelIssues) ? statusObj.itemLevelIssues : [];
+
+  const formatIssueText = (iss: any): string => {
+    const desc = String(iss?.description || '').trim();
+    const detail = String(iss?.detail || '').trim();
+    const attr = String(iss?.attribute || '').trim();
+    const code = String(iss?.code || '').trim();
+    const main = [desc, detail].filter(Boolean).join(' — ') || code || 'Rejected by Google policy or data check.';
+    return attr ? `${main} (Field: ${attr})` : main;
+  };
+
+  const blockingIssues = issues.filter((iss) => {
+    const sev = String(iss?.severity || '').toUpperCase();
+    return sev === 'DISAPPROVED' || sev === 'NOT_APPROVED' || sev === 'ERROR';
+  });
+  const warningIssues = issues.filter((iss) => {
+    const sev = String(iss?.severity || '').toUpperCase();
+    return sev !== 'DISAPPROVED' && sev !== 'NOT_APPROVED' && sev !== 'ERROR';
+  });
+
+  const preferredDests = destList.filter((d) =>
+    ['FREE_LOCAL_LISTINGS', 'FREE_LISTINGS', 'SHOPPING_ADS'].includes(String(d?.reportingContext || ''))
+  );
+  const checkDests = preferredDests.length > 0 ? preferredDests : destList;
+
+  const hasApproved = checkDests.some(
+    (d) => Array.isArray(d?.approvedCountries) && d.approvedCountries.length > 0
+  );
+  const disapprovedCountries = Array.from(
+    new Set(
+      checkDests.flatMap((d) => (Array.isArray(d?.disapprovedCountries) ? d.disapprovedCountries.map(String) : []))
+    )
+  );
+  const hasPending = checkDests.some(
+    (d) => Array.isArray(d?.pendingCountries) && d.pendingCountries.length > 0
+  );
+
+  let approvalStatus: 'PENDING' | 'PUBLISHED' | 'NOT_APPROVED' = 'PENDING';
+  let statusLabel: 'Pending' | 'Published' | 'Not approved' = 'Pending';
+  let statusDetail = 'Google is processing the product.';
+  let rejectionReasons: string[] = [];
+
+  if (hasApproved) {
+    approvalStatus = 'PUBLISHED';
+    statusLabel = 'Published';
+    statusDetail = 'Product has been accepted and published.';
+  } else if (blockingIssues.length > 0 || (disapprovedCountries.length > 0 && !hasPending)) {
+    approvalStatus = 'NOT_APPROVED';
+    statusLabel = 'Not approved';
+    statusDetail = 'Google rejected the product.';
+    rejectionReasons = blockingIssues.map(formatIssueText).filter(Boolean);
+    if (rejectionReasons.length === 0 && disapprovedCountries.length > 0) {
+      rejectionReasons = [
+        `Google disapproved this product for ${disapprovedCountries.join(', ')}. Review product title, price, photo, and landing page URL in Google Merchant Center.`,
+      ];
+    }
+  }
+
+  const warningReasons = warningIssues.map(formatIssueText).filter(Boolean);
+  const priceObj = attrs?.price;
+  const priceAmount =
+    priceObj?.amountMicros !== undefined && Number.isFinite(Number(priceObj.amountMicros))
+      ? String(Math.round((Number(priceObj.amountMicros) / 1_000_000) * 100) / 100)
+      : fallback?.price
+        ? String(fallback.price)
+        : undefined;
+
+  return {
+    name: String(rawProduct?.name || fallback?.name || ''),
+    offerId: String(rawProduct?.offerId || fallback?.offerId || ''),
+    title: String(attrs?.title || fallback?.title || ''),
+    category:
+      (Array.isArray(attrs?.productTypes) && attrs.productTypes[0]
+        ? String(attrs.productTypes[0])
+        : String(attrs?.googleProductCategory || fallback?.category || '')) || 'General',
+    description: String(attrs?.description || fallback?.description || ''),
+    price: priceAmount,
+    currency: String(priceObj?.currencyCode || fallback?.currency || ''),
+    imageUrl: String(attrs?.imageLink || fallback?.imageUrl || ''),
+    landingUrl: String(attrs?.link || fallback?.landingUrl || ''),
+    dataSource: String(rawProduct?.dataSource || fallback?.dataSource || ''),
+    contentLanguage: String(rawProduct?.contentLanguage || fallback?.contentLanguage || 'en'),
+    feedLabel: String(rawProduct?.feedLabel || fallback?.feedLabel || ''),
+    approvalStatus,
+    statusLabel,
+    statusDetail,
+    rejectionReasons,
+    warningReasons,
+    lastUpdateDate: statusObj?.lastUpdateDate || rawProduct?.lastUpdateDate || fallback?.lastUpdateDate || undefined,
+  };
+}
+
+async function resolveMerchantProductEnvironment(
+  authHeaders: Record<string, string>,
+  configuredMerchantId: string | undefined,
+  countryCode: string
+): Promise<{
+  ok: boolean;
+  merchantId?: string;
+  merchantAccounts?: Array<{ merchantId: string; accountName: string }>;
+  gbpLinked?: boolean;
+  dataSourceName?: string;
+  error?: string;
+  needsMerchantReauth?: boolean;
+  needsMerchantApiEnable?: boolean;
+  noMerchantAccount?: boolean;
+}> {
+  const accRes = await fetch('https://merchantapi.googleapis.com/accounts/v1/accounts?pageSize=50', {
+    headers: authHeaders,
+  });
+  const accData: any = await accRes.json().catch(() => ({}));
+  if (!accRes.ok) {
+    const parsed = parseMerchantApiError(accData, `Could not access Google Merchant accounts (HTTP ${accRes.status}).`, accRes.status);
+    return { ok: false, ...parsed };
+  }
+
+  const merchantAccounts = (Array.isArray(accData?.accounts) ? accData.accounts : [])
+    .map((a: any) => ({
+      merchantId: String(a?.accountId || String(a?.name || '').replace(/^accounts\//, '')).trim(),
+      accountName: String(a?.accountName || a?.name || 'Merchant Center Account').trim(),
+    }))
+    .filter((a: any) => Boolean(a.merchantId));
+
+  const cleanCfgId = String(configuredMerchantId || '').replace(/[^0-9]/g, '');
+  const activeMerchantId =
+    (cleanCfgId && (merchantAccounts.length === 0 || merchantAccounts.some((a: any) => a.merchantId === cleanCfgId))
+      ? cleanCfgId
+      : merchantAccounts[0]?.merchantId) || '';
+
+  if (!activeMerchantId) {
+    return {
+      ok: false,
+      merchantAccounts: [],
+      noMerchantAccount: true,
+      error:
+        'No Google Merchant Center account was found for this Google user. Create a free Merchant Center account at merchants.google.com and link your Business Profile to publish products directly to Google Products.',
+    };
+  }
+
+  const [gbpRes, dsRes] = await Promise.all([
+    fetch(`https://merchantapi.googleapis.com/accounts/v1/accounts/${activeMerchantId}/gbpAccounts`, {
+      headers: authHeaders,
+    }).catch(() => null),
+    fetch(`https://merchantapi.googleapis.com/datasources/v1/accounts/${activeMerchantId}/dataSources?pageSize=50`, {
+      headers: authHeaders,
+    }).catch(() => null),
+  ]);
+
+  let gbpLinked = false;
+  if (gbpRes && gbpRes.ok) {
+    const gbpData: any = await gbpRes.json().catch(() => ({}));
+    const list = Array.isArray(gbpData?.gbpAccounts) ? gbpData.gbpAccounts : [];
+    gbpLinked = list.length > 0;
+  }
+
+  let dataSourceName = '';
+  if (dsRes && dsRes.ok) {
+    const dsData: any = await dsRes.json().catch(() => ({}));
+    const sources: any[] = Array.isArray(dsData?.dataSources) ? dsData.dataSources : [];
+    const apiPrimarySources = sources.filter(
+      (s) => s?.primaryProductDataSource && (!s?.input || s.input === 'API')
+    );
+    const countryMatch = apiPrimarySources.find((s) => {
+      const dsCountry = String(s?.primaryProductDataSource?.feedLabel || '').toUpperCase();
+      const countries: string[] = Array.isArray(s?.primaryProductDataSource?.countries)
+        ? s.primaryProductDataSource.countries.map((c: any) => String(c).toUpperCase())
+        : [];
+      return dsCountry === countryCode || countries.includes(countryCode);
+    });
+    const chosen = countryMatch || apiPrimarySources[0];
+    if (chosen?.name) dataSourceName = String(chosen.name);
+  }
+
+  if (!dataSourceName) {
+    const createDsRes = await fetch(
+      `https://merchantapi.googleapis.com/datasources/v1/accounts/${activeMerchantId}/dataSources`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          displayName: `Briivu Products (${countryCode})`,
+          primaryProductDataSource: {
+            countries: [countryCode],
+            feedLabel: countryCode,
+          },
+        }),
+      }
+    );
+    const createDsData: any = await createDsRes.json().catch(() => ({}));
+    if (createDsRes.ok && createDsData?.name) {
+      dataSourceName = String(createDsData.name);
+    } else if (!createDsRes.ok) {
+      const parsed = parseMerchantApiError(
+        createDsData,
+        `Could not create Merchant Center API data source (HTTP ${createDsRes.status}).`,
+        createDsRes.status
+      );
+      return { ok: false, merchantId: activeMerchantId, merchantAccounts, gbpLinked, ...parsed };
+    }
+  }
+
+  return {
+    ok: true,
+    merchantId: activeMerchantId,
+    merchantAccounts,
+    gbpLinked,
+    dataSourceName,
+  };
 }
 
 async function discoverGoogleBusinessLocations(accessToken: string): Promise<{
@@ -2812,6 +3070,162 @@ export async function handleGoogleIntegrationsRoutes(params: {
           );
         }
 
+        if (action === 'list_products' && serviceId === 'google-business-profile') {
+          const regionCode =
+            String(payload.regionCode || 'UG')
+              .trim()
+              .toUpperCase()
+              .replace(/[^A-Z]/g, '')
+              .slice(0, 2) || 'UG';
+          const requestedMerchantId =
+            typeof payload.merchantId === 'string' && payload.merchantId.trim()
+              ? payload.merchantId.replace(/[^0-9]/g, '')
+              : cfg.merchantId;
+
+          const envInfo = await resolveMerchantProductEnvironment(
+            authHeaders,
+            requestedMerchantId,
+            regionCode
+          );
+          if (!envInfo.ok || !envInfo.merchantId) {
+            return sanitizeJsonResponse(
+              {
+                ok: false,
+                error: envInfo.error || 'Could not load Google Products.',
+                needsMerchantReauth: Boolean(envInfo.needsMerchantReauth),
+                needsMerchantApiEnable: Boolean(envInfo.needsMerchantApiEnable),
+                noMerchantAccount: Boolean(envInfo.noMerchantAccount),
+                merchantAccounts: envInfo.merchantAccounts || [],
+              },
+              envInfo.needsMerchantReauth ? 403 : 400,
+              corsHeaders
+            );
+          }
+
+          if (envInfo.merchantId !== cfg.merchantId) {
+            await persistSummary(safeJsonParse<Record<string, any>>(row?.analytics_json, {}), {
+              merchantId: envInfo.merchantId,
+            });
+          }
+
+          const prodRes = await fetch(
+            `https://merchantapi.googleapis.com/products/v1/accounts/${envInfo.merchantId}/products?pageSize=100`,
+            { headers: authHeaders }
+          );
+          const prodData: any = await prodRes.json().catch(() => ({}));
+          if (!prodRes.ok) {
+            const parsed = parseMerchantApiError(
+              prodData,
+              `Could not load Google Products (HTTP ${prodRes.status}).`,
+              prodRes.status
+            );
+            return sanitizeJsonResponse(
+              { ok: false, ...parsed },
+              parsed.needsMerchantReauth ? 403 : 400,
+              corsHeaders
+            );
+          }
+
+          const rawProducts: any[] = Array.isArray(prodData?.products) ? prodData.products : [];
+          const products = rawProducts.map((p) =>
+            parseMerchantProductStatus(p, {
+              dataSource: envInfo.dataSourceName,
+              feedLabel: regionCode,
+              contentLanguage: 'en',
+            })
+          );
+
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                merchantId: envInfo.merchantId,
+                merchantAccounts: envInfo.merchantAccounts || [],
+                gbpLinked: Boolean(envInfo.gbpLinked),
+                dataSourceName: envInfo.dataSourceName,
+                products,
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'link_merchant_gbp' && serviceId === 'google-business-profile') {
+          const requestedMerchantId = String(payload.merchantId || cfg.merchantId || '').replace(/[^0-9]/g, '');
+          const gbpEmail = String(payload.gbpEmail || row?.account_handle || '').trim();
+          if (!requestedMerchantId) {
+            return sanitizeJsonResponse({ ok: false, error: 'Enter your Google Merchant Center ID first.' }, 400, corsHeaders);
+          }
+          if (!gbpEmail || !gbpEmail.includes('@')) {
+            return sanitizeJsonResponse({ ok: false, error: 'A valid Google Business Profile email is required to link.' }, 400, corsHeaders);
+          }
+          await persistSummary(safeJsonParse<Record<string, any>>(row?.analytics_json, {}), {
+            merchantId: requestedMerchantId,
+          });
+          const linkRes = await fetch(
+            `https://merchantapi.googleapis.com/accounts/v1/accounts/${requestedMerchantId}/gbpAccounts:linkGbpAccount`,
+            {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ gbpEmail }),
+            }
+          );
+          const linkData: any = await linkRes.json().catch(() => ({}));
+          if (!linkRes.ok) {
+            const parsed = parseMerchantApiError(
+              linkData,
+              `Could not link Business Profile to Merchant Center (HTTP ${linkRes.status}).`,
+              linkRes.status
+            );
+            return sanitizeJsonResponse({ ok: false, ...parsed }, 400, corsHeaders);
+          }
+          return sanitizeJsonResponse(
+            { ok: true, result: { merchantId: requestedMerchantId, gbpLinked: true } },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (action === 'delete_product' && serviceId === 'google-business-profile') {
+          const merchantId = String(payload.merchantId || cfg.merchantId || '').replace(/[^0-9]/g, '');
+          const offerId = String(payload.offerId || '').trim();
+          const dataSource = String(payload.dataSource || '').trim();
+          const contentLanguage =
+            String(payload.contentLanguage || 'en')
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z-]/g, '')
+              .slice(0, 8) || 'en';
+          const feedLabel =
+            String(payload.feedLabel || 'UG')
+              .trim()
+              .toUpperCase()
+              .replace(/[^A-Z]/g, '')
+              .slice(0, 2) || 'UG';
+          if (!merchantId || !offerId || !dataSource) {
+            return sanitizeJsonResponse({ ok: false, error: 'Missing product identifier or data source.' }, 400, corsHeaders);
+          }
+          const inputId = encodeURIComponent(`${contentLanguage}~${feedLabel}~${offerId}`);
+          const delRes = await fetch(
+            `https://merchantapi.googleapis.com/products/v1/accounts/${merchantId}/productInputs/${inputId}?dataSource=${encodeURIComponent(dataSource)}`,
+            {
+              method: 'DELETE',
+              headers: authHeaders,
+            }
+          );
+          if (!delRes.ok) {
+            const delData: any = await delRes.json().catch(() => ({}));
+            const parsed = parseMerchantApiError(
+              delData,
+              `Could not delete product from Google Products (HTTP ${delRes.status}).`,
+              delRes.status
+            );
+            return sanitizeJsonResponse({ ok: false, ...parsed }, 400, corsHeaders);
+          }
+          return sanitizeJsonResponse({ ok: true, result: { deletedOfferId: offerId } }, 200, corsHeaders);
+        }
+
         if (action === 'publish_product' && serviceId === 'google-business-profile') {
           const accountName = String(payload.accountName || '').trim();
           const rawLocName = String(payload.locationName || '').trim();
@@ -2820,7 +3234,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
             return sanitizeJsonResponse({ ok: false, error: 'Select a valid Business Profile account and location.' }, 400, corsHeaders);
           }
 
-          const productName = String(payload.productName || '').trim().slice(0, 58);
+          const productName = String(payload.productName || '').trim().slice(0, 150);
           if (!productName) {
             return sanitizeJsonResponse({ ok: false, error: 'Enter a Product name.' }, 400, corsHeaders);
           }
@@ -2828,37 +3242,54 @@ export async function handleGoogleIntegrationsRoutes(params: {
           if (!category) {
             return sanitizeJsonResponse({ ok: false, error: 'Select a product category.' }, 400, corsHeaders);
           }
-          const rawPrice = String(payload.price || '').trim();
-          const currency = String(payload.currency || 'UGX').trim().slice(0, 6) || 'UGX';
-          const numericPrice = rawPrice ? Number(rawPrice.replace(/[^0-9.]/g, '')) : NaN;
-          const formattedPrice =
-            rawPrice && Number.isFinite(numericPrice) && numericPrice > 0
-              ? `${numericPrice.toLocaleString()} ${currency}`
-              : rawPrice
-                ? `${rawPrice} ${currency}`
-                : '';
+          const regionCode =
+            String(payload.regionCode || 'UG')
+              .trim()
+              .toUpperCase()
+              .replace(/[^A-Z]/g, '')
+              .slice(0, 2) || 'UG';
+          const requestedMerchantId =
+            typeof payload.merchantId === 'string' && payload.merchantId.trim()
+              ? payload.merchantId.replace(/[^0-9]/g, '')
+              : cfg.merchantId;
 
-          const description = String(payload.description || '').trim().slice(0, 1000);
-          const rawLandingUrl = String(payload.landingUrl || '').trim().slice(0, 1500);
-          let cleanLandingUrl: string | undefined;
-          if (rawLandingUrl) {
-            const norm = normalizeGbpHttpUrl(rawLandingUrl);
-            if (!norm) {
-              return sanitizeJsonResponse(
-                { ok: false, error: 'Enter a valid Product landing page URL (for example: https://briivu.com).' },
-                400,
-                corsHeaders
-              );
-            }
-            cleanLandingUrl = norm;
+          const envInfo = await resolveMerchantProductEnvironment(
+            authHeaders,
+            requestedMerchantId,
+            regionCode
+          );
+          if (!envInfo.ok || !envInfo.merchantId || !envInfo.dataSourceName) {
+            return sanitizeJsonResponse(
+              {
+                ok: false,
+                error: envInfo.error || 'Could not connect to Google Merchant Center.',
+                needsMerchantReauth: Boolean(envInfo.needsMerchantReauth),
+                needsMerchantApiEnable: Boolean(envInfo.needsMerchantApiEnable),
+                noMerchantAccount: Boolean(envInfo.noMerchantAccount),
+                merchantAccounts: envInfo.merchantAccounts || [],
+              },
+              envInfo.needsMerchantReauth ? 403 : 400,
+              corsHeaders
+            );
           }
+
+          if (envInfo.merchantId !== cfg.merchantId) {
+            await persistSummary(safeJsonParse<Record<string, any>>(row?.analytics_json, {}), {
+              merchantId: envInfo.merchantId,
+            });
+          }
+
+          const rawPrice = String(payload.price || '').trim();
+          const currency = String(payload.currency || 'UGX').trim().toUpperCase().slice(0, 3) || 'UGX';
+          const numericPrice = rawPrice ? Number(rawPrice.replace(/[^0-9.]/g, '')) : NaN;
+          const description = String(payload.description || '').trim().slice(0, 5000);
+
+          const rawLandingUrl = String(payload.landingUrl || '').trim().slice(0, 1500);
+          const cleanLandingUrl = normalizeGbpHttpUrl(rawLandingUrl) || 'https://briivu.com';
 
           const rawSourceUrl = String(payload.sourceUrl || '').trim();
           const imageDataUrl = typeof payload.imageDataUrl === 'string' ? payload.imageDataUrl.trim() : '';
-          let uploadedMediaItem:
-            | { name: string; mediaFormat: string; category: string; googleUrl: string; createTime: string }
-            | undefined;
-          let postMediaSourceUrl: string | undefined;
+          let productImageUrl = '';
 
           const cleanPublicUrl = rawSourceUrl ? normalizeGbpHttpUrl(rawSourceUrl) : null;
           const isUsableExternalUrl =
@@ -2867,12 +3298,12 @@ export async function handleGoogleIntegrationsRoutes(params: {
             !/googleusercontent\.com/i.test(cleanPublicUrl || '');
 
           if (isUsableExternalUrl && cleanPublicUrl) {
-            postMediaSourceUrl = cleanPublicUrl;
+            productImageUrl = cleanPublicUrl;
           } else if (imageDataUrl) {
             const m = imageDataUrl.match(/^data:(image\/(?:jpeg|jpg|png));base64,(.+)$/i);
             if (!m) {
               return sanitizeJsonResponse(
-                { ok: false, error: 'Google Business Profile only accepts JPG or PNG images. Please choose a JPG or PNG photo.' },
+                { ok: false, error: 'Google Products only accepts JPG or PNG images. Please choose a JPG or PNG photo.' },
                 400,
                 corsHeaders
               );
@@ -2885,7 +3316,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
               const bin = atob(cleanB64);
               if (bin.length < 1024 || bin.length > 5 * 1024 * 1024) {
                 return sanitizeJsonResponse(
-                  { ok: false, error: 'Photo file must be between 10 KB and 5 MB for Google Business Profile.' },
+                  { ok: false, error: 'Photo file must be between 10 KB and 5 MB for Google Products.' },
                   400,
                   corsHeaders
                 );
@@ -2955,134 +3386,133 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 url.protocol === 'https:' && !/^localhost|^127\.0\.0\.1/i.test(url.hostname)
                   ? url.origin
                   : appUrlOrigin || url.origin;
-              postMediaSourceUrl = `${publicOrigin}/api/files/${encodeURIComponent(fileKey)}`;
+              productImageUrl = `${publicOrigin}/api/files/${encodeURIComponent(fileKey)}`;
             }
           }
 
-          if (!postMediaSourceUrl && (imageDataUrl || rawSourceUrl)) {
-            const up = await uploadGbpPhotoViaStartUpload({
-              accessToken,
-              authHeaders,
-              accountName,
-              locationName,
-              category: 'ADDITIONAL',
-              imageDataUrl,
-              rawSourceUrl,
-              selfOrigin: url.origin,
-            });
-            if (!up.ok) {
-              return sanitizeJsonResponse(
-                { ok: false, error: `Photo upload failed: ${up.error}` },
-                400,
-                corsHeaders
-              );
-            }
-            uploadedMediaItem = up.mediaItem;
-            postMediaSourceUrl = up.fallbackSourceUrl;
-          }
-
-          const summaryLines = [
-            `${productName} (${category})${formattedPrice ? ` — ${formattedPrice}` : ''}`,
-            description || `${productName} is available now. Visit us or contact us to order today.`,
-          ];
-          const summaryText = summaryLines.join('\n\n').slice(0, 1500);
-
-          const publishLocalPost = async (bodyPayload: Record<string, any>) => {
-            const res = await fetch(
-              `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/localPosts`,
-              {
-                method: 'POST',
-                headers: authHeaders,
-                body: JSON.stringify(bodyPayload),
-              }
-            );
-            const data: any = await res.json().catch(() => ({}));
-            return { res, data };
-          };
-
-          const basePostBody: Record<string, any> = {
-            languageCode: 'en',
-            topicType: 'STANDARD',
-            summary: summaryText,
-          };
-          if (postMediaSourceUrl) {
-            basePostBody.media = [{ mediaFormat: 'PHOTO', sourceUrl: postMediaSourceUrl }];
-          }
-          if (cleanLandingUrl) {
-            basePostBody.callToAction = {
-              actionType: 'SHOP',
-              url: cleanLandingUrl,
-            };
-          }
-
-          let { res: createPostRes, data: createdPost } = await publishLocalPost(basePostBody);
-
-          if (!createPostRes.ok && cleanLandingUrl) {
-            const learnMoreBody: Record<string, any> = {
-              ...basePostBody,
-              callToAction: {
-                actionType: 'LEARN_MORE',
-                url: cleanLandingUrl,
-              },
-            };
-            const retryLearnMore = await publishLocalPost(learnMoreBody);
-            createPostRes = retryLearnMore.res;
-            createdPost = retryLearnMore.data;
-          }
-
-          if (!createPostRes.ok && cleanLandingUrl) {
-            const linkInTextBody: Record<string, any> = {
-              languageCode: 'en',
-              topicType: 'STANDARD',
-              summary: `${summaryText}\n\n${cleanLandingUrl}`.slice(0, 1500),
-              ...(postMediaSourceUrl ? { media: [{ mediaFormat: 'PHOTO', sourceUrl: postMediaSourceUrl }] } : {}),
-            };
-            const retryPlain = await publishLocalPost(linkInTextBody);
-            createPostRes = retryPlain.res;
-            createdPost = retryPlain.data;
-          }
-
-          if (!createPostRes.ok) {
-            const rawErr = formatGbpActionError(
-              createdPost,
-              `Could not publish product to Google (HTTP ${createPostRes.status}).`,
-              createPostRes.status
-            );
-            const gStatus = createdPost?.error?.status ? ` [${createdPost.error.status}]` : '';
-            const gReason = Array.isArray(createdPost?.error?.details)
-              ? createdPost.error.details
-                  .map((d: any) => d?.reason || d?.message || d?.errorCode || '')
-                  .filter(Boolean)
-                  .join('; ')
-              : '';
+          if (!productImageUrl) {
             return sanitizeJsonResponse(
-              {
-                ok: false,
-                error: `Product post failed${gStatus}: ${rawErr}${gReason ? ` (${gReason})` : ''}`,
-              },
+              { ok: false, error: 'Select or upload a JPG/PNG Product photo before publishing to Google Products.' },
               400,
               corsHeaders
             );
           }
 
+          const rawOfferId = String(payload.offerId || '').trim();
+          const slug = productName
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 28) || 'item';
+          const offerId =
+            rawOfferId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50) ||
+            `briivu-${slug}-${generateSecureToken(3)}`;
+
+          const productInputBody: Record<string, any> = {
+            offerId,
+            contentLanguage: 'en',
+            feedLabel: regionCode,
+            productAttributes: {
+              title: productName,
+              description:
+                description || `${productName} (${category}) — available from our store.`,
+              link: cleanLandingUrl,
+              imageLink: productImageUrl,
+              availability: 'IN_STOCK',
+              condition: 'NEW',
+              productTypes: [category],
+              ...(Number.isFinite(numericPrice) && numericPrice > 0
+                ? {
+                    price: {
+                      amountMicros: String(Math.round(numericPrice * 1_000_000)),
+                      currencyCode: currency,
+                    },
+                  }
+                : {}),
+            },
+          };
+
+          const insertRes = await fetch(
+            `https://merchantapi.googleapis.com/products/v1/accounts/${envInfo.merchantId}/productInputs:insert?dataSource=${encodeURIComponent(envInfo.dataSourceName)}`,
+            {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify(productInputBody),
+            }
+          );
+          const insertData: any = await insertRes.json().catch(() => ({}));
+          if (!insertRes.ok) {
+            const parsed = parseMerchantApiError(
+              insertData,
+              `Could not publish product to Google Products (HTTP ${insertRes.status}).`,
+              insertRes.status
+            );
+            return sanitizeJsonResponse(
+              { ok: false, ...parsed },
+              parsed.needsMerchantReauth ? 403 : 400,
+              corsHeaders
+            );
+          }
+
+          // Best-effort local store inventory push if location has a storeCode
+          const cleanStoreCode = String(payload.storeCode || '').trim();
+          const encodedProductId = encodeURIComponent(`en~${regionCode}~${offerId}`);
+          if (cleanStoreCode) {
+            await fetch(
+              `https://merchantapi.googleapis.com/inventories/v1/accounts/${envInfo.merchantId}/products/${encodedProductId}/localInventories:insert`,
+              {
+                method: 'POST',
+                headers: authHeaders,
+                body: JSON.stringify({
+                  localInventory: {
+                    storeCode: cleanStoreCode,
+                    availability: 'IN_STOCK',
+                    ...(Number.isFinite(numericPrice) && numericPrice > 0
+                      ? {
+                          price: {
+                            amountMicros: String(Math.round(numericPrice * 1_000_000)),
+                            currencyCode: currency,
+                          },
+                        }
+                      : {}),
+                  },
+                }),
+              }
+            ).catch(() => {});
+          }
+
+          // Fetch processed product status immediately (best-effort; Google usually finishes in a few minutes -> PENDING right away)
+          let liveProductData: any = null;
+          const statusRes = await fetch(
+            `https://merchantapi.googleapis.com/products/v1/accounts/${envInfo.merchantId}/products/${encodedProductId}`,
+            { headers: authHeaders }
+          ).catch(() => null);
+          if (statusRes && statusRes.ok) {
+            liveProductData = await statusRes.json().catch(() => null);
+          }
+
+          const normalizedProduct = parseMerchantProductStatus(liveProductData || {}, {
+            name: String(insertData?.product || `accounts/${envInfo.merchantId}/products/en~${regionCode}~${offerId}`),
+            offerId,
+            title: productName,
+            category,
+            description,
+            price: Number.isFinite(numericPrice) && numericPrice > 0 ? String(numericPrice) : undefined,
+            currency,
+            imageUrl: productImageUrl,
+            landingUrl: cleanLandingUrl,
+            dataSource: envInfo.dataSourceName,
+            feedLabel: regionCode,
+            lastUpdateDate: nowIso,
+          });
+
           return sanitizeJsonResponse(
             {
               ok: true,
               result: {
-                mediaItem: uploadedMediaItem,
-                post: {
-                  name: String(createdPost.name || ''),
-                  topicType: String(createdPost.topicType || 'STANDARD'),
-                  summary: String(createdPost.summary || summaryText),
-                  state: String(createdPost.state || 'LIVE'),
-                  createTime: String(createdPost.createTime || nowIso),
-                  searchUrl: createdPost.searchUrl || undefined,
-                  callToAction: createdPost.callToAction || undefined,
-                  mediaUrl:
-                    (Array.isArray(createdPost.media) && createdPost.media[0]?.googleUrl
-                      ? String(createdPost.media[0].googleUrl)
-                      : undefined) || postMediaSourceUrl,
-                },
+                merchantId: envInfo.merchantId,
+                gbpLinked: Boolean(envInfo.gbpLinked),
+                product: normalizedProduct,
               },
             },
             200,
@@ -3108,6 +3538,242 @@ export async function handleGoogleIntegrationsRoutes(params: {
             );
           }
           return sanitizeJsonResponse({ ok: true, result: { deletedPostName: postName } }, 200, corsHeaders);
+        }
+
+        if (action === 'update_post' && serviceId === 'google-business-profile') {
+          const postName = String(payload.postName || '').trim();
+          if (!/^accounts\/[A-Za-z0-9_-]+\/locations\/[A-Za-z0-9_-]+\/localPosts\/[A-Za-z0-9_-]+$/.test(postName)) {
+            return sanitizeJsonResponse({ ok: false, error: 'Invalid post reference.' }, 400, corsHeaders);
+          }
+          const summaryText = String(payload.summary || '').trim().slice(0, 1500);
+          if (!summaryText) {
+            return sanitizeJsonResponse({ ok: false, error: 'Write your post text before saving.' }, 400, corsHeaders);
+          }
+
+          const topicType = ['STANDARD', 'OFFER', 'EVENT'].includes(String(payload.topicType))
+            ? String(payload.topicType)
+            : 'STANDARD';
+
+          const updateFields: string[] = ['summary'];
+          const patchBody: Record<string, any> = {
+            summary: summaryText,
+          };
+
+          let cleanCtaUrl: string | null = null;
+          let requestedCtaType = '';
+          if (typeof payload.ctaType === 'string') {
+            requestedCtaType = String(payload.ctaType).trim();
+            if (requestedCtaType === 'NONE') {
+              updateFields.push('callToAction');
+            } else if (requestedCtaType === 'CALL') {
+              patchBody.callToAction = { actionType: 'CALL' };
+              updateFields.push('callToAction');
+            } else if (['BOOK', 'ORDER', 'SHOP', 'LEARN_MORE', 'SIGN_UP'].includes(requestedCtaType)) {
+              cleanCtaUrl = normalizeGbpHttpUrl(String(payload.ctaUrl || ''));
+              if (!cleanCtaUrl) {
+                return sanitizeJsonResponse({ ok: false, error: 'Enter a valid button URL (for example: https://briivu.com).' }, 400, corsHeaders);
+              }
+              patchBody.callToAction = { actionType: requestedCtaType, url: cleanCtaUrl };
+              updateFields.push('callToAction');
+            }
+          }
+
+          const rawMediaUrl = typeof payload.mediaUrl === 'string' ? payload.mediaUrl.trim() : '';
+          const rawImageDataUrl = typeof payload.imageDataUrl === 'string' ? payload.imageDataUrl.trim() : '';
+          if (payload.removeMedia === true) {
+            patchBody.media = [];
+            updateFields.push('media');
+          } else if (rawImageDataUrl) {
+            const m = rawImageDataUrl.match(/^data:(image\/(?:jpeg|jpg|png));base64,(.+)$/i);
+            if (!m) {
+              return sanitizeJsonResponse(
+                { ok: false, error: 'Google Business Profile only accepts JPG or PNG images. Please choose a JPG or PNG photo.' },
+                400,
+                corsHeaders
+              );
+            }
+            const uploadMime: 'image/jpeg' | 'image/png' = /png/i.test(m[1]) ? 'image/png' : 'image/jpeg';
+            const ext = uploadMime === 'image/png' ? 'png' : 'jpg';
+            const cleanB64 = m[2].replace(/\s+/g, '');
+            let imageBytes: Uint8Array;
+            try {
+              const bin = atob(cleanB64);
+              if (bin.length < 1024 || bin.length > 5 * 1024 * 1024) {
+                return sanitizeJsonResponse(
+                  { ok: false, error: 'Photo file must be between 10 KB and 5 MB for Google Business Profile.' },
+                  400,
+                  corsHeaders
+                );
+              }
+              imageBytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) imageBytes[i] = bin.charCodeAt(i);
+            } catch {
+              return sanitizeJsonResponse({ ok: false, error: 'Could not read the selected image data.' }, 400, corsHeaders);
+            }
+            const activeBucket =
+              bucket ||
+              (env as any)?.BUCKET ||
+              (env as any)?.brivu_bucket ||
+              (env as any)?.MY_BUCKET ||
+              (env as any)?.R2 ||
+              (env as any)?.r2 ||
+              (env as any)?.brivu_r2 ||
+              (env as any)?.BRIVU_BUCKET ||
+              null;
+            const fileKey = `users/${encodeURIComponent(userEmail)}/photos/${Date.now()}_gbp_edit_${generateSecureToken(4)}.${ext}`;
+            let hosted = false;
+            if (activeBucket && typeof activeBucket.put === 'function') {
+              try {
+                await activeBucket.put(fileKey, imageBytes, { httpMetadata: { contentType: uploadMime } });
+                hosted = true;
+              } catch {
+                hosted = false;
+              }
+            }
+            if (!hosted && db) {
+              try {
+                await db
+                  .prepare(
+                    `INSERT OR REPLACE INTO files (id, user_email, filename, mime_type, size, r2_key, file_type, data_base64, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                  )
+                  .bind(fileKey, userEmail, `gbp_edit.${ext}`, uploadMime, imageBytes.byteLength, fileKey, 'gbp_edit', cleanB64, nowIso)
+                  .run();
+                hosted = true;
+              } catch {
+                hosted = false;
+              }
+            }
+            if (!hosted) {
+              return sanitizeJsonResponse(
+                { ok: false, error: 'Could not store updated photo for Google Business Profile. Try pasting a public JPG/PNG URL.' },
+                400,
+                corsHeaders
+              );
+            }
+            const appUrlOrigin =
+              env.APP_URL && /^https:\/\//i.test(String(env.APP_URL))
+                ? String(env.APP_URL).replace(/\/+$/, '')
+                : '';
+            const publicOrigin =
+              url.protocol === 'https:' && !/^localhost|^127\.0\.0\.1/i.test(url.hostname)
+                ? url.origin
+                : appUrlOrigin || url.origin;
+            patchBody.media = [{ mediaFormat: 'PHOTO', sourceUrl: `${publicOrigin}/api/files/${encodeURIComponent(fileKey)}` }];
+            updateFields.push('media');
+          } else if (rawMediaUrl && !/googleusercontent\.com/i.test(rawMediaUrl)) {
+            const mUrl = normalizeGbpHttpUrl(rawMediaUrl);
+            if (!mUrl) {
+              return sanitizeJsonResponse({ ok: false, error: 'Post photo URL must be a valid public https:// or http:// link.' }, 400, corsHeaders);
+            }
+            if (/\.webp(?:[?#]|$)/i.test(mUrl)) {
+              return sanitizeJsonResponse(
+                { ok: false, error: 'Google Business Profile does not support WebP images. Please upload a JPG or PNG photo.' },
+                400,
+                corsHeaders
+              );
+            }
+            patchBody.media = [{ mediaFormat: 'PHOTO', sourceUrl: mUrl }];
+            updateFields.push('media');
+          }
+
+          if ((topicType === 'EVENT' || topicType === 'OFFER') && typeof payload.eventTitle === 'string' && payload.eventTitle.trim()) {
+            const evTitle = String(payload.eventTitle || '').trim().slice(0, 58);
+            const parseDateObj = (dateStr?: string) => {
+              const parts = String(dateStr || '').split('-').map((n) => Number(n));
+              if (parts.length === 3 && parts[0] > 2000 && parts[1] >= 1 && parts[1] <= 12 && parts[2] >= 1 && parts[2] <= 31) {
+                return { year: Math.floor(parts[0]), month: Math.floor(parts[1]), day: Math.floor(parts[2]) };
+              }
+              const d = new Date();
+              return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
+            };
+            const startDate = parseDateObj(payload.startDate);
+            const endDate = parseDateObj(payload.endDate || payload.startDate);
+            const startKey = startDate.year * 10000 + startDate.month * 100 + startDate.day;
+            const endKey = endDate.year * 10000 + endDate.month * 100 + endDate.day;
+            if (endKey < startKey) {
+              return sanitizeJsonResponse({ ok: false, error: 'End date must be on or after the start date.' }, 400, corsHeaders);
+            }
+            patchBody.event = {
+              title: evTitle,
+              schedule:
+                topicType === 'OFFER'
+                  ? { startDate, endDate }
+                  : {
+                      startDate,
+                      startTime: { hours: 8, minutes: 0, seconds: 0, nanos: 0 },
+                      endDate,
+                      endTime: { hours: 20, minutes: 0, seconds: 0, nanos: 0 },
+                    },
+            };
+            updateFields.push('event');
+          }
+
+          if (topicType === 'OFFER' && (payload.couponCode !== undefined || payload.redeemUrl !== undefined || payload.terms !== undefined)) {
+            const redeemUrl = payload.redeemUrl ? normalizeGbpHttpUrl(String(payload.redeemUrl)) : null;
+            patchBody.offer = {
+              ...(payload.couponCode ? { couponCode: String(payload.couponCode).trim().slice(0, 50) } : {}),
+              ...(redeemUrl ? { redeemOnlineUrl: redeemUrl } : {}),
+              ...(payload.terms ? { termsConditions: String(payload.terms).trim().slice(0, 500) } : {}),
+            };
+            updateFields.push('offer');
+          }
+
+          const runPatchPost = async (bodyObj: Record<string, any>) => {
+            const res = await fetch(
+              `https://mybusiness.googleapis.com/v4/${postName}?updateMask=${encodeURIComponent(updateFields.join(','))}`,
+              {
+                method: 'PATCH',
+                headers: authHeaders,
+                body: JSON.stringify(bodyObj),
+              }
+            );
+            const data: any = await res.json().catch(() => ({}));
+            return { res, data };
+          };
+
+          let { res: patchRes, data: patchedPost } = await runPatchPost(patchBody);
+          if (!patchRes.ok && requestedCtaType === 'SHOP' && cleanCtaUrl) {
+            const retry = await runPatchPost({
+              ...patchBody,
+              callToAction: { actionType: 'LEARN_MORE', url: cleanCtaUrl },
+            });
+            patchRes = retry.res;
+            patchedPost = retry.data;
+          }
+
+          if (!patchRes.ok) {
+            return sanitizeJsonResponse(
+              { ok: false, error: formatGbpActionError(patchedPost, `Could not update post (HTTP ${patchRes.status}).`, patchRes.status) },
+              400,
+              corsHeaders
+            );
+          }
+
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                post: {
+                  name: String(patchedPost.name || postName),
+                  topicType: String(patchedPost.topicType || topicType),
+                  summary: String(patchedPost.summary || summaryText),
+                  state: String(patchedPost.state || 'LIVE'),
+                  createTime: String(patchedPost.createTime || nowIso),
+                  searchUrl: patchedPost.searchUrl || undefined,
+                  callToAction: patchedPost.callToAction || undefined,
+                  event: patchedPost.event || undefined,
+                  offer: patchedPost.offer || undefined,
+                  mediaUrl:
+                    Array.isArray(patchedPost.media) && patchedPost.media[0]?.googleUrl
+                      ? String(patchedPost.media[0].googleUrl)
+                      : undefined,
+                },
+              },
+            },
+            200,
+            corsHeaders
+          );
         }
 
         if (action === 'media' && serviceId === 'google-business-profile') {

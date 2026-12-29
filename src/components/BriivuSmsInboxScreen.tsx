@@ -40,6 +40,7 @@ import {
   smsPhoneKey,
 } from '../services/smsService';
 import { ConfirmActionModal } from './ConfirmActionModal';
+import { ActionResultOverlay } from './ActionResultOverlay';
 
 interface BriivuSmsInboxScreenProps {
   standalone?: boolean;
@@ -302,9 +303,6 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
 
   const showBanner = useCallback((type: 'error' | 'info' | 'success', text: string) => {
     setBanner({ type, text });
-    window.setTimeout(() => {
-      setBanner((curr) => (curr?.text === text ? null : curr));
-    }, 4000);
   }, []);
 
   const refreshStatusAndList = useCallback(async (query?: string) => {
@@ -475,7 +473,9 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
         );
         if (!SmsService.isNativeAndroid() && res.smsUri) {
           openDeviceSmsApp(activeThread.address, body);
-          showBanner('info', 'Saved locally and handed off to your device SMS app.');
+          showBanner('success', 'Saved locally and handed off to your device SMS app.');
+        } else {
+          showBanner('success', 'SMS sent directly from your device.');
         }
       } else {
         showBanner('error', res.error || 'Could not send message.');
@@ -951,25 +951,8 @@ export const BriivuSmsInboxScreen: React.FC<BriivuSmsInboxScreenProps> = ({
         </div>
       </header>
 
-      {/* Notification Banner */}
-      {banner && (
-        <div className="max-w-3xl w-full mx-auto px-3 sm:px-4 pt-2">
-          <div
-            className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 border ${
-              banner.type === 'error'
-                ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
-                : banner.type === 'success'
-                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
-                : 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-900 text-sky-700 dark:text-sky-300'
-            }`}
-          >
-            <span>{banner.text}</span>
-            <button type="button" onClick={() => setBanner(null)} className="opacity-70 hover:opacity-100 cursor-pointer">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Full-Screen Notification Popup */}
+      <ActionResultOverlay notice={banner} onClose={() => setBanner(null)} />
 
       {/* Main Content */}
       <main className={`flex-1 max-w-3xl w-full mx-auto flex flex-col ${view === 'compose' ? 'min-h-0' : ''}`}>

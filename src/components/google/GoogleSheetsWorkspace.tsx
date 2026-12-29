@@ -50,7 +50,11 @@ export const GoogleSheetsWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [activePreviewTab, setActivePreviewTab] = useState<string>(summary.activeTab || '');
   const [sheetData, setSheetData] = useState<any>(summary);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsgState] = useState('');
+  const setErrorMsg = (msg: string) => {
+    setErrorMsgState(msg);
+    if (msg) onBanner('error', msg);
+  };
 
   const buildRowsForDataset = (key: DatasetKey): (string | number)[][] => {
     const currency = business.currency || 'UGX';
