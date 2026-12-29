@@ -64,7 +64,7 @@ import {
   ThermalPrinterDevice,
 } from '../types';
 import { StorageService } from '../services/storage';
-import { formatPricingMethodLabel, formatPricingUnitShort } from '../services/facilityService';
+import { FacilityService, formatPricingMethodLabel, formatPricingUnitShort } from '../services/facilityService';
 import { OrderActor, OrderService } from '../services/orderService';
 import { BluetoothPrinterService } from '../services/bluetoothPrinterService';
 import { PdfGenerator } from '../services/pdfGenerator';
@@ -120,6 +120,7 @@ import { ThermalPrinterSetupModal } from './BluetoothPrinterSettings';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
 import { CreateOrderModal } from './CreateOrderModal';
 import { OrderDetailModal, ORDER_STATUS_BADGE_MAP } from './OrderDetailModal';
+import { FacilityUsageModal } from './FacilityUsageModal';
 import { getLocalTodayIsoDate } from '../utils/staffPayroll';
 
 const POS_PAYMENT_METHODS: PaymentMethod[] = [
@@ -232,6 +233,11 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
   const [posTableNumber, setPosTableNumber] = useState('');
   const [posRoomNumber, setPosRoomNumber] = useState('');
   const [isSubmittingPosOrder, setIsSubmittingPosOrder] = useState(false);
+  const [facilityUsageModal, setFacilityUsageModal] = useState<{
+    open: boolean;
+    facilityId?: string;
+    extraFeeId?: string;
+  }>({ open: false });
 
   // Cart & Order state
   const [cartItems, setCartItems] = useState<PosCartItem[]>([]);
@@ -494,46 +500,19 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     showToast(`Added ${item.name}${variant ? ` (${variant.name})` : ''} to cart`);
   };
 
-  const addFacilityToCart = (
+  const openFacilityUsageModal = (
     facility: HotelFacility,
-    fee?: FacilityAdditionalFee,
-    qtyToAdd: number = 1
+    fee?: FacilityAdditionalFee
   ) => {
-    const unitPrice = roundCurrency(fee ? fee.price : facility.price);
-    const feeId = fee?.id;
-    const feeName = fee?.name;
-    const primaryPhoto =
-      Array.isArray(facility.photos) && facility.photos.length > 0
-        ? facility.photos[0]
-        : facility.photoUrl;
-    setCartItems((prev) => {
-      const existingIdx = prev.findIndex(
-        (c) => c.facilityId === facility.id && (c.variantId || '') === (feeId || '')
-      );
-      if (existingIdx >= 0) {
-        return prev.map((c, idx) =>
-          idx === existingIdx ? { ...c, quantity: roundStockQty(c.quantity + qtyToAdd) } : c
-        );
-      }
-      return [
-        ...prev,
-        {
-          cartId: `fcart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          facilityId: facility.id,
-          variantId: feeId,
-          variantName: feeName,
-          productName: facility.name,
-          image: primaryPhoto,
-          unitName: fee ? 'addon' : formatPricingUnitShort(facility.pricingMethod),
-          conversionToBase: 1,
-          quantity: qtyToAdd,
-          unitPrice,
-          priceTier: defaultPriceTier,
-          categoryName: 'Hotel Service',
-        },
-      ];
+    if (!FacilityService.canRecordUsage()) {
+      showToast('You do not have permission to record facility customer usage.');
+      return;
+    }
+    setFacilityUsageModal({
+      open: true,
+      facilityId: facility.id,
+      extraFeeId: fee?.id,
     });
-    showToast(`Added ${facility.name}${fee ? ` (${fee.name})` : ''} to cart`);
   };
 
   const handleQuickOrderTransition = async (order: BusinessOrder) => {
@@ -2076,7 +2055,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                       : 'No hotel facilities or services yet'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Add facilities and services like Swimming Pool, Sauna, Steam Bath, Gym, Spa, or Conference Hall in Facilities & Services so attendants can sell them right from POS.
+                    Add facilities and services like Swimming Pool, Sauna, Steam Bath, Gym, Spa, or Conference Hall in Facilities & Services so attendants can record customer usage right from POS.
                   </p>
                 </div>
               ) : (
@@ -2088,14 +2067,6 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                         : facility.photoUrl;
                     const imgKey = `fac-${facility.id}::${primaryPhoto || ''}`;
                     const hasImg = Boolean(primaryPhoto && !brokenImages[imgKey]);
-                    const baseCartItem = cartItems.find(
-                      (c) => c.facilityId === facility.id && !c.variantId
-                    );
-                    const totalFacilityQty = roundStockQty(
-                      cartItems
-                        .filter((c) => c.facilityId === facility.id)
-                        .reduce((s, c) => s + c.quantity, 0)
-                    );
                     const fees = Array.isArray(facility.additionalFees)
                       ? facility.additionalFees.filter((fee) => fee && fee.id && fee.name)
                       : [];
@@ -2105,15 +2076,11 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                     return (
                       <div
                         key={facility.id}
-                        className={`bg-white dark:bg-slate-900 rounded-2xl border overflow-hidden flex flex-col justify-between transition ${
-                          totalFacilityQty > 0
-                            ? 'border-[#0E6A33] ring-1 ring-[#0E6A33]/30'
-                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                        }`}
+                        className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 overflow-hidden flex flex-col justify-between transition"
                       >
                         <button
                           type="button"
-                          onClick={() => addFacilityToCart(facility, undefined, 1)}
+                          onClick={() => openFacilityUsageModal(facility)}
                           className="text-left flex-1 flex flex-col cursor-pointer group"
                         >
                           <div className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
@@ -2134,11 +2101,6 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                                   {facility.name}
                                 </span>
                               </div>
-                            )}
-                            {totalFacilityQty > 0 && fees.length > 0 && (
-                              <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#0E6A33] text-white text-[9.5px] font-extrabold">
-                                {formatQtyNumber(totalFacilityQty)} in cart
-                              </span>
                             )}
                           </div>
 
@@ -2170,72 +2132,33 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
 
                         {fees.length > 0 && (
                           <div className="px-2.5 pb-2 space-y-1">
-                            {fees.map((fee) => {
-                              const feeCartItem = cartItems.find(
-                                (c) => c.facilityId === facility.id && c.variantId === fee.id
-                              );
-                              return (
-                                <div
-                                  key={fee.id}
-                                  className="flex items-center justify-between gap-1.5 text-[10px] bg-slate-50 dark:bg-slate-800/70 rounded-lg px-2 py-1"
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <span className="font-bold text-slate-700 dark:text-slate-200 truncate block">
-                                      + {fee.name}
-                                    </span>
-                                    <span className="font-mono font-extrabold text-sky-700 dark:text-sky-300">
-                                      {formatCurrency(fee.price, currency)}
-                                    </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => addFacilityToCart(facility, fee, 1)}
-                                    className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#0E6A33] dark:text-emerald-400 font-extrabold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 shrink-0 cursor-pointer"
-                                  >
-                                    {feeCartItem ? `+1 (${formatQtyNumber(feeCartItem.quantity)})` : '+ Add'}
-                                  </button>
-                                </div>
-                              );
-                            })}
+                            {fees.map((fee) => (
+                              <button
+                                key={fee.id}
+                                type="button"
+                                onClick={() => openFacilityUsageModal(facility, fee)}
+                                className="w-full flex items-center justify-between gap-1.5 text-[10px] bg-slate-50 dark:bg-slate-800/70 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border border-transparent hover:border-emerald-200 dark:hover:border-emerald-800 rounded-lg px-2 py-1 text-left transition cursor-pointer"
+                              >
+                                <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
+                                  + {fee.name}
+                                </span>
+                                <span className="font-mono font-extrabold text-sky-700 dark:text-sky-300 shrink-0">
+                                  {formatCurrency(fee.price, currency)}
+                                </span>
+                              </button>
+                            ))}
                           </div>
                         )}
 
                         <div className="px-2.5 pb-2.5">
-                          {baseCartItem ? (
-                            <div className="flex items-center justify-between gap-1 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateCartItemQuantity(
-                                    baseCartItem.cartId,
-                                    roundStockQty(baseCartItem.quantity - 1)
-                                  )
-                                }
-                                className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer"
-                              >
-                                <Minus className="w-3.5 h-3.5" />
-                              </button>
-                              <span className="text-xs font-extrabold font-mono text-[#0E6A33] dark:text-emerald-300">
-                                {formatQtyNumber(baseCartItem.quantity)} {pricingUnit}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => addFacilityToCart(facility, undefined, 1)}
-                                className="w-8 h-8 rounded-lg bg-[#0E6A33] text-white flex items-center justify-center hover:bg-[#0B592B] cursor-pointer"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => addFacilityToCart(facility, undefined, 1)}
-                              className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-[#0E6A33] dark:bg-slate-800 dark:hover:bg-[#0E6A33] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.98]"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Add to Cart</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => openFacilityUsageModal(facility)}
+                            className="w-full py-2 px-3 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.98]"
+                          >
+                            <ClipboardList className="w-3.5 h-3.5" />
+                            <span>Record Usage</span>
+                          </button>
                         </div>
                       </div>
                     );
@@ -4320,6 +4243,22 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
           setShowCreateOrderModal(true);
         }}
         showToast={showToast}
+      />
+
+      <FacilityUsageModal
+        isOpen={facilityUsageModal.open}
+        onClose={() => setFacilityUsageModal({ open: false })}
+        currency={currency}
+        facilities={hotelFacilities}
+        workers={workers}
+        customers={customers}
+        initialFacilityId={facilityUsageModal.facilityId}
+        initialExtraFeeId={facilityUsageModal.extraFeeId}
+        onSaved={() => {
+          syncHospitalityData();
+          onSaleCompleted();
+        }}
+        notify={(_type, msg) => showToast(msg)}
       />
     </div>
   );
