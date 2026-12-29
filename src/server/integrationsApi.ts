@@ -8026,6 +8026,7 @@ export async function handleIntegrationsRoutes(params: {
       url,
       env,
       db,
+      bucket,
       ctx,
       userEmail,
       corsHeaders,

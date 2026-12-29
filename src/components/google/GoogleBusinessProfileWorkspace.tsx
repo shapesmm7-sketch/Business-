@@ -38,6 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import { StorageService } from '../../services/storage';
+import { CloudflareService } from '../../services/cloudflareService';
 import { IntegrationsService } from '../../services/integrationsService';
 import { QRHostingService } from '../../services/qrHostingService';
 import { normalizeEmailHref } from '../../services/gmailMarketingService';
@@ -1558,13 +1559,36 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
     const rawImg = (prod.image || '').trim();
     if (rawImg) {
+      const isDirectGbpUrl =
+        isSafeHttpUrl(rawImg) &&
+        !/\.webp(?:[?#]|$)/i.test(rawImg) &&
+        !/googleusercontent\.com/i.test(rawImg);
       setAddProdPhotoPreview(rawImg);
-      setAddProdPhotoUrl(isSafeHttpUrl(rawImg) && !/\.webp(?:[?#]|$)/i.test(rawImg) ? rawImg : '');
+      setAddProdPhotoUrl(isDirectGbpUrl ? rawImg : '');
       setAddProdPhotoDataUrl('');
-      void convertImageSrcToGbpDataUrl(rawImg).then((preparedDataUrl) => {
+      void convertImageSrcToGbpDataUrl(rawImg).then(async (preparedDataUrl) => {
         if (stockPhotoJobRef.current !== jobId) return;
-        if (preparedDataUrl) {
-          setAddProdPhotoDataUrl(preparedDataUrl);
+        if (!preparedDataUrl) return;
+        setAddProdPhotoDataUrl(preparedDataUrl);
+        if (!isDirectGbpUrl) {
+          const isPng = preparedDataUrl.startsWith('data:image/png');
+          const upRes = await CloudflareService.uploadFile({
+            filename: `gbp_product_${Date.now()}.${isPng ? 'png' : 'jpg'}`,
+            data: preparedDataUrl,
+            mimeType: isPng ? 'image/png' : 'image/jpeg',
+            folder: 'photos',
+            force: true,
+            skipOptimization: true,
+            timeoutMs: 45000,
+          }).catch(() => null);
+          if (
+            stockPhotoJobRef.current === jobId &&
+            upRes?.success &&
+            upRes.url &&
+            /^https?:\/\//i.test(upRes.url)
+          ) {
+            setAddProdPhotoUrl(upRes.url);
+          }
         }
       });
     } else {
@@ -1620,6 +1644,33 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
 
     setBusy('publish-product');
     setErrorMsg('');
+
+    let resolvedSourceUrl = addProdPhotoUrl.trim();
+    const isUsableSourceUrl =
+      Boolean(resolvedSourceUrl) &&
+      isSafeHttpUrl(resolvedSourceUrl) &&
+      !/\.webp(?:[?#]|$)/i.test(resolvedSourceUrl) &&
+      !/googleusercontent\.com/i.test(resolvedSourceUrl);
+    if (!isUsableSourceUrl) {
+      resolvedSourceUrl = '';
+      if (addProdPhotoDataUrl) {
+        const isPng = addProdPhotoDataUrl.startsWith('data:image/png');
+        const upRes = await CloudflareService.uploadFile({
+          filename: `gbp_product_${Date.now()}.${isPng ? 'png' : 'jpg'}`,
+          data: addProdPhotoDataUrl,
+          mimeType: isPng ? 'image/png' : 'image/jpeg',
+          folder: 'photos',
+          force: true,
+          skipOptimization: true,
+          timeoutMs: 45000,
+        }).catch(() => null);
+        if (upRes?.success && upRes.url && /^https?:\/\//i.test(upRes.url)) {
+          resolvedSourceUrl = upRes.url;
+          setAddProdPhotoUrl(upRes.url);
+        }
+      }
+    }
+
     const res = await IntegrationsService.runGoogleAction('google-business-profile', 'publish_product', {
       accountName: selectedLoc.accountName,
       locationName: selectedLoc.name,
@@ -1629,11 +1680,8 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
       currency: business.currency || 'UGX',
       description: addProdDescription.trim() || undefined,
       landingUrl: cleanLandingUrl || undefined,
-      sourceUrl:
-        addProdPhotoUrl.trim() && isSafeHttpUrl(addProdPhotoUrl.trim())
-          ? addProdPhotoUrl.trim()
-          : undefined,
-      imageDataUrl: addProdPhotoDataUrl || undefined,
+      sourceUrl: resolvedSourceUrl || undefined,
+      imageDataUrl: !resolvedSourceUrl && addProdPhotoDataUrl ? addProdPhotoDataUrl : undefined,
     });
     setBusy(null);
 
@@ -4376,13 +4424,13 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 onFileReady={({ dataUrl }) => {
                   setAddProdPhotoDataUrl(dataUrl);
                   setAddProdPhotoPreview(dataUrl);
+                  setAddProdPhotoUrl('');
                 }}
                 onClear={() => {
                   setAddProdPhotoDataUrl('');
                   setAddProdPhotoPreview('');
                   setAddProdPhotoUrl('');
                 }}
-                skipCloudUpload
                 hasLocalFile={Boolean(addProdPhotoDataUrl || addProdPhotoPreview)}
                 onError={setErrorMsg}
                 aspectClass="h-48"

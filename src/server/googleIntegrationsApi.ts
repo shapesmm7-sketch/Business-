@@ -1262,6 +1262,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
   url: URL;
   env: GoogleIntegrationsEnv;
   db: any;
+  bucket?: any;
   ctx?: any;
   userEmail: string;
   corsHeaders: Record<string, string>;
@@ -1269,7 +1270,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
   isAllowedOpenerOrigin: (origin: string, env: any, selfOrigin: string) => boolean;
   sha256Hex: (input: string) => Promise<string>;
 }): Promise<Response | null> {
-  const { request, url, env, db, ctx, userEmail, corsHeaders, generateSecureToken, isAllowedOpenerOrigin, sha256Hex } = params;
+  const { request, url, env, db, bucket, ctx, userEmail, corsHeaders, generateSecureToken, isAllowedOpenerOrigin, sha256Hex } = params;
 
   if (!url.pathname.startsWith('/api/integrations/google/')) {
     return null;
@@ -2859,7 +2860,106 @@ export async function handleGoogleIntegrationsRoutes(params: {
             | undefined;
           let postMediaSourceUrl: string | undefined;
 
-          if (imageDataUrl || rawSourceUrl) {
+          const cleanPublicUrl = rawSourceUrl ? normalizeGbpHttpUrl(rawSourceUrl) : null;
+          const isUsableExternalUrl =
+            Boolean(cleanPublicUrl) &&
+            !/\.webp(?:[?#]|$)/i.test(cleanPublicUrl || '') &&
+            !/googleusercontent\.com/i.test(cleanPublicUrl || '');
+
+          if (isUsableExternalUrl && cleanPublicUrl) {
+            postMediaSourceUrl = cleanPublicUrl;
+          } else if (imageDataUrl) {
+            const m = imageDataUrl.match(/^data:(image\/(?:jpeg|jpg|png));base64,(.+)$/i);
+            if (!m) {
+              return sanitizeJsonResponse(
+                { ok: false, error: 'Google Business Profile only accepts JPG or PNG images. Please choose a JPG or PNG photo.' },
+                400,
+                corsHeaders
+              );
+            }
+            const uploadMime: 'image/jpeg' | 'image/png' = /png/i.test(m[1]) ? 'image/png' : 'image/jpeg';
+            const ext = uploadMime === 'image/png' ? 'png' : 'jpg';
+            const cleanB64 = m[2].replace(/\s+/g, '');
+            let imageBytes: Uint8Array;
+            try {
+              const bin = atob(cleanB64);
+              if (bin.length < 1024 || bin.length > 5 * 1024 * 1024) {
+                return sanitizeJsonResponse(
+                  { ok: false, error: 'Photo file must be between 10 KB and 5 MB for Google Business Profile.' },
+                  400,
+                  corsHeaders
+                );
+              }
+              imageBytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) imageBytes[i] = bin.charCodeAt(i);
+            } catch {
+              return sanitizeJsonResponse(
+                { ok: false, error: 'Could not read the selected image data.' },
+                400,
+                corsHeaders
+              );
+            }
+
+            const activeBucket =
+              bucket ||
+              (env as any)?.BUCKET ||
+              (env as any)?.brivu_bucket ||
+              (env as any)?.MY_BUCKET ||
+              (env as any)?.R2 ||
+              (env as any)?.r2 ||
+              (env as any)?.brivu_r2 ||
+              (env as any)?.BRIVU_BUCKET ||
+              null;
+            const fileKey = `users/${encodeURIComponent(userEmail)}/photos/${Date.now()}_gbp_product_${generateSecureToken(4)}.${ext}`;
+            let hosted = false;
+            if (activeBucket && typeof activeBucket.put === 'function') {
+              try {
+                await activeBucket.put(fileKey, imageBytes, {
+                  httpMetadata: { contentType: uploadMime },
+                });
+                hosted = true;
+              } catch {
+                hosted = false;
+              }
+            }
+            if (!hosted && db) {
+              try {
+                await db
+                  .prepare(
+                    `INSERT OR REPLACE INTO files (id, user_email, filename, mime_type, size, r2_key, file_type, data_base64, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                  )
+                  .bind(
+                    fileKey,
+                    userEmail,
+                    `gbp_product.${ext}`,
+                    uploadMime,
+                    imageBytes.byteLength,
+                    fileKey,
+                    'gbp_product',
+                    cleanB64,
+                    nowIso
+                  )
+                  .run();
+                hosted = true;
+              } catch {
+                hosted = false;
+              }
+            }
+            if (hosted) {
+              const appUrlOrigin =
+                env.APP_URL && /^https:\/\//i.test(String(env.APP_URL))
+                  ? String(env.APP_URL).replace(/\/+$/, '')
+                  : '';
+              const publicOrigin =
+                url.protocol === 'https:' && !/^localhost|^127\.0\.0\.1/i.test(url.hostname)
+                  ? url.origin
+                  : appUrlOrigin || url.origin;
+              postMediaSourceUrl = `${publicOrigin}/api/files/${encodeURIComponent(fileKey)}`;
+            }
+          }
+
+          if (!postMediaSourceUrl && (imageDataUrl || rawSourceUrl)) {
             const up = await uploadGbpPhotoViaStartUpload({
               accessToken,
               authHeaders,
@@ -2878,13 +2978,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
               );
             }
             uploadedMediaItem = up.mediaItem;
-            const cleanPublicUrl = rawSourceUrl ? normalizeGbpHttpUrl(rawSourceUrl) : null;
-            const isPublicNonWebp =
-              Boolean(cleanPublicUrl) &&
-              !/\.webp(?:[?#]|$)/i.test(cleanPublicUrl || '');
-            postMediaSourceUrl = isPublicNonWebp
-              ? (cleanPublicUrl as string)
-              : up.mediaItem?.googleUrl || up.fallbackSourceUrl;
+            postMediaSourceUrl = up.fallbackSourceUrl;
           }
 
           const summaryLines = [
@@ -2893,30 +2987,61 @@ export async function handleGoogleIntegrationsRoutes(params: {
           ];
           const summaryText = summaryLines.join('\n\n').slice(0, 1500);
 
-          const postBody: Record<string, any> = {
+          const publishLocalPost = async (bodyPayload: Record<string, any>) => {
+            const res = await fetch(
+              `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/localPosts`,
+              {
+                method: 'POST',
+                headers: authHeaders,
+                body: JSON.stringify(bodyPayload),
+              }
+            );
+            const data: any = await res.json().catch(() => ({}));
+            return { res, data };
+          };
+
+          const basePostBody: Record<string, any> = {
             languageCode: 'en',
             topicType: 'STANDARD',
             summary: summaryText,
           };
+          if (postMediaSourceUrl) {
+            basePostBody.media = [{ mediaFormat: 'PHOTO', sourceUrl: postMediaSourceUrl }];
+          }
           if (cleanLandingUrl) {
-            postBody.callToAction = {
+            basePostBody.callToAction = {
               actionType: 'SHOP',
               url: cleanLandingUrl,
             };
           }
-          if (postMediaSourceUrl) {
-            postBody.media = [{ mediaFormat: 'PHOTO', sourceUrl: postMediaSourceUrl }];
+
+          let { res: createPostRes, data: createdPost } = await publishLocalPost(basePostBody);
+
+          if (!createPostRes.ok && cleanLandingUrl) {
+            const learnMoreBody: Record<string, any> = {
+              ...basePostBody,
+              callToAction: {
+                actionType: 'LEARN_MORE',
+                url: cleanLandingUrl,
+              },
+            };
+            const retryLearnMore = await publishLocalPost(learnMoreBody);
+            createPostRes = retryLearnMore.res;
+            createdPost = retryLearnMore.data;
           }
 
-          const createPostRes = await fetch(
-            `https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/localPosts`,
-            {
-              method: 'POST',
-              headers: authHeaders,
-              body: JSON.stringify(postBody),
-            }
-          );
-          const createdPost: any = await createPostRes.json().catch(() => ({}));
+          if (!createPostRes.ok && cleanLandingUrl) {
+            const linkInTextBody: Record<string, any> = {
+              languageCode: 'en',
+              topicType: 'STANDARD',
+              summary: `${summaryText}\n\n${cleanLandingUrl}`.slice(0, 1500),
+              ...(postMediaSourceUrl ? { media: [{ mediaFormat: 'PHOTO', sourceUrl: postMediaSourceUrl }] } : {}),
+            };
+            const retryPlain = await publishLocalPost(linkInTextBody);
+            createPostRes = retryPlain.res;
+            createdPost = retryPlain.data;
+          }
+
           if (!createPostRes.ok) {
             const rawErr = formatGbpActionError(
               createdPost,
@@ -2930,18 +3055,10 @@ export async function handleGoogleIntegrationsRoutes(params: {
                   .filter(Boolean)
                   .join('; ')
               : '';
-            const usedGoogleUrlNote =
-              postMediaSourceUrl && /googleusercontent\.com/i.test(postMediaSourceUrl)
-                ? ' Note: Google may reject reusing its own googleusercontent.com link inside a Post—try uploading or pasting a direct public JPG/PNG link.'
-                : '';
-            const permNote =
-              createPostRes.status === 403 || /does not have permission|permission_denied/i.test(rawErr)
-                ? ' (Your product photo upload succeeded, and Briivu is not blocked—Google specifically rejected creating the Post on this listing.)'
-                : '';
             return sanitizeJsonResponse(
               {
                 ok: false,
-                error: `Product post failed${gStatus}: ${rawErr}${gReason ? ` (${gReason})` : ''}${permNote}${usedGoogleUrlNote}`,
+                error: `Product post failed${gStatus}: ${rawErr}${gReason ? ` (${gReason})` : ''}`,
               },
               400,
               corsHeaders
