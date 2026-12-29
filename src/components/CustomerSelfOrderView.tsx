@@ -19,6 +19,7 @@ import {
   Check,
   Loader2,
   ClipboardList,
+  Maximize2,
 } from 'lucide-react';
 import {
   QRCodeHostedPage,
@@ -34,6 +35,7 @@ import { StorageService } from '../services/storage';
 import { PhoneInputField } from './PhoneInputField';
 import { formatNumber } from '../utils/i18n';
 import { getMenuOrderOptions } from '../utils/orderHelpers';
+import { TouchZoomLightbox } from './TouchZoomLightbox';
 
 const TRACKED_ORDERS_STORAGE_KEY = 'brivu_customer_tracked_orders_v1';
 
@@ -346,6 +348,13 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
   const [services, setServices] = useState<PublicCustomerService[]>([]);
   const [roomPhotoIdxById, setRoomPhotoIdxById] = useState<Record<string, number>>({});
   const [servicePhotoIdxById, setServicePhotoIdxById] = useState<Record<string, number>>({});
+  const [lightboxState, setLightboxState] = useState<{
+    photos: string[];
+    index: number;
+    title: string;
+    description?: string;
+    category?: string;
+  } | null>(null);
 
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -1184,7 +1193,17 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                         <img
                           src={item.photoUrl}
                           alt={item.name}
-                          className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl object-contain bg-slate-100 dark:bg-slate-800 shrink-0"
+                          onClick={() =>
+                            setLightboxState({
+                              photos: [item.photoUrl!],
+                              index: 0,
+                              title: item.name,
+                              description: item.description,
+                              category: item.categoryName,
+                            })
+                          }
+                          title="Tap to zoom"
+                          className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 shrink-0 cursor-zoom-in"
                           referrerPolicy="no-referrer"
                         />
                       ) : (
@@ -1346,12 +1365,29 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                     >
                       {activePhoto ? (
                         <div className="relative">
-                          <img
-                            src={activePhoto}
-                            alt={room.name}
-                            className="w-full aspect-video object-contain bg-slate-100 dark:bg-slate-800"
-                            referrerPolicy="no-referrer"
-                          />
+                          <div
+                            onClick={() =>
+                              setLightboxState({
+                                photos: roomPhotos,
+                                index: activeIdx,
+                                title: room.name,
+                                description: room.description,
+                                category: room.roomType,
+                              })
+                            }
+                            className="relative aspect-[4/3] sm:aspect-[16/10] w-full overflow-hidden bg-slate-100 dark:bg-slate-800 cursor-zoom-in group"
+                          >
+                            <img
+                              src={activePhoto}
+                              alt={room.name}
+                              className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                              referrerPolicy="no-referrer"
+                            />
+                            <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/70 text-white text-[11px] font-bold inline-flex items-center gap-1 backdrop-blur-xs">
+                              <Maximize2 className="w-3 h-3" />
+                              <span>{roomPhotos.length > 1 ? `View ${roomPhotos.length} Photos` : 'Tap to zoom'}</span>
+                            </span>
+                          </div>
                           {roomPhotos.length > 1 && (
                             <div className="flex items-center gap-1.5 px-3 py-2 bg-slate-950/60 backdrop-blur-xs overflow-x-auto scrollbar-none">
                               {roomPhotos.map((pUrl, pIdx) => (
@@ -1370,7 +1406,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                                   <img
                                     src={pUrl}
                                     alt={`${room.name} photo ${pIdx + 1}`}
-                                    className="w-full h-full object-contain"
+                                    className="w-full h-full object-cover"
                                     referrerPolicy="no-referrer"
                                   />
                                 </button>
@@ -1481,12 +1517,29 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                     >
                       {activeSrvPhoto ? (
                         <div className="relative">
-                          <img
-                            src={activeSrvPhoto}
-                            alt={srv.name}
-                            className="w-full aspect-video object-contain bg-slate-100 dark:bg-slate-800"
-                            referrerPolicy="no-referrer"
-                          />
+                          <div
+                            onClick={() =>
+                              setLightboxState({
+                                photos: srvPhotos,
+                                index: activeSrvIdx,
+                                title: srv.name,
+                                description: srv.description,
+                                category: rateUnit,
+                              })
+                            }
+                            className="relative aspect-[4/3] sm:aspect-[16/10] w-full overflow-hidden bg-slate-100 dark:bg-slate-800 cursor-zoom-in group"
+                          >
+                            <img
+                              src={activeSrvPhoto}
+                              alt={srv.name}
+                              className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                              referrerPolicy="no-referrer"
+                            />
+                            <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/70 text-white text-[11px] font-bold inline-flex items-center gap-1 backdrop-blur-xs">
+                              <Maximize2 className="w-3 h-3" />
+                              <span>{srvPhotos.length > 1 ? `View ${srvPhotos.length} Photos` : 'Tap to zoom'}</span>
+                            </span>
+                          </div>
                           {srvPhotos.length > 1 && (
                             <div className="flex items-center gap-1.5 px-3 py-2 bg-slate-950/60 backdrop-blur-xs overflow-x-auto scrollbar-none">
                               {srvPhotos.map((pUrl, pIdx) => (
@@ -1505,7 +1558,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                                   <img
                                     src={pUrl}
                                     alt={`${srv.name} photo ${pIdx + 1}`}
-                                    className="w-full h-full object-contain"
+                                    className="w-full h-full object-cover"
                                     referrerPolicy="no-referrer"
                                   />
                                 </button>
@@ -2206,7 +2259,16 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                     <img
                       src={modalSrvPhotos[activeIdx]}
                       alt={bookingService.name}
-                      className="w-full aspect-video object-contain bg-slate-100 dark:bg-slate-800"
+                      onClick={() =>
+                        setLightboxState({
+                          photos: modalSrvPhotos,
+                          index: activeIdx,
+                          title: bookingService.name,
+                          description: bookingService.description,
+                        })
+                      }
+                      title="Tap to zoom"
+                      className="w-full aspect-[4/3] object-cover bg-slate-100 dark:bg-slate-800 cursor-zoom-in"
                       referrerPolicy="no-referrer"
                     />
                     {modalSrvPhotos.length > 1 && (
@@ -2227,7 +2289,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                             <img
                               src={pUrl}
                               alt={`${bookingService.name} ${pIdx + 1}`}
-                              className="w-full h-full object-contain"
+                              className="w-full h-full object-cover"
                               referrerPolicy="no-referrer"
                             />
                           </button>
@@ -2499,6 +2561,38 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {lightboxState && lightboxState.photos.length > 0 && (
+        <TouchZoomLightbox
+          image={{
+            url: lightboxState.photos[lightboxState.index] || lightboxState.photos[0],
+            title: lightboxState.title,
+            description: lightboxState.description,
+            category: lightboxState.category,
+            photoIndex: lightboxState.index,
+            totalPhotos: lightboxState.photos.length,
+          }}
+          onClose={() => setLightboxState(null)}
+          onPrev={
+            lightboxState.photos.length > 1
+              ? () =>
+                  setLightboxState((prev) =>
+                    prev
+                      ? { ...prev, index: (prev.index - 1 + prev.photos.length) % prev.photos.length }
+                      : null
+                  )
+              : undefined
+          }
+          onNext={
+            lightboxState.photos.length > 1
+              ? () =>
+                  setLightboxState((prev) =>
+                    prev ? { ...prev, index: (prev.index + 1) % prev.photos.length } : null
+                  )
+              : undefined
+          }
+        />
       )}
     </div>
   );

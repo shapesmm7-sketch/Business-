@@ -2148,6 +2148,7 @@ export interface PublicStockProduct {
   offerPercent?: number;
   showOnLivePage?: boolean;
   isSchoolBook?: boolean;
+  schoolBookId?: string;
   allowNegativeStock?: boolean;
   variants?: PublicStockProductVariant[];
 }

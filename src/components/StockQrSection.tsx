@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Package,
   Copy,
@@ -81,6 +82,13 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
   const [productSearch, setProductSearch] = useState<string>('');
   const [offerDrafts, setOfferDrafts] = useState<Record<string, string>>({});
   const [sectorTick, setSectorTick] = useState<number>(0);
+  const [pendingVisibilityToggle, setPendingVisibilityToggle] = useState<{
+    itemId: string;
+    name: string;
+    isSchoolBook?: boolean;
+    schoolBookId?: string;
+    currentVisible: boolean;
+  } | null>(null);
   const [canEditQr, setCanEditQr] = useState<boolean>(() =>
     StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems')
   );
@@ -145,7 +153,7 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
       qrBoxBgColor: colors.boxBgColor,
       qrBoxBorderColor: colors.boxBorderColor,
     };
-  }, [business, activePage, inventoryProducts, colors]);
+  }, [business, activePage, inventoryProducts, sectorTick, colors]);
 
   const allManageableItems = useMemo(() => {
     const built = QRHostingService.convertInventoryProductsToPublicStock(
@@ -171,34 +179,71 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
   const hasExplicitWhatsapp = Boolean(whatsappNumber.replace(/[^0-9]/g, ''));
   const fallbackWaNumber = (stockPage.whatsapp || '').trim();
 
-  const handleSaveOfferPercent = (itemId: string, isSchoolBook: boolean | undefined, rawVal: string) => {
+  const handleSaveOfferPercent = (
+    itemId: string,
+    isSchoolBook: boolean | undefined,
+    schoolBookId: string | undefined,
+    rawVal: string
+  ) => {
     const parsed = rawVal.trim() === '' ? 0 : Number(rawVal);
     const clamped = Number.isFinite(parsed) && parsed > 0 ? Math.min(99, Math.round(parsed * 100) / 100) : 0;
+    const nowIso = new Date().toISOString();
+    let savedAny = false;
+    let updatedProducts = false;
+    let updatedBooks = false;
 
-    if (isSchoolBook) {
+    const latestProducts = StorageService.getInventoryProducts();
+    const prod = latestProducts.find((p) => String(p.id) === String(itemId));
+    if (prod) {
+      const ok = StorageService.saveInventoryProduct({
+        ...prod,
+        offerPercent: clamped > 0 ? clamped : undefined,
+        updatedAt: nowIso,
+      });
+      if (ok) {
+        savedAny = true;
+        updatedProducts = true;
+      }
+    }
+
+    if (isSchoolBook || schoolBookId || prod) {
       const books = StorageService.getSectorRecords('school', 'school_lib_books');
-      const targetBook = books.find((b) => String(b.id) === String(itemId));
-      if (targetBook) {
-        StorageService.saveSectorRecord({
+      const matchedBooks = books.filter((b) => {
+        if (!b) return false;
+        const bid = String(b.id);
+        const linkedId = b.schoolMeta?.inventoryProductId ? String(b.schoolMeta.inventoryProductId) : '';
+        return (
+          (schoolBookId && bid === String(schoolBookId)) ||
+          bid === String(itemId) ||
+          (linkedId !== '' && linkedId === String(itemId))
+        );
+      });
+      for (const targetBook of matchedBooks) {
+        const ok = StorageService.saveSectorRecord({
           ...targetBook,
           schoolMeta: {
             ...(targetBook.schoolMeta || {}),
             offerPercent: clamped > 0 ? clamped : undefined,
           },
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         });
-        setSectorTick((v) => v + 1);
+        if (ok) {
+          savedAny = true;
+          updatedBooks = true;
+        }
       }
-    } else {
-      const prod = inventoryProducts.find((p) => String(p.id) === String(itemId));
-      if (prod) {
-        StorageService.saveInventoryProduct({
-          ...prod,
-          offerPercent: clamped > 0 ? clamped : undefined,
-          updatedAt: new Date().toISOString(),
-        });
-        setInventoryProducts(StorageService.getInventoryProducts());
-      }
+    }
+
+    if (!savedAny) {
+      showToast('Could not save offer on this product. Please refresh and try again.');
+      return;
+    }
+
+    if (updatedProducts) {
+      setInventoryProducts(StorageService.getInventoryProducts());
+    }
+    if (updatedBooks) {
+      setSectorTick((v) => v + 1);
     }
     setOfferDrafts((prev) => {
       const next = { ...prev };
@@ -209,32 +254,70 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
     showToast(clamped > 0 ? `Offer set to ${clamped}% OFF and syncing online.` : 'Offer removed.');
   };
 
-  const handleToggleItemLiveVisibility = (itemId: string, isSchoolBook: boolean | undefined, currentVisible: boolean) => {
+  const handleToggleItemLiveVisibility = (
+    itemId: string,
+    isSchoolBook: boolean | undefined,
+    schoolBookId: string | undefined,
+    currentVisible: boolean
+  ) => {
     const nextVisible = !currentVisible;
-    if (isSchoolBook) {
+    const nowIso = new Date().toISOString();
+    let savedAny = false;
+    let updatedProducts = false;
+    let updatedBooks = false;
+
+    const latestProducts = StorageService.getInventoryProducts();
+    const prod = latestProducts.find((p) => String(p.id) === String(itemId));
+    if (prod) {
+      const ok = StorageService.saveInventoryProduct({
+        ...prod,
+        showOnLivePage: nextVisible,
+        updatedAt: nowIso,
+      });
+      if (ok) {
+        savedAny = true;
+        updatedProducts = true;
+      }
+    }
+
+    if (isSchoolBook || schoolBookId || prod) {
       const books = StorageService.getSectorRecords('school', 'school_lib_books');
-      const targetBook = books.find((b) => String(b.id) === String(itemId));
-      if (targetBook) {
-        StorageService.saveSectorRecord({
+      const matchedBooks = books.filter((b) => {
+        if (!b) return false;
+        const bid = String(b.id);
+        const linkedId = b.schoolMeta?.inventoryProductId ? String(b.schoolMeta.inventoryProductId) : '';
+        return (
+          (schoolBookId && bid === String(schoolBookId)) ||
+          bid === String(itemId) ||
+          (linkedId !== '' && linkedId === String(itemId))
+        );
+      });
+      for (const targetBook of matchedBooks) {
+        const ok = StorageService.saveSectorRecord({
           ...targetBook,
           schoolMeta: {
             ...(targetBook.schoolMeta || {}),
             showOnLivePage: nextVisible,
           },
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         });
-        setSectorTick((v) => v + 1);
+        if (ok) {
+          savedAny = true;
+          updatedBooks = true;
+        }
       }
-    } else {
-      const prod = inventoryProducts.find((p) => String(p.id) === String(itemId));
-      if (prod) {
-        StorageService.saveInventoryProduct({
-          ...prod,
-          showOnLivePage: nextVisible,
-          updatedAt: new Date().toISOString(),
-        });
-        setInventoryProducts(StorageService.getInventoryProducts());
-      }
+    }
+
+    if (!savedAny) {
+      showToast('Could not update visibility for this product. Please refresh and try again.');
+      return;
+    }
+
+    if (updatedProducts) {
+      setInventoryProducts(StorageService.getInventoryProducts());
+    }
+    if (updatedBooks) {
+      setSectorTick((v) => v + 1);
     }
     QRHostingService.syncStockCatalogPage(business, stockPage).catch(() => {});
     showToast(nextVisible ? 'Product enabled on live page.' : 'Product hidden from live page.');
@@ -690,7 +773,7 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
                           alt={item.name}
                           loading="lazy"
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-contain"
+                          className="w-full h-full object-cover"
                         />
                       ) : (
                         <Package className="w-5 h-5 text-slate-400" />
@@ -702,7 +785,15 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
                         <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{item.name}</div>
                         <button
                           type="button"
-                          onClick={() => handleToggleItemLiveVisibility(item.id, item.isSchoolBook, isVisible)}
+                          onClick={() =>
+                            setPendingVisibilityToggle({
+                              itemId: item.id,
+                              name: item.name,
+                              isSchoolBook: item.isSchoolBook,
+                              schoolBookId: item.schoolBookId,
+                              currentVisible: isVisible,
+                            })
+                          }
                           title={isVisible ? 'Hide from live page' : 'Show on live page'}
                           className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer border transition ${
                             isVisible
@@ -755,7 +846,7 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            handleSaveOfferPercent(item.id, item.isSchoolBook, draftValue);
+                            handleSaveOfferPercent(item.id, item.isSchoolBook, item.schoolBookId, draftValue);
                           }
                         }}
                         placeholder="0"
@@ -763,7 +854,7 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={() => handleSaveOfferPercent(item.id, item.isSchoolBook, draftValue)}
+                        onClick={() => handleSaveOfferPercent(item.id, item.isSchoolBook, item.schoolBookId, draftValue)}
                         className="h-7 px-2.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-[10px] font-bold cursor-pointer ml-auto"
                       >
                         Apply
@@ -771,7 +862,7 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
                       {hasOffer && (
                         <button
                           type="button"
-                          onClick={() => handleSaveOfferPercent(item.id, item.isSchoolBook, '0')}
+                          onClick={() => handleSaveOfferPercent(item.id, item.isSchoolBook, item.schoolBookId, '0')}
                           title="Clear offer"
                           className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 text-[10px] font-bold cursor-pointer"
                         >
@@ -802,6 +893,85 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
         }}
         onToast={showToast}
       />
+
+      {pendingVisibilityToggle &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[10050] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            onClick={() => setPendingVisibilityToggle(null)}
+          >
+            <div
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-sm w-full overflow-hidden shadow-2xl my-auto animate-scaleUp"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="p-5 text-center space-y-3">
+                <div
+                  className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto shadow-sm ${
+                    pendingVisibilityToggle.currentVisible
+                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
+                      : 'bg-emerald-100 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-400'
+                  }`}
+                >
+                  {pendingVisibilityToggle.currentVisible ? (
+                    <EyeOff className="w-6 h-6" />
+                  ) : (
+                    <Eye className="w-6 h-6" />
+                  )}
+                </div>
+
+                <h3 className="text-base font-black text-slate-900 dark:text-slate-100 leading-tight">
+                  {pendingVisibilityToggle.currentVisible
+                    ? `Hide "${pendingVisibilityToggle.name}"?`
+                    : `Show "${pendingVisibilityToggle.name}" on live page?`}
+                </h3>
+
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {pendingVisibilityToggle.currentVisible
+                    ? 'Are you sure you want to hide this product from your live page? Customers will no longer see or order it from your online store.'
+                    : 'Are you sure you want to show this product on your live page? Customers will be able to see and order it from your online store.'}
+                </p>
+              </div>
+
+              <div className="p-4 bg-slate-50 dark:bg-slate-950/40 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setPendingVisibilityToggle(null)}
+                  className="py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition active:scale-95 cursor-pointer"
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = pendingVisibilityToggle;
+                    setPendingVisibilityToggle(null);
+                    handleToggleItemLiveVisibility(
+                      target.itemId,
+                      target.isSchoolBook,
+                      target.schoolBookId,
+                      target.currentVisible
+                    );
+                  }}
+                  className={`py-2.5 px-3 rounded-xl text-white font-bold text-xs shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer ${
+                    pendingVisibilityToggle.currentVisible
+                      ? 'bg-amber-600 hover:bg-amber-500 shadow-amber-600/20'
+                      : 'bg-[#0E6A33] hover:bg-[#0B592B] shadow-emerald-700/20'
+                  }`}
+                >
+                  {pendingVisibilityToggle.currentVisible ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                  <span>{pendingVisibilityToggle.currentVisible ? 'Hide Product' : 'Show Product'}</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

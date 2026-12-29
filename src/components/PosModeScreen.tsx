@@ -1955,14 +1955,14 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                           onClick={() => (hasMVars ? setMenuVariantPickerItem(item) : addMenuItemToCart(item, undefined, 1))}
                           className="text-left flex-1 flex flex-col cursor-pointer group"
                         >
-                          <div className="relative aspect-[4/3] w-full bg-white dark:bg-slate-900 overflow-hidden border-b border-slate-100 dark:border-slate-800/80">
+                          <div className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                             {hasImg ? (
                               <img
                                 src={item.photoUrl}
                                 alt={item.name}
                                 referrerPolicy="no-referrer"
                                 onError={() => setBrokenImages((prev) => ({ ...prev, [imgKey]: true }))}
-                                className="w-full h-full object-contain group-hover:scale-[1.03] transition-transform duration-200"
+                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                               />
                             ) : (
                               <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-amber-50 to-slate-100 dark:from-slate-800 dark:to-slate-900 text-amber-600/70 dark:text-amber-400/70 p-3">
@@ -2116,7 +2116,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                           onClick={() => addFacilityToCart(facility, undefined, 1)}
                           className="text-left flex-1 flex flex-col cursor-pointer group"
                         >
-                          <div className="relative aspect-[4/3] w-full bg-white dark:bg-slate-900 overflow-hidden border-b border-slate-100 dark:border-slate-800/80">
+                          <div className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                             {hasImg ? (
                               <img
                                 src={primaryPhoto}
@@ -2125,7 +2125,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                                 onError={() =>
                                   setBrokenImages((prev) => ({ ...prev, [imgKey]: true }))
                                 }
-                                className="w-full h-full object-contain group-hover:scale-[1.03] transition-transform duration-200"
+                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                               />
                             ) : (
                               <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-emerald-50 to-slate-100 dark:from-slate-800 dark:to-slate-900 text-emerald-700/70 dark:text-emerald-400/70 p-3">
@@ -2270,9 +2270,9 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                         className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col justify-between shadow-xs"
                       >
                         <div>
-                          <div className="relative h-28 bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div className="relative aspect-[4/3] sm:h-52 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                             {photo ? (
-                              <img src={photo} alt={room.name} className="w-full h-full object-contain" />
+                              <img src={photo} alt={room.name} className="w-full h-full object-cover object-center" />
                             ) : (
                               <div className="w-full h-full flex flex-col items-center justify-center text-slate-400">
                                 <BedDouble className="w-8 h-8 opacity-60" />
@@ -2561,7 +2561,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                                     onError={() =>
                                       setBrokenImages((prev) => ({ ...prev, [imgKey]: true }))
                                     }
-                                    className="w-full h-full object-contain p-0.5 group-hover:scale-[1.03] transition-transform duration-200"
+                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                                   />
                                   <span className="absolute bottom-1 left-1 px-1 py-0.5 rounded bg-slate-900/75 text-white text-[8px] font-bold leading-none">
                                     Main
@@ -2590,7 +2590,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                                         onError={() =>
                                           setBrokenImages((prev) => ({ ...prev, [vKey]: true }))
                                         }
-                                        className="w-full h-full object-contain p-0.5 group-hover:scale-[1.03] transition-transform duration-200"
+                                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                                       />
                                       <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-[#0E6A33]/85 text-white text-[8px] font-bold leading-none">
                                         {idx === 1 && extraCount > 0 ? `+${extraCount}` : 'Var'}
@@ -2608,7 +2608,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                               onError={() =>
                                 setBrokenImages((prev) => ({ ...prev, [imgKey]: true }))
                               }
-                              className="w-full h-full object-contain p-1 bg-slate-50 dark:bg-slate-800/80 group-hover:scale-[1.03] transition-transform duration-200"
+                              className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                             />
                           ) : (
                             <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-100 to-slate-200/70 dark:from-slate-800 dark:to-slate-900 text-slate-400 dark:text-slate-500 p-3">

@@ -517,19 +517,41 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleToggleProductLivePage = (prod: InventoryProduct) => {
     const currentlyLive = prod.showOnLivePage !== false;
     const nextLive = !currentlyLive;
-    const updated: InventoryProduct = {
-      ...prod,
-      showOnLivePage: nextLive,
-      updatedAt: new Date().toISOString(),
-    };
-    const ok = StorageService.saveInventoryProduct(updated);
-    if (!ok) {
-      showToast('Could not update live page visibility.');
-      return;
-    }
-    setProducts(StorageService.getInventoryProducts());
-    QRHostingService.syncStockCatalogPage(StorageService.getProfile()).catch(() => {});
-    showToast(nextLive ? `"${prod.name}" enabled on live page.` : `"${prod.name}" hidden from live page.`);
+    showConfirm(
+      currentlyLive ? `Hide "${prod.name}"?` : `Show "${prod.name}" on live page?`,
+      currentlyLive
+        ? 'Are you sure you want to hide this product from your live page? Customers will no longer see or order it from your online store.'
+        : 'Are you sure you want to show this product on your live page? Customers will be able to see and order it from your online store.',
+      () => {
+        const nowIso = new Date().toISOString();
+        const updated: InventoryProduct = {
+          ...prod,
+          showOnLivePage: nextLive,
+          updatedAt: nowIso,
+        };
+        const ok = StorageService.saveInventoryProduct(updated);
+        if (!ok) {
+          showToast('Could not update live page visibility.');
+          return;
+        }
+        const linkedBooks = StorageService.getSectorRecords('school', 'school_lib_books').filter(
+          (b) => b?.schoolMeta?.inventoryProductId && String(b.schoolMeta.inventoryProductId) === String(prod.id)
+        );
+        for (const book of linkedBooks) {
+          StorageService.saveSectorRecord({
+            ...book,
+            schoolMeta: {
+              ...(book.schoolMeta || {}),
+              showOnLivePage: nextLive,
+            },
+            updatedAt: nowIso,
+          });
+        }
+        setProducts(StorageService.getInventoryProducts());
+        QRHostingService.syncStockCatalogPage(StorageService.getProfile()).catch(() => {});
+        showToast(nextLive ? `"${prod.name}" enabled on live page.` : `"${prod.name}" hidden from live page.`);
+      }
+    );
   };
 
   const applyBulkPriceFactor = (price: number, factor: number): number => {
@@ -14995,7 +15017,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                           onError={() =>
                                             setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))
                                           }
-                                          className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                         />
                                       )}
                                       <img
@@ -15007,7 +15029,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                             [`${prod.id}::${distinctVarImgs[0]}`]: true,
                                           }))
                                         }
-                                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                       />
                                     </div>
                                   );
@@ -15018,7 +15040,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                       src={prod.image}
                                       alt={prod.name}
                                       onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))}
-                                      className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                     />
                                   );
                                 }

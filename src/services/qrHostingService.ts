@@ -1161,11 +1161,15 @@ export class QRHostingService {
 
     const seenIds = new Set<string>();
     const seenNames = new Set<string>();
+    const hiddenProductIds = new Set<string>();
     const items: PublicStockProduct[] = [];
 
     for (const p of list) {
       if (!p || typeof p.name !== 'string' || p.name.trim().length === 0) continue;
-      if (!includeHidden && p.showOnLivePage === false) continue;
+      if (p.showOnLivePage === false) {
+        if (p.id) hiddenProductIds.add(String(p.id));
+        if (!includeHidden) continue;
+      }
       const resolvedCat =
         (p.category && String(p.category).trim()) ||
         (p.categoryId ? catMap.get(String(p.categoryId)) : '') ||
@@ -1227,19 +1231,24 @@ export class QRHostingService {
           if (!b || !b.title || !b.schoolMeta?.forSale) continue;
           const meta = b.schoolMeta || {};
           const bookShowOnLive = meta.showOnLivePage !== false;
-          if (!includeHidden && !bookShowOnLive) continue;
           const linkedId = meta.inventoryProductId ? String(meta.inventoryProductId) : '';
-          const titleKey = String(b.title).trim().toLowerCase();
+          if (linkedId && hiddenProductIds.has(linkedId) && !includeHidden) continue;
           if (linkedId && seenIds.has(linkedId)) {
-            // Enrich existing linked product if it lacks an image or description
+            // Enrich existing linked product if it lacks an image, description, or offer
             const existingIdx = items.findIndex((it) => it.id === linkedId);
             if (existingIdx >= 0) {
               const cur = items[existingIdx];
               const bookImg = this.resolvePublicImageUrl(typeof meta.photoUrl === 'string' ? meta.photoUrl : undefined);
+              const bookOffer = this.normalizeOfferPercent(meta.offerPercent);
+              const mergedOffer = cur.offerPercent ?? bookOffer;
+              const mergedVisible = cur.showOnLivePage !== false && bookShowOnLive;
               items[existingIdx] = {
                 ...cur,
                 image: cur.image || bookImg,
                 isSchoolBook: true,
+                schoolBookId: String(b.id),
+                offerPercent: mergedOffer,
+                showOnLivePage: mergedVisible,
                 description:
                   cur.description ||
                   (b.subtitle ? `Author: ${b.subtitle}${b.notes ? `\n${b.notes}` : ''}` : b.notes || undefined),
@@ -1247,6 +1256,8 @@ export class QRHostingService {
             }
             continue;
           }
+          if (!includeHidden && !bookShowOnLive) continue;
+          const titleKey = String(b.title).trim().toLowerCase();
           if (seenIds.has(String(b.id)) || seenNames.has(titleKey)) continue;
           const bookOffer = this.normalizeOfferPercent(meta.offerPercent);
           const bookQty = Math.max(0, Number(b.quantity ?? 0));
@@ -1270,6 +1281,7 @@ export class QRHostingService {
             offerPercent: bookOffer,
             showOnLivePage: bookShowOnLive,
             isSchoolBook: true,
+            schoolBookId: String(b.id),
             allowNegativeStock: false,
           });
         }

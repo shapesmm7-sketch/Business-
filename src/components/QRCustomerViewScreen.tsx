@@ -913,12 +913,12 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                               subtitle: priceSub,
                             })
                           }
-                          className="relative w-full aspect-video cursor-pointer overflow-hidden group"
+                          className="relative w-full aspect-[4/3] sm:aspect-[16/10] cursor-pointer overflow-hidden group"
                         >
                           <img
                             src={roomPhotos[0]}
                             alt={room.name}
-                            className="w-full h-full object-contain group-hover:scale-[1.02] transition-transform duration-300"
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                             referrerPolicy="no-referrer"
                           />
                           <div className="absolute top-3 left-3 flex items-center gap-2">
@@ -957,7 +957,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                                 <img
                                   src={phUrl}
                                   alt={`${room.name} view ${pIdx + 1}`}
-                                  className="w-full h-full object-contain"
+                                  className="w-full h-full object-cover"
                                   referrerPolicy="no-referrer"
                                 />
                               </button>
@@ -3186,7 +3186,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                             <img
                               src={item.photoUrl}
                               alt={item.name}
-                              className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                               referrerPolicy="no-referrer"
                               title="Click to view details and photo"
                             />
@@ -3368,7 +3368,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                     <img
                       src={photo.url}
                       alt={photo.title || 'Photo'}
-                      className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       referrerPolicy="no-referrer"
                     />
                     {photo.badge && (
@@ -3892,7 +3892,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
               {/* Photo Display */}
               {selectedItemModal.photoUrl ? (
                 <div
-                  className="w-full bg-slate-950 flex flex-col items-center justify-center p-3 sm:p-4 cursor-zoom-in group relative"
+                  className="w-full aspect-[4/3] max-h-[55vh] bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-zoom-in group relative"
                   onClick={() => {
                     setLightboxImage({
                       url: selectedItemModal.photoUrl!,
@@ -3906,7 +3906,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                   <img
                     src={selectedItemModal.photoUrl}
                     alt={selectedItemModal.name}
-                    className="w-full h-auto max-h-[50vh] object-contain rounded-2xl shadow-xl border border-white/10 group-hover:scale-[1.01] transition-transform duration-300"
+                    className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
                     referrerPolicy="no-referrer"
                   />
                   {/* Top Badges Overlay inside Modal Photo */}

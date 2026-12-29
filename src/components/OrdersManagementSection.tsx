@@ -918,7 +918,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
               )}
             </div>
 
-            {canDo('createOrders') && (venueType === 'hotel' || venueType === 'lodge') && (
+            {mode !== 'my-business' && canDo('createOrders') && (venueType === 'hotel' || venueType === 'lodge') && (
               <button
                 type="button"
                 onClick={() => {
@@ -934,24 +934,26 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
               </button>
             )}
 
-            <button
-              type="button"
-              disabled={!canDo('createOrders')}
-              onClick={() => {
-                if (!canDo('createOrders')) {
-                  showToast('Permission required: Create Orders');
-                  return;
-                }
-                setEditingOrder(null);
-                setBookingRoom(null);
-                setCreateOrderKind('menu');
-                setShowCreateModal(true);
-              }}
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add New Order</span>
-            </button>
+            {mode !== 'my-business' && (
+              <button
+                type="button"
+                disabled={!canDo('createOrders')}
+                onClick={() => {
+                  if (!canDo('createOrders')) {
+                    showToast('Permission required: Create Orders');
+                    return;
+                  }
+                  setEditingOrder(null);
+                  setBookingRoom(null);
+                  setCreateOrderKind('menu');
+                  setShowCreateModal(true);
+                }}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add New Order</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -967,7 +969,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
             </div>
           ) : (
             <div className="flex items-center gap-2 flex-wrap">
-              {branches.length > 0 && (
+              {mode !== 'my-business' && branches.length > 0 && (
                 <div className="flex items-center gap-1.5">
                   <Building2 className="w-3.5 h-3.5 text-slate-400" />
                   <select
@@ -1188,6 +1190,7 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
           onOpenSalesTab={onOpenSalesTab}
           notify={(_, msg) => showToast(msg)}
           analyticsOnly={mode === 'orders'}
+          facilitiesOnly={mode === 'my-business'}
         />
       )}
 

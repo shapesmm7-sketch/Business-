@@ -6,6 +6,9 @@ import {
   ChevronRight,
   Camera,
   Tag,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
 } from 'lucide-react';
 
 export interface LightboxImageItem {
@@ -230,17 +233,44 @@ export const TouchZoomLightbox: React.FC<TouchZoomLightboxProps> = ({
     setIsDragging(false);
   };
 
+  const handleZoomIn = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    updateScale(Math.min(5, Math.round((scaleRef.current + 0.5) * 100) / 100));
+  };
+
+  const handleZoomOut = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const next = Math.max(1, Math.round((scaleRef.current - 0.5) * 100) / 100);
+    updateScale(next);
+    if (next <= 1.01) updatePan({ x: 0, y: 0 });
+  };
+
+  const handleResetZoom = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    updateScale(1);
+    updatePan({ x: 0, y: 0 });
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (isTallDocumentRef.current && scaleRef.current <= 1.01 && !e.ctrlKey) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.35 : -0.35;
+    const next = Math.min(5, Math.max(1, Math.round((scaleRef.current + delta) * 100) / 100));
+    updateScale(next);
+    if (next <= 1.01) updatePan({ x: 0, y: 0 });
+  };
+
   const hasMultiplePhotos = image.photoIndex !== undefined && image.totalPhotos !== undefined && image.totalPhotos > 1;
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 select-none overflow-hidden touch-none animate-fade-in"
+      className="fixed inset-0 z-[10060] bg-black/95 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 select-none overflow-hidden touch-none animate-fade-in"
       onClick={onClose}
     >
       {/* Top Header Controls Bar */}
-      <div className="fixed top-3 left-3 right-3 sm:top-5 sm:left-6 sm:right-6 z-[110] flex items-center justify-between pointer-events-none">
+      <div className="fixed top-3 left-3 right-3 sm:top-5 sm:left-6 sm:right-6 z-[10070] flex items-center justify-between gap-2 pointer-events-none">
         {hasMultiplePhotos ? (
-          <span className="pointer-events-auto px-3 py-1.5 rounded-full bg-black/60 border border-white/20 text-white text-xs font-bold backdrop-blur-xs flex items-center gap-1.5 shadow-lg">
+          <span className="pointer-events-auto px-3 py-1.5 rounded-full bg-black/60 border border-white/20 text-white text-xs font-bold backdrop-blur-xs flex items-center gap-1.5 shadow-lg shrink-0">
             <Camera className="w-3.5 h-3.5 text-emerald-400" />
             <span>
               {image.photoIndex! + 1} of {image.totalPhotos}
@@ -250,8 +280,50 @@ export const TouchZoomLightbox: React.FC<TouchZoomLightboxProps> = ({
           <div />
         )}
 
-        {/* Action Buttons: Share & Close */}
-        <div className="pointer-events-auto flex items-center gap-2">
+        {/* Action Buttons: Zoom, Share & Close */}
+        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1 px-1.5 py-1 rounded-full bg-black/65 border border-white/20 backdrop-blur-xs shadow-xl">
+            <button
+              type="button"
+              onClick={handleZoomOut}
+              disabled={scale <= 1.01}
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition disabled:opacity-35 cursor-pointer"
+              title="Zoom out (-)"
+              aria-label="Zoom out"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleResetZoom}
+              className="px-1.5 text-[11px] font-bold text-white/90 tabular-nums hover:text-emerald-300 transition cursor-pointer"
+              title="Reset zoom (0)"
+            >
+              {Math.round(scale * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={handleZoomIn}
+              disabled={scale >= 5}
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition disabled:opacity-35 cursor-pointer"
+              title="Zoom in (+)"
+              aria-label="Zoom in"
+            >
+              <ZoomIn className="w-4 h-4" />
+            </button>
+            {scale > 1.05 && (
+              <button
+                type="button"
+                onClick={handleResetZoom}
+                className="w-7 h-7 rounded-full hover:bg-white/15 text-emerald-300 flex items-center justify-center transition cursor-pointer"
+                title="Reset zoom"
+                aria-label="Reset zoom"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
           {onShare && (
             <button
               type="button"
@@ -259,18 +331,18 @@ export const TouchZoomLightbox: React.FC<TouchZoomLightboxProps> = ({
                 e.stopPropagation();
                 onShare();
               }}
-              className="px-3 py-2 rounded-full bg-black/60 hover:bg-black/90 text-white flex items-center gap-1.5 border border-white/20 transition shadow-xl text-xs font-semibold active:scale-95"
+              className="px-3 py-2 rounded-full bg-black/60 hover:bg-black/90 text-white flex items-center gap-1.5 border border-white/20 transition shadow-xl text-xs font-semibold active:scale-95 cursor-pointer"
               title="Share or copy photo link"
             >
               <Share2 className="w-3.5 h-3.5 text-emerald-400" />
-              <span>{isCopied ? 'Copied!' : 'Share'}</span>
+              <span className="hidden sm:inline">{isCopied ? 'Copied!' : 'Share'}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={onClose}
-            className="w-10 h-10 rounded-full bg-black/60 hover:bg-black/90 text-white flex items-center justify-center border border-white/20 transition shadow-xl active:scale-90"
+            className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-black/60 hover:bg-black/90 text-white flex items-center justify-center border border-white/20 transition shadow-xl active:scale-90 cursor-pointer"
             title="Close (Esc)"
           >
             <X className="w-5 h-5" />
@@ -286,7 +358,7 @@ export const TouchZoomLightbox: React.FC<TouchZoomLightboxProps> = ({
             e.stopPropagation();
             onPrev();
           }}
-          className="fixed left-2 sm:left-6 top-1/2 -translate-y-1/2 z-[110] w-11 h-11 rounded-full bg-black/60 hover:bg-black/90 text-white flex items-center justify-center border border-white/20 transition shadow-2xl active:scale-90"
+          className="fixed left-2 sm:left-6 top-1/2 -translate-y-1/2 z-[10070] w-11 h-11 rounded-full bg-black/60 hover:bg-black/90 text-white flex items-center justify-center border border-white/20 transition shadow-2xl active:scale-90 cursor-pointer"
           title="Previous photo (←)"
         >
           <ChevronLeft className="w-6 h-6" />
@@ -301,7 +373,7 @@ export const TouchZoomLightbox: React.FC<TouchZoomLightboxProps> = ({
             e.stopPropagation();
             onNext();
           }}
-          className="fixed right-2 sm:right-6 top-1/2 -translate-y-1/2 z-[110] w-11 h-11 rounded-full bg-black/60 hover:bg-black/90 text-white flex items-center justify-center border border-white/20 transition shadow-2xl active:scale-90"
+          className="fixed right-2 sm:right-6 top-1/2 -translate-y-1/2 z-[10070] w-11 h-11 rounded-full bg-black/60 hover:bg-black/90 text-white flex items-center justify-center border border-white/20 transition shadow-2xl active:scale-90 cursor-pointer"
           title="Next photo (→)"
         >
           <ChevronRight className="w-6 h-6" />
@@ -310,12 +382,12 @@ export const TouchZoomLightbox: React.FC<TouchZoomLightboxProps> = ({
 
       {/* Main Interactive Zoomable Container */}
       <div
-        className="max-w-5xl w-full text-center relative flex flex-col items-center justify-center my-auto px-2 z-[105]"
+        className="w-full h-full max-w-6xl text-center relative flex flex-col items-center justify-center my-auto px-1 sm:px-2 pt-12 pb-2 z-[10065]"
         onClick={(e) => e.stopPropagation()}
       >
         <div
           ref={containerRef}
-          className={`w-full max-h-[75vh] sm:max-h-[80vh] rounded-2xl bg-slate-950 border border-white/10 shadow-2xl select-none relative ${
+          className={`w-full flex-1 min-h-0 max-h-[82vh] rounded-2xl bg-black select-none relative ${
             isTallDocument && scale <= 1.01
               ? 'overflow-y-auto overflow-x-hidden touch-pan-y flex items-start justify-center p-2 sm:p-3'
               : 'overflow-hidden flex items-center justify-center touch-none cursor-grab active:cursor-grabbing'
@@ -324,6 +396,7 @@ export const TouchZoomLightbox: React.FC<TouchZoomLightboxProps> = ({
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
           onMouseLeave={handleMouseUp}
+          onWheel={handleWheel}
         >
           <img
             src={image.url}
@@ -337,7 +410,7 @@ export const TouchZoomLightbox: React.FC<TouchZoomLightboxProps> = ({
             className={
               isTallDocument && scale <= 1.01
                 ? 'w-full max-w-2xl h-auto rounded-lg pointer-events-auto select-none'
-                : 'max-h-[72vh] sm:max-h-[75vh] w-auto max-w-full object-contain pointer-events-auto select-none'
+                : 'max-h-[80vh] w-full max-w-full object-contain pointer-events-auto select-none'
             }
             style={{
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,

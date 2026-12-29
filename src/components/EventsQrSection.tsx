@@ -1047,7 +1047,7 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
                       <div className="grid grid-cols-3 gap-2 my-3">
                         {activeItem.photos.map((photo, pIdx) => (
                           <div key={pIdx} className="aspect-video sm:aspect-square rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-xs bg-slate-100 dark:bg-slate-900">
-                            <img src={photo} alt={`Event Photo ${pIdx + 1}`} className="w-full h-full object-contain" />
+                            <img src={photo} alt={`Event Photo ${pIdx + 1}`} className="w-full h-full object-cover" />
                           </div>
                         ))}
                       </div>
@@ -1400,7 +1400,7 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
                 <div className="grid grid-cols-3 gap-2">
                   {formPhotos.map((photo, index) => (
                     <div key={index} className="relative aspect-square rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 group bg-slate-100 dark:bg-slate-800">
-                      <img src={photo} alt={`Event Photo ${index + 1}`} className="w-full h-full object-contain" />
+                      <img src={photo} alt={`Event Photo ${index + 1}`} className="w-full h-full object-cover" />
                       {canDeleteQr && (
                         <button
                           type="button"

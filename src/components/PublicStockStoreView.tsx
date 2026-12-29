@@ -17,9 +17,11 @@ import {
   Truck,
   Store,
   AlertCircle,
+  Maximize2,
 } from 'lucide-react';
 import { PublicStockProduct, PublicStockProductVariant, QRCodeHostedPage } from '../types';
 import { formatCurrency } from '../utils/currencies';
+import { TouchZoomLightbox, LightboxImageItem } from './TouchZoomLightbox';
 
 interface PublicStockStoreViewProps {
   page: QRCodeHostedPage;
@@ -82,7 +84,7 @@ function getDiscountedPrice(basePrice: number, offerPercent?: number): {
 function ProductThumb({
   src,
   alt,
-  className = 'w-full h-full object-contain',
+  className = 'w-full h-full object-cover',
 }: {
   src?: string;
   alt: string;
@@ -217,6 +219,7 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
   const [copiedSummary, setCopiedSummary] = useState<boolean>(false);
   const [formError, setFormError] = useState<string>('');
   const [toastMsg, setToastMsg] = useState<string>('');
+  const [lightboxImage, setLightboxImage] = useState<LightboxImageItem | null>(null);
 
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
@@ -713,12 +716,12 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                   <button
                     type="button"
                     onClick={() => openProductModal(product)}
-                    className="relative aspect-[4/3] w-full overflow-hidden bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800/80 cursor-pointer text-left"
+                    className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-slate-800 cursor-pointer text-left"
                   >
                     <ProductThumb
                       src={product.image || product.variants?.[0]?.image}
                       alt={product.name}
-                      className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.03]"
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                     {priceInfo.hasOffer && (
                       <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-bold shadow-sm tabular-nums">
@@ -972,6 +975,28 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
         </div>
       )}
 
+      {/* Top-of-page warning popup when required WhatsApp order details are missing */}
+      {isCartOpen && formError && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-2rem)] max-w-md px-4 py-3 rounded-xl bg-rose-600 text-white shadow-2xl border border-rose-500 flex items-start gap-2.5"
+        >
+          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-white" />
+          <div className="flex-1 min-w-0 text-sm font-semibold leading-snug">
+            {formError}
+          </div>
+          <button
+            type="button"
+            onClick={() => setFormError('')}
+            aria-label="Dismiss warning"
+            className="p-0.5 -mr-1 text-white/80 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Product Detail & POS-Style Main + Variant Picker Modal */}
       {selectedProduct && (() => {
         const variants = Array.isArray(selectedProduct.variants) ? selectedProduct.variants : [];
@@ -1033,12 +1058,27 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                       !mainAvailable ? 'opacity-65' : ''
                     }`}
                   >
-                    <div className="w-14 h-14 rounded-xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0 p-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = safeDisplayUrl(selectedProduct.image || variants[0]?.image);
+                        if (url) {
+                          setLightboxImage({
+                            url,
+                            title: selectedProduct.name,
+                            description: selectedProduct.description,
+                            category: selectedProduct.category,
+                          });
+                        }
+                      }}
+                      title="Tap to zoom"
+                      className="w-14 h-14 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0 cursor-zoom-in"
+                    >
                       <ProductThumb
                         src={selectedProduct.image || variants[0]?.image}
                         alt={selectedProduct.name}
                       />
-                    </div>
+                    </button>
 
                     <div className="flex-1 min-w-0 space-y-0.5">
                       <div className="flex items-center flex-wrap gap-1.5">
@@ -1135,12 +1175,27 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                           !vAvailable ? 'opacity-65' : ''
                         }`}
                       >
-                        <div className="w-14 h-14 rounded-xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0 p-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = safeDisplayUrl(variant.image || selectedProduct.image);
+                            if (url) {
+                              setLightboxImage({
+                                url,
+                                title: `${selectedProduct.name} (${variant.name})`,
+                                description: variant.description || selectedProduct.description,
+                                category: selectedProduct.category,
+                              });
+                            }
+                          }}
+                          title="Tap to zoom"
+                          className="w-14 h-14 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0 cursor-zoom-in"
+                        >
                           <ProductThumb
                             src={variant.image || selectedProduct.image}
                             alt={variant.name}
                           />
-                        </div>
+                        </button>
 
                         <div className="flex-1 min-w-0 space-y-0.5">
                           <div className="flex items-center flex-wrap gap-1.5">
@@ -1268,16 +1323,39 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
               className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="relative aspect-[4/3] w-full bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 overflow-hidden">
+              <div
+                onClick={() => {
+                  const url = safeDisplayUrl(activeImg);
+                  if (url) {
+                    setLightboxImage({
+                      url,
+                      title: selectedProduct.name,
+                      description: selectedProduct.description,
+                      category: selectedProduct.category,
+                      badge: activePriceInfo.hasOffer ? `-${activePriceInfo.offerPercent}% OFF` : undefined,
+                    });
+                  }
+                }}
+                className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-zoom-in group"
+              >
                 <ProductThumb src={activeImg} alt={selectedProduct.name} />
                 {activePriceInfo.hasOffer && (
                   <span className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-rose-600 text-white text-xs font-bold shadow tabular-nums">
                     -{activePriceInfo.offerPercent}% OFF
                   </span>
                 )}
+                {safeDisplayUrl(activeImg) && (
+                  <span className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-black/70 text-white text-[11px] font-bold inline-flex items-center gap-1 backdrop-blur-xs">
+                    <Maximize2 className="w-3 h-3" />
+                    <span>Tap to zoom</span>
+                  </span>
+                )}
                 <button
                   type="button"
-                  onClick={() => setSelectedProduct(null)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedProduct(null);
+                  }}
                   aria-label="Close product details"
                   className="absolute top-3 right-3 w-9 h-9 rounded-full bg-white/90 dark:bg-slate-900/90 text-slate-700 dark:text-slate-200 flex items-center justify-center shadow hover:bg-white cursor-pointer"
                 >
@@ -1661,12 +1739,27 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        let msg = '';
+                        let targetId = '';
                         if (customerName.trim().length < 2) {
-                          setFormError('Please enter your full name.');
+                          msg = 'Please enter your full name.';
+                          targetId = 'order-name';
                         } else if (customerPhone.trim().replace(/[^0-9]/g, '').length < 6) {
-                          setFormError('Please enter a valid phone number.');
+                          msg = 'Please enter a valid phone number.';
+                          targetId = 'order-phone';
                         } else {
-                          setFormError('Please enter your delivery address or switch to Pickup.');
+                          msg = 'Please enter your delivery address or switch to Pickup.';
+                          targetId = 'order-address';
+                        }
+                        setFormError(msg);
+                        const el = document.getElementById(targetId);
+                        if (el) {
+                          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          window.setTimeout(() => {
+                            try {
+                              (el as HTMLInputElement).focus();
+                            } catch {}
+                          }, 200);
                         }
                       }}
                       className="w-full h-11 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer"
@@ -1693,6 +1786,13 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
             )}
           </aside>
         </div>
+      )}
+
+      {lightboxImage && (
+        <TouchZoomLightbox
+          image={lightboxImage}
+          onClose={() => setLightboxImage(null)}
+        />
       )}
     </div>
   );

@@ -68,6 +68,7 @@ interface FacilitiesManagementSectionProps {
   onOpenSalesTab?: () => void;
   notify?: (type: 'success' | 'error' | 'info', msg: string) => void;
   analyticsOnly?: boolean;
+  facilitiesOnly?: boolean;
 }
 
 type SubView = 'overview' | 'facilities' | 'usage';
@@ -103,13 +104,19 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
   onOpenSalesTab,
   notify,
   analyticsOnly = false,
+  facilitiesOnly = false,
 }) => {
   const [facilities, setFacilities] = useState<HotelFacility[]>(() => StorageService.getHotelFacilities());
   const [usages, setUsages] = useState<FacilityUsageRecord[]>(() => StorageService.getFacilityUsages());
   const [rooms, setRooms] = useState<BusinessRoom[]>(() => StorageService.reconcileRoomsBidirectional().businessRooms);
   const [entitlements, setEntitlements] = useState(() => StorageService.getEntitlements());
 
-  const [subView, setSubView] = useState<SubView>('overview');
+  const [subView, setSubView] = useState<SubView>(() => (facilitiesOnly ? 'facilities' : 'overview'));
+  const effectiveSubView: SubView = facilitiesOnly
+    ? 'facilities'
+    : analyticsOnly && subView === 'facilities'
+    ? 'overview'
+    : subView;
   const [timeframe, setTimeframe] = useState<FacilityTimeframe>('month');
   const [customDate, setCustomDate] = useState<string>(() => getTodayDateString());
   const [selectedFacilityId, setSelectedFacilityId] = useState<string | null>(null);
@@ -798,7 +805,9 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-            Swimming pool, sauna, steam bath, gym, spa, conference rooms &amp; customer accounting synced with Sales and Debts.
+            {facilitiesOnly
+              ? 'Manage your swimming pool, sauna, steam bath, gym, spa, and conference room listings. All service orders are placed from the POS page.'
+              : 'Swimming pool, sauna, steam bath, gym, spa, conference rooms & customer accounting synced with Sales and Debts.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -812,7 +821,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
               Add Facility
             </button>
           )}
-          {!analyticsOnly && canRecord && (
+          {!analyticsOnly && !facilitiesOnly && canRecord && (
             <button
               type="button"
               onClick={() => openRecordUsageModal(selectedFacilityId || undefined)}
@@ -826,13 +835,14 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
       </div>
 
       {/* Sub-Tabs & Timeframe Controls */}
+      {!facilitiesOnly && (
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg w-full lg:w-auto overflow-x-auto">
           <button
             type="button"
             onClick={() => setSubView('overview')}
             className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              subView === 'overview'
+              effectiveSubView === 'overview'
                 ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
@@ -844,7 +854,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
               type="button"
               onClick={() => setSubView('facilities')}
               className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                subView === 'facilities'
+                effectiveSubView === 'facilities'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
@@ -856,7 +866,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
             type="button"
             onClick={() => setSubView('usage')}
             className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              subView === 'usage'
+              effectiveSubView === 'usage'
                 ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
@@ -900,8 +910,10 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
           )}
         </div>
       </div>
+      )}
 
       {/* KPI Strip */}
+      {!facilitiesOnly && (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-xl p-4">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Revenue Received (Paid)</div>
@@ -961,9 +973,10 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
           </div>
         </div>
       </div>
+      )}
 
       {/* Selected Individual Facility Dashboard */}
-      {selectedFacility && selectedFacilityMetrics && (
+      {!facilitiesOnly && selectedFacility && selectedFacilityMetrics && (
         <div className="border border-emerald-200 dark:border-emerald-900/60 bg-white dark:bg-slate-900 rounded-xl p-4 sm:p-5 space-y-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between border-b border-slate-200 dark:border-slate-800 pb-4">
             <div>
@@ -1195,7 +1208,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
       )}
 
       {/* SUBVIEW 1: OVERVIEW & ANALYTICS */}
-      {subView === 'overview' && (
+      {effectiveSubView === 'overview' && (
         <div className="space-y-6">
           {facilities.length === 0 ? (
             <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-xl p-6 sm:p-8 text-center">
@@ -1368,7 +1381,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
       )}
 
       {/* SUBVIEW 2: FACILITIES CATALOG */}
-      {subView === 'facilities' && (
+      {effectiveSubView === 'facilities' && (
         <div className="space-y-4">
           {canManage && (
             <div className="flex flex-wrap items-center gap-2">
@@ -1402,11 +1415,11 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                   >
                     <div>
                       {facImages.length > 0 ? (
-                        <div className="relative h-36 bg-slate-100 dark:bg-slate-800">
+                        <div className="relative aspect-[4/3] sm:h-48 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                           <img
                             src={facImages[0]}
                             alt={fac.name}
-                            className="w-full h-full object-contain"
+                            className="w-full h-full object-cover"
                             referrerPolicy="no-referrer"
                           />
                           {facImages.length > 1 && (
@@ -1456,10 +1469,12 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                         <p className="text-xs text-slate-600 dark:text-slate-400 mt-2">{fac.description}</p>
                       )}
 
-                      <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                        <span>Paid Users: <strong className="text-slate-900 dark:text-slate-100">{metrics?.paidUsers || 0}</strong></span>
-                        <span>Revenue: <strong className="text-emerald-700 dark:text-emerald-400 font-mono">{formatCurrency(metrics?.revenueReceived || 0, currency)}</strong></span>
-                      </div>
+                      {!facilitiesOnly && (
+                        <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                          <span>Paid Users: <strong className="text-slate-900 dark:text-slate-100">{metrics?.paidUsers || 0}</strong></span>
+                          <span>Revenue: <strong className="text-emerald-700 dark:text-emerald-400 font-mono">{formatCurrency(metrics?.revenueReceived || 0, currency)}</strong></span>
+                        </div>
+                      )}
 
                       {fac.additionalFees && fac.additionalFees.length > 0 && (
                         <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400">
@@ -1479,7 +1494,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                     <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800">
                       <div className="flex items-center gap-1.5">
 
-                        {canRecord && fac.isAvailable && (
+                        {!facilitiesOnly && canRecord && fac.isAvailable && (
                           <button
                             type="button"
                             onClick={() => openRecordUsageModal(fac.id)}
@@ -1530,7 +1545,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
       )}
 
       {/* SUBVIEW 3: CUSTOMER USAGE LOG & STAFF ACCOUNTABILITY */}
-      {subView === 'usage' && (
+      {effectiveSubView === 'usage' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             <div className="relative">
@@ -1882,7 +1897,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                         <img
                           src={url}
                           alt="Facility photo"
-                          className="w-full h-full object-contain"
+                          className="w-full h-full object-cover"
                           referrerPolicy="no-referrer"
                         />
                         <button

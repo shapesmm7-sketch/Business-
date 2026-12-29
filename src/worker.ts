@@ -3681,6 +3681,7 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
   const merged: any[] = [];
   const seenIds = new Set<string>();
   const seenNames = new Set<string>();
+  const hiddenIds = new Set<string>();
 
   for (const row of d1Rows || []) {
     if (!row || !row.name) continue;
@@ -3688,8 +3689,15 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
     const rnameKey = String(row.name).trim().toLowerCase();
     const rich = backupById.get(rid) || backupByName.get(rnameKey) || null;
     const saved = savedById.get(rid) || savedByName.get(rnameKey) || null;
-    if (rich && (rich.deleted || rich.archived || rich.isActive === false || rich.showOnLivePage === false)) continue;
-    if (!rich && saved && saved.showOnLivePage === false) continue;
+    if (rich && (rich.deleted || rich.archived || rich.isActive === false || rich.showOnLivePage === false)) {
+      if (rid) hiddenIds.add(rid);
+      if (rich.id) hiddenIds.add(String(rich.id));
+      continue;
+    }
+    if (!rich && saved && saved.showOnLivePage === false) {
+      if (rid) hiddenIds.add(rid);
+      continue;
+    }
     const resolvedCat =
       (row.category && String(row.category).trim()) ||
       (rich?.category && String(rich.category).trim()) ||
@@ -3737,7 +3745,10 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
   }
 
   for (const p of backupProducts) {
-    if (!p || !p.name || p.deleted || p.archived || p.isActive === false || p.showOnLivePage === false) continue;
+    if (!p || !p.name || p.deleted || p.archived || p.isActive === false || p.showOnLivePage === false) {
+      if (p?.id) hiddenIds.add(String(p.id));
+      continue;
+    }
     const pid = String(p.id || '');
     const pnameKey = String(p.name).trim().toLowerCase();
     if ((pid && seenIds.has(pid)) || seenNames.has(pnameKey)) continue;
@@ -3790,6 +3801,7 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
     const meta = r.schoolMeta || {};
     if (!meta.forSale || meta.showOnLivePage === false) continue;
     const linkedId = meta.inventoryProductId ? String(meta.inventoryProductId) : '';
+    if (linkedId && hiddenIds.has(linkedId)) continue;
     const titleKey = String(r.title).trim().toLowerCase();
     if (linkedId && seenIds.has(linkedId)) {
       const idx = merged.findIndex((m) => String(m.id) === linkedId);
@@ -3797,7 +3809,9 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
         merged[idx] = {
           ...merged[idx],
           image: merged[idx].image || sanitizeSafeStockImageUrl(meta.photoUrl),
+          offerPercent: merged[idx].offerPercent ?? normalizePublicOfferPercent(meta.offerPercent),
           isSchoolBook: true,
+          schoolBookId: String(r.id),
           description:
             merged[idx].description ||
             (r.subtitle ? `Author: ${r.subtitle}${r.notes ? `\n${r.notes}` : ''}` : r.notes || undefined),
