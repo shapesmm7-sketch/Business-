@@ -67,6 +67,7 @@ interface FacilitiesManagementSectionProps {
   onOpenDebtsTab?: () => void;
   onOpenSalesTab?: () => void;
   notify?: (type: 'success' | 'error' | 'info', msg: string) => void;
+  analyticsOnly?: boolean;
 }
 
 type SubView = 'overview' | 'facilities' | 'usage';
@@ -101,6 +102,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
   onOpenDebtsTab,
   onOpenSalesTab,
   notify,
+  analyticsOnly = false,
 }) => {
   const [facilities, setFacilities] = useState<HotelFacility[]>(() => StorageService.getHotelFacilities());
   const [usages, setUsages] = useState<FacilityUsageRecord[]>(() => StorageService.getFacilityUsages());
@@ -800,7 +802,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {canManage && (
+          {!analyticsOnly && canManage && (
             <button
               type="button"
               onClick={() => openAddFacilityModal('swimming_pool')}
@@ -810,7 +812,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
               Add Facility
             </button>
           )}
-          {canRecord && (
+          {!analyticsOnly && canRecord && (
             <button
               type="button"
               onClick={() => openRecordUsageModal(selectedFacilityId || undefined)}
@@ -837,17 +839,19 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
           >
             Dashboard & Analytics
           </button>
-          <button
-            type="button"
-            onClick={() => setSubView('facilities')}
-            className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              subView === 'facilities'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            Facilities ({facilities.length})
-          </button>
+          {!analyticsOnly && (
+            <button
+              type="button"
+              onClick={() => setSubView('facilities')}
+              className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                subView === 'facilities'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              Facilities ({facilities.length})
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setSubView('usage')}

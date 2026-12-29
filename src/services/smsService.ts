@@ -178,6 +178,35 @@ const IDB_DB_NAME = 'briivu_sms_local_vault_db_v1';
 const IDB_STORE_NAME = 'vault';
 const IDB_VAULT_RECORD_KEY = 'store_v1';
 
+function getSmsBranchSuffix(): string {
+  try {
+    const raw = localStorage.getItem('brivu_active_branch_id_v1');
+    if (!raw) return '';
+    const parsed = JSON.parse(raw);
+    const id = typeof parsed === 'string' ? parsed.trim() : '';
+    if (!id || id === 'main' || id === 'all') return '';
+    return `__branch_${id}`;
+  } catch {
+    return '';
+  }
+}
+
+function getWebVaultKey(): string {
+  return `${WEB_VAULT_KEY}${getSmsBranchSuffix()}`;
+}
+
+function getWebStateKey(): string {
+  return `${WEB_STATE_KEY}${getSmsBranchSuffix()}`;
+}
+
+function getLastGroupKey(): string {
+  return `${LAST_GROUP_KEY}${getSmsBranchSuffix()}`;
+}
+
+function getIdbRecordKey(): string {
+  return `${IDB_VAULT_RECORD_KEY}${getSmsBranchSuffix()}`;
+}
+
 let lastSaveError: string | null = null;
 
 function openWebVaultDb(): Promise<IDBDatabase | null> {
@@ -207,7 +236,7 @@ async function idbGetVaultJson(): Promise<string | null> {
     try {
       const tx = db.transaction(IDB_STORE_NAME, 'readonly');
       const store = tx.objectStore(IDB_STORE_NAME);
-      const req = store.get(IDB_VAULT_RECORD_KEY);
+      const req = store.get(getIdbRecordKey());
       req.onsuccess = () => {
         const val = req.result;
         resolve(typeof val === 'string' ? val : null);
@@ -231,7 +260,7 @@ async function idbSetVaultJson(json: string): Promise<boolean> {
     try {
       const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
       const store = tx.objectStore(IDB_STORE_NAME);
-      store.put(json, IDB_VAULT_RECORD_KEY);
+      store.put(json, getIdbRecordKey());
       tx.oncomplete = () => {
         db.close();
         resolve(true);
@@ -259,7 +288,7 @@ async function idbDeleteVault(): Promise<void> {
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
-      tx.objectStore(IDB_STORE_NAME).delete(IDB_VAULT_RECORD_KEY);
+      tx.objectStore(IDB_STORE_NAME).delete(getIdbRecordKey());
       tx.oncomplete = () => {
         db.close();
         resolve();
@@ -744,7 +773,7 @@ const emitStoreChange = (store: BriivuSmsLocalStore) => {
 
 function readWebRoleState(): { permsGranted: boolean; isDefault: boolean } {
   try {
-    const raw = localStorage.getItem(WEB_STATE_KEY);
+    const raw = localStorage.getItem(getWebStateKey());
     if (raw) {
       const p = JSON.parse(raw);
       return { permsGranted: Boolean(p.permsGranted), isDefault: Boolean(p.isDefault) };
@@ -755,7 +784,7 @@ function readWebRoleState(): { permsGranted: boolean; isDefault: boolean } {
 
 function writeWebRoleState(next: { permsGranted: boolean; isDefault: boolean }) {
   try {
-    localStorage.setItem(WEB_STATE_KEY, JSON.stringify(next));
+    localStorage.setItem(getWebStateKey(), JSON.stringify(next));
   } catch {}
 }
 
@@ -890,7 +919,7 @@ export const SmsService = {
 
   getLastSelectedGroupId(): string | null {
     try {
-      const val = localStorage.getItem(LAST_GROUP_KEY);
+      const val = localStorage.getItem(getLastGroupKey());
       return val && val.trim() ? val.trim() : null;
     } catch {
       return null;
@@ -900,15 +929,16 @@ export const SmsService = {
   setLastSelectedGroupId(groupId: string | null): void {
     try {
       if (groupId) {
-        localStorage.setItem(LAST_GROUP_KEY, groupId);
+        localStorage.setItem(getLastGroupKey(), groupId);
       } else {
-        localStorage.removeItem(LAST_GROUP_KEY);
+        localStorage.removeItem(getLastGroupKey());
       }
     } catch {}
   },
 
   async loadStore(): Promise<BriivuSmsLocalStore> {
-    if (isNativeAndroid()) {
+    const isMainBranch = !getSmsBranchSuffix();
+    if (isNativeAndroid() && isMainBranch) {
       try {
         const res = await BriivuSmsNative.loadLocalStore();
         if (res?.json) {
@@ -922,7 +952,7 @@ export const SmsService = {
       }
       // Fallback check: if native vault returned empty/error, check localStorage backup copy
       try {
-        const rawFallback = localStorage.getItem(WEB_VAULT_KEY);
+        const rawFallback = localStorage.getItem(getWebVaultKey());
         if (rawFallback) {
           const parsed = coerceStore(JSON.parse(rawFallback));
           if (parsed.groups.length > 0 || parsed.templates.length > 0 || parsed.campaigns.length > 0) {
@@ -932,16 +962,16 @@ export const SmsService = {
       } catch {}
       return createDefaultSmsStore();
     }
-    // Web: prefer IndexedDB (large quota, never collides with main Briivu localStorage)
+    // Web / non-main branch: prefer IndexedDB (large quota, branch-isolated)
     try {
       const idbRaw = await idbGetVaultJson();
       if (idbRaw) {
         return coerceStore(JSON.parse(idbRaw));
       }
     } catch {}
-    // One-time migration from legacy localStorage key into IndexedDB
+    // Fallback to branch-scoped localStorage key
     try {
-      const raw = localStorage.getItem(WEB_VAULT_KEY);
+      const raw = localStorage.getItem(getWebVaultKey());
       if (raw) {
         const parsed = coerceStore(JSON.parse(raw));
         void idbSetVaultJson(JSON.stringify(parsed));
@@ -954,12 +984,13 @@ export const SmsService = {
   async saveStore(store: BriivuSmsLocalStore): Promise<boolean> {
     lastSaveError = null;
     const serialized = JSON.stringify(store);
-    if (isNativeAndroid()) {
+    const isMainBranch = !getSmsBranchSuffix();
+    if (isNativeAndroid() && isMainBranch) {
       try {
         const res = await BriivuSmsNative.saveLocalStore({ json: serialized });
         if (res?.ok) {
           try {
-            localStorage.removeItem(WEB_VAULT_KEY);
+            localStorage.removeItem(getWebVaultKey());
           } catch {}
           emitStoreChange(store);
           return true;
@@ -970,19 +1001,19 @@ export const SmsService = {
       }
       // Best-effort localStorage fallback on Android WebView if Keystore write fails
       try {
-        localStorage.setItem(WEB_VAULT_KEY, serialized);
+        localStorage.setItem(getWebVaultKey(), serialized);
         emitStoreChange(store);
         return true;
       } catch {
         return false;
       }
     }
-    // Web: save primarily in IndexedDB (supports thousands of contacts reliably)
+    // Web / non-main branch: save primarily in IndexedDB (supports thousands of contacts reliably)
     const idbOk = await idbSetVaultJson(serialized);
     let lsOk = false;
     try {
       if (serialized.length < 1_500_000) {
-        localStorage.setItem(WEB_VAULT_KEY, serialized);
+        localStorage.setItem(getWebVaultKey(), serialized);
         lsOk = true;
       }
     } catch {
@@ -998,16 +1029,17 @@ export const SmsService = {
 
   async clearAllLocalData(): Promise<boolean> {
     lastSaveError = null;
-    if (isNativeAndroid()) {
+    const isMainBranch = !getSmsBranchSuffix();
+    if (isNativeAndroid() && isMainBranch) {
       try {
         await BriivuSmsNative.clearLocalStore();
       } catch {}
     }
     await idbDeleteVault();
     try {
-      localStorage.removeItem(WEB_VAULT_KEY);
-      localStorage.removeItem(WEB_STATE_KEY);
-      localStorage.removeItem(LAST_GROUP_KEY);
+      localStorage.removeItem(getWebVaultKey());
+      localStorage.removeItem(getWebStateKey());
+      localStorage.removeItem(getLastGroupKey());
     } catch {}
     emitStoreChange(createDefaultSmsStore());
     return true;

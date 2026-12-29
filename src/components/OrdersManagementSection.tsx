@@ -23,6 +23,7 @@ import {
   Utensils,
   Volume2,
   VolumeX,
+  Waves,
   Wifi,
   WifiOff,
   X,
@@ -35,7 +36,9 @@ import {
   BusinessRoom,
   BusinessWorker,
   Customer,
+  GuestVisit,
   HospitalityVenueType,
+  InventoryDebt,
   InventoryProduct,
   OrderKind,
   OrderNotificationItem,
@@ -68,6 +71,7 @@ import { RoomManagementSection } from './RoomManagementSection';
 import { DepartmentsRoutingSection } from './DepartmentsRoutingSection';
 import { WorkerPermissionsPanel } from './WorkerPermissionsPanel';
 import { StaffOrderPerformancePanel } from './StaffOrderPerformancePanel';
+import { FacilitiesManagementSection } from './FacilitiesManagementSection';
 import { ThermalPrinterSetupModal } from './BluetoothPrinterSettings';
 import {
   canActorExportNotifications,
@@ -82,7 +86,7 @@ import {
   NotificationExportMeta,
 } from '../utils/notificationHelpers';
 
-type WorkspaceSectionTab = 'queue' | 'menu' | 'rooms' | 'departments' | 'workers' | 'performance' | 'activity';
+type WorkspaceSectionTab = 'queue' | 'menu' | 'rooms' | 'facilities' | 'departments' | 'workers' | 'performance' | 'activity';
 
 type OrderTabFilter =
   | 'all'
@@ -108,6 +112,11 @@ interface OrdersManagementSectionProps {
   onDataChanged: () => void;
   showToast: (msg: string) => void;
   showConfirm?: (title: string, message: string, onConfirm: () => void) => void;
+  mode?: 'orders' | 'my-business';
+  guestVisits?: GuestVisit[];
+  debts?: InventoryDebt[];
+  onOpenDebtsTab?: () => void;
+  onOpenSalesTab?: () => void;
 }
 
 const ACTIVE_ORDER_OPERATOR_KEY = 'brivu_active_order_operator_id_v1';
@@ -121,6 +130,11 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
   onDataChanged,
   showToast,
   showConfirm,
+  mode = 'orders',
+  guestVisits = [],
+  debts = [],
+  onOpenDebtsTab,
+  onOpenSalesTab,
 }) => {
   const venueType: HospitalityVenueType = useMemo(() => resolveHospitalityVenueType(business), [business]);
   const venueCopy = useMemo(() => getVenueOrderCopy(venueType), [venueType]);
@@ -140,12 +154,16 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
       const target = sessionStorage.getItem('brivu_orders_target_workspace_tab');
       if (target) {
         sessionStorage.removeItem('brivu_orders_target_workspace_tab');
-        if (target === 'rooms' || target === 'menu' || target === 'departments' || target === 'workers' || target === 'performance' || target === 'activity') {
+        if (mode === 'my-business') {
+          if (target === 'rooms' || target === 'menu' || target === 'facilities' || target === 'departments' || target === 'workers' || target === 'performance' || target === 'activity') {
+            return target;
+          }
+        } else if (target === 'queue' || target === 'facilities') {
           return target;
         }
       }
     } catch {}
-    return 'queue';
+    return mode === 'my-business' ? 'menu' : 'queue';
   });
   const [activeTab, setActiveTab] = useState<OrderTabFilter>('all');
   const [orderTypeFilter, setOrderTypeFilter] = useState<OrderType | 'all'>('all');
@@ -992,107 +1010,138 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
 
       {/* Workspace Navigation Sub-Tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-        <button
-          type="button"
-          onClick={() => setWorkspaceTab('queue')}
-          className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-            workspaceTab === 'queue'
-              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
-              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
-          }`}
-        >
-          <ClipboardList className="w-3.5 h-3.5" />
-          <span>Orders Queue</span>
-        </button>
+        {mode === 'orders' ? (
+          <>
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('queue')}
+              className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                workspaceTab === 'queue'
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              <span>Orders Queue</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('facilities')}
+              className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                workspaceTab === 'facilities'
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              <Waves className="w-3.5 h-3.5" />
+              <span>Facilities &amp; Services</span>
+            </button>
+          </>
+        ) : (
+          <>
+            {(effectiveIsOwner || canDo('manageMenus') || canDo('createOrders')) && (
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('menu')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  workspaceTab === 'menu'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <Utensils className="w-3.5 h-3.5" />
+                <span>Menu</span>
+              </button>
+            )}
 
-        {(effectiveIsOwner || canDo('manageMenus') || canDo('createOrders')) && (
-          <button
-            type="button"
-            onClick={() => setWorkspaceTab('menu')}
-            className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              workspaceTab === 'menu'
-                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
-                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
-            }`}
-          >
-            <Utensils className="w-3.5 h-3.5" />
-            <span>Menu</span>
-          </button>
-        )}
+            {(effectiveIsOwner || canDo('manageRooms') || canDo('createOrders') || venueType === 'hotel' || venueType === 'lodge') && (
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('rooms')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  workspaceTab === 'rooms'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <BedDouble className="w-3.5 h-3.5" />
+                <span>Rooms</span>
+              </button>
+            )}
 
-        {(effectiveIsOwner || canDo('manageRooms') || canDo('createOrders') || venueType === 'hotel' || venueType === 'lodge') && (
-          <button
-            type="button"
-            onClick={() => setWorkspaceTab('rooms')}
-            className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              workspaceTab === 'rooms'
-                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
-                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
-            }`}
-          >
-            <BedDouble className="w-3.5 h-3.5" />
-            <span>Rooms</span>
-          </button>
-        )}
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('facilities')}
+              className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                workspaceTab === 'facilities'
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              <Waves className="w-3.5 h-3.5" />
+              <span>Facilities &amp; Services</span>
+            </button>
 
-        {(effectiveIsOwner || canDo('viewDepartments') || canDo('manageDepartments')) && (
-          <button
-            type="button"
-            onClick={() => setWorkspaceTab('departments')}
-            className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              workspaceTab === 'departments'
-                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
-                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>Departments</span>
-          </button>
-        )}
+            {(effectiveIsOwner || canDo('viewDepartments') || canDo('manageDepartments')) && (
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('departments')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  workspaceTab === 'departments'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Departments</span>
+              </button>
+            )}
 
-        {(effectiveIsOwner || canDo('viewWorkers') || canDo('manageWorkers')) && (
-          <button
-            type="button"
-            onClick={() => setWorkspaceTab('workers')}
-            className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              workspaceTab === 'workers'
-                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
-                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>Workers & Assign</span>
-          </button>
-        )}
+            {(effectiveIsOwner || canDo('viewWorkers') || canDo('manageWorkers')) && (
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('workers')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  workspaceTab === 'workers'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Workers & Assign</span>
+              </button>
+            )}
 
-        {(effectiveIsOwner || canDo('viewPerformance') || canDo('viewReports')) && (
-          <button
-            type="button"
-            onClick={() => setWorkspaceTab('performance')}
-            className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              workspaceTab === 'performance'
-                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
-                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
-            }`}
-          >
-            <BarChart3 className="w-3.5 h-3.5" />
-            <span>Performance</span>
-          </button>
-        )}
+            {(effectiveIsOwner || canDo('viewPerformance') || canDo('viewReports')) && (
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('performance')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  workspaceTab === 'performance'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>Performance</span>
+              </button>
+            )}
 
-        {(effectiveIsOwner || canDo('viewActivityLog') || canDo('viewReports') || canDo('viewAllOrders') || canDo('manageDepartments') || canDo('manageWorkers')) && (
-          <button
-            type="button"
-            onClick={() => setWorkspaceTab('activity')}
-            className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              workspaceTab === 'activity'
-                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
-                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5" />
-            <span>Activity Log</span>
-          </button>
+            {(effectiveIsOwner || canDo('viewActivityLog') || canDo('viewReports') || canDo('viewAllOrders') || canDo('manageDepartments') || canDo('manageWorkers')) && (
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('activity')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  workspaceTab === 'activity'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span>Activity Log</span>
+              </button>
+            )}
+          </>
         )}
       </div>
 
@@ -1124,6 +1173,21 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
           }}
           onDataChanged={refreshAll}
           showToast={showToast}
+        />
+      )}
+
+      {workspaceTab === 'facilities' && (
+        <FacilitiesManagementSection
+          currency={currency}
+          workers={workers}
+          customers={customers}
+          guestVisits={guestVisits}
+          debts={debts}
+          onDataChanged={refreshAll}
+          onOpenDebtsTab={onOpenDebtsTab}
+          onOpenSalesTab={onOpenSalesTab}
+          notify={(_, msg) => showToast(msg)}
+          analyticsOnly={mode === 'orders'}
         />
       )}
 
@@ -1526,6 +1590,8 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
 
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {unclaimedTasks.length > 0 &&
+                          !['Completed', 'Checked Out', 'Served', 'Cancelled', 'No Show'].includes(order.status) &&
+                          !order.salesRecorded &&
                           (canDo('acceptOrders') || canDo('prepareItems')) && (
                             <button
                               type="button"
@@ -1536,7 +1602,8 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
                             </button>
                           )}
                         {canDo('forwardOrders') &&
-                          !['Completed', 'Cancelled', 'Checked Out'].includes(order.status) && (
+                          !['Completed', 'Cancelled', 'Checked Out', 'Served', 'No Show'].includes(order.status) &&
+                          !order.salesRecorded && (
                             <button
                               type="button"
                               onClick={() => setForwardingOrder(order)}
@@ -1554,16 +1621,19 @@ export const OrdersManagementSection: React.FC<OrdersManagementSectionProps> = (
                           <Eye className="w-3.5 h-3.5" />
                           <span>Details</span>
                         </button>
-                        {nextStatus && nextLabel && (
-                          <button
-                            type="button"
-                            onClick={(e) => void handleQuickAdvance(order, e)}
-                            className="min-h-[34px] px-3 py-1 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>{nextLabel}</span>
-                          </button>
-                        )}
+                        {nextStatus &&
+                          nextLabel &&
+                          !['Completed', 'Cancelled', 'Checked Out', 'No Show'].includes(order.status) &&
+                          !order.salesRecorded && (
+                            <button
+                              type="button"
+                              onClick={(e) => void handleQuickAdvance(order, e)}
+                              className="min-h-[34px] px-3 py-1 rounded-xl bg-[#0E6A33] hover:bg-[#0B5529] text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{nextLabel}</span>
+                            </button>
+                          )}
                       </div>
                     </div>
                   </div>

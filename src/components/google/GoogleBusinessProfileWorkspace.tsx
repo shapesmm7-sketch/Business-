@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   Clock,
+  Copy,
   ExternalLink,
   Globe,
   Image as ImageIcon,
@@ -41,7 +42,11 @@ import {
 } from 'lucide-react';
 import { StorageService } from '../../services/storage';
 import { CloudflareService } from '../../services/cloudflareService';
-import { IntegrationsService } from '../../services/integrationsService';
+import {
+  IntegrationsService,
+  peekOAuthReturnContext,
+  saveOAuthReturnContext,
+} from '../../services/integrationsService';
 import { QRHostingService } from '../../services/qrHostingService';
 import { normalizeEmailHref } from '../../services/gmailMarketingService';
 import { GoogleWorkspaceHeader, GoogleWorkspaceProps } from './GoogleWorkspaceHeader';
@@ -471,11 +476,19 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const selectedLoc = locations.find((l) => l.name === selectedLocName) || locations[0];
 
   const isConnected = Boolean(connection?.connected);
-  const [activeView, setActiveView] = useState<GbpView>(
-    initialLocations.length > 0 ? 'home' : 'accounts'
-  );
+  const [activeView, setActiveView] = useState<GbpView>(() => {
+    const ctx = peekOAuthReturnContext();
+    if (ctx?.gbpView === 'products' && initialLocations.length > 0) {
+      return 'products';
+    }
+    return initialLocations.length > 0 ? 'home' : 'accounts';
+  });
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const autoFetchedRef = useRef(false);
+  const prevOAuthAtRef = useRef<string | undefined>(connection?.lastOAuthAt);
+  const pendingReturnGbpViewRef = useRef<string | undefined>(
+    peekOAuthReturnContext()?.gbpView
+  );
   const loadedMediaForRef = useRef<string>('');
   const loadedPostsForRef = useRef<string>('');
   const loadedProductsForRef = useRef<string>('');
@@ -610,9 +623,32 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     error: string;
     needsMerchantReauth?: boolean;
     needsMerchantApiEnable?: boolean;
+    needsMerchantId?: boolean;
     noMerchantAccount?: boolean;
   } | null>(null);
+  const [showManualMerchantIdInput, setShowManualMerchantIdInput] = useState(false);
   const [editingOfferId, setEditingOfferId] = useState<string | null>(null);
+  const [verifyStoreUrl, setVerifyStoreUrl] = useState<string>(
+    connection?.config?.merchantStoreUrl || ''
+  );
+  const [verifyTagInput, setVerifyTagInput] = useState<string>(
+    connection?.config?.siteVerificationToken
+      ? `<meta name="google-site-verification" content="${connection.config.siteVerificationToken}" />`
+      : connection?.config?.siteVerificationFile || ''
+  );
+  const [savedVerifyToken, setSavedVerifyToken] = useState<string>(
+    connection?.config?.siteVerificationToken || ''
+  );
+  const [savedVerifyFile, setSavedVerifyFile] = useState<string>(
+    connection?.config?.siteVerificationFile || ''
+  );
+  const [homepageUri, setHomepageUri] = useState<string>(
+    connection?.config?.merchantStoreUrl || ''
+  );
+  const [homepageClaimed, setHomepageClaimed] = useState<boolean>(false);
+  const [verifyFeedbackMsg, setVerifyFeedbackMsg] = useState<string>('');
+  const [showStoreVerifyPanel, setShowStoreVerifyPanel] = useState<boolean>(false);
+  const [copiedStoreUrl, setCopiedStoreUrl] = useState<boolean>(false);
 
   const [postCtaType, setPostCtaType] = useState<string>('LEARN_MORE');
   const [postCtaUrl, setPostCtaUrl] = useState<string>(business.website || '');
@@ -749,10 +785,55 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   }, []);
 
   useEffect(() => {
+    const nextOAuthAt = connection?.lastOAuthAt;
+    if (nextOAuthAt && nextOAuthAt !== prevOAuthAtRef.current) {
+      prevOAuthAtRef.current = nextOAuthAt;
+      setMerchantSetupIssue(null);
+      setShowManualMerchantIdInput(false);
+      setErrorMsgState('');
+      loadedProductsForRef.current = '';
+      if (activeView === 'products' && selectedLoc?.name) {
+        void handleLoadMerchantProducts(true);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connection?.lastOAuthAt]);
+
+  const triggerReconnectGoogle = () => {
+    if (activeView === 'products') {
+      saveOAuthReturnContext({
+        section: 'google',
+        provider: 'google:google-business-profile',
+        googleServiceId: 'google-business-profile',
+        gbpView: 'products',
+      });
+    }
+    return onOAuthConnect();
+  };
+
+  useEffect(() => {
     const cfgId = connection?.config?.merchantId || '';
     if (cfgId && !merchantIdActive) {
       setMerchantIdActive(cfgId);
       setMerchantIdInput(cfgId);
+    }
+    if (connection?.config?.siteVerificationToken && !savedVerifyToken) {
+      setSavedVerifyToken(connection.config.siteVerificationToken);
+      if (!verifyTagInput) {
+        setVerifyTagInput(
+          `<meta name="google-site-verification" content="${connection.config.siteVerificationToken}" />`
+        );
+      }
+    }
+    if (connection?.config?.siteVerificationFile && !savedVerifyFile) {
+      setSavedVerifyFile(connection.config.siteVerificationFile);
+      if (!verifyTagInput) {
+        setVerifyTagInput(connection.config.siteVerificationFile);
+      }
+    }
+    if (connection?.config?.merchantStoreUrl && !verifyStoreUrl) {
+      setVerifyStoreUrl(connection.config.merchantStoreUrl);
+      setHomepageUri(connection.config.merchantStoreUrl);
     }
     const nextAccs: GbpAccountItem[] = Array.isArray(connection?.lastSummary?.accounts)
       ? connection.lastSummary.accounts
@@ -773,7 +854,9 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
       setErrorMsgState('');
       if (!selectedLocName) {
         selectLocation(nextLocs[0]);
-        setActiveView('home');
+        const returnView = pendingReturnGbpViewRef.current;
+        pendingReturnGbpViewRef.current = undefined;
+        setActiveView(returnView === 'products' ? 'products' : 'home');
       }
     } else if (nextLocErr) {
       setErrorMsgState(nextLocErr);
@@ -785,6 +868,9 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   }, [
     connection?.connected,
     connection?.config?.merchantId,
+    connection?.config?.siteVerificationToken,
+    connection?.config?.siteVerificationFile,
+    connection?.config?.merchantStoreUrl,
     connection?.lastSummary?.locations,
     connection?.lastSummary?.accounts,
     connection?.lastSummary?.locationError,
@@ -913,6 +999,17 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         setMerchantAccounts(res.result.merchantAccounts);
       }
       setGbpMerchantLinked(Boolean(res.result.gbpLinked));
+      setHomepageClaimed(Boolean(res.result.homepageClaimed));
+      if (res.result.homepageUri) {
+        setHomepageUri(String(res.result.homepageUri));
+        if (!verifyStoreUrl) setVerifyStoreUrl(String(res.result.homepageUri));
+      }
+      if (res.result.siteVerificationToken) {
+        setSavedVerifyToken(String(res.result.siteVerificationToken));
+      }
+      if (res.result.siteVerificationFile) {
+        setSavedVerifyFile(String(res.result.siteVerificationFile));
+      }
       setMerchantProducts(Array.isArray(res.result.products) ? res.result.products : []);
       setMerchantSetupIssue(null);
       loadedProductsForRef.current = selectedLoc.name;
@@ -927,6 +1024,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         error: res.error || 'Could not connect to Google Products.',
         needsMerchantReauth: res.needsMerchantReauth,
         needsMerchantApiEnable: res.needsMerchantApiEnable,
+        needsMerchantId: res.needsMerchantId,
         noMerchantAccount: res.noMerchantAccount,
       });
       if (!silent) {
@@ -979,6 +1077,76 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
       onBanner('success', `Linked "${selectedLoc?.title || 'your Business Profile'}" with Google Products (Merchant Center #${cleanId}).`);
     } else {
       setErrorMsg(res.error || 'Could not link Business Profile with Google Merchant Center.');
+    }
+  };
+
+  const handleCopyStoreUrl = async (urlToCopy: string) => {
+    const clean = urlToCopy.trim();
+    if (!clean) return;
+    try {
+      await navigator.clipboard.writeText(clean);
+      setCopiedStoreUrl(true);
+      window.setTimeout(() => setCopiedStoreUrl(false), 2200);
+    } catch {
+      onBanner('info', `Copy your Briivu store URL: ${clean}`);
+    }
+  };
+
+  const handleVerifyMerchantStore = async (e?: React.FormEvent, claimOnly = false) => {
+    e?.preventDefault();
+    const effectiveUrl = (verifyStoreUrl || stockCatalogUrl || '').trim();
+    const cleanStoreUrl = effectiveUrl ? normalizeEmailHref(effectiveUrl) : '';
+    if (effectiveUrl && !cleanStoreUrl) {
+      setErrorMsg('Enter a valid Briivu store URL starting with https://');
+      return;
+    }
+    if (!claimOnly && !verifyTagInput.trim() && !savedVerifyToken && !savedVerifyFile) {
+      setErrorMsg(
+        'Paste the Google HTML tag (<meta name="google-site-verification" content="..." />) or filename (googleXXXX.html) from Google Merchant Center.'
+      );
+      return;
+    }
+
+    setBusy('verify-store');
+    setErrorMsgState('');
+    setVerifyFeedbackMsg('');
+
+    const res = await IntegrationsService.runGoogleAction('google-business-profile', 'verify_store', {
+      merchantId: (merchantIdInput || merchantIdActive).replace(/[^0-9]/g, '') || undefined,
+      storeUrl: cleanStoreUrl || undefined,
+      verificationTag: claimOnly ? undefined : verifyTagInput.trim(),
+      claimOnly,
+    });
+    setBusy(null);
+
+    if (res.ok && res.result) {
+      if (res.result.siteVerificationToken) {
+        setSavedVerifyToken(String(res.result.siteVerificationToken));
+      }
+      if (res.result.siteVerificationFile) {
+        setSavedVerifyFile(String(res.result.siteVerificationFile));
+      }
+      if (res.result.homepageUri) {
+        setHomepageUri(String(res.result.homepageUri));
+        setVerifyStoreUrl(String(res.result.homepageUri));
+      } else if (cleanStoreUrl) {
+        setVerifyStoreUrl(cleanStoreUrl);
+      }
+      const isClaimed = Boolean(res.result.homepageClaimed);
+      setHomepageClaimed(isClaimed);
+      const feedback = res.result.claimError
+        ? `HTML verification is now live on your Briivu store page! Now click "Verify website" in Google Merchant Center to finish claiming. (${res.result.claimError})`
+        : String(res.result.claimMessage || 'HTML verification saved on your Briivu store page.');
+      setVerifyFeedbackMsg(feedback);
+      await onRefreshStatus();
+      onBanner(
+        'success',
+        isClaimed
+          ? 'Your Briivu online store is now verified & claimed in Google Merchant Center!'
+          : 'Google verification HTML tag is live on your Briivu store page! Finish clicking "Verify website" in Google Merchant Center.'
+      );
+    } else {
+      setErrorMsg(res.error || 'Could not save store verification details.');
     }
   };
 
@@ -2148,11 +2316,17 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
       if (Array.isArray(res.merchantAccounts) && res.merchantAccounts.length > 0) {
         setMerchantAccounts(res.merchantAccounts);
       }
-      if (res.needsMerchantReauth || res.needsMerchantApiEnable || res.noMerchantAccount) {
+      if (
+        res.needsMerchantReauth ||
+        res.needsMerchantApiEnable ||
+        res.needsMerchantId ||
+        res.noMerchantAccount
+      ) {
         setMerchantSetupIssue({
           error: res.error || 'Google Products connection needs setup.',
           needsMerchantReauth: res.needsMerchantReauth,
           needsMerchantApiEnable: res.needsMerchantApiEnable,
+          needsMerchantId: res.needsMerchantId,
           noMerchantAccount: res.noMerchantAccount,
         });
       }
@@ -2465,7 +2639,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         connection={connection}
         isConnecting={isConnecting}
         onBack={onBack}
-        onOAuthConnect={onOAuthConnect}
+        onOAuthConnect={triggerReconnectGoogle}
         onDisconnect={onDisconnect}
       />
 
@@ -2490,11 +2664,11 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                   <ExternalLink className="w-3 h-3" />
                 </a>
               )}
-              {/expired|reconnect|401|auth/i.test(errorMsg) && (
+              {/expired|reconnect|401|auth|permission/i.test(errorMsg) && (
                 <button
                   type="button"
                   disabled={isConnecting}
-                  onClick={onOAuthConnect}
+                  onClick={triggerReconnectGoogle}
                   className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold shrink-0 cursor-pointer"
                 >
                   Reconnect Google
@@ -4777,7 +4951,9 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="text-xs font-bold text-amber-950 dark:text-amber-100">
-                    Connect Google Products (Merchant Center)
+                    {merchantSetupIssue.needsMerchantId
+                      ? 'Enter Your Google Merchant Center ID'
+                      : 'Connect Google Products (Merchant Center)'}
                   </div>
                   <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed break-words">
                     {merchantSetupIssue.error}
@@ -4790,14 +4966,14 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                   <button
                     type="button"
                     disabled={isConnecting}
-                    onClick={onOAuthConnect}
+                    onClick={triggerReconnectGoogle}
                     className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <ShieldCheck className="w-3.5 h-3.5" />
                     <span>{isConnecting ? 'Reconnecting...' : 'Reconnect Google for Products'}</span>
                   </button>
                 )}
-                {merchantSetupIssue.noMerchantAccount && (
+                {(merchantSetupIssue.noMerchantAccount || merchantSetupIssue.needsMerchantId) && (
                   <a
                     href="https://merchants.google.com/"
                     target="_blank"
@@ -4817,9 +4993,24 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                   <RefreshCw className={`w-3.5 h-3.5 ${busy === 'products' ? 'animate-spin' : ''}`} />
                   <span>Retry Sync</span>
                 </button>
+                {merchantSetupIssue.needsMerchantReauth &&
+                  !merchantSetupIssue.needsMerchantId &&
+                  !merchantSetupIssue.noMerchantAccount &&
+                  !showManualMerchantIdInput && (
+                    <button
+                      type="button"
+                      onClick={() => setShowManualMerchantIdInput(true)}
+                      className="px-3 py-2 rounded-lg text-[11px] font-semibold text-amber-900 dark:text-amber-200 underline cursor-pointer"
+                    >
+                      Enter Merchant ID
+                    </button>
+                  )}
               </div>
 
-              {!merchantSetupIssue.needsMerchantReauth && (
+              {(!merchantSetupIssue.needsMerchantReauth ||
+                merchantSetupIssue.needsMerchantId ||
+                merchantSetupIssue.noMerchantAccount ||
+                showManualMerchantIdInput) && (
                 <form
                   onSubmit={handleSaveMerchantId}
                   className="pl-7 pt-2 border-t border-amber-200/70 dark:border-amber-800/60 flex flex-wrap items-center gap-2"
@@ -4926,6 +5117,197 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
               )}
             </div>
           )}
+
+          {/* GOOGLE MERCHANT CENTER ONLINE STORE VERIFICATION (HTML TAG / HTML FILE) */}
+          {(() => {
+            const ownerEmailForHub = StorageService.getAuthUser()?.email || business.email;
+            const briivuBizHubUrl = QRHostingService.getCustomerBusinessHubUrl(
+              business.name || selectedLoc?.title,
+              ownerEmailForHub
+            );
+            const activeDisplayStoreUrl = verifyStoreUrl || stockCatalogUrl || briivuBizHubUrl;
+            const hasSavedVerify = Boolean(savedVerifyToken || savedVerifyFile);
+            const isExpanded = !homepageClaimed || showStoreVerifyPanel;
+
+            return (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Globe className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                      Verify Your Briivu Online Store (Google Merchant Center)
+                    </h4>
+                    {homepageClaimed ? (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
+                        <Check className="w-3 h-3" />
+                        <span>Verified &amp; Claimed</span>
+                      </span>
+                    ) : hasSavedVerify ? (
+                      <span className="px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/60 text-[11px] font-bold text-sky-700 dark:text-sky-300 inline-flex items-center gap-1">
+                        <ShieldCheck className="w-3 h-3" />
+                        <span>HTML Tag Live on Store</span>
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                        Needs Store Verification
+                      </span>
+                    )}
+                  </div>
+
+                  {homepageClaimed && (
+                    <button
+                      type="button"
+                      onClick={() => setShowStoreVerifyPanel((p) => !p)}
+                      className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      {showStoreVerifyPanel ? 'Hide Details' : 'Manage Verification'}
+                    </button>
+                  )}
+                </div>
+
+                {isExpanded && (
+                  <form onSubmit={(e) => void handleVerifyMerchantStore(e, false)} className="space-y-3 pt-1">
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      In Google Merchant Center, choose <strong>Add an HTML tag or file</strong>, copy the{' '}
+                      <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px]">
+                        &lt;meta name="google-site-verification" ... /&gt;
+                      </code>{' '}
+                      tag (or HTML filename), and paste it below so Briivu automatically adds it to your store page.
+                    </p>
+
+                    {/* Step 1: Online Store URL */}
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                          1. Your Briivu Online Store URL (paste this in Merchant Center)
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {stockCatalogUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setVerifyStoreUrl(stockCatalogUrl)}
+                              className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-semibold cursor-pointer"
+                            >
+                              Briivu Stock Store
+                            </button>
+                          )}
+                          {briivuBizHubUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setVerifyStoreUrl(briivuBizHubUrl)}
+                              className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-semibold cursor-pointer"
+                            >
+                              Briivu Business Page
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="url"
+                          value={activeDisplayStoreUrl}
+                          onChange={(e) => setVerifyStoreUrl(e.target.value)}
+                          placeholder="https://briivu.com/qr/stock-yourshop?email=..."
+                          className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyStoreUrl(activeDisplayStoreUrl)}
+                          className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                        >
+                          {copiedStoreUrl ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              <span className="text-emerald-600">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy URL</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Step 2: Paste HTML Tag or Filename */}
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                        2. Paste Google HTML Tag or Verification Filename
+                      </label>
+                      <input
+                        type="text"
+                        value={verifyTagInput}
+                        onChange={(e) => setVerifyTagInput(e.target.value)}
+                        placeholder='<meta name="google-site-verification" content="..." />  or  googleXXXX.html'
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
+                      />
+                      {hasSavedVerify && (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-emerald-700 dark:text-emerald-300">
+                          {savedVerifyToken && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 font-mono">
+                              Active Tag: {savedVerifyToken}
+                            </span>
+                          )}
+                          {savedVerifyFile && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 font-mono">
+                              Active File: /{savedVerifyFile}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {verifyFeedbackMsg && (
+                      <div className="p-2.5 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-xs text-sky-900 dark:text-sky-100 leading-relaxed">
+                        {verifyFeedbackMsg}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="submit"
+                        disabled={busy !== null || (!verifyTagInput.trim() && !hasSavedVerify)}
+                        className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {busy === 'verify-store' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {busy === 'verify-store' ? 'Saving & Verifying...' : 'Save Tag & Verify Store'}
+                        </span>
+                      </button>
+
+                      {hasSavedVerify && merchantIdActive && !homepageClaimed && (
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => void handleVerifyMerchantStore(undefined, true)}
+                          className="px-3.5 py-2 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-xs font-bold text-emerald-800 dark:text-emerald-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Verify &amp; Claim Now</span>
+                        </button>
+                      )}
+
+                      <a
+                        href="https://merchants.google.com/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-sky-600 dark:text-sky-400 inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        <span>Open Merchant Center</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  </form>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             {/* STOCK PICKER: Immediate compact strip on mobile, full right panel on desktop */}

@@ -173,10 +173,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             onClick: () => openInventoryTab('orders', 'products'),
           },
           {
-            id: 'btn-home-shortcut-services',
-            label: 'Facilities & Services',
+            id: 'btn-home-shortcut-my-business',
+            label: 'My Business',
             iconKind: 'hotel-services' as CategoryPhotoKind,
-            onClick: () => openInventoryTab('services', 'products'),
+            onClick: () => openInventoryTab('myBusiness', 'products'),
           },
         ]
       : []),

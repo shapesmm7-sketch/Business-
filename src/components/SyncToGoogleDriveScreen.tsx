@@ -97,7 +97,15 @@ export const SyncToGoogleDriveScreen: React.FC<SyncToGoogleDriveScreenProps> = (
     const stored = GoogleDriveService.getStoredAccount();
     if (stored && stored.connected) {
       setAccount(stored);
-      loadBackups();
+      const tokenStillValid =
+        GoogleDriveService.isNativeAndroid() ||
+        (Boolean(stored.accessToken) &&
+          (!stored.tokenExpiresAt || Date.now() < stored.tokenExpiresAt - 120000));
+      if (tokenStillValid) {
+        loadBackups();
+      } else {
+        setNeedsReconnect(true);
+      }
     }
 
     window.addEventListener('brivu_subscription_changed', refreshTrialAndAccount);

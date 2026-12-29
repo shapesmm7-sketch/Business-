@@ -450,7 +450,64 @@ export const GoogleDriveService = {
   },
 
   /**
-   * Retrieves a valid access token or requests fresh authorization if expired
+   * Attempts a silent / hinted token refresh for an already-connected Google account
+   * without forcing the account chooser (prompt: 'select_account').
+   */
+  async refreshTokenWithHint(account: GoogleDriveAccount): Promise<string> {
+    await ensureGoogleIdentityServices();
+    return new Promise<string>((resolve, reject) => {
+      const google = (window as any).google;
+      if (!google?.accounts?.oauth2) {
+        return reject(new Error('Google Identity Services library is not ready. Please try again.'));
+      }
+      try {
+        const client = google.accounts.oauth2.initTokenClient({
+          client_id: GOOGLE_OAUTH_CLIENT_ID,
+          scope: OAUTH_SCOPES,
+          hint: account.email || undefined,
+          prompt: '',
+          callback: (tokenResponse: any) => {
+            if (!tokenResponse || tokenResponse.error || !tokenResponse.access_token) {
+              return reject(
+                new Error(
+                  tokenResponse?.error_description ||
+                    tokenResponse?.error ||
+                    'Google session expired. Tap Reconnect to refresh.'
+                )
+              );
+            }
+            const expiresAt = Date.now() + (parseInt(tokenResponse.expires_in, 10) || 3600) * 1000;
+            const updated: GoogleDriveAccount = {
+              ...account,
+              connected: true,
+              accessToken: tokenResponse.access_token,
+              tokenExpiresAt: expiresAt,
+            };
+            localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(updated));
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('brivu_google_drive_changed', {
+                  detail: { connected: true, email: updated.email },
+                })
+              );
+            }
+            resolve(updated.accessToken);
+          },
+          error_callback: (err: any) => {
+            reject(
+              new Error(err?.message || 'Google session expired. Tap Reconnect to refresh.')
+            );
+          },
+        });
+        client.requestAccessToken({ prompt: '', hint: account.email || undefined });
+      } catch (err: any) {
+        reject(new Error(err?.message || 'Could not refresh Google Drive session.'));
+      }
+    });
+  },
+
+  /**
+   * Retrieves a valid access token or refreshes it without forcing account selection
    */
   async getValidAccessToken(): Promise<string> {
     const account = this.getStoredAccount();
@@ -475,7 +532,9 @@ export const GoogleDriveService = {
     // Check if current token is expired (giving 2 minutes buffer)
     const isExpired = account.tokenExpiresAt ? Date.now() > account.tokenExpiresAt - 120000 : false;
     if (isExpired || !account.accessToken) {
-      // Re-prompt real authorization using Google Identity Services / Native Chooser
+      if (account.email) {
+        return this.refreshTokenWithHint(account);
+      }
       const freshAccount = await this.connectGoogleDrive();
       return freshAccount.accessToken;
     }
@@ -484,7 +543,7 @@ export const GoogleDriveService = {
   },
 
   /**
-   * Invalidates a rejected (401) access token and retrieves a fresh one.
+   * Invalidates a rejected (401) access token and retrieves a fresh one without forcing email chooser.
    */
   async refreshAccessToken(staleToken?: string): Promise<string> {
     const account = this.getStoredAccount();
@@ -507,6 +566,10 @@ export const GoogleDriveService = {
       } catch (e) {
         console.warn('Android token refresh note:', e);
       }
+    }
+
+    if (account.email) {
+      return this.refreshTokenWithHint(account);
     }
 
     const freshAccount = await this.connectGoogleDrive();

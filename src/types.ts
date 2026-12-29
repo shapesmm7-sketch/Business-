@@ -1773,7 +1773,7 @@ export interface SchoolTermArchive {
   };
 }
 
-export type InventoryTab = 'add' | 'sales' | 'orders' | 'services' | 'stock' | 'expense' | 'debts' | 'shoppingList' | 'report' | 'customers' | 'agents' | 'workers' | 'classes';
+export type InventoryTab = 'add' | 'sales' | 'orders' | 'myBusiness' | 'services' | 'stock' | 'expense' | 'debts' | 'shoppingList' | 'report' | 'customers' | 'agents' | 'workers' | 'classes';
 
 export type FacilityPricingMethod = 'per_person' | 'per_session' | 'per_hour';
 
@@ -3173,6 +3173,9 @@ export interface GoogleIntegrationConnection {
     customerId?: string;
     loginCustomerId?: string;
     merchantId?: string;
+    siteVerificationToken?: string;
+    siteVerificationFile?: string;
+    merchantStoreUrl?: string;
     spreadsheetId?: string;
     publisherId?: string;
     defaultAddress?: string;
@@ -3182,6 +3185,8 @@ export interface GoogleIntegrationConnection {
     mapsApiKeyHint?: string;
   };
   hasOAuthToken?: boolean;
+  hasMerchantScope?: boolean;
+  lastOAuthAt?: string;
   connectedAt?: string;
   lastSyncedAt?: string;
   lastSummary?: Record<string, any>;

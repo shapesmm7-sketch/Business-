@@ -399,9 +399,17 @@ export async function refreshGoogleAccessTokenIfNeeded(
     );
     const data: any = await res.json().catch(() => ({}));
     if (res.ok && data?.access_token) {
+      const grantedScopes =
+        typeof data.scope === 'string' && data.scope.trim()
+          ? data.scope
+              .split(/\s+/)
+              .map((s: string) => s.trim())
+              .filter(Boolean)
+          : sec.grantedScopes;
       const nextSec = {
         ...sec,
         accessToken: String(data.access_token),
+        ...(Array.isArray(grantedScopes) ? { grantedScopes } : {}),
         expiresAt: data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : Date.now() + 3500 * 1000,
       };
       if (db && row?.id) {
@@ -413,6 +421,10 @@ export async function refreshGoogleAccessTokenIfNeeded(
       }
       return nextSec;
     }
+    return {
+      ...sec,
+      _refreshError: String(data?.error_description || data?.error || `HTTP ${res.status}`),
+    };
   } catch (err) {
     console.warn(`Google token refresh note (${row?.provider}):`, err);
   }
@@ -458,6 +470,10 @@ export async function exchangeGoogleOAuthCallback(params: {
 
   const accessToken = String(tokenJson.access_token);
   const refreshToken = String(tokenJson.refresh_token || '');
+  const grantedScopes = String(tokenJson.scope || '')
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
   const expiresAt = tokenJson.expires_in
     ? Date.now() + Number(tokenJson.expires_in) * 1000
     : Date.now() + 3500 * 1000;
@@ -576,14 +592,15 @@ export async function exchangeGoogleOAuthCallback(params: {
     }
   }
 
+  const nowIso = new Date().toISOString();
   const nextSec = {
     ...prevSec,
     accessToken,
     refreshToken: refreshToken || prevSec.refreshToken || '',
     expiresAt,
+    lastOAuthAt: nowIso,
+    ...(grantedScopes.length > 0 ? { grantedScopes } : {}),
   };
-
-  const nowIso = new Date().toISOString();
   await db
     .prepare(
       `INSERT INTO integrations_connections
@@ -832,24 +849,36 @@ function parseMerchantApiError(
   error: string;
   needsMerchantReauth?: boolean;
   needsMerchantApiEnable?: boolean;
+  needsMerchantId?: boolean;
 } {
   const rawMsg = parseApiError(data, fallback);
   const lower = rawMsg.toLowerCase();
-  if (status === 401 || lower.includes('invalid authentication') || lower.includes('unauthenticated')) {
-    return {
-      error: 'Your Google session expired. Click Reconnect Google above and try again.',
-      needsMerchantReauth: true,
-    };
-  }
   if (
     lower.includes('insufficient') ||
     lower.includes('scope') ||
-    lower.includes('access_token_scope_insufficient') ||
-    (status === 403 && lower.includes('permission'))
+    lower.includes('access_token_scope_insufficient')
   ) {
     return {
       error:
-        'Grant Google Products permission so Briivu can publish directly to Google Products (not Posts). Click Reconnect Google for Products and approve access.',
+        'Grant Google Products permission so Briivu can publish directly to Google Products (not Posts). Click Reconnect Google for Products and make sure all permission boxes are checked.',
+      needsMerchantReauth: true,
+    };
+  }
+  if (status === 401 || lower.includes('invalid authentication') || lower.includes('unauthenticated')) {
+    return {
+      error:
+        rawMsg && rawMsg !== fallback
+          ? `Google authentication could not be verified (${rawMsg}). Click Reconnect Google above and try again.`
+          : 'Your Google session expired. Click Reconnect Google above and try again.',
+      needsMerchantReauth: true,
+    };
+  }
+  if (status === 403 && lower.includes('permission')) {
+    return {
+      error:
+        rawMsg && rawMsg !== fallback
+          ? `Google Merchant permission denied (${rawMsg}). Confirm your signed-in Google account has Admin access in merchants.google.com, or click Reconnect Google for Products.`
+          : 'Grant Google Products permission so Briivu can publish directly to Google Products (not Posts). Click Reconnect Google for Products and approve access.',
       needsMerchantReauth: true,
     };
   }
@@ -865,6 +894,220 @@ function parseMerchantApiError(
     };
   }
   return { error: rawMsg };
+}
+
+interface MerchantAuthContext {
+  db: any;
+  row: any;
+  env: GoogleIntegrationsEnv;
+  userEmail: string;
+  accessToken: string;
+  authHeaders: Record<string, string>;
+  sec: Record<string, any>;
+}
+
+async function verifyGoogleTokenStatus(
+  accessToken: string
+): Promise<{ valid: boolean; scopes: string[]; email?: string }> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+      { method: 'GET' },
+      6000
+    );
+    if (!res.ok) {
+      return { valid: false, scopes: [] };
+    }
+    const info: any = await res.json().catch(() => ({}));
+    const scopes = String(info?.scope || '')
+      .split(/\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return {
+      valid: true,
+      scopes,
+      email: info?.email ? String(info.email) : undefined,
+    };
+  } catch {
+    return { valid: true, scopes: [] };
+  }
+}
+
+async function registerMerchantGcpProject(
+  merchantId: string,
+  authHeaders: Record<string, string>,
+  developerEmail?: string
+): Promise<{ ok: boolean; justRegistered?: boolean; alreadyRegistered?: boolean; error?: string; status?: number }> {
+  const cleanId = String(merchantId || '').replace(/[^0-9]/g, '');
+  if (!cleanId) {
+    return { ok: false, error: 'Missing numeric Google Merchant Center ID.' };
+  }
+  const cleanEmail = String(developerEmail || '').trim();
+  const bodyPayload =
+    cleanEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) && !cleanEmail.endsWith('.gserviceaccount.com')
+      ? { developerEmail: cleanEmail }
+      : {};
+  try {
+    const regRes = await fetchWithTimeout(
+      `https://merchantapi.googleapis.com/accounts/v1/accounts/${cleanId}/developerRegistration:registerGcp`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify(bodyPayload),
+      },
+      10000
+    );
+    const regData: any = await regRes.json().catch(() => ({}));
+    if (regRes.ok) {
+      return { ok: true, justRegistered: true };
+    }
+    const rawMsg = parseApiError(regData, `Developer registration returned HTTP ${regRes.status}.`);
+    const lower = rawMsg.toLowerCase();
+    if (regRes.status === 409 || lower.includes('already') || lower.includes('exists')) {
+      return { ok: true, alreadyRegistered: true };
+    }
+    if (regRes.status === 403) {
+      return {
+        ok: false,
+        status: 403,
+        error: `Your Google account needs Admin permission in Google Merchant Center #${cleanId} (and an added store website) to connect Google Products. (${rawMsg})`,
+      };
+    }
+    return { ok: false, status: regRes.status, error: rawMsg };
+  } catch (err: any) {
+    return { ok: false, error: String(err?.message || 'Could not register Merchant Center API access.') };
+  }
+}
+
+async function merchantFetchWithRecovery(
+  ctxAuth: MerchantAuthContext,
+  merchantIdHint: string | undefined,
+  fallbackError: string,
+  requestFn: (headers: Record<string, string>) => Promise<Response>
+): Promise<{
+  ok: boolean;
+  res?: Response;
+  data?: any;
+  error?: string;
+  needsMerchantReauth?: boolean;
+  needsMerchantApiEnable?: boolean;
+  needsMerchantId?: boolean;
+}> {
+  const knownScopes: string[] = Array.isArray(ctxAuth.sec?.grantedScopes) ? ctxAuth.sec.grantedScopes : [];
+  if (knownScopes.length > 0 && !knownScopes.includes('https://www.googleapis.com/auth/content')) {
+    return {
+      ok: false,
+      needsMerchantReauth: true,
+      error:
+        'Google Products permission is not granted yet on this Google login. Click "Reconnect Google for Products" below and make sure all permission checkboxes are ticked on Google.',
+    };
+  }
+
+  let res = await requestFn(ctxAuth.authHeaders);
+  let data: any = await res.json().catch(() => ({}));
+  if (res.ok) {
+    return { ok: true, res, data };
+  }
+
+  const rawMsg = parseApiError(data, fallbackError);
+  const lower = rawMsg.toLowerCase();
+  const isUnauth =
+    res.status === 401 || lower.includes('invalid authentication') || lower.includes('unauthenticated');
+
+  if (!isUnauth) {
+    const parsed = parseMerchantApiError(data, fallbackError, res.status);
+    return { ok: false, res, data, ...parsed };
+  }
+
+  // 1. Try forced OAuth access token refresh first
+  if (ctxAuth.row) {
+    const refreshed = await refreshGoogleAccessTokenIfNeeded(ctxAuth.db, ctxAuth.row, ctxAuth.env, true);
+    if (refreshed?.accessToken && String(refreshed.accessToken) !== ctxAuth.accessToken) {
+      ctxAuth.accessToken = String(refreshed.accessToken);
+      ctxAuth.sec = refreshed;
+      ctxAuth.authHeaders = {
+        ...ctxAuth.authHeaders,
+        Authorization: `Bearer ${ctxAuth.accessToken}`,
+      };
+      res = await requestFn(ctxAuth.authHeaders);
+      data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        return { ok: true, res, data };
+      }
+    } else if (refreshed?._refreshError && /invalid_grant|revoked|expired/i.test(String(refreshed._refreshError))) {
+      return {
+        ok: false,
+        res,
+        data,
+        needsMerchantReauth: true,
+        error: 'Your Google session expired or was revoked. Click Reconnect Google above and try again.',
+      };
+    }
+  }
+
+  // 2. Verify whether the token itself is actually valid and whether Merchant scope is present
+  const tokenInfo = await verifyGoogleTokenStatus(ctxAuth.accessToken);
+  if (!tokenInfo.valid) {
+    return {
+      ok: false,
+      res,
+      data,
+      needsMerchantReauth: true,
+      error: 'Your Google session expired. Click Reconnect Google above and try again.',
+    };
+  }
+  if (tokenInfo.scopes.length > 0 && !tokenInfo.scopes.includes('https://www.googleapis.com/auth/content')) {
+    return {
+      ok: false,
+      res,
+      data,
+      needsMerchantReauth: true,
+      error:
+        'Google Products permission was not granted during Google sign-in. Click "Reconnect Google for Products" below and tick all Google permission checkboxes.',
+    };
+  }
+
+  // 3. Token IS valid & has content scope! Google Merchant API v1 returns 401 when GCP project is not yet registered to the Merchant account.
+  const cleanHint = String(merchantIdHint || '').replace(/[^0-9]/g, '');
+  if (cleanHint) {
+    const devEmail = String(ctxAuth.row?.account_handle || tokenInfo.email || ctxAuth.userEmail || '').trim();
+    const reg = await registerMerchantGcpProject(cleanHint, ctxAuth.authHeaders, devEmail);
+    if (reg.ok) {
+      await new Promise((r) => setTimeout(r, 450));
+      res = await requestFn(ctxAuth.authHeaders);
+      data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        return { ok: true, res, data };
+      }
+      if (reg.justRegistered && res.status === 401) {
+        return {
+          ok: false,
+          res,
+          data,
+          needsMerchantReauth: false,
+          error: `Google Merchant API was just linked to Merchant Center #${cleanHint} for the first time. Google takes 1–5 minutes to activate new API access — please wait 2 minutes and click Retry Sync or Publish again.`,
+        };
+      }
+      const postRegParsed = parseMerchantApiError(data, fallbackError, res.status);
+      return { ok: false, res, data, ...postRegParsed };
+    }
+    return {
+      ok: false,
+      res,
+      data,
+      needsMerchantReauth: false,
+      error: reg.error || parseApiError(data, fallbackError),
+    };
+  }
+
+  return {
+    ok: false,
+    res,
+    data,
+    needsMerchantId: true,
+    needsMerchantReauth: false,
+    error: `Your Google account is connected, but Google Merchant API needs your numeric Merchant Center ID (shown at the top-right of merchants.google.com) to link your store. Paste your Merchant Center ID below and click Save & Connect.${rawMsg && rawMsg !== fallbackError ? ` (Google: ${rawMsg})` : ''}`,
+  };
 }
 
 function parseMerchantProductStatus(rawProduct: any, fallback?: Record<string, any>) {
@@ -964,7 +1207,7 @@ function parseMerchantProductStatus(rawProduct: any, fallback?: Record<string, a
 }
 
 async function resolveMerchantProductEnvironment(
-  authHeaders: Record<string, string>,
+  ctxAuth: MerchantAuthContext,
   configuredMerchantId: string | undefined,
   countryCode: string
 ): Promise<{
@@ -976,25 +1219,39 @@ async function resolveMerchantProductEnvironment(
   error?: string;
   needsMerchantReauth?: boolean;
   needsMerchantApiEnable?: boolean;
+  needsMerchantId?: boolean;
   noMerchantAccount?: boolean;
 }> {
-  const accRes = await fetch('https://merchantapi.googleapis.com/accounts/v1/accounts?pageSize=50', {
-    headers: authHeaders,
-  });
-  const accData: any = await accRes.json().catch(() => ({}));
-  if (!accRes.ok) {
-    const parsed = parseMerchantApiError(accData, `Could not access Google Merchant accounts (HTTP ${accRes.status}).`, accRes.status);
-    return { ok: false, ...parsed };
+  const cleanCfgId = String(configuredMerchantId || '').replace(/[^0-9]/g, '');
+
+  const accCall = await merchantFetchWithRecovery(
+    ctxAuth,
+    cleanCfgId || undefined,
+    'Could not access Google Merchant accounts.',
+    (headers) =>
+      fetch('https://merchantapi.googleapis.com/accounts/v1/accounts?pageSize=50', {
+        headers,
+      })
+  );
+
+  let merchantAccounts: Array<{ merchantId: string; accountName: string }> = [];
+  if (accCall.ok) {
+    merchantAccounts = (Array.isArray(accCall.data?.accounts) ? accCall.data.accounts : [])
+      .map((a: any) => ({
+        merchantId: String(a?.accountId || String(a?.name || '').replace(/^accounts\//, '')).trim(),
+        accountName: String(a?.accountName || a?.name || 'Merchant Center Account').trim(),
+      }))
+      .filter((a: any) => Boolean(a.merchantId));
+  } else if (!cleanCfgId || accCall.needsMerchantReauth || accCall.needsMerchantApiEnable) {
+    return {
+      ok: false,
+      error: accCall.error,
+      needsMerchantReauth: accCall.needsMerchantReauth,
+      needsMerchantApiEnable: accCall.needsMerchantApiEnable,
+      needsMerchantId: accCall.needsMerchantId,
+    };
   }
 
-  const merchantAccounts = (Array.isArray(accData?.accounts) ? accData.accounts : [])
-    .map((a: any) => ({
-      merchantId: String(a?.accountId || String(a?.name || '').replace(/^accounts\//, '')).trim(),
-      accountName: String(a?.accountName || a?.name || 'Merchant Center Account').trim(),
-    }))
-    .filter((a: any) => Boolean(a.merchantId));
-
-  const cleanCfgId = String(configuredMerchantId || '').replace(/[^0-9]/g, '');
   const activeMerchantId =
     (cleanCfgId && (merchantAccounts.length === 0 || merchantAccounts.some((a: any) => a.merchantId === cleanCfgId))
       ? cleanCfgId
@@ -1006,18 +1263,37 @@ async function resolveMerchantProductEnvironment(
       merchantAccounts: [],
       noMerchantAccount: true,
       error:
-        'No Google Merchant Center account was found for this Google user. Create a free Merchant Center account at merchants.google.com and link your Business Profile to publish products directly to Google Products.',
+        'No Google Merchant Center account was found for this Google user. Create a free Merchant Center account at merchants.google.com (or paste your Merchant Center ID below) to publish products directly to Google Products.',
     };
   }
 
-  const [gbpRes, dsRes] = await Promise.all([
-    fetch(`https://merchantapi.googleapis.com/accounts/v1/accounts/${activeMerchantId}/gbpAccounts`, {
-      headers: authHeaders,
-    }).catch(() => null),
-    fetch(`https://merchantapi.googleapis.com/datasources/v1/accounts/${activeMerchantId}/dataSources?pageSize=50`, {
-      headers: authHeaders,
-    }).catch(() => null),
-  ]);
+  // Ensure GBP links and dataSources are checked with recovery (auto-registers GCP if needed)
+  let dsCall = await merchantFetchWithRecovery(
+    ctxAuth,
+    activeMerchantId,
+    'Could not load Merchant Center product data sources.',
+    (headers) =>
+      fetch(
+        `https://merchantapi.googleapis.com/datasources/v1/accounts/${activeMerchantId}/dataSources?pageSize=50`,
+        { headers }
+      )
+  );
+
+  if (!dsCall.ok && (dsCall.needsMerchantReauth || dsCall.needsMerchantApiEnable)) {
+    return {
+      ok: false,
+      merchantId: activeMerchantId,
+      merchantAccounts,
+      error: dsCall.error,
+      needsMerchantReauth: dsCall.needsMerchantReauth,
+      needsMerchantApiEnable: dsCall.needsMerchantApiEnable,
+    };
+  }
+
+  const gbpRes = await fetch(
+    `https://merchantapi.googleapis.com/accounts/v1/accounts/${activeMerchantId}/gbpAccounts`,
+    { headers: ctxAuth.authHeaders }
+  ).catch(() => null);
 
   let gbpLinked = false;
   if (gbpRes && gbpRes.ok) {
@@ -1027,9 +1303,8 @@ async function resolveMerchantProductEnvironment(
   }
 
   let dataSourceName = '';
-  if (dsRes && dsRes.ok) {
-    const dsData: any = await dsRes.json().catch(() => ({}));
-    const sources: any[] = Array.isArray(dsData?.dataSources) ? dsData.dataSources : [];
+  if (dsCall.ok) {
+    const sources: any[] = Array.isArray(dsCall.data?.dataSources) ? dsCall.data.dataSources : [];
     const apiPrimarySources = sources.filter(
       (s) => s?.primaryProductDataSource && (!s?.input || s.input === 'API')
     );
@@ -1045,30 +1320,38 @@ async function resolveMerchantProductEnvironment(
   }
 
   if (!dataSourceName) {
-    const createDsRes = await fetch(
-      `https://merchantapi.googleapis.com/datasources/v1/accounts/${activeMerchantId}/dataSources`,
-      {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({
-          displayName: `Briivu Products (${countryCode})`,
-          primaryProductDataSource: {
-            countries: [countryCode],
-            feedLabel: countryCode,
-          },
-        }),
-      }
+    const createDsCall = await merchantFetchWithRecovery(
+      ctxAuth,
+      activeMerchantId,
+      'Could not create Merchant Center API data source.',
+      (headers) =>
+        fetch(
+          `https://merchantapi.googleapis.com/datasources/v1/accounts/${activeMerchantId}/dataSources`,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              displayName: `Briivu Products (${countryCode})`,
+              primaryProductDataSource: {
+                countries: [countryCode],
+                feedLabel: countryCode,
+              },
+            }),
+          }
+        )
     );
-    const createDsData: any = await createDsRes.json().catch(() => ({}));
-    if (createDsRes.ok && createDsData?.name) {
-      dataSourceName = String(createDsData.name);
-    } else if (!createDsRes.ok) {
-      const parsed = parseMerchantApiError(
-        createDsData,
-        `Could not create Merchant Center API data source (HTTP ${createDsRes.status}).`,
-        createDsRes.status
-      );
-      return { ok: false, merchantId: activeMerchantId, merchantAccounts, gbpLinked, ...parsed };
+    if (createDsCall.ok && createDsCall.data?.name) {
+      dataSourceName = String(createDsCall.data.name);
+    } else if (!createDsCall.ok) {
+      return {
+        ok: false,
+        merchantId: activeMerchantId,
+        merchantAccounts,
+        gbpLinked,
+        error: createDsCall.error || 'Could not create Merchant Center API data source.',
+        needsMerchantReauth: createDsCall.needsMerchantReauth,
+        needsMerchantApiEnable: createDsCall.needsMerchantApiEnable,
+      };
     }
   }
 
@@ -1230,6 +1513,9 @@ export function mapGoogleRowToConnection(row: any): GoogleIntegrationConnection 
       customerId: cfg.customerId || undefined,
       loginCustomerId: cfg.loginCustomerId || undefined,
       merchantId: cfg.merchantId || undefined,
+      siteVerificationToken: cfg.siteVerificationToken || undefined,
+      siteVerificationFile: cfg.siteVerificationFile || undefined,
+      merchantStoreUrl: cfg.merchantStoreUrl || undefined,
       spreadsheetId: cfg.spreadsheetId || undefined,
       publisherId: cfg.publisherId || undefined,
       defaultAddress: cfg.defaultAddress || undefined,
@@ -1239,10 +1525,39 @@ export function mapGoogleRowToConnection(row: any): GoogleIntegrationConnection 
       mapsApiKeyHint: maskSecret(sec.mapsApiKey),
     },
     hasOAuthToken: Boolean(sec.accessToken),
+    hasMerchantScope: Array.isArray(sec.grantedScopes)
+      ? sec.grantedScopes.includes('https://www.googleapis.com/auth/content')
+      : undefined,
+    lastOAuthAt: sec.lastOAuthAt || undefined,
     connectedAt: row.updated_at || undefined,
     lastSyncedAt: row.last_synced_at || undefined,
     lastSummary: summary,
   };
+}
+
+function parseGoogleVerificationInput(rawInput?: string): {
+  metaToken?: string;
+  fileName?: string;
+} {
+  const clean = String(rawInput || '').trim();
+  if (!clean) return {};
+  const fileMatch = clean.match(/\b(google[a-zA-Z0-9_-]{4,80}\.html)\b/i);
+  if (fileMatch?.[1]) {
+    return { fileName: fileMatch[1].toLowerCase() };
+  }
+  const metaContentMatch = clean.match(/content\s*=\s*["']([^"']{6,200})["']/i);
+  if (metaContentMatch?.[1]) {
+    const token = metaContentMatch[1].trim().replace(/[^a-zA-Z0-9_=-]/g, '');
+    return token ? { metaToken: token } : {};
+  }
+  const prefixMatch = clean.match(/google-site-verification\s*[:=]\s*([a-zA-Z0-9_=-]{6,200})/i);
+  if (prefixMatch?.[1]) {
+    return { metaToken: prefixMatch[1].trim() };
+  }
+  if (/^[a-zA-Z0-9_=-]{8,160}$/.test(clean)) {
+    return { metaToken: clean };
+  }
+  return {};
 }
 
 export async function fetchGoogleConnectionsForUser(
@@ -1628,6 +1943,9 @@ export async function handleGoogleIntegrationsRoutes(params: {
       customerId: cleanField(body.customerId, prevCfg.customerId)?.replace(/[^0-9]/g, ''),
       loginCustomerId: cleanField(body.loginCustomerId, prevCfg.loginCustomerId)?.replace(/[^0-9]/g, ''),
       merchantId: cleanField(body.merchantId, prevCfg.merchantId),
+      siteVerificationToken: cleanField(body.siteVerificationToken, prevCfg.siteVerificationToken),
+      siteVerificationFile: cleanField(body.siteVerificationFile, prevCfg.siteVerificationFile),
+      merchantStoreUrl: cleanField(body.merchantStoreUrl, prevCfg.merchantStoreUrl),
       spreadsheetId: cleanField(body.spreadsheetId, prevCfg.spreadsheetId),
       publisherId: cleanField(body.publisherId, prevCfg.publisherId),
       defaultAddress: cleanField(body.defaultAddress, prevCfg.defaultAddress),
@@ -1729,8 +2047,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
       .first()
       .catch(() => null);
     const cfg = safeJsonParse<Record<string, any>>(row?.config_json, {});
-    const sec = row ? await refreshGoogleAccessTokenIfNeeded(db, row, env) : {};
-    const accessToken = String(sec.accessToken || '').trim();
+    let sec = row ? await refreshGoogleAccessTokenIfNeeded(db, row, env) : {};
+    let accessToken = String(sec.accessToken || '').trim();
     const nowIso = new Date().toISOString();
 
     const persistSummary = async (summary: Record<string, any>, extraCfg?: Record<string, any>) => {
@@ -1877,6 +2195,222 @@ export async function handleGoogleIntegrationsRoutes(params: {
         };
         await persistSummary(summary, { defaultAddress: address });
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
+      }
+
+      // --- STORE VERIFICATION (Google Merchant Center HTML tag / HTML file + homepage claim) ---
+      if (serviceId === 'google-business-profile' && action === 'verify_store') {
+        const rawTagInput = String(payload.verificationTag || payload.verificationInput || '').trim();
+        const rawFileInput = String(payload.verificationFile || '').trim();
+        const parsedPrimary = parseGoogleVerificationInput(rawTagInput);
+        const parsedFile = parseGoogleVerificationInput(rawFileInput);
+
+        const nextMetaToken =
+          parsedPrimary.metaToken ||
+          (payload.clearTag ? '' : String(cfg.siteVerificationToken || '').trim());
+        const nextFileName =
+          parsedFile.fileName ||
+          parsedPrimary.fileName ||
+          (payload.clearTag ? '' : String(cfg.siteVerificationFile || '').trim());
+
+        if (!payload.claimOnly && !nextMetaToken && !nextFileName) {
+          return sanitizeJsonResponse(
+            {
+              ok: false,
+              error:
+                'Paste the Google HTML tag (<meta name="google-site-verification" content="..." />) or verification filename (googleXXXX.html) from Google Merchant Center.',
+            },
+            400,
+            corsHeaders
+          );
+        }
+
+        const rawStoreUrl = String(payload.storeUrl || cfg.merchantStoreUrl || '').trim();
+        let cleanStoreUrl = rawStoreUrl ? normalizeGbpHttpUrl(rawStoreUrl) : null;
+        if (rawStoreUrl && !cleanStoreUrl) {
+          return sanitizeJsonResponse(
+            {
+              ok: false,
+              error: 'Enter a valid store URL starting with https:// (for example your Briivu store URL).',
+            },
+            400,
+            corsHeaders
+          );
+        }
+        if (!cleanStoreUrl) {
+          cleanStoreUrl = cfg.merchantStoreUrl || null;
+        }
+
+        const requestedMerchantId = String(payload.merchantId || cfg.merchantId || '').replace(/[^0-9]/g, '');
+        const mergedCfg: Record<string, any> = {
+          ...cfg,
+          ...(requestedMerchantId ? { merchantId: requestedMerchantId } : {}),
+          siteVerificationToken: nextMetaToken || undefined,
+          siteVerificationFile: nextFileName || undefined,
+          merchantStoreUrl: cleanStoreUrl || undefined,
+        };
+
+        if (db) {
+          await db
+            .prepare(
+              `CREATE TABLE IF NOT EXISTS site_verifications (
+                user_email TEXT PRIMARY KEY,
+                meta_token TEXT,
+                file_name TEXT,
+                store_url TEXT,
+                updated_at TEXT NOT NULL
+              )`
+            )
+            .run()
+            .catch(() => {});
+          await db
+            .prepare(
+              `INSERT OR REPLACE INTO site_verifications (user_email, meta_token, file_name, store_url, updated_at)
+               VALUES (?, ?, ?, ?, ?)`
+            )
+            .bind(
+              userEmail,
+              nextMetaToken || null,
+              nextFileName || null,
+              cleanStoreUrl || null,
+              nowIso
+            )
+            .run()
+            .catch(() => {});
+
+          if (row?.id) {
+            await db
+              .prepare(`UPDATE integrations_connections SET config_json = ?, updated_at = ? WHERE id = ?`)
+              .bind(JSON.stringify(mergedCfg), nowIso, row.id)
+              .run()
+              .catch(() => {});
+          } else {
+            await db
+              .prepare(
+                `INSERT INTO integrations_connections
+                  (id, user_email, provider, category, status, display_name, account_handle, account_id, config_json, secret_json, analytics_json, last_synced_at, updated_at)
+                 VALUES (?, ?, 'google-business-profile', 'google', 'configured', ?, '', '', ?, '{}', NULL, ?, ?)
+                 ON CONFLICT(user_email, provider) DO UPDATE SET
+                   config_json = excluded.config_json,
+                   updated_at = excluded.updated_at`
+              )
+              .bind(
+                `int_${userEmail}_google-business-profile`,
+                userEmail,
+                GOOGLE_SERVICE_LABELS['google-business-profile'],
+                JSON.stringify(mergedCfg),
+                nowIso,
+                nowIso
+              )
+              .run()
+              .catch(() => {});
+          }
+        }
+
+        let homepageUri: string | undefined = cleanStoreUrl || undefined;
+        let homepageClaimed = false;
+        let claimMessage = '';
+        let claimError = '';
+
+        if (accessToken && requestedMerchantId) {
+          const verifyCtx: MerchantAuthContext = {
+            db,
+            row,
+            env,
+            userEmail,
+            accessToken,
+            authHeaders: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+            },
+            sec,
+          };
+
+          const getHpCall = await merchantFetchWithRecovery(
+            verifyCtx,
+            requestedMerchantId,
+            'Could not read homepage status in Merchant Center.',
+            (headers) =>
+              fetch(
+                `https://merchantapi.googleapis.com/accounts/v1/accounts/${requestedMerchantId}/homepage`,
+                { headers }
+              )
+          );
+          const currentHp: any = getHpCall.ok ? getHpCall.data || {} : {};
+          const existingUri = currentHp?.uri ? String(currentHp.uri) : '';
+          homepageUri = existingUri || cleanStoreUrl || undefined;
+          homepageClaimed = Boolean(currentHp?.claimed);
+
+          if (cleanStoreUrl && cleanStoreUrl !== existingUri) {
+            const patchHpCall = await merchantFetchWithRecovery(
+              verifyCtx,
+              requestedMerchantId,
+              'Could not update store URL in Merchant Center.',
+              (headers) =>
+                fetch(
+                  `https://merchantapi.googleapis.com/accounts/v1/accounts/${requestedMerchantId}/homepage?updateMask=uri`,
+                  {
+                    method: 'PATCH',
+                    headers,
+                    body: JSON.stringify({ uri: cleanStoreUrl }),
+                  }
+                )
+            );
+            if (patchHpCall.ok) {
+              homepageUri = String(patchHpCall.data?.uri || cleanStoreUrl);
+              homepageClaimed = Boolean(patchHpCall.data?.claimed);
+            } else {
+              claimError = patchHpCall.error || 'Could not update store URL in Merchant Center.';
+            }
+          }
+
+          if (!homepageClaimed && homepageUri) {
+            const claimCall = await merchantFetchWithRecovery(
+              verifyCtx,
+              requestedMerchantId,
+              'Google could not complete claiming yet.',
+              (headers) =>
+                fetch(
+                  `https://merchantapi.googleapis.com/accounts/v1/accounts/${requestedMerchantId}/homepage:claim`,
+                  {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ overwrite: false }),
+                  }
+                )
+            );
+            if (claimCall.ok) {
+              homepageClaimed = true;
+              homepageUri = String(claimCall.data?.uri || homepageUri);
+              claimMessage = 'Store verified & claimed in Google Merchant Center!';
+            } else {
+              claimError = claimCall.error || 'Google could not complete claiming yet.';
+            }
+          } else if (homepageClaimed) {
+            claimMessage = 'Your store is already verified & claimed in Google Merchant Center.';
+          }
+        }
+
+        return sanitizeJsonResponse(
+          {
+            ok: true,
+            result: {
+              saved: true,
+              merchantId: requestedMerchantId || undefined,
+              siteVerificationToken: nextMetaToken || undefined,
+              siteVerificationFile: nextFileName || undefined,
+              merchantStoreUrl: cleanStoreUrl || homepageUri || undefined,
+              homepageUri,
+              homepageClaimed,
+              claimMessage:
+                claimMessage ||
+                'Verification tag saved & live on your Briivu store page! Open Google Merchant Center and click "Verify website" / "Continue" to confirm.',
+              claimError: claimError || undefined,
+            },
+          },
+          200,
+          corsHeaders
+        );
       }
 
       // All remaining services require OAuth access token
@@ -3082,8 +3616,18 @@ export async function handleGoogleIntegrationsRoutes(params: {
               ? payload.merchantId.replace(/[^0-9]/g, '')
               : cfg.merchantId;
 
+          const merchantCtx: MerchantAuthContext = {
+            db,
+            row,
+            env,
+            userEmail,
+            accessToken,
+            authHeaders: { ...authHeaders },
+            sec,
+          };
+
           const envInfo = await resolveMerchantProductEnvironment(
-            authHeaders,
+            merchantCtx,
             requestedMerchantId,
             regionCode
           );
@@ -3094,6 +3638,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 error: envInfo.error || 'Could not load Google Products.',
                 needsMerchantReauth: Boolean(envInfo.needsMerchantReauth),
                 needsMerchantApiEnable: Boolean(envInfo.needsMerchantApiEnable),
+                needsMerchantId: Boolean(envInfo.needsMerchantId),
                 noMerchantAccount: Boolean(envInfo.noMerchantAccount),
                 merchantAccounts: envInfo.merchantAccounts || [],
               },
@@ -3108,25 +3653,37 @@ export async function handleGoogleIntegrationsRoutes(params: {
             });
           }
 
-          const prodRes = await fetch(
-            `https://merchantapi.googleapis.com/products/v1/accounts/${envInfo.merchantId}/products?pageSize=100`,
-            { headers: authHeaders }
+          const prodCall = await merchantFetchWithRecovery(
+            merchantCtx,
+            envInfo.merchantId,
+            'Could not load Google Products.',
+            (headers) =>
+              fetch(
+                `https://merchantapi.googleapis.com/products/v1/accounts/${envInfo.merchantId}/products?pageSize=100`,
+                { headers }
+              )
           );
-          const prodData: any = await prodRes.json().catch(() => ({}));
-          if (!prodRes.ok) {
-            const parsed = parseMerchantApiError(
-              prodData,
-              `Could not load Google Products (HTTP ${prodRes.status}).`,
-              prodRes.status
-            );
+          if (!prodCall.ok) {
             return sanitizeJsonResponse(
-              { ok: false, ...parsed },
-              parsed.needsMerchantReauth ? 403 : 400,
+              {
+                ok: false,
+                error: prodCall.error || 'Could not load Google Products.',
+                needsMerchantReauth: Boolean(prodCall.needsMerchantReauth),
+                needsMerchantApiEnable: Boolean(prodCall.needsMerchantApiEnable),
+                needsMerchantId: Boolean(prodCall.needsMerchantId),
+              },
+              prodCall.needsMerchantReauth ? 403 : 400,
               corsHeaders
             );
           }
 
-          const rawProducts: any[] = Array.isArray(prodData?.products) ? prodData.products : [];
+          const hpRes = await fetch(
+            `https://merchantapi.googleapis.com/accounts/v1/accounts/${envInfo.merchantId}/homepage`,
+            { headers: merchantCtx.authHeaders }
+          ).catch(() => null);
+
+          const hpData: any = hpRes && hpRes.ok ? await hpRes.json().catch(() => ({})) : {};
+          const rawProducts: any[] = Array.isArray(prodCall.data?.products) ? prodCall.data.products : [];
           const products = rawProducts.map((p) =>
             parseMerchantProductStatus(p, {
               dataSource: envInfo.dataSourceName,
@@ -3143,6 +3700,11 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 merchantAccounts: envInfo.merchantAccounts || [],
                 gbpLinked: Boolean(envInfo.gbpLinked),
                 dataSourceName: envInfo.dataSourceName,
+                homepageUri: hpData?.uri ? String(hpData.uri) : cfg.merchantStoreUrl || undefined,
+                homepageClaimed: Boolean(hpData?.claimed),
+                siteVerificationToken: cfg.siteVerificationToken || undefined,
+                siteVerificationFile: cfg.siteVerificationFile || undefined,
+                merchantStoreUrl: cfg.merchantStoreUrl || undefined,
                 products,
               },
             },
@@ -3163,22 +3725,40 @@ export async function handleGoogleIntegrationsRoutes(params: {
           await persistSummary(safeJsonParse<Record<string, any>>(row?.analytics_json, {}), {
             merchantId: requestedMerchantId,
           });
-          const linkRes = await fetch(
-            `https://merchantapi.googleapis.com/accounts/v1/accounts/${requestedMerchantId}/gbpAccounts:linkGbpAccount`,
-            {
-              method: 'POST',
-              headers: authHeaders,
-              body: JSON.stringify({ gbpEmail }),
-            }
+          const merchantCtx: MerchantAuthContext = {
+            db,
+            row,
+            env,
+            userEmail,
+            accessToken,
+            authHeaders: { ...authHeaders },
+            sec,
+          };
+          const linkCall = await merchantFetchWithRecovery(
+            merchantCtx,
+            requestedMerchantId,
+            'Could not link Business Profile to Merchant Center.',
+            (headers) =>
+              fetch(
+                `https://merchantapi.googleapis.com/accounts/v1/accounts/${requestedMerchantId}/gbpAccounts:linkGbpAccount`,
+                {
+                  method: 'POST',
+                  headers,
+                  body: JSON.stringify({ gbpEmail }),
+                }
+              )
           );
-          const linkData: any = await linkRes.json().catch(() => ({}));
-          if (!linkRes.ok) {
-            const parsed = parseMerchantApiError(
-              linkData,
-              `Could not link Business Profile to Merchant Center (HTTP ${linkRes.status}).`,
-              linkRes.status
+          if (!linkCall.ok) {
+            return sanitizeJsonResponse(
+              {
+                ok: false,
+                error: linkCall.error || 'Could not link Business Profile to Merchant Center.',
+                needsMerchantReauth: Boolean(linkCall.needsMerchantReauth),
+                needsMerchantApiEnable: Boolean(linkCall.needsMerchantApiEnable),
+              },
+              400,
+              corsHeaders
             );
-            return sanitizeJsonResponse({ ok: false, ...parsed }, 400, corsHeaders);
           }
           return sanitizeJsonResponse(
             { ok: true, result: { merchantId: requestedMerchantId, gbpLinked: true } },
@@ -3207,21 +3787,39 @@ export async function handleGoogleIntegrationsRoutes(params: {
             return sanitizeJsonResponse({ ok: false, error: 'Missing product identifier or data source.' }, 400, corsHeaders);
           }
           const inputId = encodeURIComponent(`${contentLanguage}~${feedLabel}~${offerId}`);
-          const delRes = await fetch(
-            `https://merchantapi.googleapis.com/products/v1/accounts/${merchantId}/productInputs/${inputId}?dataSource=${encodeURIComponent(dataSource)}`,
-            {
-              method: 'DELETE',
-              headers: authHeaders,
-            }
+          const merchantCtx: MerchantAuthContext = {
+            db,
+            row,
+            env,
+            userEmail,
+            accessToken,
+            authHeaders: { ...authHeaders },
+            sec,
+          };
+          const delCall = await merchantFetchWithRecovery(
+            merchantCtx,
+            merchantId,
+            'Could not delete product from Google Products.',
+            (headers) =>
+              fetch(
+                `https://merchantapi.googleapis.com/products/v1/accounts/${merchantId}/productInputs/${inputId}?dataSource=${encodeURIComponent(dataSource)}`,
+                {
+                  method: 'DELETE',
+                  headers,
+                }
+              )
           );
-          if (!delRes.ok) {
-            const delData: any = await delRes.json().catch(() => ({}));
-            const parsed = parseMerchantApiError(
-              delData,
-              `Could not delete product from Google Products (HTTP ${delRes.status}).`,
-              delRes.status
+          if (!delCall.ok) {
+            return sanitizeJsonResponse(
+              {
+                ok: false,
+                error: delCall.error || 'Could not delete product from Google Products.',
+                needsMerchantReauth: Boolean(delCall.needsMerchantReauth),
+                needsMerchantApiEnable: Boolean(delCall.needsMerchantApiEnable),
+              },
+              400,
+              corsHeaders
             );
-            return sanitizeJsonResponse({ ok: false, ...parsed }, 400, corsHeaders);
           }
           return sanitizeJsonResponse({ ok: true, result: { deletedOfferId: offerId } }, 200, corsHeaders);
         }
@@ -3253,8 +3851,18 @@ export async function handleGoogleIntegrationsRoutes(params: {
               ? payload.merchantId.replace(/[^0-9]/g, '')
               : cfg.merchantId;
 
+          const merchantCtx: MerchantAuthContext = {
+            db,
+            row,
+            env,
+            userEmail,
+            accessToken,
+            authHeaders: { ...authHeaders },
+            sec,
+          };
+
           const envInfo = await resolveMerchantProductEnvironment(
-            authHeaders,
+            merchantCtx,
             requestedMerchantId,
             regionCode
           );
@@ -3265,6 +3873,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
                 error: envInfo.error || 'Could not connect to Google Merchant Center.',
                 needsMerchantReauth: Boolean(envInfo.needsMerchantReauth),
                 needsMerchantApiEnable: Boolean(envInfo.needsMerchantApiEnable),
+                needsMerchantId: Boolean(envInfo.needsMerchantId),
                 noMerchantAccount: Boolean(envInfo.noMerchantAccount),
                 merchantAccounts: envInfo.merchantAccounts || [],
               },
@@ -3432,27 +4041,34 @@ export async function handleGoogleIntegrationsRoutes(params: {
             },
           };
 
-          const insertRes = await fetch(
-            `https://merchantapi.googleapis.com/products/v1/accounts/${envInfo.merchantId}/productInputs:insert?dataSource=${encodeURIComponent(envInfo.dataSourceName)}`,
-            {
-              method: 'POST',
-              headers: authHeaders,
-              body: JSON.stringify(productInputBody),
-            }
+          const insertCall = await merchantFetchWithRecovery(
+            merchantCtx,
+            envInfo.merchantId,
+            'Could not publish product to Google Products.',
+            (headers) =>
+              fetch(
+                `https://merchantapi.googleapis.com/products/v1/accounts/${envInfo.merchantId}/productInputs:insert?dataSource=${encodeURIComponent(envInfo.dataSourceName!)}`,
+                {
+                  method: 'POST',
+                  headers,
+                  body: JSON.stringify(productInputBody),
+                }
+              )
           );
-          const insertData: any = await insertRes.json().catch(() => ({}));
-          if (!insertRes.ok) {
-            const parsed = parseMerchantApiError(
-              insertData,
-              `Could not publish product to Google Products (HTTP ${insertRes.status}).`,
-              insertRes.status
-            );
+          if (!insertCall.ok) {
             return sanitizeJsonResponse(
-              { ok: false, ...parsed },
-              parsed.needsMerchantReauth ? 403 : 400,
+              {
+                ok: false,
+                error: insertCall.error || 'Could not publish product to Google Products.',
+                needsMerchantReauth: Boolean(insertCall.needsMerchantReauth),
+                needsMerchantApiEnable: Boolean(insertCall.needsMerchantApiEnable),
+                needsMerchantId: Boolean(insertCall.needsMerchantId),
+              },
+              insertCall.needsMerchantReauth ? 403 : 400,
               corsHeaders
             );
           }
+          const insertData: any = insertCall.data || {};
 
           // Best-effort local store inventory push if location has a storeCode
           const cleanStoreCode = String(payload.storeCode || '').trim();
@@ -3462,7 +4078,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
               `https://merchantapi.googleapis.com/inventories/v1/accounts/${envInfo.merchantId}/products/${encodedProductId}/localInventories:insert`,
               {
                 method: 'POST',
-                headers: authHeaders,
+                headers: merchantCtx.authHeaders,
                 body: JSON.stringify({
                   localInventory: {
                     storeCode: cleanStoreCode,
@@ -3485,7 +4101,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           let liveProductData: any = null;
           const statusRes = await fetch(
             `https://merchantapi.googleapis.com/products/v1/accounts/${envInfo.merchantId}/products/${encodedProductId}`,
-            { headers: authHeaders }
+            { headers: merchantCtx.authHeaders }
           ).catch(() => null);
           if (statusRes && statusRes.ok) {
             liveProductData = await statusRes.json().catch(() => null);

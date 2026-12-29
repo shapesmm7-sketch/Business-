@@ -12407,6 +12407,38 @@ export default {
       }
     }
 
+    const workerDb = getD1Database(env);
+    const withSsrTimeout = <T>(p: Promise<T>, ms = 2500): Promise<T | null> =>
+      Promise.race([
+        p.catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
+      ]);
+
+    // 4b. Google Merchant Center / Search Console HTML File Verification (/googleXXXX.html or /qr/.../googleXXXX.html)
+    const googleVerifyFileMatch =
+      request.method === 'GET' ? url.pathname.match(/\/(google[a-zA-Z0-9_-]{4,80}\.html)$/i) : null;
+    if (googleVerifyFileMatch?.[1] && workerDb) {
+      const requestedFile = googleVerifyFileMatch[1].toLowerCase();
+      const matchedRow: any = await withSsrTimeout(
+        workerDb
+          .prepare(`SELECT file_name FROM site_verifications WHERE LOWER(file_name) = ? LIMIT 1`)
+          .bind(requestedFile)
+          .first()
+          .catch(() => null),
+        1500
+      );
+      if (matchedRow?.file_name) {
+        return new Response(`google-site-verification: ${matchedRow.file_name}`, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+    }
+
     // Detect QR HTML routes upfront so `not_found_handling = "single-page-application"` doesn't short-circuit Step 6 SSR injection
     const isStaticAssetExt = /\.[a-z0-9]{1,8}$/i.test(url.pathname) && !url.pathname.endsWith('.html');
     const isQrRoute =
@@ -12431,8 +12463,31 @@ export default {
     const normalizedRoutePath = (url.pathname || '').toLowerCase().replace(/\/+$/, '');
     const isLegalHtmlRoute =
       normalizedRoutePath === '/privacypolicy' || normalizedRoutePath === '/termsofuse';
+    const isRootHtmlRoute =
+      request.method === 'GET' && (normalizedRoutePath === '' || normalizedRoutePath === '/index.html');
+
+    let rootVerificationTokens: string[] = [];
+    if (isRootHtmlRoute && !isQrRoute && workerDb) {
+      const rootRows: any = await withSsrTimeout(
+        workerDb
+          .prepare(
+            `SELECT DISTINCT meta_token FROM site_verifications WHERE meta_token IS NOT NULL AND meta_token != '' ORDER BY updated_at DESC LIMIT 50`
+          )
+          .all()
+          .catch(() => null),
+        900
+      );
+      if (Array.isArray(rootRows?.results)) {
+        rootVerificationTokens = rootRows.results
+          .map((r: any) => String(r?.meta_token || '').trim())
+          .filter(Boolean);
+      }
+    }
+
     const shouldInjectSsrHtml =
-      request.method === 'GET' && !isStaticAssetExt && (isQrRoute || isLegalHtmlRoute);
+      request.method === 'GET' &&
+      !isStaticAssetExt &&
+      (isQrRoute || isLegalHtmlRoute || rootVerificationTokens.length > 0);
 
     // 5. Try serving exact static asset from ASSETS binding (skip for HTML QR routes so Step 6 preloads user data)
     if (!shouldInjectSsrHtml) {
@@ -12511,12 +12566,6 @@ export default {
         }
       }
 
-      const withSsrTimeout = <T>(p: Promise<T>, ms = 2500): Promise<T | null> =>
-        Promise.race([
-          p.catch(() => null),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
-        ]);
-
       const [indexResponse, preloadedPage] = await Promise.all([
         env.ASSETS.fetch(cleanIndexReq),
         isQrRoute ? withSsrTimeout(resolveHostedQrPage(env, pageIdParam, emailParam), 2500) : Promise.resolve(null),
@@ -12535,6 +12584,45 @@ export default {
         html = html.replace(/<meta property="og:title" content=".*?"\s*\/>/i, '<meta property="og:title" content="Terms of Use | Briivu" />');
         const termsFallback = `<main style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;"><h1>Briivu Terms of Use</h1><p>By accessing or using Briivu (<a href="https://briivu.com">https://briivu.com</a>), including POS, inventory management, invoicing, QR hosting, and optional Google/social integrations, you agree to these Terms of Use and our <a href="https://briivu.com/privacypolicy">Privacy Policy</a>.</p><h2>Authorized Use &amp; Third-Party Services</h2><p>Merchants are responsible for the content and communications they send through authorized integrations such as Gmail and YouTube, and must comply with each platform's applicable terms and policies.</p><p><a href="https://briivu.com">Briivu Home</a> &middot; <a href="https://briivu.com/privacypolicy">Privacy Policy</a></p></main>`;
         html = html.replace(/<noscript>[\s\S]*?(?:<!--\/#noscript-seo-->|<\/noscript>)/i, `<noscript>${termsFallback}</noscript><!--/#noscript-seo-->`);
+      }
+
+      // Inject Google Merchant Center / Search Console <meta name="google-site-verification" ... /> into <head>
+      const verificationMetaTags: string[] = [];
+      if (isQrRoute && workerDb) {
+        const ownerForVerify = String(emailParam || preloadedPage?.userEmail || preloadedPage?.email || '')
+          .toLowerCase()
+          .trim();
+        if (ownerForVerify) {
+          const siteVerifyRow: any = await withSsrTimeout(
+            workerDb
+              .prepare(`SELECT meta_token FROM site_verifications WHERE user_email = ? LIMIT 1`)
+              .bind(ownerForVerify)
+              .first()
+              .catch(() => null),
+            900
+          );
+          const ownerToken = String(siteVerifyRow?.meta_token || '').trim();
+          if (ownerToken) {
+            verificationMetaTags.push(
+              `<meta name="google-site-verification" content="${escapeHtmlText(ownerToken)}" />`
+            );
+          }
+        }
+      } else if (rootVerificationTokens.length > 0) {
+        for (const tok of rootVerificationTokens) {
+          verificationMetaTags.push(
+            `<meta name="google-site-verification" content="${escapeHtmlText(tok)}" />`
+          );
+        }
+      }
+
+      if (verificationMetaTags.length > 0) {
+        const metaBlock = verificationMetaTags.join('\n    ');
+        if (html.includes('</head>')) {
+          html = html.replace('</head>', `    ${metaBlock}\n  </head>`);
+        } else {
+          html = `${metaBlock}${html}`;
+        }
       }
 
       if (
@@ -12558,7 +12646,7 @@ export default {
       Object.entries(CORS_HEADERS).forEach(([k, v]) => newHeaders.set(k, v));
       newHeaders.set('Content-Type', 'text/html; charset=utf-8');
       newHeaders.set('Alt-Svc', 'clear');
-      if (isQrRoute) {
+      if (isQrRoute || rootVerificationTokens.length > 0) {
         newHeaders.set('Cache-Control', 'no-store, no-cache, must-revalidate');
         newHeaders.set('Pragma', 'no-cache');
       } else {

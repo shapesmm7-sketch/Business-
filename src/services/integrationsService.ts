@@ -558,6 +558,8 @@ const OAUTH_RETURN_TTL_MS = 15 * 60 * 1000;
 export interface OAuthReturnContext {
   section: 'hub' | 'tax' | 'google' | 'social';
   socialTab?: 'accounts' | 'composer' | 'queue' | 'analytics';
+  googleServiceId?: GoogleIntegrationId;
+  gbpView?: string;
   provider?: string;
   redirected?: boolean;
   savedAt: number;
@@ -571,6 +573,8 @@ export interface OAuthFlashNotice {
 export function saveOAuthReturnContext(ctx: {
   section: 'hub' | 'tax' | 'google' | 'social';
   socialTab?: 'accounts' | 'composer' | 'queue' | 'analytics';
+  googleServiceId?: GoogleIntegrationId;
+  gbpView?: string;
   provider?: string;
 }): void {
   try {
@@ -951,7 +955,13 @@ export const IntegrationsService = {
         : [];
       if (typeof window !== 'undefined') {
         try {
-          window.localStorage.setItem('brivu_google_connections_cache_v1', JSON.stringify(googleConns));
+          const activeRaw = window.localStorage.getItem('brivu_active_branch_id_v1');
+          const parsedBranch = activeRaw ? JSON.parse(activeRaw) : 'main';
+          const branchId = typeof parsedBranch === 'string' && parsedBranch.trim() ? parsedBranch.trim() : 'main';
+          const cacheKey = branchId === 'main' || branchId === 'all'
+            ? 'brivu_google_connections_cache_v1'
+            : `brivu_google_connections_cache_v1__branch_${branchId}`;
+          window.localStorage.setItem(cacheKey, JSON.stringify(googleConns));
         } catch {}
         window.dispatchEvent(
           new CustomEvent('brivu_google_connections_changed', {
@@ -2263,6 +2273,32 @@ export const IntegrationsService = {
         return { ok: false, error: data?.error || 'Could not start Google OAuth flow.' };
       }
 
+      let prevOAuthMs = 0;
+      let prevConnMs = 0;
+      try {
+        const activeRaw = window.localStorage.getItem('brivu_active_branch_id_v1');
+        const parsedBranch = activeRaw ? JSON.parse(activeRaw) : 'main';
+        const branchId = typeof parsedBranch === 'string' && parsedBranch.trim() ? parsedBranch.trim() : 'main';
+        const cacheKey = branchId === 'main' || branchId === 'all'
+          ? 'brivu_google_connections_cache_v1'
+          : `brivu_google_connections_cache_v1__branch_${branchId}`;
+        const rawCache = window.localStorage.getItem(cacheKey);
+        if (rawCache) {
+          const parsedCache = JSON.parse(rawCache) as GoogleIntegrationConnection[];
+          const prevConn = Array.isArray(parsedCache)
+            ? parsedCache.find((c) => c.serviceId === serviceId)
+            : undefined;
+          if (prevConn?.lastOAuthAt) {
+            const p = Date.parse(prevConn.lastOAuthAt);
+            if (!Number.isNaN(p)) prevOAuthMs = p;
+          }
+          if (prevConn?.connectedAt) {
+            const p = Date.parse(prevConn.connectedAt);
+            if (!Number.isNaN(p)) prevConnMs = p;
+          }
+        }
+      } catch {}
+
       return await launchAndAwaitOAuth({
         authUrl: String(data.authUrl),
         windowName: `briivu_google_${serviceId}`,
@@ -2275,9 +2311,19 @@ export const IntegrationsService = {
           if (!status.ok || !Array.isArray(status.googleConnections)) return false;
           const conn = status.googleConnections.find((c) => c.serviceId === serviceId);
           if (!conn?.connected) return false;
-          if (!conn.connectedAt) return true;
+          if (conn.lastOAuthAt) {
+            const oauthTs = Date.parse(conn.lastOAuthAt);
+            if (Number.isNaN(oauthTs)) return false;
+            if (prevOAuthMs > 0) {
+              return oauthTs > prevOAuthMs;
+            }
+            return oauthTs >= startedAt - 30000;
+          }
+          if (!conn.connectedAt) return false;
           const ts = Date.parse(conn.connectedAt);
-          return Number.isNaN(ts) || ts >= startedAt - 15000;
+          if (Number.isNaN(ts)) return false;
+          if (prevConnMs > 0 && ts <= prevConnMs) return false;
+          return ts >= startedAt - 5000;
         },
       });
     } catch (err: any) {
@@ -2348,6 +2394,7 @@ export const IntegrationsService = {
     error?: string;
     needsMerchantReauth?: boolean;
     needsMerchantApiEnable?: boolean;
+    needsMerchantId?: boolean;
     noMerchantAccount?: boolean;
     merchantAccounts?: Array<{ merchantId: string; accountName: string }>;
   }> {
@@ -2377,6 +2424,7 @@ export const IntegrationsService = {
             error: String(data.error),
             ...(data.needsMerchantReauth ? { needsMerchantReauth: true } : {}),
             ...(data.needsMerchantApiEnable ? { needsMerchantApiEnable: true } : {}),
+            ...(data.needsMerchantId ? { needsMerchantId: true } : {}),
             ...(data.noMerchantAccount ? { noMerchantAccount: true } : {}),
             ...(Array.isArray(data.merchantAccounts) ? { merchantAccounts: data.merchantAccounts } : {}),
           };

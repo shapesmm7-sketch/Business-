@@ -352,6 +352,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     if (actorCtx.worker && actorCtx.worker.isActive === false) return false;
     const mapTabToPage: Partial<Record<InventoryTab, WorkerPageKey>> = {
       orders: 'orders',
+      myBusiness: 'services',
       services: 'services',
       sales: 'sales',
       stock: 'stock',
@@ -405,8 +406,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       case 'orders':
         return {
           title: 'Orders',
-          subtitle: 'Kitchen, bar, table & room service orders',
+          subtitle: 'Orders queue & facilities usage analytics',
           photoKind: 'orders',
+        };
+      case 'myBusiness':
+        return {
+          title: 'My Business',
+          subtitle: 'Menu, rooms, facilities, departments, workers & logs',
+          photoKind: 'hotel-services',
         };
       case 'services':
         return {
@@ -11174,7 +11181,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     [
                       { tab: 'orders' as InventoryTab, category: 'products' as const, kind: 'orders' as CategoryPhotoKind, label: 'Orders', id: 'btn-inv-card-orders' },
                       ...(isHotelMode || actorCtx.allowedPages.services
-                        ? [{ tab: 'services' as InventoryTab, category: 'products' as const, kind: 'hotel-services' as CategoryPhotoKind, label: 'Facilities & Services', id: 'btn-inv-card-services' }]
+                        ? [{ tab: 'myBusiness' as InventoryTab, category: 'products' as const, kind: 'hotel-services' as CategoryPhotoKind, label: 'My Business', id: 'btn-inv-card-my-business' }]
                         : []),
                       { tab: 'sales' as InventoryTab, category: 'products' as const, kind: 'sales' as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.salesTitle : 'Sales', id: 'btn-inv-card-sales' },
                       { tab: 'stock' as InventoryTab, category: 'products' as const, kind: 'stock' as CategoryPhotoKind, label: business?.businessType ? typeConfig.inventoryLabels.stockTitle : (t('stock', business?.language) || 'Stock'), id: 'btn-inv-card-stock' },
@@ -11299,24 +11306,24 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </button>
                 )}
 
-                {isHotelMode && isTabAllowedForActor('services') && (
+                {isHotelMode && isTabAllowedForActor('myBusiness') && (
                   <button
-                    id="btn-inv-card-services"
+                    id="btn-inv-card-my-business"
                     type="button"
                     onClick={() => {
                       setLocalEntryOrigin('inventory');
                       setCurrentCategory('products');
-                      setActiveTab('services');
+                      setActiveTab('myBusiness');
                     }}
                     className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-3 min-h-[112px] flex flex-col items-center justify-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <CategoryPhotoIcon
                       kind="hotel-services"
                       className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                      alt="Facilities & Services"
+                      alt="My Business"
                     />
                     <span className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-slate-100 text-center leading-tight max-w-full px-0.5">
-                      Facilities & Services
+                      My Business
                     </span>
                   </button>
                 )}
@@ -14029,20 +14036,64 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </div>
           ) : (
             <OrdersManagementSection
+              key="orders-queue-mode"
+              mode="orders"
               business={activeBusiness}
               currency={currency}
               products={products}
               customers={customers}
               workers={workers}
+              guestVisits={guestVisits}
+              debts={debts}
               onBusinessUpdated={(updated) => {
                 setActiveBusiness(updated);
                 window.dispatchEvent(new CustomEvent('brivu_data_restored'));
               }}
               onDataChanged={refreshData}
+              onOpenDebtsTab={() => {
+                setCurrentCategory('money');
+                setActiveTab('debts');
+              }}
+              onOpenSalesTab={() => {
+                setCurrentCategory('products');
+                setActiveTab('sales');
+              }}
               showToast={showToast}
               showConfirm={showConfirm}
             />
           )
+        )}
+
+        {/* ==================================================================== */}
+        {/* SECTION 2B-2: HOTEL MY BUSINESS SETUP TAB                            */}
+        {/* ==================================================================== */}
+        {currentCategory === 'products' && activeTab === 'myBusiness' && isTabAllowedForActor('myBusiness') && (
+          <OrdersManagementSection
+            key="my-business-mode"
+            mode="my-business"
+            business={activeBusiness}
+            currency={currency}
+            products={products}
+            customers={customers}
+            workers={workers}
+            guestVisits={guestVisits}
+            debts={debts}
+            onBusinessUpdated={(updated) => {
+              setActiveBusiness(updated);
+              window.dispatchEvent(new CustomEvent('brivu_data_restored'));
+            }}
+            onDataChanged={refreshData}
+            onOpenDebtsTab={() => {
+              setCurrentCategory('money');
+              setActiveTab('debts');
+            }}
+            onOpenSalesTab={() => {
+              setCurrentCategory('products');
+              setActiveTab('sales');
+            }}
+            showToast={showToast}
+            showConfirm={showConfirm}
+          />
         )}
 
         {/* ==================================================================== */}

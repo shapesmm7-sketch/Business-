@@ -293,6 +293,16 @@ export async function ensureIntegrationsD1Tables(
       CREATE UNIQUE INDEX IF NOT EXISTS idx_newsletter_unsub_owner_sub
       ON newsletter_unsubscribes (owner_email, subscriber_email)
     `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS site_verifications (
+        user_email TEXT PRIMARY KEY,
+        meta_token TEXT,
+        file_name TEXT,
+        store_url TEXT,
+        updated_at TEXT NOT NULL
+      )
+    `),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_site_verifications_file ON site_verifications(file_name)`),
   ];
   await executeD1Batch(db, statements, 20);
   // Safe additive migrations

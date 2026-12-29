@@ -183,22 +183,27 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const isAdminActor = actorCtx.isOwner && !activeOperator;
   const lockedByPreparing = !isAdminActor && isOrderPreparingOrLater(order.status);
 
+  const isOrderClosed =
+    ['Completed', 'Checked Out', 'Cancelled', 'No Show'].includes(order.status) ||
+    Boolean(order.salesRecorded);
+  const isOrderServedOrClosed = isOrderClosed || order.status === 'Served';
+
   const venueCopy = getVenueOrderCopy(order.venueType);
   const isRoomOrder = order.orderKind === 'room' || order.orderType === 'room_booking';
-  const nextStatus = getNextRecommendedStatus(order.status, order.orderKind);
-  const nextLabel = getNextActionLabel(order.status, order.orderKind);
+  const nextStatus = isOrderClosed ? null : getNextRecommendedStatus(order.status, order.orderKind);
+  const nextLabel = isOrderClosed ? null : getNextActionLabel(order.status, order.orderKind);
 
   const canEditOrder =
-    (isAdminActor &&
-      !['Completed', 'Cancelled', 'Checked Out'].includes(order.status) &&
-      !order.salesRecorded) ||
-    (!lockedByPreparing &&
-      ['Pending', 'New', 'Assigned', 'Accepted'].includes(order.status) &&
-      !order.stockDeducted &&
-      !order.salesRecorded &&
-      canDo('createOrders'));
+    !isOrderClosed &&
+    ((isAdminActor && !order.salesRecorded) ||
+      (!lockedByPreparing &&
+        ['Pending', 'New', 'Assigned', 'Accepted'].includes(order.status) &&
+        !order.stockDeducted &&
+        !order.salesRecorded &&
+        canDo('createOrders')));
 
   const canAdvance =
+    !isOrderClosed &&
     nextStatus !== null &&
     (nextStatus === 'Accepted'
       ? canDo('acceptOrders') || canDo('updateOrderStatus')
@@ -209,11 +214,11 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       : canDo('updateOrderStatus'));
 
   const canRecordInstallment =
-    !['Completed', 'Cancelled', 'No Show'].includes(order.status) &&
+    !isOrderClosed &&
     (canDo('recordPayments') || canDo('completePayments'));
 
   const canCompleteDirect =
-    !['Completed', 'Cancelled', 'No Show'].includes(order.status) &&
+    !isOrderClosed &&
     !order.salesRecorded &&
     (canDo('completePayments') || canDo('confirmPaymentVerification'));
 
@@ -222,7 +227,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   const canCancel =
     (isAdminActor || !lockedByPreparing) &&
-    !['Completed', 'Cancelled', 'Checked Out'].includes(order.status) &&
+    !isOrderClosed &&
     (isAdminActor || canDo('cancelOrders'));
 
   const canDeleteOrder =
@@ -809,7 +814,8 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                       )}
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                      {!task.claimedByWorkerId &&
+                      {!isOrderServedOrClosed &&
+                        !task.claimedByWorkerId &&
                         task.status === 'Pending' &&
                         (canDo('acceptOrders') || canDo('prepareItems')) && (
                           <button
@@ -821,7 +827,8 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                             Claim
                           </button>
                         )}
-                      {(task.status === 'Pending' || task.status === 'Claimed') &&
+                      {!isOrderServedOrClosed &&
+                        (task.status === 'Pending' || task.status === 'Claimed') &&
                         (canDo('prepareItems') || canDo('updateOrderStatus')) && (
                           <button
                             type="button"
@@ -832,7 +839,8 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                             Prep
                           </button>
                         )}
-                      {task.status === 'Preparing' &&
+                      {!isOrderServedOrClosed &&
+                        task.status === 'Preparing' &&
                         (canDo('prepareItems') || canDo('updateOrderStatus')) && (
                           <button
                             type="button"

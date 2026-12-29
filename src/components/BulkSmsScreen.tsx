@@ -250,7 +250,14 @@ export const BulkSmsScreen: React.FC<BulkSmsScreenProps> = ({ business, onBack }
 
   useEffect(() => {
     void refreshAll();
-  }, []);
+    const onBranchChanged = () => {
+      void refreshAll();
+    };
+    window.addEventListener('brivu_branch_changed', onBranchChanged);
+    return () => {
+      window.removeEventListener('brivu_branch_changed', onBranchChanged);
+    };
+  }, [refreshAll]);
 
   // Run an on-device bulk SMS campaign
   const executeCampaign = useCallback(

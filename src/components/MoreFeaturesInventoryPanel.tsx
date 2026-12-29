@@ -51,6 +51,7 @@ import {
 import { PharmacyBatchExpirySection } from './PharmacyBatchExpirySection';
 import { PurchasesFeaturePanel } from './PurchasesFeaturePanel';
 import { PhoneInputField } from './PhoneInputField';
+import { ConfirmActionModal } from './ConfirmActionModal';
 
 interface MoreFeaturesInventoryPanelProps {
   feature: Extract<
@@ -117,6 +118,20 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
   const [brAddress, setBrAddress] = useState('');
   const [brActive, setBrActive] = useState(true);
   const [brDefault, setBrDefault] = useState(false);
+  const [pendingBranchSwitch, setPendingBranchSwitch] = useState<{
+    targetId: string;
+    fromLabel: string;
+    toLabel: string;
+  } | null>(null);
+
+  const requestSwitchBranch = (branchId: string, branchLabel: string) => {
+    if (branchId === activeBranchId) return;
+    const fromLabel =
+      activeBranchId === 'main'
+        ? 'Main Branch (HQ)'
+        : branches.find((b) => b.id === activeBranchId)?.name || 'Current Branch';
+    setPendingBranchSwitch({ targetId: branchId, fromLabel, toLabel: branchLabel });
+  };
 
   const handleSwitchBranch = (branchId: string, branchLabel: string) => {
     StorageService.setActiveBranchId(branchId);
@@ -761,7 +776,7 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
               onChange={(e) => {
                 const val = e.target.value;
                 const label = val === 'main' ? 'Main Branch (HQ)' : branches.find((b) => b.id === val)?.name || val;
-                handleSwitchBranch(val, label);
+                requestSwitchBranch(val, label);
               }}
               className="px-3 py-2 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs font-extrabold text-[#0E6A33] dark:text-emerald-300 cursor-pointer"
             >
@@ -924,7 +939,7 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                   ) : (
                     <button
                       type="button"
-                      onClick={() => handleSwitchBranch(b.id, b.name)}
+                      onClick={() => requestSwitchBranch(b.id, b.name)}
                       className="px-2.5 py-1 rounded-lg bg-[#0E6A33] hover:bg-[#0B5529] text-white text-[11px] font-extrabold cursor-pointer"
                     >
                       Switch
@@ -962,6 +977,24 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
             ))}
           </div>
         )}
+        <ConfirmActionModal
+          open={Boolean(pendingBranchSwitch)}
+          title="Switch Branch?"
+          message={
+            pendingBranchSwitch
+              ? `Are you sure you want to switch from ${pendingBranchSwitch.fromLabel} to ${pendingBranchSwitch.toLabel}? All records, settings, QR codes, integrations, and Bulk SMS will switch to ${pendingBranchSwitch.toLabel}.`
+              : ''
+          }
+          confirmLabel="Switch Branch"
+          cancelLabel="Cancel"
+          onCancel={() => setPendingBranchSwitch(null)}
+          onConfirm={() => {
+            if (!pendingBranchSwitch) return;
+            const { targetId, toLabel } = pendingBranchSwitch;
+            setPendingBranchSwitch(null);
+            handleSwitchBranch(targetId, toLabel);
+          }}
+        />
       </div>
     );
   }
@@ -973,10 +1006,15 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
       const allSales = StorageService.getInventorySales();
       const supPays = supplierPayments.filter((p) => p.supplierId === managingSupplier.id);
       const totalSuppliedValue = supPurchases.reduce((sum, p) => sum + Number(p.totalCost || 0), 0);
-      const totalPaidValue = supPays.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-      const balanceOwed = Math.max(0, totalSuppliedValue - totalPaidValue);
+      const totalPaidOnPurchases = supPurchases.reduce(
+        (sum, p) => sum + (p.amountPaid !== undefined ? Number(p.amountPaid) : Number(p.totalCost || 0)),
+        0
+      );
+      const totalStandalonePayments = supPays.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      const totalPaidValue = totalPaidOnPurchases + totalStandalonePayments;
+      const balanceOwed = Math.max(0, Math.round((totalSuppliedValue - totalPaidValue) * 100) / 100);
 
-      // Products linked via supplierId OR appearing on supplier purchases
+      // Products belonging strictly to this supplier (never pull in products assigned to another supplier)
       const purchaseProductIds = new Set<string>();
       supPurchases.forEach((p) => {
         if (p.productId) purchaseProductIds.add(p.productId);
@@ -984,9 +1022,12 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
           if (it.productId) purchaseProductIds.add(it.productId);
         });
       });
-      const supProducts = products.filter(
-        (prod) => prod.supplierId === managingSupplier.id || purchaseProductIds.has(prod.id)
-      );
+      const supProducts = products.filter((prod) => {
+        if (prod.supplierId) {
+          return prod.supplierId === managingSupplier.id;
+        }
+        return purchaseProductIds.has(prod.id);
+      });
 
       const handleRecordPayment = (e: React.FormEvent) => {
         e.preventDefault();
@@ -1343,10 +1384,15 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
             {filtered.map((s) => {
               const supPurchases = purchases.filter((p) => p.supplierId === s.id);
               const totalSpent = supPurchases.reduce((sum, p) => sum + Number(p.totalCost || 0), 0);
-              const totalPaid = supplierPayments
+              const totalPaidOnPurchases = supPurchases.reduce(
+                (sum, p) => sum + (p.amountPaid !== undefined ? Number(p.amountPaid) : Number(p.totalCost || 0)),
+                0
+              );
+              const totalStandalonePayments = supplierPayments
                 .filter((p) => p.supplierId === s.id)
                 .reduce((sum, p) => sum + Number(p.amount || 0), 0);
-              const balanceOwed = Math.max(0, totalSpent - totalPaid);
+              const totalPaid = totalPaidOnPurchases + totalStandalonePayments;
+              const balanceOwed = Math.max(0, Math.round((totalSpent - totalPaid) * 100) / 100);
               return (
                 <div
                   key={s.id}

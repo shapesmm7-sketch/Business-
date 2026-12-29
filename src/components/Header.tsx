@@ -19,7 +19,6 @@ import {
   KeyRound,
   ShieldCheck,
   Gem,
-  Cloud,
   LogIn,
   LogOut,
   User as UserIcon,
@@ -36,6 +35,7 @@ import { NotificationModal } from './NotificationModal';
 import { RateUsModal } from './RateUsModal';
 import { LanguageSelectorModal } from './LanguageSelectorModal';
 import { BrivuGoogleAuthModal } from './BrivuGoogleAuthModal';
+import { ConfirmActionModal } from './ConfirmActionModal';
 import { BrivuAuthService } from '../services/brivuAuthService';
 import { getLanguageByCode } from '../data/languages';
 import { t } from '../utils/i18n';
@@ -99,6 +99,11 @@ export const Header: React.FC<HeaderProps> = ({
   const canUseBranches = StorageService.canUseBranches();
   const branchesList = StorageService.getBranches();
   const [activeBranchId, setActiveBranchIdState] = useState(() => StorageService.getActiveBranchId());
+  const [pendingBranchSwitch, setPendingBranchSwitch] = useState<{
+    targetId: string;
+    fromLabel: string;
+    toLabel: string;
+  } | null>(null);
 
   useEffect(() => {
     const handleBranchSync = () => setActiveBranchIdState(StorageService.getActiveBranchId());
@@ -417,8 +422,16 @@ export const Header: React.FC<HeaderProps> = ({
                   value={activeBranchId}
                   onChange={(e) => {
                     const val = e.target.value;
-                    StorageService.setActiveBranchId(val);
-                    setActiveBranchIdState(val);
+                    if (val === activeBranchId) return;
+                    const fromLabel =
+                      activeBranchId === 'main'
+                        ? 'Main Branch (HQ)'
+                        : branchesList.find((b) => b.id === activeBranchId)?.name || 'Current Branch';
+                    const toLabel =
+                      val === 'main'
+                        ? 'Main Branch (HQ)'
+                        : branchesList.find((b) => b.id === val)?.name || val;
+                    setPendingBranchSwitch({ targetId: val, fromLabel, toLabel });
                   }}
                   className="bg-transparent text-xs font-black text-[#0E6A33] dark:text-emerald-300 focus:outline-hidden cursor-pointer"
                 >
@@ -647,33 +660,6 @@ export const Header: React.FC<HeaderProps> = ({
               <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1 pt-1">
                 {t('sections_and_management', lang)}
               </div>
-
-              {/* Google Drive Text Sync Button */}
-              {onOpenGoogleDriveSync && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsMenuOpen(false);
-                    onOpenGoogleDriveSync();
-                  }}
-                  className="w-full text-left p-3 rounded-2xl border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/60 dark:bg-indigo-950/40 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/60 transition-all flex items-center gap-3.5 group active:scale-[0.99]"
-                >
-                  <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-md group-hover:scale-105 transition-transform">
-                    <Cloud className="w-5 h-5" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-extrabold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-                        Google Drive Sync
-                      </span>
-                    </div>
-                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
-                      Backup & restore receipts, invoices, inventory JSON
-                    </p>
-                  </div>
-                  <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-all shrink-0" />
-                </button>
-              )}
 
               {/* Integrations Button (Tax: VAT & URA EFRIS, Google, Social Media) */}
               <button
@@ -1155,6 +1141,28 @@ export const Header: React.FC<HeaderProps> = ({
         }}
         onNavigate={onNavigate}
         initialNotice={authModalNotice}
+      />
+
+      <ConfirmActionModal
+        open={Boolean(pendingBranchSwitch)}
+        title="Switch Branch?"
+        message={
+          pendingBranchSwitch
+            ? `Are you sure you want to switch from ${pendingBranchSwitch.fromLabel} to ${pendingBranchSwitch.toLabel}? All records, settings, QR codes, integrations, and Bulk SMS will switch to ${pendingBranchSwitch.toLabel}.`
+            : ''
+        }
+        confirmLabel="Switch Branch"
+        cancelLabel="Cancel"
+        onCancel={() => setPendingBranchSwitch(null)}
+        onConfirm={() => {
+          if (!pendingBranchSwitch) return;
+          const { targetId, toLabel } = pendingBranchSwitch;
+          setPendingBranchSwitch(null);
+          StorageService.setActiveBranchId(targetId);
+          setActiveBranchIdState(targetId);
+          setToastMsg(`Switched to ${toLabel}`);
+          setTimeout(() => setToastMsg(null), 3000);
+        }}
       />
 
       {/* Toast Notification Banner */}

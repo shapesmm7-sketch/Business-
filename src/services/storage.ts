@@ -321,14 +321,59 @@ export const DEFAULT_SETTINGS: AppSettings = {
 // No sample receipts by default
 export const INITIAL_SAMPLE_RECEIPTS: Receipt[] = [];
 
+const BRANCH_SCOPED_STORAGE_KEYS = new Set<string>([
+  STORAGE_KEYS.PROFILE,
+  STORAGE_KEYS.SETTINGS,
+  STORAGE_KEYS.QR_HOSTED_PAGES,
+  STORAGE_KEYS.WEBSITES_QR,
+  STORAGE_KEYS.SOCIALS_QR,
+  STORAGE_KEYS.EVENTS_QR,
+  STORAGE_KEYS.ROOMS_QR,
+  STORAGE_KEYS.DELETED_EVENTS_QR,
+  STORAGE_KEYS.VAT_SETTINGS,
+  STORAGE_KEYS.EFRIS_CONFIG,
+  STORAGE_KEYS.EFRIS_MAPPINGS,
+  STORAGE_KEYS.EFRIS_LOGS,
+  STORAGE_KEYS.EFRIS_INVOICES,
+  STORAGE_KEYS.EFRIS_DICTIONARIES,
+  STORAGE_KEYS.SOCIAL_CONNECTIONS,
+  STORAGE_KEYS.SOCIAL_POSTS,
+  STORAGE_KEYS.STAFF_SALES,
+  STORAGE_KEYS.STAFF_LOSSES,
+  STORAGE_KEYS.STAFF_SALARY_PAYMENTS,
+  STORAGE_KEYS.STAFF_ATTENDANCE,
+  STORAGE_KEYS.STAFF_INCIDENTS,
+  STORAGE_KEYS.STAFF_DUTIES,
+  STORAGE_KEYS.AGENT_LEDGER,
+]);
+
+function getRawActiveBranchId(): string {
+  try {
+    const raw = localStorage.getItem('brivu_active_branch_id_v1');
+    if (!raw) return 'main';
+    const parsed = JSON.parse(raw);
+    return typeof parsed === 'string' && parsed.trim() ? parsed.trim() : 'main';
+  } catch {
+    return 'main';
+  }
+}
+
+function resolveBranchScopedKey(key: string): string {
+  if (!BRANCH_SCOPED_STORAGE_KEYS.has(key)) return key;
+  const activeId = getRawActiveBranchId();
+  if (!activeId || activeId === 'main' || activeId === 'all') return key;
+  return `${key}__branch_${activeId}`;
+}
+
 // Helper to safely read from localStorage
 function readFromStorage<T>(key: string, defaultValue: T): T {
+  const targetKey = resolveBranchScopedKey(key);
   try {
-    const item = localStorage.getItem(key);
+    const item = localStorage.getItem(targetKey);
     if (!item) return defaultValue;
     return JSON.parse(item) as T;
   } catch (err) {
-    console.warn(`Failed reading ${key} from localStorage:`, err);
+    console.warn(`Failed reading ${targetKey} from localStorage:`, err);
     return defaultValue;
   }
 }
@@ -512,8 +557,9 @@ function writeToStorage<T>(key: string, value: T): boolean {
 }
 
 function writeRawToStorage<T>(key: string, value: T): boolean {
+  const targetKey = resolveBranchScopedKey(key);
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    localStorage.setItem(targetKey, JSON.stringify(value));
     return true;
   } catch (err) {
     if (isQuotaError(err)) {
@@ -562,7 +608,7 @@ function writeRawToStorage<T>(key: string, value: T): boolean {
 
       // Try writing original value again after global cleanup
       try {
-        localStorage.setItem(key, JSON.stringify(value));
+        localStorage.setItem(targetKey, JSON.stringify(value));
         return true;
       } catch {}
 
@@ -571,14 +617,14 @@ function writeRawToStorage<T>(key: string, value: T): boolean {
         try {
           // Attempt 1: sanitize oversized (>400KB) base64 images
           const sanitized = sanitizeHostedPagesImages(value as QRCodeHostedPage[], false);
-          localStorage.setItem(key, JSON.stringify(sanitized));
+          localStorage.setItem(targetKey, JSON.stringify(sanitized));
           console.info('Successfully saved QR hosted pages after sanitizing oversized images.');
           return true;
         } catch {
           // Attempt 2: strip all base64 data URLs to guarantee all text, menu dishes, prices, and venue info are preserved
           try {
             const noDataUrls = sanitizeHostedPagesImages(value as QRCodeHostedPage[], true);
-            localStorage.setItem(key, JSON.stringify(noDataUrls));
+            localStorage.setItem(targetKey, JSON.stringify(noDataUrls));
             console.warn('Saved QR hosted pages with base64 images stripped to satisfy storage quota.');
             return true;
           } catch (lastErr) {
@@ -4713,6 +4759,7 @@ export const StorageService = {
           id: newProdId,
           itemId: it.itemId?.trim() || it.barcode?.trim() || `SKU-${Date.now().toString().slice(-5)}`,
           barcode: it.barcode?.trim() || undefined,
+          supplierId: input.supplierId || undefined,
           name: trimmedName,
           category: it.category?.trim() || undefined,
           description: it.description?.trim() || undefined,
@@ -7506,7 +7553,7 @@ export const StorageService = {
     });
 
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.QR_HOSTED_PAGES);
+      const data = localStorage.getItem(resolveBranchScopedKey(STORAGE_KEYS.QR_HOSTED_PAGES));
       if (!data) {
         const initial = createDefault();
         try {
@@ -9105,11 +9152,20 @@ export const StorageService = {
   },
 
   setActiveBranchId(branchId: string): void {
-    writeToStorage('brivu_active_branch_id_v1', branchId || 'main');
+    const nextBranch = branchId || 'main';
+    writeToStorage('brivu_active_branch_id_v1', nextBranch);
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('brivu_branch_changed', { detail: { branchId: branchId || 'main' } }));
+      window.dispatchEvent(new CustomEvent('brivu_branch_changed', { detail: { branchId: nextBranch } }));
       window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+      window.dispatchEvent(new CustomEvent('brivu_data_restored'));
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_staff_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_receipts_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_facilities_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_integrations_changed'));
+      window.dispatchEvent(new CustomEvent('brivu_google_connections_changed'));
+      window.dispatchEvent(new CustomEvent('briivu_sms_store_changed'));
     }
   },
 

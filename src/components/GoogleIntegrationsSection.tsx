@@ -14,7 +14,11 @@ import {
   GoogleIntegrationId,
   SocialConfiguredProviders,
 } from '../types';
-import { IntegrationsService, saveOAuthReturnContext } from '../services/integrationsService';
+import {
+  IntegrationsService,
+  peekOAuthReturnContext,
+  saveOAuthReturnContext,
+} from '../services/integrationsService';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { GmailHubPanel } from './GmailHubPanel';
 import { GoogleWorkspaceProps } from './google/GoogleWorkspaceHeader';
@@ -115,8 +119,25 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
   onRefreshStatus,
   onBanner,
 }) => {
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<GoogleIntegrationId | null>(null);
-  const [showGmailHub, setShowGmailHub] = useState(false);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<GoogleIntegrationId | null>(() => {
+    const ctx = peekOAuthReturnContext();
+    const gid =
+      ctx?.googleServiceId ||
+      (ctx?.provider?.startsWith('google:')
+        ? (ctx.provider.slice(7) as GoogleIntegrationId)
+        : undefined);
+    if (gid && gid !== 'gmail-api' && GOOGLE_SERVICES.some((s) => s.id === gid)) {
+      return gid;
+    }
+    return null;
+  });
+  const [showGmailHub, setShowGmailHub] = useState<boolean>(() => {
+    const ctx = peekOAuthReturnContext();
+    const gid =
+      ctx?.googleServiceId ||
+      (ctx?.provider?.startsWith('google:') ? ctx.provider.slice(7) : undefined);
+    return gid === 'gmail-api';
+  });
   const [isConnecting, setIsConnecting] = useState(false);
   const [pendingDisconnect, setPendingDisconnect] = useState<GoogleServiceMeta | null>(null);
 
@@ -137,9 +158,12 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
 
   const handleOAuthConnect = async (meta: GoogleServiceMeta) => {
     setIsConnecting(true);
+    const existingCtx = peekOAuthReturnContext();
     saveOAuthReturnContext({
       section: 'google',
       provider: `google:${meta.id}`,
+      googleServiceId: meta.id,
+      ...(existingCtx?.gbpView ? { gbpView: existingCtx.gbpView } : {}),
     });
     const res = await IntegrationsService.startGoogleOAuthPopup(meta.id);
     setIsConnecting(false);

@@ -293,6 +293,7 @@ export function App() {
     return saved?.screen || 'home';
   });
   const [previousScreen, setPreviousScreen] = useState<ActiveScreen>('home');
+  const [activeBranchId, setActiveBranchId] = useState<string>(() => StorageService.getActiveBranchId());
   const [appLockInitialMode, setAppLockInitialMode] = useState<'view' | 'form'>('view');
   const [inventoryInitialTab, setInventoryInitialTab] = useState<InventoryTab>(() => {
     const initUser = BrivuAuthService.getCurrentUser();
@@ -1517,6 +1518,7 @@ export function App() {
 
   // Reload data from storage
   const refreshData = useCallback(() => {
+    setActiveBranchId(StorageService.getActiveBranchId());
     setBusiness(StorageService.getProfile());
     setSettings(StorageService.getSettings());
     const all = StorageService.getReceipts();
@@ -1682,6 +1684,7 @@ export function App() {
         const curInvTab = inventoryTabRef.current;
         const tabToPageMap: Partial<Record<InventoryTab, WorkerPageKey>> = {
           orders: 'orders',
+          myBusiness: 'services',
           services: 'services',
           sales: 'sales',
           stock: 'stock',
@@ -2023,6 +2026,7 @@ export function App() {
       const ctx = StorageService.getActiveActorContext();
       const tabToPageMap: Partial<Record<InventoryTab, WorkerPageKey>> = {
         orders: 'orders',
+        myBusiness: 'services',
         services: 'services',
         sales: 'sales',
         stock: 'stock',
@@ -2326,7 +2330,7 @@ export function App() {
       )}
 
       {/* Main Screen Content */}
-      <main className={`flex-1 w-full ${activeScreen === 'inventory' || activeScreen === 'hotel-menu' || activeScreen === 'sector-workspace' || activeScreen === 'qr-customer-view' || activeScreen === 'google-drive-sync' ? 'max-w-none p-0' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6'}`}>
+      <main key={`branch-${activeBranchId}`} className={`flex-1 w-full ${activeScreen === 'inventory' || activeScreen === 'hotel-menu' || activeScreen === 'sector-workspace' || activeScreen === 'qr-customer-view' || activeScreen === 'google-drive-sync' ? 'max-w-none p-0' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6'}`}>
         {activeScreen === 'home' && (
           <HomeScreen
             business={business}
