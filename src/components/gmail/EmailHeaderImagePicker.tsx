@@ -100,7 +100,7 @@ export const EmailHeaderImagePicker: React.FC<EmailHeaderImagePickerProps> = ({
               <img
                 src={value}
                 alt="Uploaded email header"
-                className="w-20 h-14 object-cover rounded-md border border-slate-200 dark:border-slate-700 shrink-0"
+                className="w-20 h-14 object-contain rounded-md border border-slate-200 dark:border-slate-700 shrink-0"
               />
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-bold text-slate-900 dark:text-white truncate">

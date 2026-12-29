@@ -629,7 +629,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                     src={user.profilePictureUrl}
                     alt={user.name || user.email}
                     onError={() => setImgError(true)}
-                    className="w-12 h-12 rounded-2xl object-cover border border-slate-200 dark:border-slate-600 shadow-sm shrink-0"
+                    className="w-12 h-12 rounded-2xl object-contain border border-slate-200 dark:border-slate-600 shadow-sm shrink-0"
                   />
                 ) : (
                   <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center font-black text-lg shadow-sm shrink-0">

@@ -3585,15 +3585,32 @@ function sanitizeSafeStockImageUrl(raw: any): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const s = raw.trim();
   if (!s) return undefined;
-  if (/^https?:\/\//i.test(s) || s.startsWith('/') || /^data:image\//i.test(s)) return s;
+  if (/^https?:\/\//i.test(s) || /^data:image\//i.test(s)) return s;
+  if (s.startsWith('/')) return `https://briivu.com${s}`;
   return undefined;
+}
+
+function normalizePublicOfferPercent(raw: any): number | undefined {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.min(99, Math.round(n * 100) / 100);
 }
 
 export function sanitizePublicStockItems(rawItems: any): any[] {
   if (!Array.isArray(rawItems)) return [];
   return rawItems
-    .filter((item: any) => item && typeof item.name === 'string' && item.name.trim().length > 0 && !item.deleted && !item.archived && item.isActive !== false)
+    .filter(
+      (item: any) =>
+        item &&
+        typeof item.name === 'string' &&
+        item.name.trim().length > 0 &&
+        !item.deleted &&
+        !item.archived &&
+        item.isActive !== false &&
+        item.showOnLivePage !== false
+    )
     .map((item: any) => {
+      const offerPercent = normalizePublicOfferPercent(item.offerPercent);
       const rawVariants = Array.isArray(item.variants) ? item.variants : [];
       const cleanVariants = rawVariants
         .filter((v: any) => v && typeof v.name === 'string' && v.name.trim().length > 0)
@@ -3606,6 +3623,7 @@ export function sanitizePublicStockItems(rawItems: any): any[] {
           quantity: Number.isFinite(Number(v.quantity ?? v.stockQuantity ?? 0)) ? Math.max(0, Number(v.quantity ?? v.stockQuantity ?? 0)) : 0,
           unit: v.unit || v.baseUnit || item.unit || item.baseUnit || undefined,
           sellingPrice: Number.isFinite(Number(v.sellingPrice ?? v.price ?? item.sellingPrice ?? 0)) ? Math.max(0, Number(v.sellingPrice ?? v.price ?? item.sellingPrice ?? 0)) : 0,
+          offerPercent: normalizePublicOfferPercent(v.offerPercent ?? offerPercent),
           image: sanitizeSafeStockImageUrl(v.image || v.photoUrl),
           allowNegativeStock: Boolean(v.allowNegativeStock || item.allowNegativeStock),
         }));
@@ -3628,6 +3646,9 @@ export function sanitizePublicStockItems(rawItems: any): any[] {
         quantity: totalQty,
         unit: item.baseUnit || item.unit || undefined,
         sellingPrice: Number.isFinite(sellingPriceRaw) ? Math.max(0, sellingPriceRaw) : 0,
+        offerPercent,
+        showOnLivePage: true,
+        isSchoolBook: Boolean(item.isSchoolBook),
         allowNegativeStock: Boolean(item.allowNegativeStock),
         variants: cleanVariants.length > 0 ? cleanVariants : undefined,
       };
@@ -3649,9 +3670,11 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
     backupByName.set(String(p.name).trim().toLowerCase(), p);
   }
   const savedById = new Map<string, any>();
+  const savedByName = new Map<string, any>();
   if (Array.isArray(fallbackStockItems)) {
     for (const s of fallbackStockItems) {
       if (s?.id) savedById.set(String(s.id), s);
+      if (s?.name) savedByName.set(String(s.name).trim().toLowerCase(), s);
     }
   }
 
@@ -3663,63 +3686,162 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
     if (!row || !row.name) continue;
     const rid = String(row.id || '');
     const rnameKey = String(row.name).trim().toLowerCase();
-    const rich = backupById.get(rid) || backupByName.get(rnameKey) || savedById.get(rid) || null;
-    if (rich && (rich.deleted || rich.archived || rich.isActive === false)) continue;
+    const rich = backupById.get(rid) || backupByName.get(rnameKey) || null;
+    const saved = savedById.get(rid) || savedByName.get(rnameKey) || null;
+    if (rich && (rich.deleted || rich.archived || rich.isActive === false || rich.showOnLivePage === false)) continue;
+    if (!rich && saved && saved.showOnLivePage === false) continue;
     const resolvedCat =
       (row.category && String(row.category).trim()) ||
       (rich?.category && String(rich.category).trim()) ||
       (rich?.categoryId ? catNameById.get(String(rich.categoryId)) : '') ||
+      (saved?.category && String(saved.category).trim()) ||
       'General';
+    const resolvedImg =
+      sanitizeSafeStockImageUrl(saved?.image) ||
+      sanitizeSafeStockImageUrl(row.image) ||
+      sanitizeSafeStockImageUrl(rich?.image);
+    const resolvedVariants =
+      Array.isArray(rich?.variants) && rich.variants.length > 0
+        ? rich.variants.map((v: any) => {
+            const sv = Array.isArray(saved?.variants)
+              ? saved.variants.find((svItem: any) => String(svItem?.id || '') === String(v?.id || ''))
+              : null;
+            return {
+              ...v,
+              image: sanitizeSafeStockImageUrl(sv?.image) || sanitizeSafeStockImageUrl(v?.image),
+            };
+          })
+        : Array.isArray(saved?.variants) && saved.variants.length > 0
+        ? saved.variants
+        : undefined;
     merged.push({
       id: rid || String(rich?.id || `stock-${rnameKey}`),
-      itemId: rich?.itemId || row.barcode || undefined,
+      itemId: rich?.itemId || saved?.itemId || row.barcode || undefined,
       name: String(row.name).trim(),
       category: resolvedCat,
-      description: rich?.description || undefined,
-      image: sanitizeSafeStockImageUrl(row.image) || sanitizeSafeStockImageUrl(rich?.image),
-      sizes: rich?.sizes,
-      color: rich?.color,
-      quantity: row.stock_quantity !== undefined && row.stock_quantity !== null ? Number(row.stock_quantity) : Number(rich?.quantity ?? rich?.stockQuantity ?? 0),
-      unit: rich?.baseUnit || rich?.unit || undefined,
-      sellingPrice: row.selling_price !== undefined && row.selling_price !== null ? Number(row.selling_price) : Number(rich?.sellingPrice ?? 0),
-      allowNegativeStock: Boolean(rich?.allowNegativeStock),
-      variants: rich?.variants,
+      description: rich?.description || saved?.description || undefined,
+      image: resolvedImg,
+      sizes: rich?.sizes || saved?.sizes,
+      color: rich?.color || saved?.color,
+      quantity: row.stock_quantity !== undefined && row.stock_quantity !== null ? Number(row.stock_quantity) : Number(rich?.quantity ?? rich?.stockQuantity ?? saved?.quantity ?? 0),
+      unit: rich?.baseUnit || rich?.unit || saved?.unit || undefined,
+      sellingPrice: row.selling_price !== undefined && row.selling_price !== null ? Number(row.selling_price) : Number(rich?.sellingPrice ?? saved?.sellingPrice ?? 0),
+      offerPercent: normalizePublicOfferPercent(rich?.offerPercent ?? saved?.offerPercent),
+      showOnLivePage: true,
+      isSchoolBook: Boolean(saved?.isSchoolBook),
+      allowNegativeStock: Boolean(rich?.allowNegativeStock ?? saved?.allowNegativeStock),
+      variants: resolvedVariants,
     });
     if (rid) seenIds.add(rid);
     seenNames.add(rnameKey);
   }
 
   for (const p of backupProducts) {
-    if (!p || !p.name || p.deleted || p.archived || p.isActive === false) continue;
+    if (!p || !p.name || p.deleted || p.archived || p.isActive === false || p.showOnLivePage === false) continue;
     const pid = String(p.id || '');
     const pnameKey = String(p.name).trim().toLowerCase();
     if ((pid && seenIds.has(pid)) || seenNames.has(pnameKey)) continue;
+    const saved = savedById.get(pid) || savedByName.get(pnameKey) || null;
     const resolvedCat =
       (p.category && String(p.category).trim()) ||
       (p.categoryId ? catNameById.get(String(p.categoryId)) : '') ||
+      (saved?.category && String(saved.category).trim()) ||
       'General';
+    const resolvedVariants =
+      Array.isArray(p.variants) && p.variants.length > 0
+        ? p.variants.map((v: any) => {
+            const sv = Array.isArray(saved?.variants)
+              ? saved.variants.find((svItem: any) => String(svItem?.id || '') === String(v?.id || ''))
+              : null;
+            return {
+              ...v,
+              image: sanitizeSafeStockImageUrl(sv?.image) || sanitizeSafeStockImageUrl(v?.image),
+            };
+          })
+        : Array.isArray(saved?.variants) && saved.variants.length > 0
+        ? saved.variants
+        : undefined;
     merged.push({
       id: pid || `stock-${pnameKey}`,
-      itemId: p.itemId || p.barcode || undefined,
+      itemId: p.itemId || p.barcode || saved?.itemId || undefined,
       name: String(p.name).trim(),
       category: resolvedCat,
-      description: p.description || undefined,
-      image: sanitizeSafeStockImageUrl(p.image),
-      sizes: p.sizes,
-      color: p.color,
-      quantity: Number(p.quantity ?? p.stockQuantity ?? 0),
-      unit: p.baseUnit || p.unit || undefined,
-      sellingPrice: Number(p.sellingPrice ?? 0),
-      allowNegativeStock: Boolean(p.allowNegativeStock),
-      variants: p.variants,
+      description: p.description || saved?.description || undefined,
+      image: sanitizeSafeStockImageUrl(saved?.image) || sanitizeSafeStockImageUrl(p.image),
+      sizes: p.sizes || saved?.sizes,
+      color: p.color || saved?.color,
+      quantity: Number(p.quantity ?? p.stockQuantity ?? saved?.quantity ?? 0),
+      unit: p.baseUnit || p.unit || saved?.unit || undefined,
+      sellingPrice: Number(p.sellingPrice ?? saved?.sellingPrice ?? 0),
+      offerPercent: normalizePublicOfferPercent(p.offerPercent ?? saved?.offerPercent),
+      showOnLivePage: true,
+      isSchoolBook: Boolean(saved?.isSchoolBook),
+      allowNegativeStock: Boolean(p.allowNegativeStock ?? saved?.allowNegativeStock),
+      variants: resolvedVariants,
     });
     if (pid) seenIds.add(pid);
     seenNames.add(pnameKey);
   }
 
-  if (merged.length === 0 && Array.isArray(fallbackStockItems) && fallbackStockItems.length > 0) {
-    return sanitizePublicStockItems(fallbackStockItems);
+  // Include School Library books marked "For Sale" from backup sectorRecords
+  const rawSectorRecords = Array.isArray(bData?.sectorRecords) ? bData.sectorRecords : [];
+  for (const r of rawSectorRecords) {
+    if (!r || r.sectionKey !== 'school_lib_books' || !r.title) continue;
+    const meta = r.schoolMeta || {};
+    if (!meta.forSale || meta.showOnLivePage === false) continue;
+    const linkedId = meta.inventoryProductId ? String(meta.inventoryProductId) : '';
+    const titleKey = String(r.title).trim().toLowerCase();
+    if (linkedId && seenIds.has(linkedId)) {
+      const idx = merged.findIndex((m) => String(m.id) === linkedId);
+      if (idx >= 0) {
+        merged[idx] = {
+          ...merged[idx],
+          image: merged[idx].image || sanitizeSafeStockImageUrl(meta.photoUrl),
+          isSchoolBook: true,
+          description:
+            merged[idx].description ||
+            (r.subtitle ? `Author: ${r.subtitle}${r.notes ? `\n${r.notes}` : ''}` : r.notes || undefined),
+        };
+      }
+      continue;
+    }
+    if (seenIds.has(String(r.id)) || seenNames.has(titleKey)) continue;
+    const saved = savedById.get(String(r.id)) || savedByName.get(titleKey) || null;
+    merged.push({
+      id: String(r.id),
+      itemId: r.codeOrRef ? String(r.codeOrRef) : undefined,
+      name: String(r.title).trim(),
+      category: (r.category && String(r.category).trim()) || 'Books',
+      description: r.subtitle
+        ? `Author: ${r.subtitle}${r.notes ? `\n${r.notes}` : ''}`
+        : r.notes || undefined,
+      image: sanitizeSafeStockImageUrl(saved?.image) || sanitizeSafeStockImageUrl(meta.photoUrl),
+      quantity: Math.max(0, Number(r.quantity ?? 0)),
+      unit: r.unit ? String(r.unit) : 'copy',
+      sellingPrice: Math.max(0, Number(meta.sellingPrice ?? saved?.sellingPrice ?? 0)),
+      offerPercent: normalizePublicOfferPercent(meta.offerPercent ?? saved?.offerPercent),
+      showOnLivePage: true,
+      isSchoolBook: true,
+      allowNegativeStock: false,
+    });
+    seenIds.add(String(r.id));
+    seenNames.add(titleKey);
   }
+
+  // Also include any saved fallback stock items (e.g. school books synced directly) not yet in merged
+  if (Array.isArray(fallbackStockItems)) {
+    for (const s of fallbackStockItems) {
+      if (!s || !s.name || s.showOnLivePage === false) continue;
+      const sid = String(s.id || '');
+      const snameKey = String(s.name).trim().toLowerCase();
+      if ((sid && seenIds.has(sid)) || seenNames.has(snameKey)) continue;
+      if (backupById.get(sid)?.showOnLivePage === false) continue;
+      merged.push(s);
+      if (sid) seenIds.add(sid);
+      seenNames.add(snameKey);
+    }
+  }
+
   return sanitizePublicStockItems(merged);
 }
 

@@ -1884,7 +1884,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                 <img
                   src={guestProfilePic}
                   alt="Guest preview"
-                  className="w-16 h-16 rounded-2xl object-cover ring-2 ring-sky-500/30 shadow-xs"
+                  className="w-16 h-16 rounded-2xl object-contain ring-2 ring-sky-500/30 shadow-xs"
                 />
               ) : (
                 <div className="w-16 h-16 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-dashed border-sky-300 dark:border-slate-600 flex items-center justify-center text-slate-400">
@@ -2869,7 +2869,7 @@ export const GuestManagementSection: React.FC<GuestManagementSectionProps> = ({
                         <img
                           src={cust.profilePic}
                           alt={cust.name}
-                          className="w-11 h-11 rounded-2xl object-cover ring-2 ring-sky-500/20 shrink-0"
+                          className="w-11 h-11 rounded-2xl object-contain ring-2 ring-sky-500/20 shrink-0"
                         />
                       ) : (
                         <div className="w-11 h-11 rounded-2xl bg-sky-700 text-white flex items-center justify-center font-black text-xs shrink-0">

@@ -618,7 +618,7 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
                     <img
                       src={url}
                       alt={`Room photo ${idx + 1}`}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-contain"
                       referrerPolicy="no-referrer"
                     />
                     <button
@@ -864,7 +864,7 @@ export const RoomManagementSection: React.FC<RoomManagementSectionProps> = ({
                     <img
                       src={roomPhotos[0]}
                       alt={rm.name}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-contain"
                       referrerPolicy="no-referrer"
                     />
                     {roomPhotos.length > 1 && (

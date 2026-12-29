@@ -1822,7 +1822,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                         <img
                           src={pg.previewUrl}
                           alt={pg.name}
-                          className="w-11 h-14 rounded-lg object-cover bg-slate-100 dark:bg-slate-800 shrink-0 border border-slate-200 dark:border-slate-700"
+                          className="w-11 h-14 rounded-lg object-contain bg-slate-100 dark:bg-slate-800 shrink-0 border border-slate-200 dark:border-slate-700"
                         />
                         <div className="flex-1 min-w-0">
                           <p className="text-[11px] font-black text-amber-700 dark:text-amber-300">
@@ -1951,7 +1951,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                         <img
                           src={getMenuPreviewSrc(img)}
                           alt={img.title || `${isHotelMenuMode ? 'Menu' : 'Image'} ${idx + 1}`}
-                          className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
+                          className="w-full h-full object-contain  group-hover:scale-105 transition-transform duration-300"
                         />
                         {isSelectedForQr && (
                           <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black shadow-xs">
@@ -2033,7 +2033,7 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
                                     <img
                                       src={thumbSrc}
                                       alt={`Page ${pIdx + 1}`}
-                                      className="w-full h-full object-cover object-top"
+                                      className="w-full h-full object-contain "
                                     />
                                     <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-black">
                                       P{pIdx + 1}

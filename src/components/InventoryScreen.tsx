@@ -16,6 +16,7 @@ import {
   Trash2,
   Edit3,
   TrendingUp,
+  TrendingDown,
   Package,
   Plus,
   Minus,
@@ -155,6 +156,7 @@ import { StorageService } from '../services/storage';
 import { BrivuAuthService } from '../services/brivuAuthService';
 import { syncHotelOrdersToGuests } from '../utils/hotelGuestSync';
 import { CloudflareService } from '../services/cloudflareService';
+import { QRHostingService } from '../services/qrHostingService';
 import { GoogleDriveService } from '../services/googleDriveService';
 import { AdMobService, ADMOB_UNITS } from '../services/admobService';
 import { AdMobNativeAd } from './AdMobNativeAd';
@@ -510,6 +512,130 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     StorageService.saveSettings(next);
     setAppSettings(next);
     showToast(next.allowNegativeInventory ? 'Negative stock sales enabled' : 'Negative stock protection enabled');
+  };
+
+  const handleToggleProductLivePage = (prod: InventoryProduct) => {
+    const currentlyLive = prod.showOnLivePage !== false;
+    const nextLive = !currentlyLive;
+    const updated: InventoryProduct = {
+      ...prod,
+      showOnLivePage: nextLive,
+      updatedAt: new Date().toISOString(),
+    };
+    const ok = StorageService.saveInventoryProduct(updated);
+    if (!ok) {
+      showToast('Could not update live page visibility.');
+      return;
+    }
+    setProducts(StorageService.getInventoryProducts());
+    QRHostingService.syncStockCatalogPage(StorageService.getProfile()).catch(() => {});
+    showToast(nextLive ? `"${prod.name}" enabled on live page.` : `"${prod.name}" hidden from live page.`);
+  };
+
+  const applyBulkPriceFactor = (price: number, factor: number): number => {
+    const base = Number(price || 0);
+    if (!Number.isFinite(base) || base <= 0) return base;
+    const adjusted = Math.max(0, base * factor);
+    return adjusted >= 100 || Number.isInteger(base)
+      ? Math.round(adjusted)
+      : Math.round(adjusted * 100) / 100;
+  };
+
+  const handleApplyBulkPriceAction = (
+    action: 'increase' | 'decrease' | 'discount',
+    rawPercent: string
+  ) => {
+    const parsed = rawPercent.trim() === '' ? NaN : Number(rawPercent);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      showToast('Enter a percentage greater than 0.');
+      return;
+    }
+    const pct = action === 'increase' ? Math.round(parsed * 100) / 100 : Math.min(99, Math.round(parsed * 100) / 100);
+    const allProds = StorageService.getInventoryProducts();
+    if (allProds.length === 0) {
+      showToast('No stock products found to update.');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    let updatedCount = 0;
+
+    for (const p of allProds) {
+      let nextProd: InventoryProduct;
+      if (action === 'discount') {
+        nextProd = {
+          ...p,
+          offerPercent: pct,
+          updatedAt: nowIso,
+        };
+      } else {
+        const factor = action === 'increase' ? 1 + pct / 100 : 1 - pct / 100;
+        nextProd = {
+          ...p,
+          sellingPrice: applyBulkPriceFactor(p.sellingPrice, factor),
+          variants: Array.isArray(p.variants)
+            ? p.variants.map((v) => ({
+                ...v,
+                sellingPrice: applyBulkPriceFactor(v.sellingPrice, factor),
+              }))
+            : p.variants,
+          unitConfigs: Array.isArray(p.unitConfigs)
+            ? p.unitConfigs.map((u) => ({
+                ...u,
+                sellingPrice:
+                  u.sellingPrice !== undefined
+                    ? applyBulkPriceFactor(u.sellingPrice, factor)
+                    : u.sellingPrice,
+              }))
+            : p.unitConfigs,
+          updatedAt: nowIso,
+        };
+      }
+      if (StorageService.saveInventoryProduct(nextProd)) {
+        updatedCount++;
+      }
+    }
+
+    setProducts(StorageService.getInventoryProducts());
+    QRHostingService.syncStockCatalogPage(StorageService.getProfile()).catch(() => {});
+    StorageService.logActivity({
+      module: 'Stock',
+      action: 'edited',
+      summary:
+        action === 'increase'
+          ? `Increased prices by ${pct}% across ${updatedCount} product(s)`
+          : action === 'decrease'
+          ? `Decreased prices by ${pct}% across ${updatedCount} product(s)`
+          : `Applied ${pct}% discount across ${updatedCount} product(s)`,
+    });
+    setBulkPricePercent('');
+    setBulkPriceAction(null);
+    setShowBulkPriceMenu(false);
+    showToast(
+      action === 'increase'
+        ? `Increased prices by ${pct}% for ${updatedCount} product(s).`
+        : action === 'decrease'
+        ? `Decreased prices by ${pct}% for ${updatedCount} product(s).`
+        : `Applied ${pct}% discount to ${updatedCount} product(s).`
+    );
+  };
+
+  const handleClearAllBulkDiscounts = () => {
+    const allProds = StorageService.getInventoryProducts();
+    const nowIso = new Date().toISOString();
+    let clearedCount = 0;
+    for (const p of allProds) {
+      if (p.offerPercent && p.offerPercent > 0) {
+        if (StorageService.saveInventoryProduct({ ...p, offerPercent: undefined, updatedAt: nowIso })) {
+          clearedCount++;
+        }
+      }
+    }
+    setProducts(StorageService.getInventoryProducts());
+    QRHostingService.syncStockCatalogPage(StorageService.getProfile()).catch(() => {});
+    setBulkPricePercent('');
+    setBulkPriceAction(null);
+    setShowBulkPriceMenu(false);
+    showToast(clearedCount > 0 ? `Cleared discounts from ${clearedCount} product(s).` : 'No active discounts to clear.');
   };
 
   useEffect(() => {
@@ -1885,6 +2011,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [isCompressingImage, setIsCompressingImage] = useState<boolean>(false);
   const [productDescription, setProductDescription] = useState<string>('');
   const [stockViewMode, setStockViewMode] = useState<'grid' | 'list'>(() => StorageService.getStockViewMode());
+  const [showBulkPriceMenu, setShowBulkPriceMenu] = useState<boolean>(false);
+  const [bulkPriceAction, setBulkPriceAction] = useState<'increase' | 'decrease' | 'discount' | null>(null);
+  const [bulkPricePercent, setBulkPricePercent] = useState<string>('');
   const [showInlineCategoryInput, setShowInlineCategoryInput] = useState<boolean>(false);
   const [quickCategoryName, setQuickCategoryName] = useState<string>('');
   const [productSupplierId, setProductSupplierId] = useState<string>('');
@@ -8988,7 +9117,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   >
                     <div className="w-12 h-12 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
                       {v.image ? (
-                        <img src={v.image} alt={v.name} className="w-full h-full object-cover" />
+                        <img src={v.image} alt={v.name} className="w-full h-full object-contain" />
                       ) : (
                         <Package className="w-5 h-5 text-slate-400" />
                       )}
@@ -9070,7 +9199,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 {varIsCompressingImage ? (
                   <Loader2 className="w-5 h-5 animate-spin text-sky-600" />
                 ) : varImage ? (
-                  <img src={varImage} alt="Variant" className="w-full h-full object-cover" />
+                  <img src={varImage} alt="Variant" className="w-full h-full object-contain" />
                 ) : (
                   <Camera className="w-5 h-5 text-slate-400" />
                 )}
@@ -9507,7 +9636,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <span className="text-[9px] font-bold">Compressing...</span>
                 </div>
               ) : image ? (
-                <img src={image} alt="Product" className="w-full h-full object-cover" />
+                <img src={image} alt="Product" className="w-full h-full object-contain" />
               ) : (
                 <div className="flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 group-hover:scale-105 transition-transform">
                   <div className="w-12 h-12 rounded-full border-4 border-slate-300 dark:border-slate-600 flex items-center justify-center">
@@ -14510,6 +14639,30 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       />
                     </div>
 
+                    {/* Small Bulk Price Button */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBulkPriceMenu((prev) => {
+                          const next = !prev;
+                          if (!next) {
+                            setBulkPriceAction(null);
+                            setBulkPricePercent('');
+                          }
+                          return next;
+                        });
+                      }}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold border flex items-center gap-1 shrink-0 transition cursor-pointer ${
+                        showBulkPriceMenu
+                          ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700 hover:bg-emerald-50 hover:text-[#0E6A33]'
+                      }`}
+                      title="Bulk price increase, decrease, or discount"
+                    >
+                      <Percent className="w-3.5 h-3.5" />
+                      <span>Bulk</span>
+                    </button>
+
                     {/* View Mode Toggle: Grid vs List */}
                     <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg shrink-0 border border-slate-200/80 dark:border-slate-700">
                       <button
@@ -14545,6 +14698,130 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {/* Expandable Bulk Price Controls: Increase Price / Decrease Price / Discount */}
+                  {showBulkPriceMenu && (
+                    <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/50 dark:bg-emerald-950/25 p-2.5 space-y-2.5 animate-fadeIn">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-100">
+                          Bulk Price Update ({products.length} products)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowBulkPriceMenu(false);
+                            setBulkPriceAction(null);
+                            setBulkPricePercent('');
+                          }}
+                          className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                          aria-label="Close bulk price panel"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBulkPriceAction('increase');
+                            setBulkPricePercent('');
+                          }}
+                          className={`px-2 py-2 rounded-lg text-[11px] font-extrabold border flex items-center justify-center gap-1 transition cursor-pointer ${
+                            bulkPriceAction === 'increase'
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-50'
+                          }`}
+                        >
+                          <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">Increase Price</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBulkPriceAction('decrease');
+                            setBulkPricePercent('');
+                          }}
+                          className={`px-2 py-2 rounded-lg text-[11px] font-extrabold border flex items-center justify-center gap-1 transition cursor-pointer ${
+                            bulkPriceAction === 'decrease'
+                              ? 'bg-amber-600 text-white border-amber-600'
+                              : 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-50'
+                          }`}
+                        >
+                          <TrendingDown className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">Decrease Price</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBulkPriceAction('discount');
+                            setBulkPricePercent('');
+                          }}
+                          className={`px-2 py-2 rounded-lg text-[11px] font-extrabold border flex items-center justify-center gap-1 transition cursor-pointer ${
+                            bulkPriceAction === 'discount'
+                              ? 'bg-rose-600 text-white border-rose-600'
+                              : 'bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-50'
+                          }`}
+                        >
+                          <Tag className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">Discount</span>
+                        </button>
+                      </div>
+
+                      {bulkPriceAction && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleApplyBulkPriceAction(bulkPriceAction, bulkPricePercent);
+                          }}
+                          className="flex flex-wrap items-center gap-2 pt-1 border-t border-emerald-200/70 dark:border-emerald-900/60"
+                        >
+                          <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            {bulkPriceAction === 'increase'
+                              ? 'Increase all by %:'
+                              : bulkPriceAction === 'decrease'
+                              ? 'Decrease all by %:'
+                              : 'Discount all by %:'}
+                          </label>
+                          <div className="relative flex items-center">
+                            <input
+                              type="number"
+                              min={0.1}
+                              max={bulkPriceAction === 'increase' ? 1000 : 99}
+                              step="any"
+                              value={bulkPricePercent}
+                              onChange={(e) => setBulkPricePercent(e.target.value)}
+                              placeholder="e.g. 10"
+                              autoFocus
+                              className="w-24 h-8 pl-2.5 pr-6 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-extrabold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0E6A33]"
+                            />
+                            <span className="absolute right-2 text-[11px] font-bold text-slate-400 pointer-events-none">%</span>
+                          </div>
+                          <button
+                            type="submit"
+                            className={`h-8 px-3.5 rounded-lg text-white text-xs font-extrabold cursor-pointer ${
+                              bulkPriceAction === 'increase'
+                                ? 'bg-emerald-600 hover:bg-emerald-700'
+                                : bulkPriceAction === 'decrease'
+                                ? 'bg-amber-600 hover:bg-amber-700'
+                                : 'bg-rose-600 hover:bg-rose-700'
+                            }`}
+                          >
+                            Apply to All
+                          </button>
+                          {bulkPriceAction === 'discount' && (
+                            <button
+                              type="button"
+                              onClick={handleClearAllBulkDiscounts}
+                              className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-rose-600 text-[11px] font-bold cursor-pointer"
+                            >
+                              Clear Discounts
+                            </button>
+                          )}
+                        </form>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-1 overflow-x-auto pb-0.5 text-[11px] scrollbar-none">
                     <button
@@ -14691,7 +14968,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   toggleProductExpand(prod.id);
                                 }
                               }}
-                              className="relative aspect-[4/3] bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-pointer"
+                              className="relative aspect-[4/3] bg-white dark:bg-slate-900 overflow-hidden cursor-pointer border-b border-slate-100 dark:border-slate-800/80"
                             >
                               {(() => {
                                 const prodVars = Array.isArray(prod.variants) ? prod.variants : [];
@@ -14718,7 +14995,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                           onError={() =>
                                             setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))
                                           }
-                                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                          className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
                                         />
                                       )}
                                       <img
@@ -14730,7 +15007,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                             [`${prod.id}::${distinctVarImgs[0]}`]: true,
                                           }))
                                         }
-                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
                                       />
                                     </div>
                                   );
@@ -14741,7 +15018,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                       src={prod.image}
                                       alt={prod.name}
                                       onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))}
-                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                      className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
                                     />
                                   );
                                 }
@@ -14811,14 +15088,39 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   </div>
                                 ) : (
                                   <>
-                                    <div className="font-mono font-black text-xs text-sky-600 dark:text-sky-400 mt-1 truncate">
-                                      {currency} {mainUnitPrice.toLocaleString()}{' '}
-                                      <span className="text-[9px] font-sans text-slate-400 font-semibold">/ {mainUnitName}</span>
-                                    </div>
+                                    {(() => {
+                                      const offerPct = Number(prod.offerPercent || 0);
+                                      const hasOffer = offerPct > 0 && mainUnitPrice > 0;
+                                      const discountedMain = hasOffer
+                                        ? Math.max(0, Math.round(mainUnitPrice * (1 - Math.min(99, offerPct) / 100)))
+                                        : mainUnitPrice;
+                                      return (
+                                        <div className="mt-1 space-y-0.5">
+                                          {hasOffer && (
+                                            <div className="flex items-center gap-1 text-[10px]">
+                                              <span className="font-mono text-slate-400 line-through tabular-nums">
+                                                {currency} {mainUnitPrice.toLocaleString()}
+                                              </span>
+                                              <span className="px-1 py-0.2 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[8.5px] font-extrabold tabular-nums">
+                                                -{offerPct}%
+                                              </span>
+                                            </div>
+                                          )}
+                                          <div className={`font-mono font-black text-xs truncate ${hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-sky-600 dark:text-sky-400'}`}>
+                                            {currency} {discountedMain.toLocaleString()}{' '}
+                                            <span className="text-[9px] font-sans text-slate-400 font-semibold">/ {mainUnitName}</span>
+                                          </div>
+                                        </div>
+                                      );
+                                    })()}
                                     {Array.isArray(prod.variants) && prod.variants.length > 0 && (
                                       <div className="mt-1 space-y-0.5">
                                         {prod.variants.slice(0, 2).map((v) => {
                                           const vUnit = v.unit || mainUnitName;
+                                          const vBase = Number(v.sellingPrice || 0);
+                                          const vPct = Number(prod.offerPercent || 0);
+                                          const vHasOffer = vPct > 0 && vBase > 0;
+                                          const vFinal = vHasOffer ? Math.max(0, Math.round(vBase * (1 - Math.min(99, vPct) / 100))) : vBase;
                                           return (
                                             <div
                                               key={v.id}
@@ -14827,8 +15129,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                               <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
                                                 {v.name}{v.color ? ` · ${v.color}` : ''} ({formatQtyNumber(v.quantity || 0)} {vUnit})
                                               </span>
-                                              <span className="font-mono font-extrabold text-emerald-700 dark:text-emerald-400 shrink-0">
-                                                {currency} {Number(v.sellingPrice || 0).toLocaleString()}
+                                              <span className="font-mono font-extrabold shrink-0 flex items-center gap-1">
+                                                {vHasOffer && (
+                                                  <span className="text-slate-400 line-through font-normal text-[8.5px]">
+                                                    {vBase.toLocaleString()}
+                                                  </span>
+                                                )}
+                                                <span className={vHasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}>
+                                                  {currency} {vFinal.toLocaleString()}
+                                                </span>
                                               </span>
                                             </div>
                                           );
@@ -14844,19 +15153,37 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 )}
                               </div>
 
-                              <button
-                                type="button"
-                                onClick={() => toggleProductExpand(prod.id)}
-                                className="w-full py-1.5 px-2.5 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 text-[11px] font-bold flex items-center justify-center gap-1 transition border border-slate-200/70 dark:border-slate-700/70 cursor-pointer"
-                              >
-                                <Info className="w-3 h-3 text-sky-500" />
-                                <span>{isExpanded ? 'Hide Info' : 'More Info'}</span>
-                                {isExpanded ? (
-                                  <ChevronUp className="w-3 h-3 text-slate-400" />
-                                ) : (
-                                  <ChevronDown className="w-3 h-3 text-slate-400" />
-                                )}
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleProductLivePage(prod);
+                                  }}
+                                  title={prod.showOnLivePage !== false ? 'Shown on live page — click to hide' : 'Hidden from live page — click to show'}
+                                  className={`py-1.5 px-2 rounded-xl text-[10px] font-bold inline-flex items-center gap-1 border transition cursor-pointer shrink-0 ${
+                                    prod.showOnLivePage !== false
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {prod.showOnLivePage !== false ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                                  <span>{prod.showOnLivePage !== false ? 'Live' : 'Hidden'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleProductExpand(prod.id)}
+                                  className="flex-1 py-1.5 px-2 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 text-[11px] font-bold flex items-center justify-center gap-1 transition border border-slate-200/70 dark:border-slate-700/70 cursor-pointer"
+                                >
+                                  <Info className="w-3 h-3 text-sky-500" />
+                                  <span>{isExpanded ? 'Hide Info' : 'More Info'}</span>
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-3 h-3 text-slate-400" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3 text-slate-400" />
+                                  )}
+                                </button>
+                              </div>
 
                               {isExpanded && (
                                 <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 animate-fadeIn">
@@ -14959,7 +15286,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                                 <img
                                                   src={vImg}
                                                   alt={v.name}
-                                                  className="w-6 h-6 rounded object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                                                  className="w-6 h-6 rounded object-contain shrink-0 border border-slate-200 dark:border-slate-700"
                                                 />
                                               ) : null}
                                               <div className="min-w-0">
@@ -15166,7 +15493,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     src={prod.image}
                                     alt={prod.name}
                                     onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))}
-                                    className="w-10 h-10 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                    className="w-10 h-10 rounded-xl object-contain border border-slate-200 dark:border-slate-700 shrink-0"
                                   />
                                 ) : (
                                   <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-sky-600 dark:text-sky-400 font-mono font-extrabold text-[11px] shrink-0 overflow-hidden">
@@ -15202,9 +15529,30 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   ) : (
                                     <div className="space-y-1 mt-0.5">
                                       <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                                        <span className="font-extrabold text-sky-600 dark:text-sky-400 font-mono tabular-nums">
-                                          {currency} {mainUnitPrice.toLocaleString()}
-                                        </span>
+                                        {(() => {
+                                          const offerPct = Number(prod.offerPercent || 0);
+                                          const hasOffer = offerPct > 0 && mainUnitPrice > 0;
+                                          const discountedMain = hasOffer
+                                            ? Math.max(0, Math.round(mainUnitPrice * (1 - Math.min(99, offerPct) / 100)))
+                                            : mainUnitPrice;
+                                          return (
+                                            <span className="inline-flex items-center gap-1 flex-wrap">
+                                              {hasOffer && (
+                                                <span className="font-mono text-slate-400 line-through text-[10px] tabular-nums">
+                                                  {currency} {mainUnitPrice.toLocaleString()}
+                                                </span>
+                                              )}
+                                              <span className={`font-extrabold font-mono tabular-nums ${hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-sky-600 dark:text-sky-400'}`}>
+                                                {currency} {discountedMain.toLocaleString()}
+                                              </span>
+                                              {hasOffer && (
+                                                <span className="text-[9px] font-extrabold px-1 py-0.2 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 tabular-nums">
+                                                  -{offerPct}%
+                                                </span>
+                                              )}
+                                            </span>
+                                          );
+                                        })()}
                                         <span
                                           className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-lg inline-flex items-center gap-1 ${
                                             prod.quantity <= 0
@@ -15256,19 +15604,37 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 </div>
                               </div>
 
-                              <button
-                                type="button"
-                                onClick={() => toggleProductExpand(prod.id)}
-                                className="py-1.5 px-2.5 sm:px-3 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 text-xs font-bold flex items-center gap-1 transition border border-slate-200/70 dark:border-slate-700/70 shrink-0 cursor-pointer"
-                              >
-                                <Info className="w-3.5 h-3.5 text-sky-500" />
-                                <span>{isExpanded ? 'Hide Info' : 'More Info'}</span>
-                                {isExpanded ? (
-                                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-                                ) : (
-                                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                                )}
-                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleProductLivePage(prod);
+                                  }}
+                                  title={prod.showOnLivePage !== false ? 'Shown on live page — click to hide' : 'Hidden from live page — click to show'}
+                                  className={`py-1.5 px-2 rounded-xl text-[10px] font-bold inline-flex items-center gap-1 border transition cursor-pointer shrink-0 ${
+                                    prod.showOnLivePage !== false
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {prod.showOnLivePage !== false ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                                  <span className="hidden sm:inline">{prod.showOnLivePage !== false ? 'Live' : 'Hidden'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleProductExpand(prod.id)}
+                                  className="py-1.5 px-2.5 sm:px-3 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 text-xs font-bold flex items-center gap-1 transition border border-slate-200/70 dark:border-slate-700/70 shrink-0 cursor-pointer"
+                                >
+                                  <Info className="w-3.5 h-3.5 text-sky-500" />
+                                  <span>{isExpanded ? 'Hide Info' : 'More Info'}</span>
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                                  ) : (
+                                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                                  )}
+                                </button>
+                              </div>
                             </div>
 
                             {/* Expanded Details Section */}
@@ -15377,7 +15743,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                                 <img
                                                   src={vImg}
                                                   alt={v.name}
-                                                  className="w-8 h-8 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                                                  className="w-8 h-8 rounded-lg object-contain shrink-0 border border-slate-200 dark:border-slate-700"
                                                 />
                                               ) : (
                                                 <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 shrink-0">
@@ -19795,7 +20161,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <img
                         src={agentProfilePic}
                         alt="Agent preview"
-                        className="w-16 h-16 rounded-2xl object-cover ring-2 ring-sky-500/30 shadow-xs"
+                        className="w-16 h-16 rounded-2xl object-contain ring-2 ring-sky-500/30 shadow-xs"
                       />
                     ) : (
                       <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-indigo-50 to-sky-100 dark:from-slate-800 dark:to-slate-700 border border-dashed border-sky-300 dark:border-slate-600 flex flex-col items-center justify-center text-slate-400">
@@ -20053,7 +20419,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           <img
                             src={agent.profilePic}
                             alt={agent.agentName}
-                            className="w-10 h-10 rounded-full object-cover ring-2 ring-sky-500/20 shadow-xs shrink-0"
+                            className="w-10 h-10 rounded-full object-contain ring-2 ring-sky-500/20 shadow-xs shrink-0"
                           />
                         ) : (
                           <div className="w-10 h-10 rounded-full bg-gradient-to-br from-indigo-500 to-sky-600 text-white flex items-center justify-center font-black text-xs shrink-0 shadow-xs">
@@ -20366,7 +20732,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <img
                         src={workerProfilePic}
                         alt="Staff preview"
-                        className="w-16 h-16 rounded-2xl object-cover ring-2 ring-sky-500/30 shadow-xs"
+                        className="w-16 h-16 rounded-2xl object-contain ring-2 ring-sky-500/30 shadow-xs"
                       />
                     ) : (
                       <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-sky-50 to-indigo-100 dark:from-slate-800 dark:to-slate-700 border border-dashed border-sky-300 dark:border-slate-600 flex flex-col items-center justify-center text-slate-400">
@@ -21366,7 +21732,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             <img
                               src={worker.profilePic}
                               alt={worker.name}
-                              className="w-10 h-10 rounded-2xl object-cover ring-2 ring-sky-500/20 shadow-sm shrink-0"
+                              className="w-10 h-10 rounded-2xl object-contain ring-2 ring-sky-500/20 shadow-sm shrink-0"
                             />
                           ) : (
                             <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-sky-600 to-sky-400 text-white flex items-center justify-center font-black text-sm shadow-sm shrink-0">
@@ -21869,7 +22235,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <img
                         src={custProfilePic}
                         alt={isSchoolMode ? 'Parent preview' : 'Client preview'}
-                        className="w-16 h-16 rounded-2xl object-cover ring-2 ring-sky-500/30 shadow-xs"
+                        className="w-16 h-16 rounded-2xl object-contain ring-2 ring-sky-500/30 shadow-xs"
                       />
                     ) : (
                       <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-sky-50 to-indigo-100 dark:from-slate-800 dark:to-slate-700 border border-dashed border-sky-300 dark:border-slate-600 flex flex-col items-center justify-center text-slate-400">
@@ -22134,7 +22500,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           <img
                             src={cust.profilePic}
                             alt={cust.name}
-                            className="w-10 h-10 rounded-full object-cover ring-2 ring-sky-500/20 shadow-xs shrink-0"
+                            className="w-10 h-10 rounded-full object-contain ring-2 ring-sky-500/20 shadow-xs shrink-0"
                           />
                         ) : (
                           <div className="w-10 h-10 rounded-full bg-gradient-to-br from-sky-500 to-sky-700 text-white flex items-center justify-center font-black text-xs shrink-0 shadow-xs">

@@ -1007,7 +1007,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                       key={`${selectedFacility.id}_dash_ph_${pIdx}`}
                       src={phUrl}
                       alt={`${selectedFacility.name} ${pIdx + 1}`}
-                      className="w-16 h-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+                      className="w-16 h-12 rounded-lg object-contain border border-slate-200 dark:border-slate-700"
                       referrerPolicy="no-referrer"
                     />
                   ))}
@@ -1406,7 +1406,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                           <img
                             src={facImages[0]}
                             alt={fac.name}
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-contain"
                             referrerPolicy="no-referrer"
                           />
                           {facImages.length > 1 && (
@@ -1882,7 +1882,7 @@ export const FacilitiesManagementSection: React.FC<FacilitiesManagementSectionPr
                         <img
                           src={url}
                           alt="Facility photo"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-contain"
                           referrerPolicy="no-referrer"
                         />
                         <button

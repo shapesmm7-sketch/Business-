@@ -273,7 +273,7 @@ export const ClientPickerModal: React.FC<ClientPickerModalProps> = ({
                           <img
                             src={client.profilePic}
                             alt={client.name}
-                            className="w-10 h-10 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                            className="w-10 h-10 rounded-xl object-contain border border-slate-200 dark:border-slate-700 shrink-0"
                           />
                         ) : (
                           <div className="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 font-bold text-sm flex items-center justify-center shrink-0 border border-indigo-200/60 dark:border-indigo-800/60 uppercase">

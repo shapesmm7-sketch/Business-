@@ -387,7 +387,7 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
                           <img
                             src={product.image}
                             alt={product.name}
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-contain"
                             referrerPolicy="no-referrer"
                           />
                         ) : (

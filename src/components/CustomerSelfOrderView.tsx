@@ -1184,7 +1184,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                         <img
                           src={item.photoUrl}
                           alt={item.name}
-                          className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 shrink-0"
+                          className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl object-contain bg-slate-100 dark:bg-slate-800 shrink-0"
                           referrerPolicy="no-referrer"
                         />
                       ) : (
@@ -1349,7 +1349,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                           <img
                             src={activePhoto}
                             alt={room.name}
-                            className="w-full aspect-video object-cover bg-slate-100 dark:bg-slate-800"
+                            className="w-full aspect-video object-contain bg-slate-100 dark:bg-slate-800"
                             referrerPolicy="no-referrer"
                           />
                           {roomPhotos.length > 1 && (
@@ -1370,7 +1370,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                                   <img
                                     src={pUrl}
                                     alt={`${room.name} photo ${pIdx + 1}`}
-                                    className="w-full h-full object-cover"
+                                    className="w-full h-full object-contain"
                                     referrerPolicy="no-referrer"
                                   />
                                 </button>
@@ -1484,7 +1484,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                           <img
                             src={activeSrvPhoto}
                             alt={srv.name}
-                            className="w-full aspect-video object-cover bg-slate-100 dark:bg-slate-800"
+                            className="w-full aspect-video object-contain bg-slate-100 dark:bg-slate-800"
                             referrerPolicy="no-referrer"
                           />
                           {srvPhotos.length > 1 && (
@@ -1505,7 +1505,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                                   <img
                                     src={pUrl}
                                     alt={`${srv.name} photo ${pIdx + 1}`}
-                                    className="w-full h-full object-cover"
+                                    className="w-full h-full object-contain"
                                     referrerPolicy="no-referrer"
                                   />
                                 </button>
@@ -1708,7 +1708,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                                 <img
                                   src={it.photoUrl}
                                   alt={it.itemName}
-                                  className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                  className="w-8 h-8 rounded-lg object-contain border border-slate-200 dark:border-slate-700 shrink-0"
                                   referrerPolicy="no-referrer"
                                 />
                               )}
@@ -2206,7 +2206,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                     <img
                       src={modalSrvPhotos[activeIdx]}
                       alt={bookingService.name}
-                      className="w-full aspect-video object-cover bg-slate-100 dark:bg-slate-800"
+                      className="w-full aspect-video object-contain bg-slate-100 dark:bg-slate-800"
                       referrerPolicy="no-referrer"
                     />
                     {modalSrvPhotos.length > 1 && (
@@ -2227,7 +2227,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                             <img
                               src={pUrl}
                               alt={`${bookingService.name} ${pIdx + 1}`}
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-contain"
                               referrerPolicy="no-referrer"
                             />
                           </button>
@@ -2411,7 +2411,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                   <img
                     src={variantPickerItem.photoUrl}
                     alt={variantPickerItem.name}
-                    className="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                    className="w-11 h-11 rounded-xl object-contain shrink-0 border border-slate-200 dark:border-slate-700"
                     referrerPolicy="no-referrer"
                   />
                 ) : (

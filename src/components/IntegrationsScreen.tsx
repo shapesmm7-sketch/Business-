@@ -2130,13 +2130,13 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                         controls
                         playsInline
                         muted
-                        className="h-24 w-36 rounded object-cover bg-black shrink-0"
+                        className="h-24 w-36 rounded object-contain bg-black shrink-0"
                       />
                     ) : (
                       <img
                         src={postMediaPreviewUrl}
                         alt={postMediaAlt || postMediaName || 'Selected media'}
-                        className="h-20 w-20 rounded object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                        className="h-20 w-20 rounded object-contain shrink-0 border border-slate-200 dark:border-slate-700"
                       />
                     )}
                     <div className="min-w-0 flex-1 text-xs">
@@ -2163,13 +2163,13 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                           const dur = e.currentTarget.duration;
                           if (Number.isFinite(dur) && dur > 0) setPostVideoDurationSec(dur);
                         }}
-                        className="h-24 w-36 rounded object-cover bg-black shrink-0"
+                        className="h-24 w-36 rounded object-contain bg-black shrink-0"
                       />
                     ) : (
                       <img
                         src={postMediaUrl.trim()}
                         alt={postMediaAlt || 'Selected media preview'}
-                        className="h-20 w-20 rounded object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                        className="h-20 w-20 rounded object-contain shrink-0 border border-slate-200 dark:border-slate-700"
                       />
                     )}
                     <div className="min-w-0 flex-1 text-xs">
@@ -2226,7 +2226,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                         <img
                           src={ttCreatorInfo.creatorAvatarUrl}
                           alt={ttCreatorInfo.creatorNickname}
-                          className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-600 shrink-0"
+                          className="w-8 h-8 rounded-full object-contain border border-slate-200 dark:border-slate-600 shrink-0"
                         />
                       ) : (
                         <SocialPlatformIcon platform="tiktok" size="sm" />
@@ -3193,7 +3193,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                             <img
                               src={bp.thumbnailUrl}
                               alt="Post media"
-                              className="w-16 h-16 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                              className="w-16 h-16 rounded-lg object-contain shrink-0 border border-slate-200 dark:border-slate-700"
                             />
                           )}
                           <div className="min-w-0 flex-1 space-y-2">

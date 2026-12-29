@@ -429,6 +429,8 @@ export interface InventoryProduct {
   variants?: InventoryProductVariant[];
   batches?: StockBatch[];
   allowNegativeStock?: boolean;
+  showOnLivePage?: boolean; // Defaults to true when undefined; false hides product from live Stock QR store
+  offerPercent?: number; // Optional percentage discount (0-99) shown on live Stock QR store
   lowStockLevel?: number; // Optional custom low-stock threshold in base units
   maxStockLevel?: number; // Optional custom maximum stock level in base units
   minRetailPrice?: number; // Optional min retail selling price per base unit
@@ -2126,6 +2128,7 @@ export interface PublicStockProductVariant {
   quantity: number;
   unit?: string;
   sellingPrice: number;
+  offerPercent?: number;
   image?: string;
   allowNegativeStock?: boolean;
 }
@@ -2142,6 +2145,9 @@ export interface PublicStockProduct {
   quantity: number;
   unit?: string;
   sellingPrice: number;
+  offerPercent?: number;
+  showOnLivePage?: boolean;
+  isSchoolBook?: boolean;
   allowNegativeStock?: boolean;
   variants?: PublicStockProductVariant[];
 }

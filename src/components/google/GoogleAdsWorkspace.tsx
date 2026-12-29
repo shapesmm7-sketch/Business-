@@ -776,7 +776,7 @@ export const GoogleAdsWorkspace: React.FC<GoogleWorkspaceProps> = ({
                                 <img
                                   src={prod.image}
                                   alt={prod.name}
-                                  className="w-10 h-10 rounded-md object-cover shrink-0 bg-slate-100 dark:bg-slate-800"
+                                  className="w-10 h-10 rounded-md object-contain shrink-0 bg-slate-100 dark:bg-slate-800"
                                 />
                               ) : (
                                 <div className="w-10 h-10 rounded-md bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 text-slate-400">
@@ -806,7 +806,7 @@ export const GoogleAdsWorkspace: React.FC<GoogleWorkspaceProps> = ({
                         <img
                           src={extProductImage}
                           alt="Uploaded product"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-contain"
                         />
                         <button
                           type="button"
@@ -1071,7 +1071,7 @@ export const GoogleAdsWorkspace: React.FC<GoogleWorkspaceProps> = ({
                     <img
                       src={previewThumb}
                       alt="Ad product preview"
-                      className="w-16 h-16 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                      className="w-16 h-16 rounded-lg object-contain shrink-0 border border-slate-200 dark:border-slate-700"
                     />
                   )}
                 </div>
@@ -1181,7 +1181,7 @@ export const GoogleAdsWorkspace: React.FC<GoogleWorkspaceProps> = ({
                             <img
                               src={thumb}
                               alt={item.productName}
-                              className="w-11 h-11 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                              className="w-11 h-11 rounded-lg object-contain shrink-0 border border-slate-200 dark:border-slate-700"
                             />
                           ) : (
                             <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 text-slate-400">

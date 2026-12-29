@@ -1015,7 +1015,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
             <div className="flex items-center gap-3">
               {itemPhoto ? (
-                <img src={itemPhoto} alt="Item" className="w-12 h-12 rounded-xl object-cover border border-slate-200" />
+                <img src={itemPhoto} alt="Item" className="w-12 h-12 rounded-xl object-contain border border-slate-200" />
               ) : (
                 <div className="w-12 h-12 rounded-xl bg-slate-200/70 dark:bg-slate-700 flex items-center justify-center text-slate-400">
                   <Camera className="w-5 h-5" />
@@ -1579,7 +1579,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
                 <img
                   src={item.photoUrl}
                   alt={item.name}
-                  className="w-14 h-14 rounded-xl object-cover border border-slate-200 shrink-0"
+                  className="w-14 h-14 rounded-xl object-contain border border-slate-200 shrink-0"
                 />
               ) : (
                 <div className="w-14 h-14 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -1751,7 +1751,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
                           <img
                             src={prod.image}
                             alt={prod.name}
-                            className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                            className="w-10 h-10 rounded-lg object-contain border border-slate-200 shrink-0"
                           />
                         ) : (
                           <div className="w-10 h-10 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-600 flex items-center justify-center shrink-0">

@@ -1542,7 +1542,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                       <img
                         src={bulkUploadedImage.dataUrl}
                         alt="Uploaded email header"
-                        className="w-20 h-14 object-cover rounded-md border border-slate-200 dark:border-slate-700 shrink-0"
+                        className="w-20 h-14 object-contain rounded-md border border-slate-200 dark:border-slate-700 shrink-0"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
@@ -1792,7 +1792,7 @@ export const GmailHubPanel: React.FC<GmailHubPanelProps> = ({
                             <img
                               src={photoSrc}
                               alt={p.name}
-                              className="w-12 h-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shrink-0"
+                              className="w-12 h-12 rounded-lg object-contain border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shrink-0"
                             />
                           ) : (
                             <div className="w-12 h-12 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 shrink-0">

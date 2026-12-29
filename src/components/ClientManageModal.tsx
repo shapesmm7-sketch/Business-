@@ -640,7 +640,7 @@ export const ClientManageModal: React.FC<ClientManageModalProps> = ({
               <img
                 src={client.profilePic}
                 alt={client.name}
-                className="w-12 h-12 rounded-2xl object-cover ring-2 ring-white/40 shrink-0"
+                className="w-12 h-12 rounded-2xl object-contain ring-2 ring-white/40 shrink-0"
               />
             ) : (
               <div className="w-12 h-12 rounded-2xl bg-white/15 text-white flex items-center justify-center font-black text-base shrink-0">

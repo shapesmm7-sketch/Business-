@@ -145,7 +145,7 @@ export const GuestProfileModal: React.FC<GuestProfileModalProps> = ({
                 <img
                   src={guest.profilePic}
                   alt={guest.name}
-                  className="w-14 h-14 rounded-2xl object-cover ring-2 ring-emerald-400/40 shrink-0"
+                  className="w-14 h-14 rounded-2xl object-contain ring-2 ring-emerald-400/40 shrink-0"
                 />
               ) : (
                 <div className="w-14 h-14 rounded-2xl bg-[#0E6A33] text-white flex items-center justify-center font-black text-lg shrink-0">

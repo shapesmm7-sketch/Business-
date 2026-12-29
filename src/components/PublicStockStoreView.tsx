@@ -35,6 +35,8 @@ interface CartItem {
   name: string;
   variantName?: string;
   unit?: string;
+  originalUnitPrice?: number;
+  offerPercent?: number;
   unitPrice: number;
   image?: string;
   quantity: number;
@@ -50,14 +52,38 @@ function safeDisplayUrl(raw?: string): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
   const s = raw.trim();
   if (!s) return undefined;
-  if (/^https?:\/\//i.test(s) || s.startsWith('/') || /^data:image\//i.test(s)) return s;
+  if (/^https?:\/\//i.test(s) || /^data:image\//i.test(s)) return s;
+  if (s.startsWith('/')) {
+    return `https://briivu.com${s}`;
+  }
   return undefined;
+}
+
+function normalizeOfferPct(raw?: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(99, Math.round(n * 100) / 100);
+}
+
+function getDiscountedPrice(basePrice: number, offerPercent?: number): {
+  originalPrice: number;
+  finalPrice: number;
+  offerPercent: number;
+  hasOffer: boolean;
+} {
+  const original = Number.isFinite(Number(basePrice)) ? Math.max(0, Number(basePrice)) : 0;
+  const pct = normalizeOfferPct(offerPercent);
+  if (pct <= 0 || original <= 0) {
+    return { originalPrice: original, finalPrice: original, offerPercent: 0, hasOffer: false };
+  }
+  const discounted = Math.max(0, Math.round(original * (1 - pct / 100)));
+  return { originalPrice: original, finalPrice: discounted, offerPercent: pct, hasOffer: discounted < original };
 }
 
 function ProductThumb({
   src,
   alt,
-  className = 'w-full h-full object-cover',
+  className = 'w-full h-full object-contain',
 }: {
   src?: string;
   alt: string;
@@ -95,38 +121,51 @@ function getStockStatus(quantity: number, allowNegativeStock?: boolean): {
   tone: string;
   inStock: boolean;
 } {
-  if (allowNegativeStock) {
+  // Never expose numeric stock quantities on the public Cloudflare live page
+  if (allowNegativeStock || quantity > 0) {
     return { label: 'Available', tone: 'text-emerald-700 dark:text-emerald-400', inStock: true };
   }
-  if (quantity <= 0) {
-    return { label: 'Out of stock', tone: 'text-rose-600 dark:text-rose-400', inStock: false };
-  }
-  if (quantity <= 5) {
-    return { label: `Low stock (${quantity})`, tone: 'text-amber-700 dark:text-amber-400', inStock: true };
-  }
-  return { label: `In stock (${quantity})`, tone: 'text-emerald-700 dark:text-emerald-400', inStock: true };
+  return { label: 'Out of stock', tone: 'text-rose-600 dark:text-rose-400', inStock: false };
 }
 
 function getPriceSummary(product: PublicStockProduct, currency: string): {
   display: string;
+  originalDisplay?: string;
   minPrice: number;
+  offerPercent: number;
+  hasOffer: boolean;
 } {
+  const prodPct = normalizeOfferPct(product.offerPercent);
   const variants = Array.isArray(product.variants) ? product.variants : [];
   if (variants.length > 0) {
-    const prices = variants
-      .map((v) => Number(v.sellingPrice ?? product.sellingPrice ?? 0))
-      .filter((n) => Number.isFinite(n) && n >= 0);
-    if (prices.length > 0) {
-      const min = Math.min(...prices);
-      const max = Math.max(...prices);
-      if (max > min) {
-        return { display: `From ${formatCurrency(min, currency)}`, minPrice: min };
-      }
-      return { display: formatCurrency(min, currency), minPrice: min };
+    const priced = variants
+      .map((v) => {
+        const base = Number(v.sellingPrice ?? product.sellingPrice ?? 0);
+        const pct = normalizeOfferPct(v.offerPercent ?? prodPct);
+        return getDiscountedPrice(base, pct);
+      })
+      .filter((p) => Number.isFinite(p.finalPrice) && p.finalPrice >= 0);
+    if (priced.length > 0) {
+      const minObj = priced.reduce((best, cur) => (cur.finalPrice < best.finalPrice ? cur : best), priced[0]);
+      const maxFinal = Math.max(...priced.map((p) => p.finalPrice));
+      const prefix = maxFinal > minObj.finalPrice ? 'From ' : '';
+      return {
+        display: `${prefix}${formatCurrency(minObj.finalPrice, currency)}`,
+        originalDisplay: minObj.hasOffer ? `${prefix}${formatCurrency(minObj.originalPrice, currency)}` : undefined,
+        minPrice: minObj.finalPrice,
+        offerPercent: minObj.offerPercent,
+        hasOffer: minObj.hasOffer,
+      };
     }
   }
-  const base = Number(product.sellingPrice || 0);
-  return { display: formatCurrency(base, currency), minPrice: base };
+  const info = getDiscountedPrice(Number(product.sellingPrice || 0), prodPct);
+  return {
+    display: formatCurrency(info.finalPrice, currency),
+    originalDisplay: info.hasOffer ? formatCurrency(info.originalPrice, currency) : undefined,
+    minPrice: info.finalPrice,
+    offerPercent: info.offerPercent,
+    hasOffer: info.hasOffer,
+  };
 }
 
 export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
@@ -147,7 +186,13 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
 
   const products = useMemo<PublicStockProduct[]>(() => {
     const raw = Array.isArray(page.stockItems) ? page.stockItems : [];
-    return raw.filter((item) => item && typeof item.name === 'string' && item.name.trim().length > 0);
+    return raw.filter(
+      (item) =>
+        item &&
+        typeof item.name === 'string' &&
+        item.name.trim().length > 0 &&
+        item.showOnLivePage !== false
+    );
   }, [page.stockItems]);
 
   const categories = useMemo<string[]>(() => {
@@ -158,11 +203,6 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
     }
     return ['All', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
   }, [products]);
-
-  const inStockCount = useMemo(
-    () => products.filter((p) => p.allowNegativeStock || Number(p.quantity || 0) > 0).length,
-    [products]
-  );
 
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -257,7 +297,10 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
     const key = v ? `${product.id}::${v.id}` : product.id;
     const maxQty = v ? Number(v.quantity ?? 0) : Number(product.quantity ?? 0);
     const allowNeg = Boolean(v?.allowNegativeStock || product.allowNegativeStock);
-    const unitPrice = Number(v ? (v.sellingPrice ?? product.sellingPrice ?? 0) : (product.sellingPrice ?? 0));
+    const baseUnitPrice = Number(v ? (v.sellingPrice ?? product.sellingPrice ?? 0) : (product.sellingPrice ?? 0));
+    const appliedOfferPct = normalizeOfferPct(v?.offerPercent ?? product.offerPercent);
+    const priceInfo = getDiscountedPrice(baseUnitPrice, appliedOfferPct);
+    const unitPrice = priceInfo.finalPrice;
 
     if (!allowNeg && maxQty <= 0) {
       showToast('This item is currently out of stock.');
@@ -269,7 +312,18 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
       const existing = prev.find((c) => c.key === key);
       if (existing) {
         const nextQty = allowNeg ? existing.quantity + qtyToAdd : Math.min(maxQty, existing.quantity + qtyToAdd);
-        return prev.map((c) => (c.key === key ? { ...c, quantity: nextQty, unitPrice, maxQuantity: maxQty } : c));
+        return prev.map((c) =>
+          c.key === key
+            ? {
+                ...c,
+                quantity: nextQty,
+                unitPrice,
+                originalUnitPrice: priceInfo.hasOffer ? priceInfo.originalPrice : undefined,
+                offerPercent: priceInfo.hasOffer ? priceInfo.offerPercent : undefined,
+                maxQuantity: maxQty,
+              }
+            : c
+        );
       }
       const initialQty = allowNeg ? qtyToAdd : Math.min(maxQty, Math.max(1, qtyToAdd));
       return [
@@ -281,6 +335,8 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
           name: product.name,
           variantName: v?.name,
           unit: v?.unit || product.unit,
+          originalUnitPrice: priceInfo.hasOffer ? priceInfo.originalPrice : undefined,
+          offerPercent: priceInfo.hasOffer ? priceInfo.offerPercent : undefined,
           unitPrice,
           image: v?.image || product.image,
           quantity: initialQty,
@@ -300,7 +356,7 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
           const next = item.quantity + delta;
           if (next <= 0) return null;
           if (!item.allowNegativeStock && typeof item.maxQuantity === 'number' && item.maxQuantity > 0 && next > item.maxQuantity) {
-            showToast(`Only ${item.maxQuantity} available in stock.`);
+            showToast('Maximum available quantity reached.');
             return item;
           }
           return { ...item, quantity: next };
@@ -348,8 +404,9 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
       const label = item.variantName ? `${item.name} (${item.variantName})` : item.name;
       const unitTxt = item.unit ? ` ${item.unit}` : '';
       const lineTotal = item.unitPrice * item.quantity;
+      const offerTag = item.offerPercent ? ` (-${item.offerPercent}% offer)` : '';
       lines.push(
-        `${idx + 1}. ${label} — ${item.quantity}${unitTxt} x ${formatCurrency(item.unitPrice, currency)} = ${formatCurrency(lineTotal, currency)}`
+        `${idx + 1}. ${label} — ${item.quantity}${unitTxt} x ${formatCurrency(item.unitPrice, currency)}${offerTag} = ${formatCurrency(lineTotal, currency)}`
       );
     });
     lines.push('', `Subtotal: ${formatCurrency(cartSubtotal, currency)}`);
@@ -432,7 +489,7 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                 src={logoSrc}
                 alt={storeName}
                 referrerPolicy="no-referrer"
-                className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                className="w-9 h-9 rounded-lg object-contain border border-slate-200 dark:border-slate-700 shrink-0"
               />
             ) : (
               <div className="w-9 h-9 rounded-lg bg-[#0E6A33] text-white flex items-center justify-center shrink-0">
@@ -496,8 +553,6 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                 <span className="font-medium text-slate-700 dark:text-slate-300 tabular-nums">
                   {products.length} {products.length === 1 ? 'product' : 'products'}
                 </span>
-                <span>·</span>
-                <span className="tabular-nums">{inStockCount} in stock</span>
                 {page.address && (
                   <>
                     <span>·</span>
@@ -624,7 +679,12 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
             {filteredProducts.map((product) => {
               const hasVariants = Array.isArray(product.variants) && product.variants.length > 0;
-              const stockInfo = getStockStatus(Number(product.quantity || 0), product.allowNegativeStock);
+              const stockInfo = hasVariants
+                ? getStockStatus(
+                    product.variants!.some((v) => v.allowNegativeStock || Number(v.quantity || 0) > 0) ? 1 : 0,
+                    product.allowNegativeStock
+                  )
+                : getStockStatus(Number(product.quantity || 0), product.allowNegativeStock);
               const priceInfo = getPriceSummary(product, currency);
               const qtyInCart = hasVariants
                 ? getProductTotalInCart(product.id)
@@ -638,13 +698,23 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                   <button
                     type="button"
                     onClick={() => openProductModal(product)}
-                    className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-slate-800 cursor-pointer text-left"
+                    className="relative aspect-[4/3] w-full overflow-hidden bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800/80 cursor-pointer text-left"
                   >
                     <ProductThumb
                       src={product.image || product.variants?.[0]?.image}
                       alt={product.name}
-                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                      className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.03]"
                     />
+                    {priceInfo.hasOffer && (
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-bold shadow-sm tabular-nums">
+                        -{priceInfo.offerPercent}% OFF
+                      </span>
+                    )}
+                    {product.isSchoolBook && (
+                      <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-slate-900/80 text-white text-[10px] font-semibold">
+                        Book
+                      </span>
+                    )}
                   </button>
 
                   <div className="p-3 sm:p-4 flex flex-col flex-1 gap-2">
@@ -667,16 +737,58 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                       </h2>
                     </button>
 
-                    <div className="mt-auto pt-1 space-y-2.5">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tabular-nums">
-                          {priceInfo.display}
-                        </span>
-                        {product.unit && (
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                            / {product.unit}
-                          </span>
+                    {hasVariants && (
+                      <div className="flex flex-wrap gap-1">
+                        {product.variants!.slice(0, 3).map((v) => {
+                          const vAvail = v.allowNegativeStock || Number(v.quantity || 0) > 0;
+                          return (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedProduct(product);
+                                setSelectedVariant(v);
+                                setModalQty(1);
+                              }}
+                              className={`px-2 py-0.5 rounded border text-[10px] font-medium transition cursor-pointer ${
+                                vAvail
+                                  ? 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#0E6A33] hover:text-[#0E6A33]'
+                                  : 'border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800/50 text-slate-400 line-through'
+                              }`}
+                            >
+                              {v.name}
+                            </button>
+                          );
+                        })}
+                        {product.variants!.length > 3 && (
+                          <button
+                            type="button"
+                            onClick={() => openProductModal(product)}
+                            className="px-1.5 py-0.5 text-[10px] font-medium text-[#0E6A33] dark:text-emerald-400 cursor-pointer"
+                          >
+                            +{product.variants!.length - 3} more
+                          </button>
                         )}
+                      </div>
+                    )}
+
+                    <div className="mt-auto pt-1 space-y-2.5">
+                      <div className="space-y-0.5">
+                        {priceInfo.hasOffer && priceInfo.originalDisplay && (
+                          <div className="text-[11px] text-slate-400 dark:text-slate-500 line-through tabular-nums">
+                            {priceInfo.originalDisplay}
+                          </div>
+                        )}
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className={`text-sm sm:text-base font-bold tabular-nums ${priceInfo.hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'}`}>
+                            {priceInfo.display}
+                          </span>
+                          {product.unit && (
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              / {product.unit}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {!stockInfo.inStock ? (
@@ -693,7 +805,7 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                           onClick={() => openProductModal(product)}
                           className="w-full h-9 px-3 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
                         >
-                          <span>{qtyInCart > 0 ? `Options (${qtyInCart})` : 'Select option'}</span>
+                          <span>{qtyInCart > 0 ? `Options (${qtyInCart})` : `Choose option (${product.variants!.length})`}</span>
                           <ChevronRight className="w-3.5 h-3.5" />
                         </button>
                       ) : qtyInCart > 0 ? (
@@ -786,12 +898,15 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
         </div>
       )}
 
-      {/* Product Detail Modal */}
+      {/* Product Detail & POS-Style Variant Ordering Modal */}
       {selectedProduct && (() => {
         const variants = Array.isArray(selectedProduct.variants) ? selectedProduct.variants : [];
-        const activeUnitPrice = selectedVariant
+        const activeBasePrice = selectedVariant
           ? Number(selectedVariant.sellingPrice ?? selectedProduct.sellingPrice ?? 0)
           : Number(selectedProduct.sellingPrice ?? 0);
+        const activeOfferPct = normalizeOfferPct(selectedVariant?.offerPercent ?? selectedProduct.offerPercent);
+        const activePriceInfo = getDiscountedPrice(activeBasePrice, activeOfferPct);
+        const activeUnitPrice = activePriceInfo.finalPrice;
         const activeQty = selectedVariant
           ? Number(selectedVariant.quantity ?? 0)
           : Number(selectedProduct.quantity ?? 0);
@@ -811,6 +926,11 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
             >
               <div className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                 <ProductThumb src={activeImg} alt={selectedProduct.name} />
+                {activePriceInfo.hasOffer && (
+                  <span className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-rose-600 text-white text-xs font-bold shadow tabular-nums">
+                    -{activePriceInfo.offerPercent}% OFF
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedProduct(null)}
@@ -828,8 +948,13 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                     <span className={`font-semibold ${activeStatus.tone}`}>{activeStatus.label}</span>
                   </div>
                   <h2 className="text-xl font-bold text-slate-900 dark:text-white">{selectedProduct.name}</h2>
-                  <div className="flex items-baseline gap-1.5 pt-0.5">
-                    <span className="text-xl font-bold text-[#0E6A33] dark:text-emerald-400 tabular-nums">
+                  <div className="flex items-baseline flex-wrap gap-2 pt-0.5">
+                    {activePriceInfo.hasOffer && (
+                      <span className="text-sm text-slate-400 dark:text-slate-500 line-through tabular-nums">
+                        {formatCurrency(activePriceInfo.originalPrice, currency)}
+                      </span>
+                    )}
+                    <span className={`text-xl font-bold tabular-nums ${activePriceInfo.hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-[#0E6A33] dark:text-emerald-400'}`}>
                       {formatCurrency(activeUnitPrice, currency)}
                     </span>
                     {activeUnit && (
@@ -857,31 +982,80 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                 )}
 
                 {variants.length > 0 && (
-                  <div className="space-y-2">
-                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">Select option</p>
-                    <div className="flex flex-wrap gap-2">
+                  <div className="space-y-2.5">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Select variant to order ({variants.length})
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {variants.map((variant) => {
                         const isSelected = selectedVariant?.id === variant.id;
                         const vAvailable = variant.allowNegativeStock || Number(variant.quantity || 0) > 0;
+                        const vPrice = getDiscountedPrice(
+                          Number(variant.sellingPrice ?? selectedProduct.sellingPrice ?? 0),
+                          normalizeOfferPct(variant.offerPercent ?? selectedProduct.offerPercent)
+                        );
+                        const vInCart = getProductCartQty(selectedProduct.id, variant.id);
                         return (
-                          <button
+                          <div
                             key={variant.id}
-                            type="button"
+                            role="button"
+                            tabIndex={0}
                             onClick={() => {
                               setSelectedVariant(variant);
                               setModalQty(1);
                             }}
-                            className={`px-3 py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedVariant(variant);
+                                setModalQty(1);
+                              }
+                            }}
+                            className={`flex items-center gap-2.5 p-2 rounded-xl border text-left transition cursor-pointer ${
                               isSelected
-                                ? 'border-[#0E6A33] bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300'
-                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-slate-300'
-                            } ${!vAvailable ? 'opacity-50' : ''}`}
+                                ? 'border-[#0E6A33] bg-emerald-50/70 dark:bg-emerald-950/40 ring-1 ring-[#0E6A33]/30'
+                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-slate-300'
+                            } ${!vAvailable ? 'opacity-60' : ''}`}
                           >
-                            <span>{variant.name}</span>
-                            <span className="ml-1.5 tabular-nums opacity-80">
-                              {formatCurrency(Number(variant.sellingPrice ?? selectedProduct.sellingPrice ?? 0), currency)}
-                            </span>
-                          </button>
+                            <div className="w-11 h-11 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-700 shrink-0 border border-slate-200/80 dark:border-slate-600">
+                              <ProductThumb src={variant.image || selectedProduct.image} alt={variant.name} />
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {variant.name}
+                              </div>
+                              {variant.color && (
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                                  {variant.color}
+                                </div>
+                              )}
+                              <div className="flex items-baseline gap-1.5 mt-0.5">
+                                {vPrice.hasOffer && (
+                                  <span className="text-[10px] text-slate-400 line-through tabular-nums">
+                                    {formatCurrency(vPrice.originalPrice, currency)}
+                                  </span>
+                                )}
+                                <span className={`text-[11px] font-bold tabular-nums ${vPrice.hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-[#0E6A33] dark:text-emerald-400'}`}>
+                                  {formatCurrency(vPrice.finalPrice, currency)}
+                                </span>
+                              </div>
+                            </div>
+                            {vAvailable ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  addToCart(selectedProduct, variant, 1);
+                                }}
+                                aria-label={`Add ${variant.name} to cart`}
+                                className="h-8 px-2.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                              >
+                                {vInCart > 0 ? `+1 (${vInCart})` : 'Add'}
+                              </button>
+                            ) : (
+                              <span className="text-[10px] font-semibold text-rose-500 shrink-0">Out</span>
+                            )}
+                          </div>
                         );
                       })}
                     </div>
@@ -903,7 +1077,7 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                       type="button"
                       onClick={() => {
                         if (!activeAllowNeg && activeQty > 0 && modalQty >= activeQty) {
-                          showToast(`Only ${activeQty} available in stock.`);
+                          showToast('Maximum available quantity reached.');
                           return;
                         }
                         setModalQty((q) => q + 1);

@@ -235,7 +235,7 @@ export const GbpMediaUploadField: React.FC<GbpMediaUploadFieldProps> = ({
 
       {previewSrc ? (
         <div className="relative rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-100 dark:bg-slate-800">
-          <img src={previewSrc} alt={label} className={`w-full ${aspectClass} object-cover`} />
+          <img src={previewSrc} alt={label} className={`w-full ${aspectClass} object-contain`} />
           {uploading && (
             <div className="absolute bottom-2 left-2 px-2.5 py-1 rounded-lg bg-slate-900/75 text-white text-[11px] font-semibold inline-flex items-center gap-1.5">
               <Loader2 className="w-3 h-3 animate-spin" />

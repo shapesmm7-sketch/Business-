@@ -2696,7 +2696,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                     <img
                       src={currentLogo.googleUrl}
                       alt={selectedLoc.title}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-contain"
                     />
                   ) : (
                     <Building2 className="w-6 h-6 text-sky-600" />
@@ -2832,7 +2832,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 <img
                   src={currentCover.googleUrl}
                   alt={`${selectedLoc.title} cover`}
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain"
                 />
                 <button
                   type="button"
@@ -4291,7 +4291,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col items-center justify-center gap-3 text-center">
               <div className="w-36 h-36 rounded-full border-2 border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-50 dark:bg-slate-800 flex items-center justify-center">
                 {currentLogo?.googleUrl ? (
-                  <img src={currentLogo.googleUrl} alt="Current logo" className="w-full h-full object-cover" />
+                  <img src={currentLogo.googleUrl} alt="Current logo" className="w-full h-full object-contain" />
                 ) : (
                   <UserCircle2 className="w-12 h-12 text-slate-400" />
                 )}
@@ -4363,7 +4363,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
             <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
               <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-50 dark:bg-slate-800 h-48 flex items-center justify-center">
                 {currentCover?.googleUrl ? (
-                  <img src={currentCover.googleUrl} alt="Current cover" className="w-full h-full object-cover" />
+                  <img src={currentCover.googleUrl} alt="Current cover" className="w-full h-full object-contain" />
                 ) : (
                   <ImagePlus className="w-10 h-10 text-slate-400" />
                 )}
@@ -4534,7 +4534,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                       key={m.name}
                       className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-50 dark:bg-slate-800/40"
                     >
-                      <img src={m.googleUrl} alt={m.category} className="w-full h-28 object-cover" />
+                      <img src={m.googleUrl} alt={m.category} className="w-full h-28 object-contain" />
                       <div className="p-2 flex items-center justify-between gap-2 text-[11px]">
                         <span className="font-semibold text-slate-700 dark:text-slate-300 truncate">
                           {m.category}
@@ -4672,7 +4672,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                       <img
                         src={p.mediaUrl}
                         alt="Post media"
-                        className="w-full h-36 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
+                        className="w-full h-36 object-contain rounded-lg border border-slate-200 dark:border-slate-700"
                       />
                     )}
                     {p.event?.title && (
@@ -5376,7 +5376,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                             <img
                               src={prod.image}
                               alt={prod.name}
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-contain"
                             />
                           ) : (
                             <ShoppingBag className="w-5 h-5 text-slate-400" />
@@ -5716,7 +5716,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                             <img
                               src={prod.imageUrl}
                               alt={prod.title}
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-contain"
                             />
                           ) : (
                             <ShoppingBag className="w-5 h-5 text-slate-400" />

@@ -1018,7 +1018,7 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
                 <img
                   src={draft.heroImageUrl}
                   alt="Hero banner preview"
-                  className="max-h-40 rounded-lg border border-slate-200 dark:border-slate-700 object-cover"
+                  className="max-h-40 rounded-lg border border-slate-200 dark:border-slate-700 object-contain"
                 />
               ) : (
                 <input
@@ -1164,7 +1164,7 @@ export const GmailNewslettersWorkspace: React.FC<GmailNewslettersWorkspaceProps>
                           <img
                             src={block.imageUrl}
                             alt="Section preview"
-                            className="max-h-32 rounded-lg border border-slate-200 dark:border-slate-700 object-cover"
+                            className="max-h-32 rounded-lg border border-slate-200 dark:border-slate-700 object-contain"
                           />
                         ) : (
                           <input

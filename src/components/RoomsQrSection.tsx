@@ -1016,7 +1016,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                             key={idx}
                             className="aspect-video sm:aspect-square rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900"
                           >
-                            <img src={ph} alt={`${activeRoom.name} ${idx + 1}`} className="w-full h-full object-cover" />
+                            <img src={ph} alt={`${activeRoom.name} ${idx + 1}`} className="w-full h-full object-contain" />
                           </div>
                         ))}
                       </div>
@@ -1151,7 +1151,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                   <div className="flex gap-3 min-w-0">
                     {rm.photos && rm.photos.length > 0 ? (
                       <div className="relative w-20 h-20 rounded-xl overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 bg-slate-200 dark:bg-slate-800">
-                        <img src={rm.photos[0]} alt={rm.name} className="w-full h-full object-cover" />
+                        <img src={rm.photos[0]} alt={rm.name} className="w-full h-full object-contain" />
                         {rm.photos.length > 1 && (
                           <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-bold">
                             +{rm.photos.length - 1}
@@ -1386,7 +1386,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
                           key={idx}
                           className="relative group aspect-square rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
                         >
-                          <img src={ph} alt={`Room Photo ${idx + 1}`} className="w-full h-full object-cover" />
+                          <img src={ph} alt={`Room Photo ${idx + 1}`} className="w-full h-full object-contain" />
                           {canDeleteQr && (
                             <button
                               type="button"

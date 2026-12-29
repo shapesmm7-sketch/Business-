@@ -1739,7 +1739,7 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                         <img
                           src={up.previewDataUrl}
                           alt={up.filename}
-                          className="w-full h-28 object-cover"
+                          className="w-full h-28 object-contain"
                         />
                         <button
                           type="button"
@@ -1824,7 +1824,7 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                                 src={authorPhoto}
                                 alt={item.title}
                                 referrerPolicy="no-referrer"
-                                className="w-8 h-8 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                                className="w-8 h-8 rounded-full object-contain shrink-0 border border-slate-200 dark:border-slate-700"
                               />
                             ) : (
                               <div
@@ -2061,7 +2061,7 @@ export const GoogleClassroomWorkspace: React.FC<GoogleWorkspaceProps> = ({
                               key={up.localId}
                               className="relative rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
                             >
-                              <img src={up.previewDataUrl} alt={up.filename} className="w-full h-24 object-cover" />
+                              <img src={up.previewDataUrl} alt={up.filename} className="w-full h-24 object-contain" />
                               <button
                                 type="button"
                                 onClick={() =>

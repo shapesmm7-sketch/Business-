@@ -811,7 +811,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                 <img
                   src={heroLogoUrl}
                   alt={page.title}
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-emerald-400/30 shadow-xl bg-slate-800 shrink-0"
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-contain border-2 border-emerald-400/30 shadow-xl bg-slate-800 shrink-0"
                 />
               ) : (
                 <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 flex items-center justify-center text-white text-2xl font-black shadow-xl border-2 border-white/20 shrink-0">
@@ -918,7 +918,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                           <img
                             src={roomPhotos[0]}
                             alt={room.name}
-                            className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                            className="w-full h-full object-contain group-hover:scale-[1.02] transition-transform duration-300"
                             referrerPolicy="no-referrer"
                           />
                           <div className="absolute top-3 left-3 flex items-center gap-2">
@@ -957,7 +957,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                                 <img
                                   src={phUrl}
                                   alt={`${room.name} view ${pIdx + 1}`}
-                                  className="w-full h-full object-cover"
+                                  className="w-full h-full object-contain"
                                   referrerPolicy="no-referrer"
                                 />
                               </button>
@@ -1330,7 +1330,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                 <img
                   src={singleLogoUrl}
                   alt={page.title}
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-purple-400/30 shadow-xl bg-slate-800 shrink-0"
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-contain border-2 border-purple-400/30 shadow-xl bg-slate-800 shrink-0"
                 />
               ) : (
                 <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-700 flex items-center justify-center text-white text-2xl font-black shadow-xl border-2 border-white/20 shrink-0">
@@ -1535,7 +1535,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                           {/* Post Header */}
                           <div className="flex items-center gap-3 px-4 pt-4">
                             {page.logo ? (
-                              <img src={page.logo} alt="Organizer" className="w-10 h-10 rounded-full object-cover border border-slate-100" />
+                              <img src={page.logo} alt="Organizer" className="w-10 h-10 rounded-full object-contain border border-slate-100" />
                             ) : (
                               <div className="w-10 h-10 rounded-full bg-purple-600 flex items-center justify-center text-white font-bold text-sm">
                                 {page.title.slice(0, 1).toUpperCase()}
@@ -1557,7 +1557,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                               <img
                                 src={evtPhotoUrl}
                                 alt={evtItem.name}
-                                className="w-full h-auto object-cover max-h-[480px]"
+                                className="w-full h-auto object-contain max-h-[480px]"
                                 referrerPolicy="no-referrer"
                               />
                             </div>
@@ -1811,7 +1811,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                     {/* Post Header */}
                     <div className="flex items-center gap-3 px-4 pt-4">
                       {singleLogoUrl ? (
-                        <img src={singleLogoUrl} alt="Organizer" className="w-10 h-10 rounded-full object-cover border border-slate-100" />
+                        <img src={singleLogoUrl} alt="Organizer" className="w-10 h-10 rounded-full object-contain border border-slate-100" />
                       ) : (
                         <div className="w-10 h-10 rounded-full bg-purple-600 flex items-center justify-center text-white font-bold text-sm">
                           {page.title.slice(0, 1).toUpperCase()}
@@ -1833,7 +1833,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                         <img
                           src={singleCoverUrl}
                           alt={page.title}
-                          className="w-full h-auto object-cover max-h-[480px]"
+                          className="w-full h-auto object-contain max-h-[480px]"
                           referrerPolicy="no-referrer"
                         />
                       </div>
@@ -2282,7 +2282,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                 <img
                   src={page.logo}
                   alt={page.title}
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-blue-400/30 shadow-xl bg-slate-800 shrink-0"
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-contain border-2 border-blue-400/30 shadow-xl bg-slate-800 shrink-0"
                 />
               ) : (
                 <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center text-white text-2xl font-black shadow-xl border-2 border-white/20 shrink-0">
@@ -2677,7 +2677,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                 <img
                   src={page.logo}
                   alt={page.title}
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-emerald-400/30 shadow-xl bg-slate-800 shrink-0"
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-contain border-2 border-emerald-400/30 shadow-xl bg-slate-800 shrink-0"
                 />
               ) : (
                 <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 flex items-center justify-center text-white text-2xl font-black shadow-xl border-2 border-white/20 shrink-0">
@@ -2967,7 +2967,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
               <img
                 src={page.logo}
                 alt={page.title}
-                className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-white/20 shadow-xl bg-slate-800 shrink-0"
+                className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-contain border-2 border-white/20 shadow-xl bg-slate-800 shrink-0"
               />
             ) : (
               <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-700 flex items-center justify-center text-white text-2xl font-black shadow-xl border-2 border-white/20 shrink-0">
@@ -3186,7 +3186,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                             <img
                               src={item.photoUrl}
                               alt={item.name}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                              className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
                               referrerPolicy="no-referrer"
                               title="Click to view details and photo"
                             />
@@ -3368,7 +3368,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                     <img
                       src={photo.url}
                       alt={photo.title || 'Photo'}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
                       referrerPolicy="no-referrer"
                     />
                     {photo.badge && (

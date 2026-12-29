@@ -361,13 +361,15 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
       showToast('Store name is required.');
       return;
     }
-    const br = branches.find((b) => b.id === stBranchId);
-    StorageService.saveStore({
+    const currentBranchId = StorageService.getActiveBranchId();
+    const resolvedBranchId = stBranchId || (currentBranchId && currentBranchId !== 'main' && currentBranchId !== 'all' ? currentBranchId : '');
+    const br = branches.find((b) => b.id === resolvedBranchId);
+    const saved = StorageService.saveStore({
       id: editingStoreId || undefined,
       name: stName.trim(),
       code: stCode.trim().toUpperCase() || undefined,
       branchId: br?.id || undefined,
-      branchName: br?.name || undefined,
+      branchName: br?.name || 'Main Branch',
       location: stLocation.trim() || undefined,
       managerName: stManager.trim() || undefined,
       isDefault: stDefault,
@@ -377,7 +379,17 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
     setShowStoreForm(false);
     setEditingStoreId(null);
     reloadAll();
-    showToast(editingStoreId ? 'Store updated.' : 'Store created.');
+    // Ensure stores persist to Cloudflare immediately
+    CloudflareService.syncAllToCloudflare().catch(() => {});
+    const isDifferentBranch =
+      Boolean(saved.branchId) &&
+      saved.branchId !== 'main' &&
+      saved.branchId !== currentBranchId;
+    if (isDifferentBranch && br?.name) {
+      showToast(`Store "${saved.name}" saved under "${br.name}". Switch to that branch to view it.`);
+    } else {
+      showToast(editingStoreId ? 'Store updated.' : 'Store created.');
+    }
   };
 
   const submitTransfer = (overrideStatus?: StockTransferStatus) => {
@@ -1785,10 +1797,11 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
             <button
               type="button"
               onClick={() => {
+                const currentBranchId = StorageService.getActiveBranchId();
                 setEditingStoreId(null);
                 setStName('');
                 setStCode('');
-                setStBranchId(branches[0]?.id || '');
+                setStBranchId(currentBranchId && currentBranchId !== 'main' && currentBranchId !== 'all' ? currentBranchId : '');
                 setStLocation('');
                 setStManager('');
                 setStDefault(false);
@@ -1838,7 +1851,7 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                 onChange={(e) => setStBranchId(e.target.value)}
                 className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
               >
-                <option value="">-- Optional Branch Link --</option>
+                <option value="">Main Branch (Current)</option>
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}

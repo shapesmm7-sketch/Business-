@@ -1096,15 +1096,59 @@ export class QRHostingService {
     };
   }
 
+  private static resolvePublicImageUrl(raw?: string): string | undefined {
+    if (!raw || typeof raw !== 'string') return undefined;
+    const s = raw.trim();
+    if (!s) return undefined;
+    if (/^https?:\/\//i.test(s) || /^data:image\//i.test(s)) return s;
+    if (s.startsWith('/')) {
+      return `${this.getWorkerBaseUrl()}${s}`;
+    }
+    return undefined;
+  }
+
+  private static dataUrlToBlob(dataUrl: string): { blob: Blob; mimeType: string; ext: string } | null {
+    try {
+      const match = /^data:([^;,]+);base64,(.+)$/i.exec(dataUrl.trim());
+      if (!match) return null;
+      const mimeType = match[1].toLowerCase();
+      if (!mimeType.startsWith('image/')) return null;
+      const binary = atob(match[2]);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const ext = mimeType.includes('png')
+        ? 'png'
+        : mimeType.includes('webp')
+        ? 'webp'
+        : mimeType.includes('gif')
+        ? 'gif'
+        : 'jpg';
+      return { blob: new Blob([bytes], { type: mimeType }), mimeType, ext };
+    } catch {
+      return null;
+    }
+  }
+
+  private static normalizeOfferPercent(raw: any): number | undefined {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    return Math.min(99, Math.round(n * 100) / 100);
+  }
+
   /**
-   * Converts inventory stock products into strictly public-safe storefront items
+   * Converts inventory stock products (plus school books marked for sale) into strictly public-safe storefront items
    * (strips cost prices, supplier details, and internal margins).
    */
   static convertInventoryProductsToPublicStock(
     products: InventoryProduct[],
-    categoryNameById?: Map<string, string>
+    categoryNameById?: Map<string, string>,
+    options?: { includeHidden?: boolean; includeSchoolBooks?: boolean }
   ): PublicStockProduct[] {
-    if (!Array.isArray(products)) return [];
+    const includeHidden = Boolean(options?.includeHidden);
+    const includeSchoolBooks = options?.includeSchoolBooks !== false;
+    const list = Array.isArray(products) ? products : [];
     const catMap = categoryNameById || (() => {
       const m = new Map<string, string>();
       try {
@@ -1115,63 +1159,135 @@ export class QRHostingService {
       return m;
     })();
 
-    return products
-      .filter((p) => p && typeof p.name === 'string' && p.name.trim().length > 0)
-      .map((p): PublicStockProduct => {
-        const resolvedCat =
-          (p.category && String(p.category).trim()) ||
-          (p.categoryId ? catMap.get(String(p.categoryId)) : '') ||
-          'General';
-        const rawImg = typeof p.image === 'string' ? p.image.trim() : '';
-        const cleanVariants: PublicStockProductVariant[] | undefined =
-          Array.isArray(p.variants) && p.variants.length > 0
-            ? p.variants
-                .filter((v) => v && v.name)
-                .map((v) => ({
-                  id: String(v.id || `${p.id}-var`),
-                  name: String(v.name).trim(),
-                  itemId: v.itemId ? String(v.itemId) : undefined,
-                  color: v.color ? String(v.color) : undefined,
-                  description: v.description ? String(v.description).slice(0, 300) : undefined,
-                  quantity: Number(v.quantity ?? 0),
-                  unit: v.unit || v.baseUnit || p.unit || p.baseUnit || undefined,
-                  sellingPrice: Number(v.sellingPrice ?? p.sellingPrice ?? 0),
-                  image: typeof v.image === 'string' && v.image.trim() ? v.image.trim() : undefined,
-                  allowNegativeStock: Boolean(v.allowNegativeStock || p.allowNegativeStock),
-                }))
-            : undefined;
-        const variantTotal = cleanVariants
-          ? cleanVariants.reduce((sum, v) => sum + Math.max(0, Number(v.quantity || 0)), 0)
-          : null;
-        const baseQty = Number(p.quantity ?? p.stockQuantity ?? 0);
-        const totalQty = variantTotal !== null ? Math.max(baseQty, variantTotal) : baseQty;
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+    const items: PublicStockProduct[] = [];
 
-        return {
-          id: String(p.id),
-          itemId: p.itemId ? String(p.itemId) : undefined,
-          name: String(p.name).trim(),
-          category: resolvedCat,
-          description: p.description ? String(p.description).slice(0, 600) : undefined,
-          image: rawImg || undefined,
-          sizes: Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes.map(String) : undefined,
-          color: p.color ? String(p.color) : undefined,
-          quantity: totalQty,
-          unit: p.baseUnit || p.unit || undefined,
-          sellingPrice: Number(p.sellingPrice ?? 0),
-          allowNegativeStock: Boolean(p.allowNegativeStock),
-          variants: cleanVariants,
-        };
+    for (const p of list) {
+      if (!p || typeof p.name !== 'string' || p.name.trim().length === 0) continue;
+      if (!includeHidden && p.showOnLivePage === false) continue;
+      const resolvedCat =
+        (p.category && String(p.category).trim()) ||
+        (p.categoryId ? catMap.get(String(p.categoryId)) : '') ||
+        'General';
+      const rawImg = typeof p.image === 'string' ? p.image.trim() : '';
+      const offerPercent = this.normalizeOfferPercent(p.offerPercent);
+      const cleanVariants: PublicStockProductVariant[] | undefined =
+        Array.isArray(p.variants) && p.variants.length > 0
+          ? p.variants
+              .filter((v) => v && v.name)
+              .map((v) => ({
+                id: String(v.id || `${p.id}-var`),
+                name: String(v.name).trim(),
+                itemId: v.itemId ? String(v.itemId) : undefined,
+                color: v.color ? String(v.color) : undefined,
+                description: v.description ? String(v.description).slice(0, 300) : undefined,
+                quantity: Number(v.quantity ?? 0),
+                unit: v.unit || v.baseUnit || p.unit || p.baseUnit || undefined,
+                sellingPrice: Number(v.sellingPrice ?? p.sellingPrice ?? 0),
+                offerPercent,
+                image: this.resolvePublicImageUrl(typeof v.image === 'string' ? v.image : undefined),
+                allowNegativeStock: Boolean(v.allowNegativeStock || p.allowNegativeStock),
+              }))
+          : undefined;
+      const variantTotal = cleanVariants
+        ? cleanVariants.reduce((sum, v) => sum + Math.max(0, Number(v.quantity || 0)), 0)
+        : null;
+      const baseQty = Number(p.quantity ?? p.stockQuantity ?? 0);
+      const totalQty = variantTotal !== null ? Math.max(baseQty, variantTotal) : baseQty;
+      const pid = String(p.id);
+      const nameKey = String(p.name).trim().toLowerCase();
+      seenIds.add(pid);
+      seenNames.add(nameKey);
+
+      items.push({
+        id: pid,
+        itemId: p.itemId ? String(p.itemId) : undefined,
+        name: String(p.name).trim(),
+        category: resolvedCat,
+        description: p.description ? String(p.description).slice(0, 600) : undefined,
+        image: this.resolvePublicImageUrl(rawImg),
+        sizes: Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes.map(String) : undefined,
+        color: p.color ? String(p.color) : undefined,
+        quantity: totalQty,
+        unit: p.baseUnit || p.unit || undefined,
+        sellingPrice: Number(p.sellingPrice ?? 0),
+        offerPercent,
+        showOnLivePage: p.showOnLivePage !== false,
+        allowNegativeStock: Boolean(p.allowNegativeStock),
+        variants: cleanVariants,
       });
+    }
+
+    // Include School Library books marked "For Sale" (deduplicated against linked inventory products)
+    if (includeSchoolBooks) {
+      try {
+        const books = StorageService.getSectorRecords('school', 'school_lib_books');
+        for (const b of books) {
+          if (!b || !b.title || !b.schoolMeta?.forSale) continue;
+          const meta = b.schoolMeta || {};
+          const bookShowOnLive = meta.showOnLivePage !== false;
+          if (!includeHidden && !bookShowOnLive) continue;
+          const linkedId = meta.inventoryProductId ? String(meta.inventoryProductId) : '';
+          const titleKey = String(b.title).trim().toLowerCase();
+          if (linkedId && seenIds.has(linkedId)) {
+            // Enrich existing linked product if it lacks an image or description
+            const existingIdx = items.findIndex((it) => it.id === linkedId);
+            if (existingIdx >= 0) {
+              const cur = items[existingIdx];
+              const bookImg = this.resolvePublicImageUrl(typeof meta.photoUrl === 'string' ? meta.photoUrl : undefined);
+              items[existingIdx] = {
+                ...cur,
+                image: cur.image || bookImg,
+                isSchoolBook: true,
+                description:
+                  cur.description ||
+                  (b.subtitle ? `Author: ${b.subtitle}${b.notes ? `\n${b.notes}` : ''}` : b.notes || undefined),
+              };
+            }
+            continue;
+          }
+          if (seenIds.has(String(b.id)) || seenNames.has(titleKey)) continue;
+          const bookOffer = this.normalizeOfferPercent(meta.offerPercent);
+          const bookQty = Math.max(0, Number(b.quantity ?? 0));
+          const bookPrice = Math.max(0, Number(meta.sellingPrice ?? 0));
+          seenIds.add(String(b.id));
+          seenNames.add(titleKey);
+          items.push({
+            id: String(b.id),
+            itemId: b.codeOrRef ? String(b.codeOrRef) : undefined,
+            name: String(b.title).trim(),
+            category: (b.category && String(b.category).trim()) || 'Books',
+            description: b.subtitle
+              ? `Author: ${b.subtitle}${b.notes ? `\n${b.notes}` : ''}`
+              : b.notes
+              ? String(b.notes).slice(0, 600)
+              : undefined,
+            image: this.resolvePublicImageUrl(typeof meta.photoUrl === 'string' ? meta.photoUrl : undefined),
+            quantity: bookQty,
+            unit: b.unit ? String(b.unit) : 'copy',
+            sellingPrice: bookPrice,
+            offerPercent: bookOffer,
+            showOnLivePage: bookShowOnLive,
+            isSchoolBook: true,
+            allowNegativeStock: false,
+          });
+        }
+      } catch {}
+    }
+
+    return items;
   }
 
   /**
-   * Builds a standalone online Stock Products QRCodeHostedPage (only stock items, orders via owner WhatsApp)
+   * Builds a standalone online Stock Products QRCodeHostedPage (only stock items + school for-sale books, orders via owner WhatsApp)
    */
   static convertStockCatalogToHostedPage(
     business: BusinessProfile,
     basePage?: QRCodeHostedPage | null,
     productsOverride?: InventoryProduct[],
-    categoryNameById?: Map<string, string>
+    categoryNameById?: Map<string, string>,
+    options?: { includeHidden?: boolean }
   ): QRCodeHostedPage {
     const cleanName = (business.name || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const pageId = `stock-${cleanName}`;
@@ -1183,7 +1299,10 @@ export class QRHostingService {
     const sourceProducts = Array.isArray(productsOverride)
       ? productsOverride
       : StorageService.getInventoryProducts();
-    const stockItems = this.convertInventoryProductsToPublicStock(sourceProducts, categoryNameById);
+    const stockItems = this.convertInventoryProductsToPublicStock(sourceProducts, categoryNameById, {
+      includeHidden: Boolean(options?.includeHidden),
+      includeSchoolBooks: true,
+    });
     const catSet = new Set<string>(['All']);
     for (const item of stockItems) {
       if (item.category && item.category.trim()) catSet.add(item.category.trim());
@@ -1197,7 +1316,7 @@ export class QRHostingService {
       pageType: 'stock_catalog',
       accentColor: basePage?.accentColor || '#0E6A33',
       theme: basePage?.theme || 'emerald',
-      logo: business.logo || basePage?.logo,
+      logo: this.resolvePublicImageUrl(business.logo || basePage?.logo),
       coverImage: undefined,
       phone: business.phone || basePage?.phone || '',
       whatsapp: cleanWa,
@@ -1222,23 +1341,113 @@ export class QRHostingService {
   }
 
   /**
-   * Syncs the standalone Stock Products QR page to Cloudflare D1 (cloud-safe: strips inline data URLs)
+   * Syncs the standalone Stock Products QR page to Cloudflare D1.
+   * Automatically uploads inline data-URI product and variant photos to R2 so images appear on the live Cloudflare page.
    */
   static async syncStockCatalogPage(
     business: BusinessProfile,
     basePage?: QRCodeHostedPage | null
   ): Promise<{ success: boolean; message: string; page: QRCodeHostedPage }> {
     const stockPage = this.convertStockCatalogToHostedPage(business, basePage);
+    const localProducts = StorageService.getInventoryProducts();
+    const productById = new Map<string, InventoryProduct>();
+    for (const p of localProducts) {
+      if (p?.id) productById.set(String(p.id), p);
+    }
+    const uploadCache = new Map<string, string>();
+    const uploadedImageForProduct = new Map<string, string>();
+    const uploadedImageForVariant = new Map<string, Map<string, string>>();
+
+    const uploadDataImageIfNeeded = async (
+      rawUrl: string | undefined,
+      filenamePrefix: string
+    ): Promise<string | undefined> => {
+      const normalized = this.resolvePublicImageUrl(rawUrl);
+      if (!normalized) return undefined;
+      if (!normalized.startsWith('data:image/')) return normalized;
+      if (uploadCache.has(normalized)) return uploadCache.get(normalized);
+      const parsed = this.dataUrlToBlob(normalized);
+      if (!parsed) return undefined;
+      try {
+        const safeName = filenamePrefix.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'stock';
+        const upRes = await CloudflareService.uploadFile({
+          data: parsed.blob,
+          filename: `${safeName}_${Date.now().toString(36)}.${parsed.ext}`,
+          mimeType: parsed.mimeType,
+          folder: 'photos',
+          force: true,
+        });
+        if (upRes?.success && upRes.url) {
+          const absUrl = this.resolvePublicImageUrl(upRes.url) || upRes.url;
+          uploadCache.set(normalized, absUrl);
+          return absUrl;
+        }
+      } catch {}
+      // Keep reasonably small inline thumbnails as a fallback instead of dropping the photo
+      return normalized.length <= 180_000 ? normalized : undefined;
+    };
+
+    const syncedItems: PublicStockProduct[] = [];
+    for (const item of stockPage.stockItems || []) {
+      const uploadedMain = await uploadDataImageIfNeeded(item.image, `prod_${item.id}`);
+      if (uploadedMain && uploadedMain !== item.image && /^https?:\/\//i.test(uploadedMain)) {
+        uploadedImageForProduct.set(item.id, uploadedMain);
+      }
+
+      let syncedVariants = item.variants;
+      if (Array.isArray(item.variants) && item.variants.length > 0) {
+        const nextVars: PublicStockProductVariant[] = [];
+        for (const v of item.variants) {
+          const uploadedVar = await uploadDataImageIfNeeded(v.image, `var_${item.id}_${v.id}`);
+          if (uploadedVar && uploadedVar !== v.image && /^https?:\/\//i.test(uploadedVar)) {
+            const vMap = uploadedImageForVariant.get(item.id) || new Map<string, string>();
+            vMap.set(v.id, uploadedVar);
+            uploadedImageForVariant.set(item.id, vMap);
+          }
+          nextVars.push({
+            ...v,
+            image: uploadedVar,
+          });
+        }
+        syncedVariants = nextVars;
+      }
+
+      syncedItems.push({
+        ...item,
+        image: uploadedMain,
+        variants: syncedVariants,
+      });
+    }
+
+    // Persist uploaded permanent R2 URLs back onto local products so future syncs are instant
+    if (uploadedImageForProduct.size > 0 || uploadedImageForVariant.size > 0) {
+      try {
+        const touchedIds = new Set<string>([
+          ...uploadedImageForProduct.keys(),
+          ...uploadedImageForVariant.keys(),
+        ]);
+        for (const pid of touchedIds) {
+          const prod = productById.get(pid);
+          if (!prod) continue;
+          const newImg = uploadedImageForProduct.get(pid);
+          const vMap = uploadedImageForVariant.get(pid);
+          const nextVariants =
+            vMap && Array.isArray(prod.variants)
+              ? prod.variants.map((v) => (vMap.has(v.id) ? { ...v, image: vMap.get(v.id) } : v))
+              : prod.variants;
+          StorageService.saveInventoryProduct({
+            ...prod,
+            image: newImg || prod.image,
+            variants: nextVariants,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      } catch {}
+    }
+
     const cloudSafePage: QRCodeHostedPage = {
       ...stockPage,
-      stockItems: (stockPage.stockItems || []).map((item) => ({
-        ...item,
-        image: item.image && item.image.startsWith('data:') ? undefined : item.image,
-        variants: item.variants?.map((v) => ({
-          ...v,
-          image: v.image && v.image.startsWith('data:') ? undefined : v.image,
-        })),
-      })),
+      stockItems: syncedItems,
     };
     try {
       const ownerEmail = this.resolveOwnerEmail(business.email || basePage?.email);
@@ -1246,13 +1455,13 @@ export class QRHostingService {
       return {
         success: Boolean(res?.success),
         message: res?.message || (res?.success ? 'Stock QR store synced online!' : 'Failed to sync Stock QR store'),
-        page: stockPage,
+        page: cloudSafePage,
       };
     } catch (err) {
       return {
         success: false,
         message: err instanceof Error ? err.message : 'Failed to sync Stock QR store',
-        page: stockPage,
+        page: cloudSafePage,
       };
     }
   }

@@ -12131,14 +12131,18 @@ export const StorageService = {
       } catch {}
     }
     const now = new Date().toISOString();
-    const mainBranch = this.getBranches()[0];
+    const activeBranchId = this.getActiveBranchId();
+    const activeBranch =
+      activeBranchId && activeBranchId !== 'main' && activeBranchId !== 'all'
+        ? this.getBranches().find((b) => b.id === activeBranchId)
+        : this.getBranches().find((b) => b.isDefault || b.id === 'main');
     const defaults: BusinessStore[] = [
       {
         id: 'store-main',
         name: 'Main Store',
         code: 'MAIN',
-        branchId: mainBranch?.id,
-        branchName: mainBranch?.name,
+        branchId: activeBranchId && activeBranchId !== 'main' && activeBranchId !== 'all' ? activeBranchId : undefined,
+        branchName: activeBranch?.name || 'Main Branch',
         isDefault: true,
         isActive: true,
         stockByProduct: {},
@@ -12173,16 +12177,24 @@ export const StorageService = {
       this.logActivity({ module: 'Stores', action: 'edited', summary: `Updated store "${saved.name}"` });
     } else {
       const activeBranchId = this.getActiveBranchId();
-      const activeBranch = this.getBranches().find((b) => b.id === activeBranchId);
-      saved = this.stampActiveBranch({
+      const effectiveBranchId =
+        input.branchId && input.branchId !== 'all'
+          ? input.branchId
+          : activeBranchId && activeBranchId !== 'main' && activeBranchId !== 'all'
+          ? activeBranchId
+          : undefined;
+      const resolvedBranch = effectiveBranchId
+        ? this.getBranches().find((b) => b.id === effectiveBranchId)
+        : undefined;
+      saved = {
         ...input,
-        branchId: input.branchId || activeBranchId || undefined,
-        branchName: input.branchName || activeBranch?.name || undefined,
+        branchId: effectiveBranchId,
+        branchName: input.branchName || resolvedBranch?.name || (effectiveBranchId ? undefined : 'Main Branch'),
         id: input.id || `store-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         stockByProduct: input.stockByProduct || {},
         createdAt: now,
         updatedAt: now,
-      });
+      };
       const next = [
         saved,
         ...list.map((s) => (saved.isDefault && (s.branchId || '') === (saved.branchId || '') ? { ...s, isDefault: false } : s)),

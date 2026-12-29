@@ -762,7 +762,7 @@ export const AgentManageModal: React.FC<AgentManageModalProps> = ({
                 <img
                   src={agent.profilePic}
                   alt={agent.agentName}
-                  className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl object-cover ring-2 ring-white/30 shadow-md shrink-0"
+                  className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl object-contain ring-2 ring-white/30 shadow-md shrink-0"
                 />
               ) : (
                 <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-white/20 text-white backdrop-blur-xs flex items-center justify-center font-black text-sm sm:text-base shadow-md shrink-0 border border-white/30">

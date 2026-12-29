@@ -1182,7 +1182,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                               <img
                                 src={coverPhoto}
                                 alt={`Room ${r.roomNumber}`}
-                                className="w-full h-full object-cover"
+                                className="w-full h-full object-contain"
                                 referrerPolicy="no-referrer"
                               />
                             ) : (
@@ -1230,7 +1230,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                         <img
                           src={selectedRoomPhotos[Math.min(selectedRoomPhotoIdx, selectedRoomPhotos.length - 1)]}
                           alt={`Selected Room ${selectedRoomObj.roomNumber}`}
-                          className="w-24 h-16 sm:w-28 sm:h-20 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                          className="w-24 h-16 sm:w-28 sm:h-20 rounded-lg object-contain border border-slate-200 dark:border-slate-700 shrink-0"
                           referrerPolicy="no-referrer"
                         />
                         <div className="min-w-0 flex-1 space-y-0.5">
@@ -1263,7 +1263,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                                   <img
                                     src={pUrl}
                                     alt={`Room photo ${pIdx + 1}`}
-                                    className="w-full h-full object-cover"
+                                    className="w-full h-full object-contain"
                                     referrerPolicy="no-referrer"
                                   />
                                 </button>
@@ -1695,7 +1695,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             <img
                               src={m.photoUrl}
                               alt={m.name}
-                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                              className="w-10 h-10 rounded-lg object-contain border border-slate-200 dark:border-slate-700 shrink-0"
                             />
                           )}
                           <div className="min-w-0 flex-1">
@@ -1875,7 +1875,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             <img
                               src={facImg}
                               alt={fac.name}
-                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                              className="w-10 h-10 rounded-lg object-contain border border-slate-200 dark:border-slate-700 shrink-0"
                               referrerPolicy="no-referrer"
                             />
                           ) : (
@@ -2022,7 +2022,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             <img
                               src={line.photoUrl}
                               alt={line.itemName}
-                              className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 mt-0.5"
+                              className="w-9 h-9 rounded-lg object-contain border border-slate-200 dark:border-slate-700 shrink-0 mt-0.5"
                               referrerPolicy="no-referrer"
                             />
                           )}

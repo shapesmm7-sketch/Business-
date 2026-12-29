@@ -361,7 +361,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <img
                   src={business.logo}
                   alt="Business Logo"
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain"
                 />
               ) : (
                 <span className="text-xl font-black tracking-tight leading-none text-white select-none">

@@ -904,7 +904,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                       <img
                         src={item.photoUrl}
                         alt={item.itemName}
-                        className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 mt-0.5"
+                        className="w-10 h-10 rounded-lg object-contain border border-slate-200 dark:border-slate-700 shrink-0 mt-0.5"
                         referrerPolicy="no-referrer"
                       />
                     )}

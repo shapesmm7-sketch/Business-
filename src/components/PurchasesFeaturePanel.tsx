@@ -1828,7 +1828,7 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
                         <img
                           src={att.dataUrl}
                           alt={att.name}
-                          className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                          className="w-10 h-10 rounded-lg object-contain border border-slate-200 dark:border-slate-700 shrink-0"
                         />
                       ) : (
                         <div className="w-10 h-10 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 flex items-center justify-center shrink-0">
@@ -2615,7 +2615,7 @@ export const PurchasesFeaturePanel: React.FC<PurchasesFeaturePanelProps> = ({
                           <img
                             src={att.dataUrl}
                             alt={att.name}
-                            className="w-9 h-9 rounded-lg object-cover shrink-0"
+                            className="w-9 h-9 rounded-lg object-contain shrink-0"
                           />
                         ) : (
                           <div className="w-9 h-9 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 flex items-center justify-center shrink-0">

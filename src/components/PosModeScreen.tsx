@@ -71,6 +71,22 @@ import { PdfGenerator } from '../services/pdfGenerator';
 import { AdMobService } from '../services/admobService';
 import { formatCurrency } from '../utils/currencies';
 import { resolveHospitalityVenueType } from '../utils/guestHelpers';
+
+function getPosOfferPrice(basePrice: number, offerPercent?: number): {
+  originalPrice: number;
+  finalPrice: number;
+  offerPercent: number;
+  hasOffer: boolean;
+} {
+  const original = Number.isFinite(Number(basePrice)) ? Math.max(0, Number(basePrice)) : 0;
+  const pctRaw = Number(offerPercent);
+  const pct = Number.isFinite(pctRaw) && pctRaw > 0 ? Math.min(99, Math.round(pctRaw * 100) / 100) : 0;
+  if (pct <= 0 || original <= 0) {
+    return { originalPrice: original, finalPrice: original, offerPercent: 0, hasOffer: false };
+  }
+  const discounted = Math.max(0, Math.round(original * (1 - pct / 100)));
+  return { originalPrice: original, finalPrice: discounted, offerPercent: pct, hasOffer: discounted < original };
+}
 import {
   formatOrderLocationSummary,
   getNextActionLabel,
@@ -743,7 +759,8 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     qtyToAdd: number = 1
   ) => {
     const unitName = variant.unit || getProductBaseUnit(prod) || 'pcs';
-    const unitPrice = roundCurrency(variant.sellingPrice || 0);
+    const rawVarPrice = roundCurrency(variant.sellingPrice || 0);
+    const unitPrice = getPosOfferPrice(rawVarPrice, prod.offerPercent).finalPrice;
     const availBase = getVariantAvailableBase(variant);
     const alreadyInCart = getCartReservedBaseForVariant(prod.id, variant.id);
     const allowNeg = Boolean(allowNegativeInventory || prod.allowNegativeStock || variant.allowNegativeStock);
@@ -807,7 +824,8 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
 
     const conv = chosenUnit.conversionToBase && chosenUnit.conversionToBase > 0 ? chosenUnit.conversionToBase : 1;
     const unitName = chosenUnit.unitName || getProductBaseUnit(prod);
-    const unitPrice = getUnitSellingPrice(prod, chosenUnit);
+    const rawUnitPrice = getUnitSellingPrice(prod, chosenUnit);
+    const unitPrice = getPosOfferPrice(rawUnitPrice, prod.offerPercent).finalPrice;
     const neededBaseToAdd = toBaseUnits(qtyToAdd, conv);
     const availBase = getMainProductAvailableBase(prod);
     const alreadyInCartBase = getCartReservedBaseForMainProduct(prod.id);
@@ -1937,14 +1955,14 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                           onClick={() => (hasMVars ? setMenuVariantPickerItem(item) : addMenuItemToCart(item, undefined, 1))}
                           className="text-left flex-1 flex flex-col cursor-pointer group"
                         >
-                          <div className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div className="relative aspect-[4/3] w-full bg-white dark:bg-slate-900 overflow-hidden border-b border-slate-100 dark:border-slate-800/80">
                             {hasImg ? (
                               <img
                                 src={item.photoUrl}
                                 alt={item.name}
                                 referrerPolicy="no-referrer"
                                 onError={() => setBrokenImages((prev) => ({ ...prev, [imgKey]: true }))}
-                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                className="w-full h-full object-contain group-hover:scale-[1.03] transition-transform duration-200"
                               />
                             ) : (
                               <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-amber-50 to-slate-100 dark:from-slate-800 dark:to-slate-900 text-amber-600/70 dark:text-amber-400/70 p-3">
@@ -2098,7 +2116,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                           onClick={() => addFacilityToCart(facility, undefined, 1)}
                           className="text-left flex-1 flex flex-col cursor-pointer group"
                         >
-                          <div className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div className="relative aspect-[4/3] w-full bg-white dark:bg-slate-900 overflow-hidden border-b border-slate-100 dark:border-slate-800/80">
                             {hasImg ? (
                               <img
                                 src={primaryPhoto}
@@ -2107,7 +2125,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                                 onError={() =>
                                   setBrokenImages((prev) => ({ ...prev, [imgKey]: true }))
                                 }
-                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                className="w-full h-full object-contain group-hover:scale-[1.03] transition-transform duration-200"
                               />
                             ) : (
                               <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-emerald-50 to-slate-100 dark:from-slate-800 dark:to-slate-900 text-emerald-700/70 dark:text-emerald-400/70 p-3">
@@ -2254,7 +2272,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                         <div>
                           <div className="relative h-28 bg-slate-100 dark:bg-slate-800 overflow-hidden">
                             {photo ? (
-                              <img src={photo} alt={room.name} className="w-full h-full object-cover" />
+                              <img src={photo} alt={room.name} className="w-full h-full object-contain" />
                             ) : (
                               <div className="w-full h-full flex flex-col items-center justify-center text-slate-400">
                                 <BedDouble className="w-8 h-8 opacity-60" />
@@ -2605,6 +2623,11 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                               {formatQtyNumber(qtyInCart)} in cart
                             </span>
                           )}
+                          {Number(prod.offerPercent || 0) > 0 && (
+                            <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[9.5px] font-extrabold shadow-xs tabular-nums">
+                              -{Number(prod.offerPercent)}% OFF
+                            </span>
+                          )}
                         </div>
 
                         {/* Product Details */}
@@ -2635,17 +2658,30 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                             {hasVariants ? (
                               <div className="space-y-1">
                                 {/* Main Product price & details */}
-                                <div className="flex items-center justify-between gap-1 text-[10.5px] leading-tight">
-                                  <span className="text-slate-600 dark:text-slate-300 font-semibold truncate">
-                                    Main{prod.sizes?.length ? ` (${prod.sizes.join(', ')})` : ''}
-                                  </span>
-                                  <span className="font-extrabold font-mono tabular-nums text-[#0E6A33] dark:text-emerald-400 shrink-0">
-                                    {formatCurrency(unitPrice, currency)}
-                                  </span>
-                                </div>
+                                {(() => {
+                                  const mOffer = getPosOfferPrice(unitPrice, prod.offerPercent);
+                                  return (
+                                    <div className="flex items-center justify-between gap-1 text-[10.5px] leading-tight">
+                                      <span className="text-slate-600 dark:text-slate-300 font-semibold truncate">
+                                        Main{prod.sizes?.length ? ` (${prod.sizes.join(', ')})` : ''}
+                                      </span>
+                                      <span className="font-extrabold font-mono tabular-nums shrink-0 flex items-center gap-1">
+                                        {mOffer.hasOffer && (
+                                          <span className="text-slate-400 line-through font-normal text-[9.5px]">
+                                            {formatCurrency(mOffer.originalPrice, currency)}
+                                          </span>
+                                        )}
+                                        <span className={mOffer.hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-[#0E6A33] dark:text-emerald-400'}>
+                                          {formatCurrency(mOffer.finalPrice, currency)}
+                                        </span>
+                                      </span>
+                                    </div>
+                                  );
+                                })()}
                                 {/* Variant prices & details */}
                                 {vars.slice(0, 3).map((v) => {
                                   const vUnit = v.unit || unitName;
+                                  const vOffer = getPosOfferPrice(Number(v.sellingPrice || 0), prod.offerPercent);
                                   return (
                                     <div
                                       key={v.id}
@@ -2658,8 +2694,15 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                                           {' '}({formatQtyNumber(v.quantity || 0)} {vUnit})
                                         </span>
                                       </span>
-                                      <span className="font-extrabold font-mono tabular-nums text-sky-700 dark:text-sky-300 shrink-0">
-                                        {formatCurrency(v.sellingPrice, currency)}
+                                      <span className="font-extrabold font-mono tabular-nums shrink-0 flex items-center gap-1">
+                                        {vOffer.hasOffer && (
+                                          <span className="text-slate-400 line-through font-normal text-[9px]">
+                                            {formatCurrency(vOffer.originalPrice, currency)}
+                                          </span>
+                                        )}
+                                        <span className={vOffer.hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-sky-700 dark:text-sky-300'}>
+                                          {formatCurrency(vOffer.finalPrice, currency)}
+                                        </span>
                                       </span>
                                     </div>
                                   );
@@ -2671,13 +2714,30 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                                 )}
                               </div>
                             ) : (
-                              <div className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-[#0E6A33] dark:text-emerald-400">
-                                {formatCurrency(unitPrice, currency)}
-                                <span className="text-[10px] font-sans font-semibold text-slate-500 dark:text-slate-400">
-                                  {' '}
-                                  / {unitName}
-                                </span>
-                              </div>
+                              (() => {
+                                const offer = getPosOfferPrice(unitPrice, prod.offerPercent);
+                                return (
+                                  <div className="space-y-0.5">
+                                    {offer.hasOffer && (
+                                      <div className="flex items-center gap-1.5 text-[10.5px]">
+                                        <span className="font-mono text-slate-400 dark:text-slate-500 line-through tabular-nums">
+                                          {formatCurrency(offer.originalPrice, currency)}
+                                        </span>
+                                        <span className="px-1 py-0.2 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[9px] font-extrabold tabular-nums">
+                                          -{offer.offerPercent}%
+                                        </span>
+                                      </div>
+                                    )}
+                                    <div className={`text-xs sm:text-sm font-extrabold font-mono tabular-nums ${offer.hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-[#0E6A33] dark:text-emerald-400'}`}>
+                                      {formatCurrency(offer.finalPrice, currency)}
+                                      <span className="text-[10px] font-sans font-semibold text-slate-500 dark:text-slate-400">
+                                        {' '}
+                                        / {unitName}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })()
                             )}
                             <div
                               className={`text-[10.5px] font-semibold tabular-nums ${
@@ -3567,9 +3627,21 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                           </div>
                         </div>
                         <div className="text-right shrink-0 space-y-1">
-                          <div className="text-xs sm:text-sm font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
-                            {formatCurrency(mainPrice, currency)}
-                          </div>
+                          {(() => {
+                            const mOffer = getPosOfferPrice(mainPrice, p.offerPercent);
+                            return (
+                              <div className="space-y-0.5">
+                                {mOffer.hasOffer && (
+                                  <div className="text-[10px] font-mono text-slate-400 line-through tabular-nums">
+                                    {formatCurrency(mOffer.originalPrice, currency)}
+                                  </div>
+                                )}
+                                <div className={`text-xs sm:text-sm font-extrabold font-mono ${mOffer.hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-[#0E6A33] dark:text-emerald-400'}`}>
+                                  {formatCurrency(mOffer.finalPrice, currency)}
+                                </div>
+                              </div>
+                            );
+                          })()}
                           {mainInCartQty <= 0 && (
                             <button
                               type="button"
@@ -3688,9 +3760,21 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                           </div>
                         </div>
                         <div className="text-right shrink-0 space-y-1">
-                          <div className="text-xs sm:text-sm font-extrabold font-mono text-[#0E6A33] dark:text-emerald-400">
-                            {formatCurrency(variant.sellingPrice, currency)}
-                          </div>
+                          {(() => {
+                            const vOffer = getPosOfferPrice(Number(variant.sellingPrice || 0), variantPickerProduct.offerPercent);
+                            return (
+                              <div className="space-y-0.5">
+                                {vOffer.hasOffer && (
+                                  <div className="text-[10px] font-mono text-slate-400 line-through tabular-nums">
+                                    {formatCurrency(vOffer.originalPrice, currency)}
+                                  </div>
+                                )}
+                                <div className={`text-xs sm:text-sm font-extrabold font-mono ${vOffer.hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-[#0E6A33] dark:text-emerald-400'}`}>
+                                  {formatCurrency(vOffer.finalPrice, currency)}
+                                </div>
+                              </div>
+                            );
+                          })()}
                           {inCartQty <= 0 && (
                             <button
                               type="button"
@@ -4029,7 +4113,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0 flex-1">
                           {m.photoUrl ? (
-                            <img src={m.photoUrl} alt={m.name} className="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700" />
+                            <img src={m.photoUrl} alt={m.name} className="w-11 h-11 rounded-xl object-contain shrink-0 border border-slate-200 dark:border-slate-700" />
                           ) : (
                             <div className="w-11 h-11 rounded-xl bg-amber-50 dark:bg-slate-800 flex items-center justify-center text-amber-600 shrink-0">
                               <Utensils className="w-5 h-5" />

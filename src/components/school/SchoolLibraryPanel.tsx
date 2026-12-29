@@ -1533,7 +1533,7 @@ export const SchoolLibraryPanel: React.FC<SchoolLibraryPanelProps> = ({
                               <img
                                 src={photoUrl}
                                 alt={b.title}
-                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                className="w-full h-full object-contain group-hover:scale-[1.03] transition-transform duration-200"
                               />
                             ) : (
                               <BookOpen className="w-7 h-7 text-[#0E6A33]/70 dark:text-emerald-400/70 group-hover:scale-105 transition-transform" />
@@ -1909,7 +1909,7 @@ export const SchoolLibraryPanel: React.FC<SchoolLibraryPanelProps> = ({
               <div className="flex items-center gap-3">
                 {bookPhoto ? (
                   <div className="relative w-16 h-20 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-100 dark:bg-slate-800">
-                    <img src={bookPhoto} alt="Book preview" className="w-full h-full object-cover" />
+                    <img src={bookPhoto} alt="Book preview" className="w-full h-full object-contain" />
                     <button
                       type="button"
                       onClick={() => setBookPhoto('')}
@@ -2032,7 +2032,7 @@ export const SchoolLibraryPanel: React.FC<SchoolLibraryPanelProps> = ({
                       <img
                         src={photoUrl}
                         alt={b.title}
-                        className="w-10 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                        className="w-10 h-12 rounded-xl object-contain border border-slate-200 dark:border-slate-700 shrink-0"
                       />
                     ) : (
                       <div className="w-10 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 shrink-0">
@@ -2257,7 +2257,7 @@ export const SchoolLibraryPanel: React.FC<SchoolLibraryPanelProps> = ({
                                   <img
                                     src={bookImg}
                                     alt={loan.title}
-                                    className="w-7 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                    className="w-7 h-9 rounded-lg object-contain border border-slate-200 dark:border-slate-700 shrink-0"
                                   />
                                 )}
                                 <div className="min-w-0">
@@ -2357,7 +2357,7 @@ export const SchoolLibraryPanel: React.FC<SchoolLibraryPanelProps> = ({
                             <img
                               src={bookImg}
                               alt={l.title}
-                              className="w-10 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                              className="w-10 h-12 rounded-xl object-contain border border-slate-200 dark:border-slate-700 shrink-0"
                             />
                           )}
                           <div className="flex-1 min-w-0 space-y-1">

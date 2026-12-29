@@ -2807,7 +2807,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 onError={(e) => {
                   (e.currentTarget as HTMLImageElement).style.display = 'none';
                 }}
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl object-cover bg-white/20 border-2 border-white/40 shadow-md shrink-0"
+                className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl object-contain bg-white/20 border-2 border-white/40 shadow-md shrink-0"
               />
             ) : null}
             <div>
@@ -3355,7 +3355,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                         <img
                           src={activePage.logo}
                           alt="Uploaded Logo"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-contain"
                         />
                       </div>
                       <div className="flex-1 min-w-0 space-y-1.5">
@@ -3431,7 +3431,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                         <img
                           src={activePage.coverImage}
                           alt="Cover Banner"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-contain"
                         />
                       </div>
                       <div className="flex items-center justify-between pt-0.5">
@@ -3773,7 +3773,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                       <img
                         src={item.photoUrl}
                         alt={item.name}
-                        className="w-12 h-12 rounded-xl object-cover shrink-0 bg-slate-100 dark:bg-slate-800"
+                        className="w-12 h-12 rounded-xl object-contain shrink-0 bg-slate-100 dark:bg-slate-800"
                       />
                     ) : (
                       <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 shrink-0">
@@ -3963,7 +3963,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   <img
                     src={photo.url}
                     alt={photo.title || 'Photo'}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
                     referrerPolicy="no-referrer"
                   />
 
@@ -4354,7 +4354,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                     <img
                       src={itemPhotoUrl}
                       alt="Preview"
-                      className="w-14 h-14 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                      className="w-14 h-14 rounded-xl object-contain border border-slate-200 dark:border-slate-700 shrink-0"
                     />
                   ) : (
                     <div className="w-14 h-14 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 shrink-0">
@@ -4749,7 +4749,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                     <img
                       src={photoUrl}
                       alt={photoTitle || 'Preview'}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-contain"
                       referrerPolicy="no-referrer"
                     />
                     {(editingPhoto ? canEditQr : canUploadQr) && (
@@ -5143,7 +5143,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   <img
                     src={itemQrModalItem.photoUrl}
                     alt={itemQrModalItem.name}
-                    className="w-14 h-14 rounded-xl object-cover shrink-0 bg-slate-200"
+                    className="w-14 h-14 rounded-xl object-contain shrink-0 bg-slate-200"
                     referrerPolicy="no-referrer"
                   />
                 ) : (
@@ -5363,7 +5363,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                 <img
                   src={photoQrModalPhoto.url}
                   alt={photoQrModalPhoto.title || 'Photo'}
-                  className="w-16 h-14 rounded-xl object-cover shrink-0 bg-slate-200"
+                  className="w-16 h-14 rounded-xl object-contain shrink-0 bg-slate-200"
                   referrerPolicy="no-referrer"
                 />
                 <div className="min-w-0 flex-1">

@@ -8,6 +8,9 @@ import {
   Printer,
   Palette,
   Eye,
+  EyeOff,
+  Search,
+  Tag,
   Sparkles,
   Loader2,
   ExternalLink,
@@ -75,6 +78,9 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isEditingQrColors, setIsEditingQrColors] = useState<boolean>(false);
   const [showFlyerPosterModal, setShowFlyerPosterModal] = useState<boolean>(false);
+  const [productSearch, setProductSearch] = useState<string>('');
+  const [offerDrafts, setOfferDrafts] = useState<Record<string, string>>({});
+  const [sectorTick, setSectorTick] = useState<number>(0);
   const [canEditQr, setCanEditQr] = useState<boolean>(() =>
     StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems')
   );
@@ -101,16 +107,19 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
       setOwnerEmail(StorageService.getAuthenticatedEmail() || business.email || activePage?.email || '');
       setCanEditQr(StorageService.hasCurrentActorQrPermission('editQrPhotosAndItems'));
       setInventoryProducts(StorageService.getInventoryProducts());
+      setSectorTick((v) => v + 1);
     };
     syncLocal();
     window.addEventListener('brivu_auth_changed', syncLocal);
     window.addEventListener('brivu_inventory_changed', syncLocal);
     window.addEventListener('brivu_data_refreshed', syncLocal);
+    window.addEventListener('brivu_more_features_changed', syncLocal);
     window.addEventListener('storage', syncLocal);
     return () => {
       window.removeEventListener('brivu_auth_changed', syncLocal);
       window.removeEventListener('brivu_inventory_changed', syncLocal);
       window.removeEventListener('brivu_data_refreshed', syncLocal);
+      window.removeEventListener('brivu_more_features_changed', syncLocal);
       window.removeEventListener('storage', syncLocal);
     };
   }, [business.email, activePage?.email]);
@@ -138,6 +147,21 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
     };
   }, [business, activePage, inventoryProducts, colors]);
 
+  const allManageableItems = useMemo(() => {
+    const built = QRHostingService.convertInventoryProductsToPublicStock(
+      inventoryProducts,
+      undefined,
+      { includeHidden: true, includeSchoolBooks: true }
+    );
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return built;
+    return built.filter(
+      (it) =>
+        it.name.toLowerCase().includes(q) ||
+        (it.category || '').toLowerCase().includes(q)
+    );
+  }, [inventoryProducts, sectorTick, productSearch]);
+
   const stockItems = stockPage.stockItems || [];
   const inStockCount = useMemo(
     () => stockItems.filter((p) => p.allowNegativeStock || Number(p.quantity || 0) > 0).length,
@@ -146,6 +170,75 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
   const whatsappNumber = (business.whatsapp || '').trim();
   const hasExplicitWhatsapp = Boolean(whatsappNumber.replace(/[^0-9]/g, ''));
   const fallbackWaNumber = (stockPage.whatsapp || '').trim();
+
+  const handleSaveOfferPercent = (itemId: string, isSchoolBook: boolean | undefined, rawVal: string) => {
+    const parsed = rawVal.trim() === '' ? 0 : Number(rawVal);
+    const clamped = Number.isFinite(parsed) && parsed > 0 ? Math.min(99, Math.round(parsed * 100) / 100) : 0;
+
+    if (isSchoolBook) {
+      const books = StorageService.getSectorRecords('school', 'school_lib_books');
+      const targetBook = books.find((b) => String(b.id) === String(itemId));
+      if (targetBook) {
+        StorageService.saveSectorRecord({
+          ...targetBook,
+          schoolMeta: {
+            ...(targetBook.schoolMeta || {}),
+            offerPercent: clamped > 0 ? clamped : undefined,
+          },
+          updatedAt: new Date().toISOString(),
+        });
+        setSectorTick((v) => v + 1);
+      }
+    } else {
+      const prod = inventoryProducts.find((p) => String(p.id) === String(itemId));
+      if (prod) {
+        StorageService.saveInventoryProduct({
+          ...prod,
+          offerPercent: clamped > 0 ? clamped : undefined,
+          updatedAt: new Date().toISOString(),
+        });
+        setInventoryProducts(StorageService.getInventoryProducts());
+      }
+    }
+    setOfferDrafts((prev) => {
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    QRHostingService.syncStockCatalogPage(business, stockPage).catch(() => {});
+    showToast(clamped > 0 ? `Offer set to ${clamped}% OFF and syncing online.` : 'Offer removed.');
+  };
+
+  const handleToggleItemLiveVisibility = (itemId: string, isSchoolBook: boolean | undefined, currentVisible: boolean) => {
+    const nextVisible = !currentVisible;
+    if (isSchoolBook) {
+      const books = StorageService.getSectorRecords('school', 'school_lib_books');
+      const targetBook = books.find((b) => String(b.id) === String(itemId));
+      if (targetBook) {
+        StorageService.saveSectorRecord({
+          ...targetBook,
+          schoolMeta: {
+            ...(targetBook.schoolMeta || {}),
+            showOnLivePage: nextVisible,
+          },
+          updatedAt: new Date().toISOString(),
+        });
+        setSectorTick((v) => v + 1);
+      }
+    } else {
+      const prod = inventoryProducts.find((p) => String(p.id) === String(itemId));
+      if (prod) {
+        StorageService.saveInventoryProduct({
+          ...prod,
+          showOnLivePage: nextVisible,
+          updatedAt: new Date().toISOString(),
+        });
+        setInventoryProducts(StorageService.getInventoryProducts());
+      }
+    }
+    QRHostingService.syncStockCatalogPage(business, stockPage).catch(() => {});
+    showToast(nextVisible ? 'Product enabled on live page.' : 'Product hidden from live page.');
+  };
 
   // Auto-sync the standalone stock_catalog QR page when opened by a signed-in owner (non-blocking)
   useEffect(() => {
@@ -539,72 +632,157 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
         </div>
       </div>
 
-      {/* Included Stock Products Preview */}
+      {/* Included Stock Products & Offer Pricing Manager */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div>
-            <h2 className="text-sm font-black text-slate-900 dark:text-white">Included Stock Products</h2>
+            <h2 className="text-sm font-black text-slate-900 dark:text-white">Live Page Products &amp; Offers</h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Cost prices and supplier info are automatically hidden from customers.
+              Set an offer % to show crossed-out full price and new discounted price on your live page. Cost prices, suppliers, and stock quantities stay hidden from customers.
             </p>
           </div>
           <span className="text-xs font-bold text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-            {stockItems.length} total
+            {stockItems.length} live
           </span>
         </div>
 
-        {stockItems.length === 0 ? (
+        <div className="relative max-w-sm">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={productSearch}
+            onChange={(e) => setProductSearch(e.target.value)}
+            placeholder="Search products or books..."
+            className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0E6A33]/30"
+          />
+        </div>
+
+        {allManageableItems.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 py-8 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
-            No stock products yet. Add products in your Inventory &amp; Stock page and they will appear here automatically.
+            {productSearch.trim()
+              ? 'No matching products found.'
+              : 'No stock products yet. Add products in your Inventory & Stock page (or mark school books For Sale) and they will appear here automatically.'}
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            {stockItems.slice(0, 8).map((item) => {
-              const inStock = item.allowNegativeStock || Number(item.quantity || 0) > 0;
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {allManageableItems.map((item) => {
+              const isVisible = item.showOnLivePage !== false;
+              const currentPct = Number(item.offerPercent || 0);
+              const draftValue = offerDrafts[item.id] !== undefined ? offerDrafts[item.id] : (currentPct > 0 ? String(currentPct) : '');
+              const basePrice = Number(item.sellingPrice || 0);
+              const hasOffer = currentPct > 0 && basePrice > 0;
+              const discountedPrice = hasOffer ? Math.max(0, Math.round(basePrice * (1 - currentPct / 100))) : basePrice;
+
               return (
                 <div
                   key={item.id}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 overflow-hidden"
+                  className={`rounded-xl border p-2.5 flex flex-col gap-2 transition ${
+                    isVisible
+                      ? 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40'
+                      : 'border-dashed border-slate-300 dark:border-slate-700 bg-slate-100/60 dark:bg-slate-900/60 opacity-75'
+                  }`}
                 >
-                  <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-800 flex items-center justify-center overflow-hidden">
-                    {item.image ? (
-                      <img
-                        src={item.image}
-                        alt={item.name}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <Package className="w-6 h-6 text-slate-400" />
-                    )}
-                  </div>
-                  <div className="p-2.5 space-y-0.5">
-                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{item.name}</div>
-                    <div className="flex items-center justify-between gap-1 text-[11px]">
-                      <span className="font-semibold text-[#0E6A33] dark:text-emerald-400 tabular-nums">
-                        {formatCurrency(item.sellingPrice, currency)}
-                      </span>
-                      <span className={inStock ? 'text-slate-500 dark:text-slate-400' : 'text-rose-500'}>
-                        {inStock ? `${item.quantity} left` : 'Out'}
-                      </span>
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-14 h-14 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0 border border-slate-200/70 dark:border-slate-700">
+                      {item.image ? (
+                        <img
+                          src={item.image}
+                          alt={item.name}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <Package className="w-5 h-5 text-slate-400" />
+                      )}
+                    </div>
+
+                    <div className="flex-1 min-w-0 space-y-0.5">
+                      <div className="flex items-start justify-between gap-1.5">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{item.name}</div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleItemLiveVisibility(item.id, item.isSchoolBook, isVisible)}
+                          title={isVisible ? 'Hide from live page' : 'Show on live page'}
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer border transition ${
+                            isVisible
+                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                              : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                          }`}
+                        >
+                          {isVisible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                          <span>{isVisible ? 'Live' : 'Hidden'}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-baseline flex-wrap gap-1.5 text-[11px]">
+                        {hasOffer && (
+                          <span className="text-slate-400 line-through tabular-nums">
+                            {formatCurrency(basePrice, currency)}
+                          </span>
+                        )}
+                        <span className={`font-bold tabular-nums ${hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-[#0E6A33] dark:text-emerald-400'}`}>
+                          {formatCurrency(discountedPrice, currency)}
+                        </span>
+                        {hasOffer && (
+                          <span className="px-1.5 py-0.2 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[9.5px] font-bold tabular-nums">
+                            -{currentPct}%
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {item.category || 'General'}
+                        {item.isSchoolBook ? ' · Book' : ''}
+                        {Array.isArray(item.variants) && item.variants.length > 0 ? ` · ${item.variants.length} variants` : ''}
+                      </div>
                     </div>
                   </div>
+
+                  {canEditQr && (
+                    <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+                      <Tag className="w-3 h-3 text-slate-400 shrink-0" />
+                      <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        Offer %
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={99}
+                        step={1}
+                        value={draftValue}
+                        onChange={(e) => setOfferDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSaveOfferPercent(item.id, item.isSchoolBook, draftValue);
+                          }
+                        }}
+                        placeholder="0"
+                        className="w-16 h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-1 focus:ring-[#0E6A33]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleSaveOfferPercent(item.id, item.isSchoolBook, draftValue)}
+                        className="h-7 px-2.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-[10px] font-bold cursor-pointer ml-auto"
+                      >
+                        Apply
+                      </button>
+                      {hasOffer && (
+                        <button
+                          type="button"
+                          onClick={() => handleSaveOfferPercent(item.id, item.isSchoolBook, '0')}
+                          title="Clear offer"
+                          className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 text-[10px] font-bold cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
-          </div>
-        )}
-
-        {stockItems.length > 8 && (
-          <div className="text-center pt-1">
-            <button
-              type="button"
-              onClick={() => onOpenCustomerView(stockPage)}
-              className="text-xs font-bold text-[#0E6A33] dark:text-emerald-400 hover:underline cursor-pointer"
-            >
-              +{stockItems.length - 8} more products — view full online store
-            </button>
           </div>
         )}
       </div>
