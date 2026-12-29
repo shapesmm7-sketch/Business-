@@ -17,7 +17,6 @@ import {
   Truck,
   Store,
   AlertCircle,
-  ChevronRight,
 } from 'lucide-react';
 import { PublicStockProduct, PublicStockProductVariant, QRCodeHostedPage } from '../types';
 import { formatCurrency } from '../utils/currencies';
@@ -136,35 +135,38 @@ function getPriceSummary(product: PublicStockProduct, currency: string): {
   hasOffer: boolean;
 } {
   const prodPct = normalizeOfferPct(product.offerPercent);
+  const mainInfo = getDiscountedPrice(Number(product.sellingPrice || 0), prodPct);
   const variants = Array.isArray(product.variants) ? product.variants : [];
   if (variants.length > 0) {
-    const priced = variants
-      .map((v) => {
+    const priced = [
+      ...(mainInfo.finalPrice > 0 || mainInfo.originalPrice > 0 ? [mainInfo] : []),
+      ...variants.map((v) => {
         const base = Number(v.sellingPrice ?? product.sellingPrice ?? 0);
         const pct = normalizeOfferPct(v.offerPercent ?? prodPct);
         return getDiscountedPrice(base, pct);
-      })
-      .filter((p) => Number.isFinite(p.finalPrice) && p.finalPrice >= 0);
+      }),
+    ].filter((p) => Number.isFinite(p.finalPrice) && p.finalPrice >= 0);
     if (priced.length > 0) {
       const minObj = priced.reduce((best, cur) => (cur.finalPrice < best.finalPrice ? cur : best), priced[0]);
       const maxFinal = Math.max(...priced.map((p) => p.finalPrice));
+      const anyOffer = priced.some((p) => p.hasOffer);
+      const maxOfferPct = priced.reduce((m, p) => (p.offerPercent > m ? p.offerPercent : m), 0);
       const prefix = maxFinal > minObj.finalPrice ? 'From ' : '';
       return {
         display: `${prefix}${formatCurrency(minObj.finalPrice, currency)}`,
         originalDisplay: minObj.hasOffer ? `${prefix}${formatCurrency(minObj.originalPrice, currency)}` : undefined,
         minPrice: minObj.finalPrice,
-        offerPercent: minObj.offerPercent,
-        hasOffer: minObj.hasOffer,
+        offerPercent: maxOfferPct,
+        hasOffer: anyOffer,
       };
     }
   }
-  const info = getDiscountedPrice(Number(product.sellingPrice || 0), prodPct);
   return {
-    display: formatCurrency(info.finalPrice, currency),
-    originalDisplay: info.hasOffer ? formatCurrency(info.originalPrice, currency) : undefined,
-    minPrice: info.finalPrice,
-    offerPercent: info.offerPercent,
-    hasOffer: info.hasOffer,
+    display: formatCurrency(mainInfo.finalPrice, currency),
+    originalDisplay: mainInfo.hasOffer ? formatCurrency(mainInfo.originalPrice, currency) : undefined,
+    minPrice: mainInfo.finalPrice,
+    offerPercent: mainInfo.offerPercent,
+    hasOffer: mainInfo.hasOffer,
   };
 }
 
@@ -679,16 +681,29 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
             {filteredProducts.map((product) => {
               const hasVariants = Array.isArray(product.variants) && product.variants.length > 0;
-              const stockInfo = hasVariants
-                ? getStockStatus(
-                    product.variants!.some((v) => v.allowNegativeStock || Number(v.quantity || 0) > 0) ? 1 : 0,
-                    product.allowNegativeStock
-                  )
-                : getStockStatus(Number(product.quantity || 0), product.allowNegativeStock);
+              const mainInStock = Boolean(product.allowNegativeStock || Number(product.quantity || 0) > 0);
+              const anyVariantInStock =
+                hasVariants && product.variants!.some((v) => v.allowNegativeStock || Number(v.quantity || 0) > 0);
+              const stockInfo = getStockStatus(
+                hasVariants ? (mainInStock || anyVariantInStock ? 1 : 0) : Number(product.quantity || 0),
+                product.allowNegativeStock
+              );
               const priceInfo = getPriceSummary(product, currency);
+              const mainPriceInfo = getDiscountedPrice(
+                Number(product.sellingPrice || 0),
+                normalizeOfferPct(product.offerPercent)
+              );
               const qtyInCart = hasVariants
                 ? getProductTotalInCart(product.id)
                 : getProductCartQty(product.id);
+              const mainLabel =
+                product.sizes && product.sizes.length > 0
+                  ? `Main (${product.sizes.join(', ')})`
+                  : 'Main';
+              const metaParts = [
+                product.color ? product.color : '',
+                product.sizes && product.sizes.length > 0 ? `Sizes: ${product.sizes.join(', ')}` : '',
+              ].filter(Boolean);
 
               return (
                 <article
@@ -715,6 +730,11 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                         Book
                       </span>
                     )}
+                    {hasVariants && qtyInCart > 0 && (
+                      <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-[#0E6A33] text-white text-[10px] font-bold shadow-sm tabular-nums">
+                        {qtyInCart} in cart
+                      </span>
+                    )}
                   </button>
 
                   <div className="p-3 sm:p-4 flex flex-col flex-1 gap-2">
@@ -730,66 +750,120 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                     <button
                       type="button"
                       onClick={() => openProductModal(product)}
-                      className="text-left cursor-pointer"
+                      className="text-left cursor-pointer space-y-0.5"
                     >
-                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white line-clamp-2 leading-snug min-h-[2.45rem] group-hover:text-[#0E6A33] dark:group-hover:text-emerald-400 transition-colors">
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white line-clamp-2 leading-snug group-hover:text-[#0E6A33] dark:group-hover:text-emerald-400 transition-colors">
                         {product.name}
                       </h2>
+                      {metaParts.length > 0 && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {metaParts.join(' · ')}
+                        </p>
+                      )}
                     </button>
 
-                    {hasVariants && (
-                      <div className="flex flex-wrap gap-1">
-                        {product.variants!.slice(0, 3).map((v) => {
-                          const vAvail = v.allowNegativeStock || Number(v.quantity || 0) > 0;
-                          return (
-                            <button
-                              key={v.id}
-                              type="button"
-                              onClick={() => {
-                                setSelectedProduct(product);
-                                setSelectedVariant(v);
-                                setModalQty(1);
-                              }}
-                              className={`px-2 py-0.5 rounded border text-[10px] font-medium transition cursor-pointer ${
-                                vAvail
-                                  ? 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#0E6A33] hover:text-[#0E6A33]'
-                                  : 'border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800/50 text-slate-400 line-through'
-                              }`}
-                            >
-                              {v.name}
-                            </button>
-                          );
-                        })}
-                        {product.variants!.length > 3 && (
+                    <div className="mt-auto pt-1 space-y-2.5">
+                      {hasVariants ? (
+                        <div className="space-y-1.5">
+                          {/* Main product price row */}
                           <button
                             type="button"
                             onClick={() => openProductModal(product)}
-                            className="px-1.5 py-0.5 text-[10px] font-medium text-[#0E6A33] dark:text-emerald-400 cursor-pointer"
+                            className="w-full flex items-center justify-between gap-2 text-left text-[11px] cursor-pointer"
                           >
-                            +{product.variants!.length - 3} more
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="mt-auto pt-1 space-y-2.5">
-                      <div className="space-y-0.5">
-                        {priceInfo.hasOffer && priceInfo.originalDisplay && (
-                          <div className="text-[11px] text-slate-400 dark:text-slate-500 line-through tabular-nums">
-                            {priceInfo.originalDisplay}
-                          </div>
-                        )}
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className={`text-sm sm:text-base font-bold tabular-nums ${priceInfo.hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'}`}>
-                            {priceInfo.display}
-                          </span>
-                          {product.unit && (
-                            <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              / {product.unit}
+                            <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                              {mainLabel}
                             </span>
-                          )}
+                            <span className="flex items-baseline gap-1 shrink-0">
+                              {mainPriceInfo.hasOffer && (
+                                <span className="text-[10px] text-slate-400 dark:text-slate-500 line-through tabular-nums">
+                                  {formatCurrency(mainPriceInfo.originalPrice, currency)}
+                                </span>
+                              )}
+                              <span
+                                className={`font-bold tabular-nums ${
+                                  mainPriceInfo.hasOffer
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-[#0E6A33] dark:text-emerald-400'
+                                }`}
+                              >
+                                {formatCurrency(mainPriceInfo.finalPrice, currency)}
+                              </span>
+                            </span>
+                          </button>
+
+                          {/* Variant price rows (never show stock quantities) */}
+                          <div className="space-y-1">
+                            {product.variants!.slice(0, 3).map((v) => {
+                              const vAvail = Boolean(v.allowNegativeStock || Number(v.quantity || 0) > 0);
+                              const vPriceInfo = getDiscountedPrice(
+                                Number(v.sellingPrice ?? product.sellingPrice ?? 0),
+                                normalizeOfferPct(v.offerPercent ?? product.offerPercent)
+                              );
+                              return (
+                                <button
+                                  key={v.id}
+                                  type="button"
+                                  onClick={() => openProductModal(product)}
+                                  className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md text-left text-[11px] transition cursor-pointer ${
+                                    vAvail
+                                      ? 'bg-slate-100/80 dark:bg-slate-800/80 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-slate-700 dark:text-slate-200'
+                                      : 'bg-slate-100/50 dark:bg-slate-800/40 text-slate-400 line-through'
+                                  }`}
+                                >
+                                  <span className="font-medium truncate">
+                                    {v.name}
+                                    {v.color ? ` · ${v.color}` : ''}
+                                  </span>
+                                  <span className="flex items-baseline gap-1 shrink-0">
+                                    {vPriceInfo.hasOffer && (
+                                      <span className="text-[10px] text-slate-400 dark:text-slate-500 line-through tabular-nums">
+                                        {formatCurrency(vPriceInfo.originalPrice, currency)}
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`font-bold tabular-nums ${
+                                        vPriceInfo.hasOffer
+                                          ? 'text-rose-600 dark:text-rose-400'
+                                          : 'text-[#0E6A33] dark:text-emerald-400'
+                                      }`}
+                                    >
+                                      {formatCurrency(vPriceInfo.finalPrice, currency)}
+                                    </span>
+                                  </span>
+                                </button>
+                              );
+                            })}
+                            {product.variants!.length > 3 && (
+                              <button
+                                type="button"
+                                onClick={() => openProductModal(product)}
+                                className="px-1 text-[10px] font-semibold text-[#0E6A33] dark:text-emerald-400 hover:underline cursor-pointer"
+                              >
+                                +{product.variants!.length - 3} more variant{product.variants!.length - 3 === 1 ? '' : 's'}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div className="space-y-0.5">
+                          {priceInfo.hasOffer && priceInfo.originalDisplay && (
+                            <div className="text-[11px] text-slate-400 dark:text-slate-500 line-through tabular-nums">
+                              {priceInfo.originalDisplay}
+                            </div>
+                          )}
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className={`text-sm sm:text-base font-bold tabular-nums ${priceInfo.hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'}`}>
+                              {priceInfo.display}
+                            </span>
+                            {product.unit && (
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                / {product.unit}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
 
                       {!stockInfo.inStock ? (
                         <button
@@ -803,10 +877,10 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                         <button
                           type="button"
                           onClick={() => openProductModal(product)}
-                          className="w-full h-9 px-3 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                          className="w-full h-9 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98] cursor-pointer"
                         >
-                          <span>{qtyInCart > 0 ? `Options (${qtyInCart})` : `Choose option (${product.variants!.length})`}</span>
-                          <ChevronRight className="w-3.5 h-3.5" />
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add to Cart</span>
                         </button>
                       ) : qtyInCart > 0 ? (
                         <div className="w-full h-9 rounded-lg border border-[#0E6A33] dark:border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 flex items-center justify-between overflow-hidden">
@@ -837,7 +911,7 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                           className="w-full h-9 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98] cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
-                          <span>Add to cart</span>
+                          <span>Add to Cart</span>
                         </button>
                       )}
                     </div>
@@ -898,22 +972,292 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
         </div>
       )}
 
-      {/* Product Detail & POS-Style Variant Ordering Modal */}
+      {/* Product Detail & POS-Style Main + Variant Picker Modal */}
       {selectedProduct && (() => {
         const variants = Array.isArray(selectedProduct.variants) ? selectedProduct.variants : [];
-        const activeBasePrice = selectedVariant
-          ? Number(selectedVariant.sellingPrice ?? selectedProduct.sellingPrice ?? 0)
-          : Number(selectedProduct.sellingPrice ?? 0);
-        const activeOfferPct = normalizeOfferPct(selectedVariant?.offerPercent ?? selectedProduct.offerPercent);
+        const hasVariants = variants.length > 0;
+
+        if (hasVariants) {
+          const mainPriceInfo = getDiscountedPrice(
+            Number(selectedProduct.sellingPrice ?? 0),
+            normalizeOfferPct(selectedProduct.offerPercent)
+          );
+          const mainAvailable = Boolean(
+            selectedProduct.allowNegativeStock || Number(selectedProduct.quantity ?? 0) > 0
+          );
+          const mainInCart = getProductCartQty(selectedProduct.id);
+          const mainMeta = [
+            selectedProduct.itemId ? `#${selectedProduct.itemId}` : '',
+            selectedProduct.color || '',
+            selectedProduct.sizes && selectedProduct.sizes.length > 0
+              ? selectedProduct.sizes.join(', ')
+              : '',
+            selectedProduct.unit || '',
+            !mainAvailable ? 'Out of stock' : '',
+          ].filter(Boolean);
+
+          return (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4"
+              onClick={() => setSelectedProduct(null)}
+            >
+              <div
+                className="w-full max-w-md max-h-[90vh] flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {/* Header matching POS */}
+                <div className="px-5 pt-5 pb-3.5 border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                  <div className="min-w-0">
+                    <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-snug">
+                      Add to Cart · {selectedProduct.name}
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Choose the main product or a variant to order
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProduct(null)}
+                    aria-label="Close product options"
+                    className="w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <X className="w-4.5 h-4.5" />
+                  </button>
+                </div>
+
+                {/* Main + Variant Option Cards (never show numeric stock quantities) */}
+                <div className="p-4 overflow-y-auto space-y-2.5">
+                  {/* MAIN Product Card */}
+                  <div
+                    className={`flex items-center gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 ${
+                      !mainAvailable ? 'opacity-65' : ''
+                    }`}
+                  >
+                    <div className="w-14 h-14 rounded-xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0 p-1">
+                      <ProductThumb
+                        src={selectedProduct.image || variants[0]?.image}
+                        alt={selectedProduct.name}
+                      />
+                    </div>
+
+                    <div className="flex-1 min-w-0 space-y-0.5">
+                      <div className="flex items-center flex-wrap gap-1.5">
+                        <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {selectedProduct.name}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[10px] font-bold tracking-wide shrink-0">
+                          MAIN
+                        </span>
+                      </div>
+                      {mainMeta.length > 0 && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {mainMeta.join(' · ')}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      <div className="text-right leading-tight">
+                        {mainPriceInfo.hasOffer && (
+                          <div className="text-[10px] text-slate-400 dark:text-slate-500 line-through tabular-nums">
+                            {formatCurrency(mainPriceInfo.originalPrice, currency)}
+                          </div>
+                        )}
+                        <div
+                          className={`text-sm font-bold tabular-nums ${
+                            mainPriceInfo.hasOffer
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-[#0E6A33] dark:text-emerald-400'
+                          }`}
+                        >
+                          {formatCurrency(mainPriceInfo.finalPrice, currency)}
+                        </div>
+                      </div>
+
+                      {!mainAvailable ? (
+                        <span className="text-[11px] font-semibold text-rose-500">Out of stock</span>
+                      ) : mainInCart > 0 ? (
+                        <div className="h-8 rounded-lg border border-[#0E6A33] dark:border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 flex items-center overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => updateCartItemQty(selectedProduct.id, -1)}
+                            aria-label={`Remove one ${selectedProduct.name}`}
+                            className="w-7 h-full flex items-center justify-center text-[#0E6A33] dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <span className="px-2 text-xs font-bold text-slate-900 dark:text-white tabular-nums">
+                            {mainInCart}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => addToCart(selectedProduct, null, 1)}
+                            aria-label={`Add one more ${selectedProduct.name}`}
+                            className="w-7 h-full flex items-center justify-center text-[#0E6A33] dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => addToCart(selectedProduct, null, 1)}
+                          className="h-8 px-3 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold inline-flex items-center gap-1 transition active:scale-[0.98] cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* VARIANT Cards */}
+                  {variants.map((variant) => {
+                    const vAvailable = Boolean(
+                      variant.allowNegativeStock || Number(variant.quantity || 0) > 0
+                    );
+                    const vPriceInfo = getDiscountedPrice(
+                      Number(variant.sellingPrice ?? selectedProduct.sellingPrice ?? 0),
+                      normalizeOfferPct(variant.offerPercent ?? selectedProduct.offerPercent)
+                    );
+                    const vInCart = getProductCartQty(selectedProduct.id, variant.id);
+                    const vMeta = [
+                      variant.itemId ? `#${variant.itemId}` : '',
+                      variant.color || '',
+                      variant.unit || '',
+                      !vAvailable ? 'Out of stock' : '',
+                    ].filter(Boolean);
+
+                    return (
+                      <div
+                        key={variant.id}
+                        className={`flex items-center gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 ${
+                          !vAvailable ? 'opacity-65' : ''
+                        }`}
+                      >
+                        <div className="w-14 h-14 rounded-xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0 p-1">
+                          <ProductThumb
+                            src={variant.image || selectedProduct.image}
+                            alt={variant.name}
+                          />
+                        </div>
+
+                        <div className="flex-1 min-w-0 space-y-0.5">
+                          <div className="flex items-center flex-wrap gap-1.5">
+                            <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                              {variant.name}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/50 text-sky-700 dark:text-sky-300 text-[10px] font-bold tracking-wide shrink-0">
+                              VARIANT
+                            </span>
+                          </div>
+                          {vMeta.length > 0 && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {vMeta.join(' · ')}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1.5 shrink-0">
+                          <div className="text-right leading-tight">
+                            {vPriceInfo.hasOffer && (
+                              <div className="text-[10px] text-slate-400 dark:text-slate-500 line-through tabular-nums">
+                                {formatCurrency(vPriceInfo.originalPrice, currency)}
+                              </div>
+                            )}
+                            <div
+                              className={`text-sm font-bold tabular-nums ${
+                                vPriceInfo.hasOffer
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-[#0E6A33] dark:text-emerald-400'
+                              }`}
+                            >
+                              {formatCurrency(vPriceInfo.finalPrice, currency)}
+                            </div>
+                          </div>
+
+                          {!vAvailable ? (
+                            <span className="text-[11px] font-semibold text-rose-500">Out of stock</span>
+                          ) : vInCart > 0 ? (
+                            <div className="h-8 rounded-lg border border-[#0E6A33] dark:border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 flex items-center overflow-hidden">
+                              <button
+                                type="button"
+                                onClick={() => updateCartItemQty(`${selectedProduct.id}::${variant.id}`, -1)}
+                                aria-label={`Remove one ${variant.name}`}
+                                className="w-7 h-full flex items-center justify-center text-[#0E6A33] dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <span className="px-2 text-xs font-bold text-slate-900 dark:text-white tabular-nums">
+                                {vInCart}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => addToCart(selectedProduct, variant, 1)}
+                                aria-label={`Add one more ${variant.name}`}
+                                className="w-7 h-full flex items-center justify-center text-[#0E6A33] dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => addToCart(selectedProduct, variant, 1)}
+                              className="h-8 px-3 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs font-bold inline-flex items-center gap-1 transition active:scale-[0.98] cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {selectedProduct.description && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed pt-1 whitespace-pre-line">
+                      {selectedProduct.description}
+                    </p>
+                  )}
+                </div>
+
+                {/* Footer matching POS */}
+                <div className="px-4 py-3.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2.5 shrink-0 bg-white dark:bg-slate-900">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProduct(null)}
+                    className="h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 transition cursor-pointer"
+                  >
+                    Add Another Product
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedProduct(null);
+                      setFormError('');
+                      setIsCartOpen(true);
+                    }}
+                    className="h-10 px-3 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer tabular-nums"
+                  >
+                    <ShoppingCart className="w-4 h-4 shrink-0" />
+                    <span>Go to Cart ({cartCount})</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        const activeBasePrice = Number(selectedProduct.sellingPrice ?? 0);
+        const activeOfferPct = normalizeOfferPct(selectedProduct.offerPercent);
         const activePriceInfo = getDiscountedPrice(activeBasePrice, activeOfferPct);
         const activeUnitPrice = activePriceInfo.finalPrice;
-        const activeQty = selectedVariant
-          ? Number(selectedVariant.quantity ?? 0)
-          : Number(selectedProduct.quantity ?? 0);
-        const activeAllowNeg = Boolean(selectedVariant?.allowNegativeStock || selectedProduct.allowNegativeStock);
+        const activeQty = Number(selectedProduct.quantity ?? 0);
+        const activeAllowNeg = Boolean(selectedProduct.allowNegativeStock);
         const activeStatus = getStockStatus(activeQty, activeAllowNeg);
-        const activeUnit = selectedVariant?.unit || selectedProduct.unit;
-        const activeImg = selectedVariant?.image || selectedProduct.image || variants[0]?.image;
+        const activeUnit = selectedProduct.unit;
+        const activeImg = selectedProduct.image;
 
         return (
           <div
@@ -924,7 +1268,7 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
               className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div className="relative aspect-[4/3] w-full bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 overflow-hidden">
                 <ProductThumb src={activeImg} alt={selectedProduct.name} />
                 {activePriceInfo.hasOffer && (
                   <span className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-rose-600 text-white text-xs font-bold shadow tabular-nums">
@@ -963,102 +1307,21 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                   </div>
                 </div>
 
-                {(selectedVariant?.description || selectedProduct.description) && (
+                {selectedProduct.description && (
                   <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                    {selectedVariant?.description || selectedProduct.description}
+                    {selectedProduct.description}
                   </p>
                 )}
 
-                {selectedProduct.sizes && selectedProduct.sizes.length > 0 && !variants.length && (
+                {selectedProduct.sizes && selectedProduct.sizes.length > 0 && (
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     Sizes: <span className="text-slate-700 dark:text-slate-200 font-medium">{selectedProduct.sizes.join(', ')}</span>
                   </div>
                 )}
 
-                {selectedProduct.color && !selectedVariant?.color && (
+                {selectedProduct.color && (
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     Color: <span className="text-slate-700 dark:text-slate-200 font-medium">{selectedProduct.color}</span>
-                  </div>
-                )}
-
-                {variants.length > 0 && (
-                  <div className="space-y-2.5">
-                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Select variant to order ({variants.length})
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {variants.map((variant) => {
-                        const isSelected = selectedVariant?.id === variant.id;
-                        const vAvailable = variant.allowNegativeStock || Number(variant.quantity || 0) > 0;
-                        const vPrice = getDiscountedPrice(
-                          Number(variant.sellingPrice ?? selectedProduct.sellingPrice ?? 0),
-                          normalizeOfferPct(variant.offerPercent ?? selectedProduct.offerPercent)
-                        );
-                        const vInCart = getProductCartQty(selectedProduct.id, variant.id);
-                        return (
-                          <div
-                            key={variant.id}
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => {
-                              setSelectedVariant(variant);
-                              setModalQty(1);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setSelectedVariant(variant);
-                                setModalQty(1);
-                              }
-                            }}
-                            className={`flex items-center gap-2.5 p-2 rounded-xl border text-left transition cursor-pointer ${
-                              isSelected
-                                ? 'border-[#0E6A33] bg-emerald-50/70 dark:bg-emerald-950/40 ring-1 ring-[#0E6A33]/30'
-                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-slate-300'
-                            } ${!vAvailable ? 'opacity-60' : ''}`}
-                          >
-                            <div className="w-11 h-11 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-700 shrink-0 border border-slate-200/80 dark:border-slate-600">
-                              <ProductThumb src={variant.image || selectedProduct.image} alt={variant.name} />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                                {variant.name}
-                              </div>
-                              {variant.color && (
-                                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                                  {variant.color}
-                                </div>
-                              )}
-                              <div className="flex items-baseline gap-1.5 mt-0.5">
-                                {vPrice.hasOffer && (
-                                  <span className="text-[10px] text-slate-400 line-through tabular-nums">
-                                    {formatCurrency(vPrice.originalPrice, currency)}
-                                  </span>
-                                )}
-                                <span className={`text-[11px] font-bold tabular-nums ${vPrice.hasOffer ? 'text-rose-600 dark:text-rose-400' : 'text-[#0E6A33] dark:text-emerald-400'}`}>
-                                  {formatCurrency(vPrice.finalPrice, currency)}
-                                </span>
-                              </div>
-                            </div>
-                            {vAvailable ? (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  addToCart(selectedProduct, variant, 1);
-                                }}
-                                aria-label={`Add ${variant.name} to cart`}
-                                className="h-8 px-2.5 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] text-white text-[11px] font-bold shrink-0 cursor-pointer"
-                              >
-                                {vInCart > 0 ? `+1 (${vInCart})` : 'Add'}
-                              </button>
-                            ) : (
-                              <span className="text-[10px] font-semibold text-rose-500 shrink-0">Out</span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
                   </div>
                 )}
 
@@ -1093,13 +1356,13 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                     type="button"
                     disabled={!activeStatus.inStock}
                     onClick={() => {
-                      addToCart(selectedProduct, selectedVariant, modalQty);
+                      addToCart(selectedProduct, null, modalQty);
                       setSelectedProduct(null);
                     }}
                     className="flex-1 h-11 px-4 rounded-lg bg-[#0E6A33] hover:bg-[#0B592B] disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 text-white text-sm font-semibold transition cursor-pointer disabled:cursor-not-allowed tabular-nums"
                   >
                     {activeStatus.inStock
-                      ? `Add to cart · ${formatCurrency(activeUnitPrice * modalQty, currency)}`
+                      ? `Add to Cart · ${formatCurrency(activeUnitPrice * modalQty, currency)}`
                       : 'Out of stock'}
                   </button>
                 </div>
