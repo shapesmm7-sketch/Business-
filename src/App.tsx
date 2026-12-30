@@ -257,6 +257,13 @@ export function App() {
       if (params.get('integrations_oauth')) {
         return 'integrations';
       }
+      if (
+        params.get('pesapal_return') ||
+        params.get('pesapal_cancelled') ||
+        params.get('OrderTrackingId')
+      ) {
+        return 'upgrade';
+      }
       const pendingOAuth = peekOAuthReturnContext();
       if (pendingOAuth?.redirected) {
         return 'integrations';

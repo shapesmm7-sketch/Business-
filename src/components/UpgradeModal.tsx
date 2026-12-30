@@ -21,10 +21,13 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { StorageService } from '../services/storage';
-import { PlayBillingService, GOOGLE_PLAY_PRODUCTS } from '../services/playBillingService';
+import { PlayBillingService } from '../services/playBillingService';
+import { CloudflareService } from '../services/cloudflareService';
 import { ExchangeRateService, UsdExchangeRatesSnapshot } from '../services/exchangeRateService';
 import { SubscriptionPlanId, SubscriptionTierId, UserSubscription } from '../types';
 import { SUBSCRIPTION_TIERS, SUBSCRIPTION_PLANS_BY_TIER } from './UpgradeScreen';
+
+const PENDING_PESAPAL_STORAGE_KEY = 'brivu_pending_pesapal_tx';
 
 interface UpgradeModalProps {
   isOpen: boolean;
@@ -112,6 +115,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
     ExchangeRateService.getCachedOrFallbackRates()
   );
   const [isRefreshingRates, setIsRefreshingRates] = useState<boolean>(false);
+  const isAndroidApp = PlayBillingService.isAndroid();
 
   const refreshLiveRates = useCallback(async (force = false) => {
     setIsRefreshingRates(true);
@@ -162,6 +166,52 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
     setIsProcessing(true);
     setRestoreFeedback(null);
 
+    if (!isAndroidApp) {
+      const session = StorageService.getAuthSession();
+      if (!session?.sessionToken) {
+        setIsProcessing(false);
+        setRestoreFeedback({
+          msg: 'Please sign in to your Briivu account first to continue to Pesapal checkout.',
+          success: false,
+        });
+        window.dispatchEvent(new CustomEvent('brivu_open_auth_modal'));
+        return;
+      }
+
+      const checkout = await CloudflareService.createPesapalSubscriptionCheckout({
+        tierId: selectedTierId,
+        planId: selectedPlan.id,
+        currency: businessCurrency,
+      });
+
+      if (!checkout.ok || !checkout.redirectUrl) {
+        setIsProcessing(false);
+        if (checkout.authRequired) {
+          window.dispatchEvent(new CustomEvent('brivu_open_auth_modal'));
+        }
+        setRestoreFeedback({
+          msg: checkout.error || 'Could not launch Pesapal checkout. Please try again.',
+          success: false,
+        });
+        return;
+      }
+
+      try {
+        sessionStorage.setItem(
+          PENDING_PESAPAL_STORAGE_KEY,
+          JSON.stringify({
+            orderTrackingId: checkout.orderTrackingId || '',
+            merchantReference: checkout.merchantReference || '',
+            tierId: selectedTierId,
+            planId: selectedPlan.id,
+          })
+        );
+      } catch {}
+
+      window.location.href = checkout.redirectUrl;
+      return;
+    }
+
     const result = await PlayBillingService.purchaseSubscription(
       selectedPlan.id,
       selectedPaymentMethod,
@@ -184,6 +234,50 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
   const handleRestorePurchases = async () => {
     setIsRestoring(true);
     setRestoreFeedback(null);
+
+    if (!isAndroidApp) {
+      let pendingSaved: { orderTrackingId?: string; merchantReference?: string } | null = null;
+      try {
+        const raw = sessionStorage.getItem(PENDING_PESAPAL_STORAGE_KEY);
+        if (raw) pendingSaved = JSON.parse(raw);
+      } catch {}
+
+      const verifyRes = await CloudflareService.verifyPesapalSubscriptionOrder({
+        orderTrackingId: pendingSaved?.orderTrackingId,
+        merchantReference: pendingSaved?.merchantReference,
+      });
+
+      if (verifyRes.ok && verifyRes.verified && verifyRes.subscription) {
+        try {
+          sessionStorage.removeItem(PENDING_PESAPAL_STORAGE_KEY);
+        } catch {}
+        StorageService.saveSubscription(verifyRes.subscription);
+        onSubscriptionChange(verifyRes.subscription);
+        setIsRestoring(false);
+        setRestoreFeedback({
+          msg: verifyRes.message || `Verified active ${verifyRes.subscription.planName} via Pesapal.`,
+          success: true,
+        });
+        return;
+      }
+
+      const syncRes = await CloudflareService.syncSubscriptionStatusToCloud();
+      setIsRestoring(false);
+      const updatedSub = StorageService.getSubscription();
+      if (syncRes.success && syncRes.isSubscribed && updatedSub?.status === 'active') {
+        onSubscriptionChange(updatedSub);
+        setRestoreFeedback({
+          msg: `Active ${updatedSub.planName} restored to your browser session.`,
+          success: true,
+        });
+      } else {
+        setRestoreFeedback({
+          msg: verifyRes.error || verifyRes.message || syncRes.message || 'No completed Pesapal subscription was found for this account.',
+          success: false,
+        });
+      }
+      return;
+    }
 
     const res = await PlayBillingService.restorePurchases();
     setIsRestoring(false);
@@ -538,65 +632,80 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
               <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Payment System (Play Billing & Web)
+                    {isAndroidApp ? 'Payment System (Play Billing & Web)' : 'Payment System (Pesapal Web Checkout)'}
                   </span>
                   <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
-                    Google Play v9 Ready
+                    {isAndroidApp ? 'Google Play v9 Ready' : 'Cards & Mobile Money'}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPaymentMethod('google_play')}
-                    className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 text-[11px] font-bold cursor-pointer ${
-                      selectedPaymentMethod === 'google_play'
-                        ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-300 ring-2 ring-indigo-500/20'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <Smartphone className="w-4 h-4 text-indigo-500" />
-                    <span>Play Billing</span>
-                  </button>
+                {isAndroidApp ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPaymentMethod('google_play')}
+                      className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 text-[11px] font-bold cursor-pointer ${
+                        selectedPaymentMethod === 'google_play'
+                          ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-300 ring-2 ring-indigo-500/20'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <Smartphone className="w-4 h-4 text-indigo-500" />
+                      <span>Play Billing</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPaymentMethod('gpay')}
-                    className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 text-[11px] font-bold cursor-pointer ${
-                      selectedPaymentMethod === 'gpay'
-                        ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300 ring-2 ring-emerald-500/20'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <Zap className="w-4 h-4 text-amber-500" />
-                    <span>Google Pay</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPaymentMethod('gpay')}
+                      className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 text-[11px] font-bold cursor-pointer ${
+                        selectedPaymentMethod === 'gpay'
+                          ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300 ring-2 ring-emerald-500/20'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <Zap className="w-4 h-4 text-amber-500" />
+                      <span>Google Pay</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPaymentMethod('card')}
-                    className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 text-[11px] font-bold cursor-pointer ${
-                      selectedPaymentMethod === 'card'
-                        ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300 ring-2 ring-emerald-500/20'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <CreditCard className="w-4 h-4 text-blue-500" />
-                    <span>Card</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPaymentMethod('card')}
+                      className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 text-[11px] font-bold cursor-pointer ${
+                        selectedPaymentMethod === 'card'
+                          ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300 ring-2 ring-emerald-500/20'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <CreditCard className="w-4 h-4 text-blue-500" />
+                      <span>Card</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPaymentMethod('momo')}
-                    className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 text-[11px] font-bold cursor-pointer ${
-                      selectedPaymentMethod === 'momo'
-                        ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300 ring-2 ring-emerald-500/20'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <ShieldCheck className="w-4 h-4 text-teal-500" />
-                    <span>Mobile Money</span>
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPaymentMethod('momo')}
+                      className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 text-[11px] font-bold cursor-pointer ${
+                        selectedPaymentMethod === 'momo'
+                          ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300 ring-2 ring-emerald-500/20'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <ShieldCheck className="w-4 h-4 text-teal-500" />
+                      <span>Mobile Money</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <CreditCard className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <div className="text-xs">
+                        <div className="font-bold text-slate-900 dark:text-white">Pesapal Checkout</div>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                          Pay with Visa, Mastercard, Airtel Money, or MTN MoMo
+                        </div>
+                      </div>
+                    </div>
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  </div>
+                )}
               </div>
 
               {/* Restore Purchases / Error Feedback */}
@@ -625,13 +734,20 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
                   {isProcessing ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Processing Google Play Billing...</span>
+                      <span>{isAndroidApp ? 'Processing Google Play Billing...' : 'Opening Pesapal Checkout...'}</span>
                     </>
                   ) : (
                     <>
                       <Crown className="w-4 h-4 fill-white" />
                       <span>
-                        {isCurrentlyActive ? 'Switch Plan' : 'Subscribe with Google Play'} — {selectedPlanLocal.formatted}
+                        {isAndroidApp
+                          ? isCurrentlyActive
+                            ? 'Switch Plan'
+                            : 'Subscribe with Google Play'
+                          : isCurrentlyActive
+                          ? 'Switch Plan via Pesapal'
+                          : 'Subscribe with Pesapal'}{' '}
+                        — {selectedPlanLocal.formatted}
                       </span>
                       <ArrowRight className="w-4 h-4" />
                     </>
@@ -646,17 +762,27 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
                     className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-semibold flex items-center gap-1.5 py-1 px-2 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition cursor-pointer"
                   >
                     <RotateCcw className={`w-3.5 h-3.5 ${isRestoring ? 'animate-spin' : ''}`} />
-                    <span>{isRestoring ? 'Checking Play Store...' : 'Restore Google Play Purchases'}</span>
+                    <span>
+                      {isRestoring
+                        ? isAndroidApp
+                          ? 'Checking Play Store...'
+                          : 'Verifying Payment...'
+                        : isAndroidApp
+                        ? 'Restore Google Play Purchases'
+                        : 'Verify Web Subscription'}
+                    </span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => PlayBillingService.openManageSubscriptions()}
-                    className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 font-medium flex items-center gap-1 py-1 px-2 hover:underline transition cursor-pointer"
-                  >
-                    <span>Manage Subscriptions</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </button>
+                  {isAndroidApp && (
+                    <button
+                      type="button"
+                      onClick={() => PlayBillingService.openManageSubscriptions()}
+                      className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 font-medium flex items-center gap-1 py-1 px-2 hover:underline transition cursor-pointer"
+                    >
+                      <span>Manage Subscriptions</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
 
                 {isCurrentlyActive && (

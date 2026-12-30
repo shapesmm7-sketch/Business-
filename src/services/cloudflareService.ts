@@ -27,6 +27,7 @@ import {
   WorkerAllowedPages,
   BusinessAdminMember,
 } from '../types';
+import { Capacitor } from '@capacitor/core';
 import { StorageService } from './storage';
 import { optimizeImageForR2 } from '../utils/imageCompressor';
 import { normalizeSubscriptionTier } from '../utils/planEntitlements';
@@ -2222,20 +2223,28 @@ export const CloudflareService = {
             ? 'Briivu Growth'
             : 'Briivu Basic';
 
-        // Restore active subscription status locally (prevents wipe after reinstall, new device, or cleared cache)
-        if (!StorageService.isSubscribed()) {
+        // Restore or update active subscription status locally (prevents wipe after reinstall, new device, or cleared cache)
+        const existingLocalSub = StorageService.getSubscription();
+        const serverExpIso = data.trialInfo?.subscriptionExpiresAt || '';
+        const shouldRefreshLocal =
+          !StorageService.isSubscribed() ||
+          existingLocalSub?.tierId !== serverTier ||
+          (serverExpIso && existingLocalSub?.expiresAt !== serverExpIso);
+
+        if (shouldRefreshLocal) {
           const fallbackExp = new Date(Date.now() + 31 * 24 * 60 * 60 * 1000).toISOString();
+          const isAndroidNative = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
           StorageService.saveSubscription({
             tierId: serverTier,
-            planId: '1-month',
+            planId: existingLocalSub?.planId || '1-month',
             planName: serverPlanName,
             status: 'active',
-            startedAt: data.trialInfo?.trialStartedAt || new Date().toISOString(),
-            expiresAt: data.trialInfo?.subscriptionExpiresAt || fallbackExp,
-            amountPaid: 0,
-            currency: 'USD',
-            isGooglePlay: true,
-          } as any);
+            price: existingLocalSub?.price ?? 0,
+            formattedPrice: existingLocalSub?.formattedPrice || '',
+            startDate: existingLocalSub?.startDate || data.trialInfo?.trialStartedAt || new Date().toISOString(),
+            expiresAt: serverExpIso || fallbackExp,
+            isGooglePlay: isAndroidNative,
+          });
         }
         if (serverTier === 'growth' || serverTier === 'enterprise') {
           this.syncAllToCloudflare().catch(() => {});
@@ -4341,6 +4350,163 @@ export const CloudflareService = {
       });
     } catch {
       // Non-blocking operational email notification
+    }
+  },
+
+  async createPesapalSubscriptionCheckout(params: {
+    tierId: 'basic' | 'growth' | 'enterprise';
+    planId: '1-month' | '6-months' | '1-year';
+    currency?: string;
+  }): Promise<{
+    ok: boolean;
+    redirectUrl?: string;
+    orderTrackingId?: string;
+    merchantReference?: string;
+    currency?: string;
+    amount?: number;
+    authRequired?: boolean;
+    error?: string;
+  }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const cleanUrl = isWorkerHostOrigin(currentOrigin)
+      ? normalizeUrl(currentOrigin)
+      : normalizeUrl(config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+
+    if (!cleanUrl) {
+      return { ok: false, error: 'Server endpoint is not configured.' };
+    }
+
+    const headers = this.getAuthHeaders();
+    headers['Content-Type'] = 'application/json';
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      let res: Response;
+      try {
+        res = await fetch(`${cleanUrl}/api/pesapal/create-order`, {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify(params),
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      const data = parsed.data;
+      if (!res.ok || !parsed.ok || !data?.ok || !data?.redirectUrl) {
+        emitSessionExpiredIfUnauthorized(res.status, data);
+        return {
+          ok: false,
+          authRequired: Boolean(data?.authRequired || res.status === 401),
+          error: data?.error || parsed.error || `Unable to start Pesapal checkout (HTTP ${res.status}).`,
+        };
+      }
+
+      let isSafePesapalUrl = false;
+      try {
+        const parsedUrl = new URL(String(data.redirectUrl));
+        isSafePesapalUrl =
+          parsedUrl.protocol === 'https:' &&
+          (parsedUrl.hostname === 'pay.pesapal.com' ||
+            parsedUrl.hostname === 'cybqa.pesapal.com' ||
+            parsedUrl.hostname.endsWith('.pesapal.com'));
+      } catch {}
+
+      if (!isSafePesapalUrl) {
+        return { ok: false, error: 'Received an invalid Pesapal checkout link.' };
+      }
+
+      return {
+        ok: true,
+        redirectUrl: String(data.redirectUrl),
+        orderTrackingId: data.orderTrackingId ? String(data.orderTrackingId) : undefined,
+        merchantReference: data.merchantReference ? String(data.merchantReference) : undefined,
+        currency: data.currency ? String(data.currency) : undefined,
+        amount: typeof data.amount === 'number' ? data.amount : undefined,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.name === 'AbortError'
+          ? 'Pesapal checkout request timed out. Please try again.'
+          : err?.message || 'Unable to connect to Pesapal payment service.',
+      };
+    }
+  },
+
+  async verifyPesapalSubscriptionOrder(params?: {
+    orderTrackingId?: string;
+    merchantReference?: string;
+  }): Promise<{
+    ok: boolean;
+    verified?: boolean;
+    failed?: boolean;
+    status?: string;
+    subscription?: any;
+    trialInfo?: any;
+    message?: string;
+    error?: string;
+  }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const cleanUrl = isWorkerHostOrigin(currentOrigin)
+      ? normalizeUrl(currentOrigin)
+      : normalizeUrl(config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+
+    if (!cleanUrl) {
+      return { ok: false, error: 'Server endpoint is not configured.' };
+    }
+
+    const headers = this.getAuthHeaders();
+    headers['Content-Type'] = 'application/json';
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      let res: Response;
+      try {
+        res = await fetch(`${cleanUrl}/api/pesapal/verify-order`, {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify(params || {}),
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      const data = parsed.data;
+      if (!res.ok || !parsed.ok || !data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, data);
+        return {
+          ok: false,
+          error: data?.error || parsed.error || `Verification failed (HTTP ${res.status}).`,
+        };
+      }
+
+      if (data.verified && data.subscription) {
+        StorageService.saveSubscription(data.subscription);
+      }
+
+      return {
+        ok: true,
+        verified: Boolean(data.verified),
+        failed: Boolean(data.failed),
+        status: data.status ? String(data.status) : undefined,
+        subscription: data.subscription || undefined,
+        trialInfo: data.trialInfo || undefined,
+        message: data.message ? String(data.message) : undefined,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.message || 'Unable to verify Pesapal payment right now.',
+      };
     }
   },
 };

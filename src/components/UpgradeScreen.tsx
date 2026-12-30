@@ -30,8 +30,11 @@ import {
 import { SubscriptionPlanId, SubscriptionTierId, UserSubscription } from '../types';
 import { StorageService } from '../services/storage';
 import { PlayBillingService } from '../services/playBillingService';
+import { CloudflareService } from '../services/cloudflareService';
 import { ExchangeRateService, UsdExchangeRatesSnapshot } from '../services/exchangeRateService';
 import { SetDefaultPageButton } from './SetDefaultPageButton';
+
+const PENDING_PESAPAL_STORAGE_KEY = 'brivu_pending_pesapal_tx';
 
 interface UpgradeScreenProps {
   onBack: () => void;
@@ -231,6 +234,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
   const [ratesSnapshot, setRatesSnapshot] = useState<UsdExchangeRatesSnapshot>(() =>
     ExchangeRateService.getCachedOrFallbackRates()
   );
+  const isAndroidApp = PlayBillingService.isAndroid();
   const [isRefreshingRates, setIsRefreshingRates] = useState<boolean>(false);
 
   const refreshLiveRates = useCallback(async (force = false) => {
@@ -256,6 +260,87 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
     };
   }, [refreshLiveRates]);
 
+  useEffect(() => {
+    if (isAndroidApp || typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    const orderTrackingId = url.searchParams.get('OrderTrackingId') || '';
+    const merchantReference = url.searchParams.get('OrderMerchantReference') || '';
+    const pesapalReturn = url.searchParams.get('pesapal_return') === '1';
+    const pesapalCancelled = url.searchParams.get('pesapal_cancelled') === '1';
+
+    let pendingSaved: { orderTrackingId?: string; merchantReference?: string } | null = null;
+    try {
+      const raw = sessionStorage.getItem(PENDING_PESAPAL_STORAGE_KEY);
+      if (raw) pendingSaved = JSON.parse(raw);
+    } catch {}
+
+    if (!pesapalReturn && !pesapalCancelled && !orderTrackingId) {
+      return;
+    }
+
+    url.searchParams.delete('OrderTrackingId');
+    url.searchParams.delete('OrderMerchantReference');
+    url.searchParams.delete('OrderNotificationType');
+    url.searchParams.delete('pesapal_return');
+    url.searchParams.delete('pesapal_cancelled');
+    window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
+
+    if (pesapalCancelled) {
+      try {
+        sessionStorage.removeItem(PENDING_PESAPAL_STORAGE_KEY);
+      } catch {}
+      setRestoreFeedback({
+        msg: 'Pesapal checkout was cancelled. No payment was charged.',
+        success: false,
+      });
+      return;
+    }
+
+    const trackingToVerify = orderTrackingId || pendingSaved?.orderTrackingId || '';
+    const refToVerify = merchantReference || pendingSaved?.merchantReference || '';
+    let cancelled = false;
+
+    setIsRestoring(true);
+    setRestoreFeedback({
+      msg: 'Verifying your Pesapal payment...',
+      success: true,
+    });
+
+    CloudflareService.verifyPesapalSubscriptionOrder({
+      orderTrackingId: trackingToVerify || undefined,
+      merchantReference: refToVerify || undefined,
+    }).then((res) => {
+      if (cancelled) return;
+      setIsRestoring(false);
+      if (res.ok && res.verified && res.subscription) {
+        try {
+          sessionStorage.removeItem(PENDING_PESAPAL_STORAGE_KEY);
+        } catch {}
+        StorageService.saveSubscription(res.subscription);
+        setSubscription(res.subscription);
+        if (res.subscription.tierId) {
+          setSelectedTierId(res.subscription.tierId);
+        }
+        if (onSubscriptionChange) {
+          onSubscriptionChange(res.subscription);
+        }
+        setIsSuccess(true);
+        setRestoreFeedback(null);
+        setSuccessToast(`Subscribed to Briivu ${res.subscription.planName} via Pesapal!`);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        setRestoreFeedback({
+          msg: res.error || res.message || 'Your Pesapal payment is being processed. Tap "Verify Web Subscription" in a moment.',
+          success: false,
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAndroidApp, onSubscriptionChange]);
+
   const formatPlanAmount = (usdAmount: number) =>
     ExchangeRateService.convertFromUsd(usdAmount, businessCurrency, ratesSnapshot.rates);
 
@@ -264,6 +349,56 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
   const handleRestorePurchases = async () => {
     setIsRestoring(true);
     setRestoreFeedback(null);
+
+    if (!isAndroidApp) {
+      let pendingSaved: { orderTrackingId?: string; merchantReference?: string } | null = null;
+      try {
+        const raw = sessionStorage.getItem(PENDING_PESAPAL_STORAGE_KEY);
+        if (raw) pendingSaved = JSON.parse(raw);
+      } catch {}
+
+      const verifyRes = await CloudflareService.verifyPesapalSubscriptionOrder({
+        orderTrackingId: pendingSaved?.orderTrackingId,
+        merchantReference: pendingSaved?.merchantReference,
+      });
+
+      if (verifyRes.ok && verifyRes.verified && verifyRes.subscription) {
+        try {
+          sessionStorage.removeItem(PENDING_PESAPAL_STORAGE_KEY);
+        } catch {}
+        StorageService.saveSubscription(verifyRes.subscription);
+        setSubscription(verifyRes.subscription);
+        if (onSubscriptionChange) {
+          onSubscriptionChange(verifyRes.subscription);
+        }
+        setIsRestoring(false);
+        setRestoreFeedback({
+          msg: verifyRes.message || `Verified active ${verifyRes.subscription.planName} via Pesapal.`,
+          success: true,
+        });
+        return;
+      }
+
+      const syncRes = await CloudflareService.syncSubscriptionStatusToCloud();
+      setIsRestoring(false);
+      const updatedSub = StorageService.getSubscription();
+      if (syncRes.success && syncRes.isSubscribed && updatedSub?.status === 'active') {
+        setSubscription(updatedSub);
+        if (onSubscriptionChange) {
+          onSubscriptionChange(updatedSub);
+        }
+        setRestoreFeedback({
+          msg: `Active ${updatedSub.planName} restored to your browser session.`,
+          success: true,
+        });
+      } else {
+        setRestoreFeedback({
+          msg: verifyRes.error || verifyRes.message || syncRes.message || 'No completed Pesapal subscription was found for this account.',
+          success: false,
+        });
+      }
+      return;
+    }
 
     const res = await PlayBillingService.restorePurchases();
     setIsRestoring(false);
@@ -305,6 +440,52 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
     setIsProcessing(true);
     setSuccessToast(null);
     setRestoreFeedback(null);
+
+    if (!isAndroidApp) {
+      const session = StorageService.getAuthSession();
+      if (!session?.sessionToken) {
+        setIsProcessing(false);
+        setRestoreFeedback({
+          msg: 'Please sign in to your Briivu account first to continue to Pesapal checkout.',
+          success: false,
+        });
+        window.dispatchEvent(new CustomEvent('brivu_open_auth_modal'));
+        return;
+      }
+
+      const checkout = await CloudflareService.createPesapalSubscriptionCheckout({
+        tierId: selectedTierId,
+        planId: selectedPlan.id,
+        currency: businessCurrency,
+      });
+
+      if (!checkout.ok || !checkout.redirectUrl) {
+        setIsProcessing(false);
+        if (checkout.authRequired) {
+          window.dispatchEvent(new CustomEvent('brivu_open_auth_modal'));
+        }
+        setRestoreFeedback({
+          msg: checkout.error || 'Could not launch Pesapal checkout. Please try again.',
+          success: false,
+        });
+        return;
+      }
+
+      try {
+        sessionStorage.setItem(
+          PENDING_PESAPAL_STORAGE_KEY,
+          JSON.stringify({
+            orderTrackingId: checkout.orderTrackingId || '',
+            merchantReference: checkout.merchantReference || '',
+            tierId: selectedTierId,
+            planId: selectedPlan.id,
+          })
+        );
+      } catch {}
+
+      window.location.href = checkout.redirectUrl;
+      return;
+    }
 
     try {
       const result = await PlayBillingService.purchaseSubscription(
@@ -408,7 +589,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
                 Briivu {activeTierName} Active
               </h2>
               <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                {selectedPlan.name} ({selectedPlanLocal.formatted}) activated via Google Play.
+                {selectedPlan.name} ({selectedPlanLocal.formatted}) activated via {isAndroidApp ? 'Google Play' : 'Pesapal'}.
               </p>
             </div>
           </div>
@@ -803,13 +984,20 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
           {isProcessing ? (
             <>
               <RefreshCw className="w-5 h-5 animate-spin" />
-              <span>Processing...</span>
+              <span>{isAndroidApp ? 'Processing...' : 'Opening Pesapal Checkout...'}</span>
             </>
           ) : (
             <>
               <Crown className="w-5 h-5 fill-white" />
               <span>
-                {isCurrentlyActive ? `Switch ${selectedTier.name} Plan` : `Subscribe to ${selectedTier.name}`} — {selectedPlanLocal.formatted} ({selectedPlan.periodLabel.replace('/ ', '')})
+                {isAndroidApp
+                  ? isCurrentlyActive
+                    ? `Switch ${selectedTier.name} Plan`
+                    : `Subscribe to ${selectedTier.name}`
+                  : isCurrentlyActive
+                  ? `Switch ${selectedTier.name} Plan via Pesapal`
+                  : `Subscribe with Pesapal (${selectedTier.name})`}{' '}
+                — {selectedPlanLocal.formatted} ({selectedPlan.periodLabel.replace('/ ', '')})
               </span>
               <ArrowRight className="w-5 h-5" />
             </>
@@ -831,7 +1019,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
 
         <div className="flex items-center justify-center gap-2 text-xs text-slate-400 font-medium pt-1 text-center">
           <Lock className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-          <span>Secured by Google Play Billing</span>
+          <span>{isAndroidApp ? 'Secured by Google Play Billing' : 'Secured by Pesapal (Card & Mobile Money)'}</span>
         </div>
 
         {/* Restore Purchases Button */}
@@ -846,12 +1034,12 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
             {isRestoring ? (
               <>
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Restoring Purchases...</span>
+                <span>{isAndroidApp ? 'Restoring Purchases...' : 'Verifying Payment...'}</span>
               </>
             ) : (
               <>
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Restore Previous Subscription</span>
+                <span>{isAndroidApp ? 'Restore Previous Subscription' : 'Verify Web Subscription'}</span>
               </>
             )}
           </button>

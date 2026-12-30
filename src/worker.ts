@@ -31,6 +31,10 @@ import {
   handleAfpAdsTxt,
   handleAfpRoutes,
 } from './server/afpMonetizationApi';
+import {
+  ensurePesapalD1Tables,
+  handlePesapalRoutes,
+} from './server/pesapalSubscriptionApi';
 
 export interface Env {
   ASSETS: {
@@ -105,6 +109,11 @@ export interface Env {
   BREVO_WELCOME_TEMPLATE_ID?: string;
   BREVO_SENDER_EMAIL?: string;
   BREVO_SENDER_NAME?: string;
+  PESAPAL_CONSUMER_KEY?: string;
+  PESAPAL_CONSUMER_SECRET?: string;
+  PESAPAL_IPN_ID?: string;
+  PESAPAL_ENV?: string;
+  PESAPAL_API_BASE?: string;
 }
 
 interface CachedFcmToken {
@@ -2734,6 +2743,7 @@ export async function ensureD1Tables(db: any): Promise<void> {
       await Promise.all([
         ensureHospitalityD1Tables(db, executeD1Batch),
         ensureIntegrationsD1Tables(db, executeD1Batch),
+        ensurePesapalD1Tables(db, executeD1Batch),
       ]);
       d1SchemaReady = true;
     } catch (_) {
@@ -5454,7 +5464,8 @@ export default {
       const reqOrigin = request.headers.get('Origin') || '';
       const isIntPath =
         url.pathname.startsWith('/api/integrations/') ||
-        url.pathname.startsWith('/api/afp/');
+        url.pathname.startsWith('/api/afp/') ||
+        url.pathname.startsWith('/api/pesapal/');
       const allowedIntOrigin = isIntPath && reqOrigin && /^https:\/\/(briivu\.com|www\.briivu\.com|brivu\.shapesmm\.com|www\.brivu\.shapesmm\.com|brivu\.shapesmm7\.workers\.dev|ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app)$/i.test(reqOrigin)
         ? reqOrigin
         : isIntPath && reqOrigin && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin)
@@ -5626,6 +5637,44 @@ export default {
         verifyAdminSecretRequest,
       });
       if (afpRes) return afpRes;
+    }
+
+    // 2.2 Pesapal Web Subscription API routes (/api/pesapal/*)
+    if (url.pathname.startsWith('/api/pesapal/')) {
+      const db = getD1Database(env);
+      const reqOrigin = request.headers.get('Origin') || '';
+      const allowedPesapalOrigin =
+        reqOrigin &&
+        (/^https:\/\/(briivu\.com|www\.briivu\.com|brivu\.shapesmm\.com|www\.brivu\.shapesmm\.com|brivu\.shapesmm7\.workers\.dev|ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app)$/i.test(reqOrigin) ||
+          /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin) ||
+          (env.APP_URL && reqOrigin === String(env.APP_URL).replace(/\/+$/, '')))
+          ? reqOrigin
+          : '';
+      const pesapalCorsHeaders: Record<string, string> = allowedPesapalOrigin
+        ? {
+            'Access-Control-Allow-Origin': allowedPesapalOrigin,
+            'Access-Control-Allow-Credentials': 'true',
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Brivu-Session, X-User-Email, X-User-Id',
+            Vary: 'Origin',
+          }
+        : {
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Brivu-Session, X-User-Email, X-User-Id',
+          };
+      const pesapalRes = await handlePesapalRoutes({
+        request,
+        url,
+        env,
+        db,
+        ctx,
+        corsHeaders: pesapalCorsHeaders,
+        executeD1Batch,
+        resolveAuthenticatedSession,
+        computeUserTrialState,
+        invalidateCachePattern,
+      });
+      if (pesapalRes) return pesapalRes;
     }
 
     // 2a. Integrations routes (/api/integrations/*, /callback, and /auth/social/callback)
