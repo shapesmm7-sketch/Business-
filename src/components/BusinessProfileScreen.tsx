@@ -36,7 +36,7 @@ import {
   Wine,
 } from 'lucide-react';
 import { BusinessProfile, BusinessTypeId } from '../types';
-import { BUSINESS_TYPE_LIST, getBusinessTypeConfig } from '../utils/businessTypeConfig';
+import { BUSINESS_TYPE_LIST, getBusinessTypeConfig, normalizeBusinessTypeId } from '../utils/businessTypeConfig';
 import { HOSPITALITY_VENUES, resolveHospitalityVenueType } from '../utils/guestHelpers';
 import { SUPPORTED_CURRENCIES, getCurrencyFlag } from '../utils/currencies';
 import { StorageService } from '../services/storage';
@@ -99,6 +99,7 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
         return <UtensilsCrossed className={iconCls} />;
       case 'school':
         return <GraduationCap className={iconCls} />;
+      case 'wholesale-retail':
       case 'wholesale':
         return <Package className={iconCls} />;
       case 'retail':
@@ -1292,7 +1293,7 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
             {/* Scrollable Business Type Options */}
             <div className="p-3 flex-1 overflow-y-auto space-y-2">
               {BUSINESS_TYPE_LIST.map((bt) => {
-                const isSelected = profile.businessType === bt.id;
+                const isSelected = normalizeBusinessTypeId(profile.businessType) === bt.id;
                 return (
                   <button
                     key={bt.id}

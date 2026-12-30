@@ -220,32 +220,32 @@ export const BUSINESS_TYPE_LIST: BusinessTypeConfig[] = [
     ],
   },
   {
-    id: 'wholesale',
-    label: 'Wholesale',
-    shortDesc: 'Bulk distribution, warehouses & B2B trade',
-    headerSubtitle: 'Wholesale & Distribution',
+    id: 'wholesale-retail',
+    label: 'Wholesale & Retail',
+    shortDesc: 'Bulk distribution, warehouses, shops, boutiques & general stores',
+    headerSubtitle: 'Wholesale & Retail',
     showHotelMenu: false,
-    qrBannerSubtitle: 'Wholesale catalog, bulk links & socials QR',
-    qrWebsiteDesc: 'Showcase bulk price lists, cartons & catalog files via a live online website or QR code',
-    qrEventsDesc: 'Trade fairs, clearance promos & buyer meets',
+    qrBannerSubtitle: 'Product catalog, bulk price lists & socials QR',
+    qrWebsiteDesc: 'Showcase retail prices, bulk cartons & catalog files via a live online website or QR code',
+    qrEventsDesc: 'Flash sales, trade fairs, launches & clearance promos',
     inventoryLabels: {
       stockTitle: 'Stock',
-      stockSub: 'Manage bulk units, cartons & quantities',
+      stockSub: 'Manage items, bulk cartons & selling prices',
       salesTitle: 'Sales',
-      salesSub: 'Record bulk dispatches & sales',
+      salesSub: 'Record retail sales & bulk dispatches',
       shoppingTitle: 'Restock',
-      shoppingSub: 'Factory & supplier restock list',
-      clientsTitle: 'Buyers',
-      clientsSub: 'Retailers, distributors & accounts',
+      shoppingSub: 'Supplier & shop restock list',
+      clientsTitle: 'Customers',
+      clientsSub: 'Retail buyers, distributors & accounts',
       staffTitle: 'Staff',
-      staffSub: 'Loaders, clerks & sales staff',
-      debtsTitle: 'Credits',
-      debtsSub: 'Outstanding buyer credit balances',
+      staffSub: 'Attendants, clerks & sales staff',
+      debtsTitle: 'Credits & Debts',
+      debtsSub: 'Layaways & buyer credit balances',
       expensesTitle: 'Expenses',
-      expensesSub: 'Transport, storage & warehouse costs',
+      expensesSub: 'Rent, transport, storage & shop costs',
     },
-    workspaceTitle: 'Bulk Orders & Pricing',
-    workspaceSubtitle: 'Carton tiers, trade orders & distributor dispatches',
+    workspaceTitle: 'Bulk Orders & Pre-Orders',
+    workspaceSubtitle: 'Wholesale carton tiers, retail reservations & deposits',
     workspaceIconKind: 'sector-wholesale',
     workspaceTabs: [
       {
@@ -274,48 +274,6 @@ export const BUSINESS_TYPE_LIST: BusinessTypeConfig[] = [
         notesPlaceholder: 'Delivery truck, depot, or trade discount terms',
         allowBilling: true,
       },
-    ],
-    homeShortcuts: [
-      { id: 'btn-home-shortcut-stock', label: 'Stock', iconKind: 'stock', target: { type: 'inventory', tab: 'stock', category: 'products' } },
-      { id: 'btn-home-shortcut-sales', label: 'Sales', iconKind: 'sales', target: { type: 'inventory', tab: 'sales', category: 'products' } },
-      { id: 'btn-home-shortcut-sector', label: 'Bulk Orders', iconKind: 'sector-wholesale', target: { type: 'screen', screen: 'sector-workspace', sectionKey: 'bulk_orders' } },
-      { id: 'btn-home-shortcut-clients', label: 'Trade Buyers', iconKind: 'clients', target: { type: 'inventory', tab: 'customers', category: 'people' } },
-      { id: 'btn-home-shortcut-agents', label: 'Agents', iconKind: 'agent', target: { type: 'inventory', tab: 'agents', category: 'people' } },
-      { id: 'btn-home-shortcut-shopping', label: 'Restock List', iconKind: 'shopping-list', target: { type: 'inventory', tab: 'shoppingList', category: 'products' } },
-      { id: 'btn-home-shortcut-staff', label: 'Staff', iconKind: 'staff', target: { type: 'inventory', tab: 'workers', category: 'people' } },
-      { id: 'btn-home-shortcut-expenses', label: 'Expenses', iconKind: 'expenses', target: { type: 'inventory', tab: 'expense', category: 'money' } },
-      { id: 'btn-home-shortcut-debts', label: 'Credits', iconKind: 'debts', target: { type: 'inventory', tab: 'debts', category: 'money' } },
-    ],
-  },
-  {
-    id: 'retail',
-    label: 'Retail',
-    shortDesc: 'Shops, boutiques, electronics & general stores',
-    headerSubtitle: 'Retail Store Manager',
-    showHotelMenu: false,
-    qrBannerSubtitle: 'Product catalog, store links & socials QR',
-    qrWebsiteDesc: 'Add your shop items, prices & photos to create a live store catalog via link or QR code',
-    qrEventsDesc: 'Flash sales, store launches & promotions',
-    inventoryLabels: {
-      stockTitle: 'Stock',
-      stockSub: 'Manage items, sizes & selling prices',
-      salesTitle: 'Sales',
-      salesSub: 'Record & track counter sales',
-      shoppingTitle: 'Shopping List',
-      shoppingSub: 'Items to restock & budget',
-      clientsTitle: 'Customers',
-      clientsSub: 'Regular buyers & contact book',
-      staffTitle: 'Staff',
-      staffSub: 'Attendants & sales records',
-      debtsTitle: 'Debts',
-      debtsSub: 'Layaways & credit balances',
-      expensesTitle: 'Expenses',
-      expensesSub: 'Rent, utilities & shop costs',
-    },
-    workspaceTitle: 'Pre-Orders & Layaways',
-    workspaceSubtitle: 'Customer reservations, deposits & special orders',
-    workspaceIconKind: 'sector-retail',
-    workspaceTabs: [
       {
         key: 'preorders',
         label: 'Pre-Orders & Layaway',
@@ -342,12 +300,14 @@ export const BUSINESS_TYPE_LIST: BusinessTypeConfig[] = [
     homeShortcuts: [
       { id: 'btn-home-shortcut-stock', label: 'Stock', iconKind: 'stock', target: { type: 'inventory', tab: 'stock', category: 'products' } },
       { id: 'btn-home-shortcut-sales', label: 'Sales', iconKind: 'sales', target: { type: 'inventory', tab: 'sales', category: 'products' } },
-      { id: 'btn-home-shortcut-clients', label: 'Clients', iconKind: 'clients', target: { type: 'inventory', tab: 'customers', category: 'people' } },
-      { id: 'btn-home-shortcut-shopping', label: 'Shopping list', iconKind: 'shopping-list', target: { type: 'inventory', tab: 'shoppingList', category: 'products' } },
-      { id: 'btn-home-shortcut-sector', label: 'Pre-Orders', iconKind: 'sector-retail', target: { type: 'screen', screen: 'sector-workspace', sectionKey: 'preorders' } },
+      { id: 'btn-home-shortcut-sector', label: 'Bulk Orders', iconKind: 'sector-wholesale', target: { type: 'screen', screen: 'sector-workspace', sectionKey: 'bulk_orders' } },
+      { id: 'btn-home-shortcut-preorders', label: 'Pre-Orders', iconKind: 'sector-retail', target: { type: 'screen', screen: 'sector-workspace', sectionKey: 'preorders' } },
+      { id: 'btn-home-shortcut-clients', label: 'Customers', iconKind: 'clients', target: { type: 'inventory', tab: 'customers', category: 'people' } },
+      { id: 'btn-home-shortcut-agents', label: 'Agents', iconKind: 'agent', target: { type: 'inventory', tab: 'agents', category: 'people' } },
+      { id: 'btn-home-shortcut-shopping', label: 'Restock List', iconKind: 'shopping-list', target: { type: 'inventory', tab: 'shoppingList', category: 'products' } },
       { id: 'btn-home-shortcut-staff', label: 'Staff', iconKind: 'staff', target: { type: 'inventory', tab: 'workers', category: 'people' } },
       { id: 'btn-home-shortcut-expenses', label: 'Expenses', iconKind: 'expenses', target: { type: 'inventory', tab: 'expense', category: 'money' } },
-      { id: 'btn-home-shortcut-debts', label: 'Debts', iconKind: 'debts', target: { type: 'inventory', tab: 'debts', category: 'money' } },
+      { id: 'btn-home-shortcut-debts', label: 'Credits & Debts', iconKind: 'debts', target: { type: 'inventory', tab: 'debts', category: 'money' } },
     ],
   },
   {
@@ -853,7 +813,18 @@ const UNSET_DEFAULT_CONFIG: BusinessTypeConfig = {
   },
 };
 
+export const normalizeBusinessTypeId = (
+  businessType?: BusinessTypeId
+): BusinessTypeId | undefined => {
+  if (!businessType) return undefined;
+  if (businessType === 'wholesale' || businessType === 'retail') {
+    return 'wholesale-retail';
+  }
+  return businessType;
+};
+
 export const getBusinessTypeConfig = (businessType?: BusinessTypeId): BusinessTypeConfig => {
-  if (!businessType) return UNSET_DEFAULT_CONFIG;
-  return BUSINESS_TYPE_LIST.find((b) => b.id === businessType) || UNSET_DEFAULT_CONFIG;
+  const normalized = normalizeBusinessTypeId(businessType);
+  if (!normalized) return UNSET_DEFAULT_CONFIG;
+  return BUSINESS_TYPE_LIST.find((b) => b.id === normalized) || UNSET_DEFAULT_CONFIG;
 };

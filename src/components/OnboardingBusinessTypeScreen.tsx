@@ -15,7 +15,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { BusinessProfile, BusinessTypeId } from '../types';
-import { BUSINESS_TYPE_LIST } from '../utils/businessTypeConfig';
+import { BUSINESS_TYPE_LIST, normalizeBusinessTypeId } from '../utils/businessTypeConfig';
 import { StorageService } from '../services/storage';
 
 interface OnboardingBusinessTypeScreenProps {
@@ -32,6 +32,7 @@ const renderBusinessTypeIcon = (id: BusinessTypeId, isSelected: boolean) => {
       return <UtensilsCrossed className={iconCls} />;
     case 'school':
       return <GraduationCap className={iconCls} />;
+    case 'wholesale-retail':
     case 'wholesale':
       return <Package className={iconCls} />;
     case 'retail':
@@ -57,7 +58,7 @@ export const OnboardingBusinessTypeScreen: React.FC<OnboardingBusinessTypeScreen
   onNext,
 }) => {
   const [selectedType, setSelectedType] = useState<BusinessTypeId | undefined>(
-    initialProfile.businessType
+    normalizeBusinessTypeId(initialProfile.businessType)
   );
   const [selectionError, setSelectionError] = useState<string | null>(null);
 

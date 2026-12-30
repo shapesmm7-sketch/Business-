@@ -108,6 +108,7 @@ export type CustomTemplateMap = Record<string, TemplateCustomization>;
 export type BusinessTypeId =
   | 'hotels-restaurant'
   | 'school'
+  | 'wholesale-retail'
   | 'wholesale'
   | 'retail'
   | 'supermarkets'

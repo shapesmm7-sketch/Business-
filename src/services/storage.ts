@@ -8283,9 +8283,17 @@ export const StorageService = {
   // --- SECTOR-SPECIFIC WORKSPACE RECORDS ---
   getSectorRecords(businessType?: BusinessTypeId, sectionKey?: string): SectorRecord[] {
     const all = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
+    const isWholesaleRetailGroup = (bt?: BusinessTypeId) =>
+      bt === 'wholesale-retail' || bt === 'wholesale' || bt === 'retail';
     return this.filterByBranch(all).filter((rec) => {
       if (!rec) return false;
-      if (businessType && rec.businessType !== businessType) return false;
+      if (businessType) {
+        if (isWholesaleRetailGroup(businessType)) {
+          if (!isWholesaleRetailGroup(rec.businessType)) return false;
+        } else if (rec.businessType !== businessType) {
+          return false;
+        }
+      }
       if (sectionKey && rec.sectionKey !== sectionKey) return false;
       return true;
     });
